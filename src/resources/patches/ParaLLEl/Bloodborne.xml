@@ -106,7 +106,7 @@
               Name="Frame Rate 30, Lower Input Delay"
               Group="Frame Rate"
               Choice="30 FPS, lower input delay"
-              GroupNote="The game's frame rate, in place of its 30. Each choice shows frames as soon as they are done and turns the game's frame skipping off; above 30 the game's timing (physics, animation, camera, effects, the sound engine) is fixed for the rate, and the core runs the frontend and the console's vblanks at it, so nothing else needs setting. Match display takes the display's refresh rate. While the game loads an area (a lamp, a death, a door between areas), each choice lets it run as fast as it can instead: no frame time to wait for, and no waiting for each frame to be shown (a frame is shown when the one before is), so loading is held up by reading and decoding the files, not by the frame rate, at 30 frames a second as at 120. Leave shadPS4's Faster loading screens patch off with these: it changes the same code. A change applies at the next start of the game."
+              GroupNote="The game's frame rate, in place of its 30. Each choice shows frames as soon as they are done and turns the game's frame skipping off; above 30 the game's timing (physics, animation, camera, effects, the sound engine) is fixed for the rate, and the core runs the frontend and the console's vblanks at it, so nothing else needs setting. Match display takes the display's refresh rate. While the game loads an area (a lamp, a death, a door between areas), each choice lets it run as fast as it can instead: no frame time to wait for, and no waiting for each frame to be shown (a frame is shown when the one before is), so loading is held up by reading and decoding the files, not by the frame rate, at 30 frames a second as at 120. The game also sets up what it loads a slice a frame (600 or 1000 items a frame in three places, 10 or 8 while a cutscene or menu is up); while loading, each slice is everything there is, so a stage is done in one frame instead of over as many as its size asks. Leave shadPS4's Faster loading screens patch off with these: it changes the same code. A change applies at the next start of the game."
               Note="The game's own 30 frames a second, shown as soon as each is done instead of waiting for every other vblank, and without its frame skipping: the input reaches the screen sooner. shadPS4's 30 FPS++."
               Author="Kyo"
               PatchVer="1.0"
@@ -155,6 +155,10 @@
             <Line Type="bytes" Address="0x0243493D" Value="E9BEBA0803909090"/>
             <Line Type="bytes" Address="0x015E4ABF" Value="E9ACB9ED03"/>
             <Line Type="bytes" Address="0x054C0400" Value="4D8DBC246802000031C0803D5A244A0000743D488B0D9EE447004885C974316683795000752A488B0D2BFC47004885C9741C488B49084885C97413F6816801000001750C4883B9F8000000007502B0018805AA3A610084C0740941C744241800000000E9DD44F7FC0F1F840000000000803D893A610000754A418BB664020000893586993F008B3D6C993F004183FD01BA0100000083D20031C9E8E903B0FD488B3D72993F00488DB560FFFFFF488D4DB8BA010000004531C0E83AF1AFFDE9414612FC4883EC5048C744244000000000488B3D41993F00488DB560FFFFFF488D4DB8BA010000004C8D442440E807F1AFFDC7442434000000008B3DF9983F004889E6E8E1F0AFFD837C2434007526418BB6640200008935F1983F008B3DD7983F004183FD01BA0100000083D20031C9E85403B0FD4883C450E9C74512FC"/>
+            <Line Type="bytes" Address="0x01D0D428" Value="E9D3317B0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x01D126BA" Value="E971DF7A0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x022251C4" Value="E997B429039090909090909090909090"/>
+            <Line Type="bytes" Address="0x054C0600" Value="8078510041BF0A0000000F852ACE84FC41BF58020000803DE3386100000F8417CE84FC41BF00000010E90CCE84FC66908078510041BE0A0000000F858C2085FC41BE58020000803DB3386100000F84792085FC41BE00000010E96E2085FC669080785100BB080000000F85654BD6FCBBE8030000803D85386100000F84534BD6FCBB00000010E9494BD6FC"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
@@ -472,6 +476,10 @@
             <Line Type="bytes" Address="0x0243493D" Value="E9BEBA0803909090"/>
             <Line Type="bytes" Address="0x015E4ABF" Value="E9ACB9ED03"/>
             <Line Type="bytes" Address="0x054C0400" Value="4D8DBC246802000031C0803D5A244A0000743D488B0D9EE447004885C974316683795000752A488B0D2BFC47004885C9741C488B49084885C97413F6816801000001750C4883B9F8000000007502B0018805AA3A610084C0740941C744241800000000E9DD44F7FC0F1F840000000000803D893A610000754A418BB664020000893586993F008B3D6C993F004183FD01BA0100000083D20031C9E8E903B0FD488B3D72993F00488DB560FFFFFF488D4DB8BA010000004531C0E83AF1AFFDE9414612FC4883EC5048C744244000000000488B3D41993F00488DB560FFFFFF488D4DB8BA010000004C8D442440E807F1AFFDC7442434000000008B3DF9983F004889E6E8E1F0AFFD837C2434007526418BB6640200008935F1983F008B3DD7983F004183FD01BA0100000083D20031C9E85403B0FD4883C450E9C74512FC"/>
+            <Line Type="bytes" Address="0x01D0D428" Value="E9D3317B0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x01D126BA" Value="E971DF7A0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x022251C4" Value="E997B429039090909090909090909090"/>
+            <Line Type="bytes" Address="0x054C0600" Value="8078510041BF0A0000000F852ACE84FC41BF58020000803DE3386100000F8417CE84FC41BF00000010E90CCE84FC66908078510041BE0A0000000F858C2085FC41BE58020000803DB3386100000F84792085FC41BE00000010E96E2085FC669080785100BB080000000F85654BD6FCBBE8030000803D85386100000F84534BD6FCBB00000010E9494BD6FC"/>
             <Line Type="bytes" Address="0x02EC4810" Value="B8"/>
             <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
             <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
@@ -854,6 +862,10 @@
             <Line Type="bytes" Address="0x0243493D" Value="E9BEBA0803909090"/>
             <Line Type="bytes" Address="0x015E4ABF" Value="E9ACB9ED03"/>
             <Line Type="bytes" Address="0x054C0400" Value="4D8DBC246802000031C0803D5A244A0000743D488B0D9EE447004885C974316683795000752A488B0D2BFC47004885C9741C488B49084885C97413F6816801000001750C4883B9F8000000007502B0018805AA3A610084C0740941C744241800000000E9DD44F7FC0F1F840000000000803D893A610000754A418BB664020000893586993F008B3D6C993F004183FD01BA0100000083D20031C9E8E903B0FD488B3D72993F00488DB560FFFFFF488D4DB8BA010000004531C0E83AF1AFFDE9414612FC4883EC5048C744244000000000488B3D41993F00488DB560FFFFFF488D4DB8BA010000004C8D442440E807F1AFFDC7442434000000008B3DF9983F004889E6E8E1F0AFFD837C2434007526418BB6640200008935F1983F008B3DD7983F004183FD01BA0100000083D20031C9E85403B0FD4883C450E9C74512FC"/>
+            <Line Type="bytes" Address="0x01D0D428" Value="E9D3317B0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x01D126BA" Value="E971DF7A0390909090909090909090909090"/>
+            <Line Type="bytes" Address="0x022251C4" Value="E997B429039090909090909090909090"/>
+            <Line Type="bytes" Address="0x054C0600" Value="8078510041BF0A0000000F852ACE84FC41BF58020000803DE3386100000F8417CE84FC41BF00000010E90CCE84FC66908078510041BE0A0000000F858C2085FC41BE58020000803DB3386100000F84792085FC41BE00000010E96E2085FC669080785100BB080000000F85654BD6FCBBE8030000803D85386100000F84534BD6FCBB00000010E9494BD6FC"/>
             <Line Type="bytes" Address="0x02EC4810" Value="B8"/>
             <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
             <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
