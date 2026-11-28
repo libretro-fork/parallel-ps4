@@ -29,6 +29,15 @@
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
+              Name="HLE Emulation"
+              Note="The game's event scripts (event/*.emevd.dcx, what happens in each area: doors, lifts, bosses' entrances, items, messages) read by the core as the game loads them and changed there, before the game sees them; the files on disk are as they were. Their waits counted in frames (wait so many frames, true once so many frames have passed: about a thousand in the game's scripts) are made the same waits in seconds, a frame counted as a 30th of a second: the game draws more frames a second with the Frame Rate options, so a wait in frames would end sooner (at 120 frames a second, in a quarter of the time), and the scripts run at the pace they were made for at any frame rate. A wait whose length an event's parameters give when it runs is left in frames (21 of them). The scripts are read once as the game starts. Found by the scripts' own instructions, so every version of the game gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="emevd" Op="frames_to_seconds"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Bloodborne"
               Name="Job Wait Pause"
               Note="The game's job system waits for its worker threads in four loops that read a flag or a counter over and over as fast as the CPU can, with nothing in between: in a profile, the main thread spent much of its time in one of them. This puts a PAUSE instruction (the CPU's own hint that a loop is waiting on another thread) in each, where the loop starts again: the loop waits as long as it did, but leaves more of the core to the other thread on it (with Hyper-Threading or SMT) and draws less power, and the CPU does not have to undo what it guessed ahead when the wait ends. Nothing else is changed: each PAUSE takes the place of padding the compiler left there, and each loop's jump back goes to it. Found by the game's own code, so every version of the game that has these loops gets it."
               PatchVer="1.0"

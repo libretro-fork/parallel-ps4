@@ -332,8 +332,26 @@ int gparam_rule_parse(gparam_rule_t* rule, const char* param, const char* field,
     return 1;
 }
 
+typedef struct gparam_rules_ctx {
+    const gparam_rule_t* rules;
+    unsigned count;
+} gparam_rules_ctx_t;
+
+static int gparam_apply_cb(unsigned char* data, size_t len, void* ctx) {
+    const gparam_rules_ctx_t* r = (const gparam_rules_ctx_t*)ctx;
+    return gparam_apply(data, len, r->rules, r->count);
+}
+
 int gparam_patch_dcx(const unsigned char* src, size_t len, const gparam_rule_t* rules,
                      unsigned count, unsigned char* out, size_t out_cap, size_t* out_len) {
+    gparam_rules_ctx_t ctx;
+    ctx.rules = rules;
+    ctx.count = count;
+    return gparam_patch_dcx_with(src, len, gparam_apply_cb, &ctx, out, out_cap, out_len);
+}
+
+int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_t edit, void* ctx,
+                          unsigned char* out, size_t out_cap, size_t* out_len) {
     uint32_t head, plain_size, packed_size;
     unsigned char* plain;
     void* stream;
@@ -375,7 +393,7 @@ int gparam_patch_dcx(const unsigned char* src, size_t len, const gparam_rule_t* 
         free(plain);
         return -1;
     }
-    changed = gparam_apply(plain, plain_size, rules, count);
+    changed = edit(plain, plain_size, ctx);
     if (changed <= 0) {
         free(plain);
         return changed < 0 ? -1 : 0;

@@ -15,6 +15,7 @@
 
 #include "common/elf_info.h"
 #include "common/embedded_resources.h"
+#include "common/emevd_patch.h"
 #include "common/gparam_patch.h"
 #include "common/logging/log.h"
 #include "common/patch_halve.h"
@@ -42,6 +43,9 @@ static uint16_t catalog_rates[PATCH_CATALOG_MAX];
 // once all patches are read (PrepareGparams)
 static gparam_rule_t gparam_rules[GPARAM_RULES_MAX];
 static unsigned gparam_rule_count;
+// An emevd line Op="frames_to_seconds" was read: the game's event scripts get their frame
+// waits as waits in seconds (common/emevd_patch.h), once all patches are read (PrepareEvents)
+static bool emevd_frames_to_seconds_on;
 
 namespace {
 
@@ -204,7 +208,8 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
         const bool is_jump = strcmp(type, "mask_jump32") == 0;
         const bool is_halve = strcmp(type, "mask_halve") == 0;
         const bool is_gparam = strcmp(type, "gparam") == 0;
-        if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam) {
+        const bool is_emevd = strcmp(type, "emevd") == 0;
+        if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd) {
             continue;
         }
         // A line for some rates only (MinRate, MaxRate): for those, and never without a rate
@@ -239,6 +244,19 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
                 patch.sizeStr = "";
                 patch.patchMask = PatchMask::None;
                 PatchMemory(patch);
+            }
+            continue;
+        }
+
+        if (is_emevd) {
+            // The core's own kind of line: the game's event scripts changed as the game reads
+            // them (common/emevd_patch.h)
+            const char* const op = patch_line.attribute("Op").value();
+            if (strcmp(op, "frames_to_seconds") == 0) {
+                emevd_frames_to_seconds_on = true;
+            } else {
+                LOG_ERROR(Loader, "Patch %s: its emevd line has no known Op (%s), not applied",
+                          current_patch_name, op);
             }
             continue;
         }
@@ -489,15 +507,92 @@ static void PrepareGparams() {
              files);
 }
 
+// Where the game keeps its event scripts (game:/event, the chalice dungeons' in folders of
+// their own in it)
+static constexpr const char* EventFolder = "/app0/event";
+
+// The event scripts of @folder and of the folders in it (to @depth more levels) with their
+// frame waits made waits in seconds; @files and @waits count what changed
+static void PrepareEventFolder(const char* folder, int depth, unsigned* files, unsigned* waits) {
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    auto dir = mnt->OpenDir(folder);
+    if (!dir) {
+        return;
+    }
+    Core::FileSys::DirEntry entry;
+    while (dir->Next(entry)) {
+        if (entry.name == "." || entry.name == "..") {
+            continue;
+        }
+        char path[GPARAM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", folder, entry.name.c_str()) >=
+            static_cast<int>(sizeof(path))) {
+            continue;
+        }
+        if (entry.is_directory) {
+            if (depth > 0) {
+                PrepareEventFolder(path, depth - 1, files, waits);
+            }
+            continue;
+        }
+        if (!EndsWith(entry.name, ".emevd.dcx")) {
+            continue;
+        }
+        const auto view = mnt->ReadFile(path);
+        if (!view) {
+            continue;
+        }
+        const auto bytes = view->Bytes();
+        // The game's compressor packs tighter than the core's: room for a larger file
+        const size_t cap = bytes.size() * 2 + 4096;
+        unsigned char* const out = static_cast<unsigned char*>(malloc(cap));
+        size_t out_len = 0;
+        const int changed =
+            out ? gparam_patch_dcx_with(bytes.data(), bytes.size(), emevd_frames_to_seconds_cb,
+                                        nullptr, out, cap, &out_len)
+                : -1;
+        if (changed <= 0) {
+            if (changed < 0) {
+                LOG_ERROR(Loader, "emevd patches: %s could not be read, left as it is", path);
+            }
+            free(out);
+            continue;
+        }
+        if (gparam_store_add(path, out, out_len)) {
+            (*files)++;
+            *waits += static_cast<unsigned>(changed);
+        }
+    }
+}
+
+// The emevd line applied to each of the game's event scripts, once, before the game runs:
+// the file layer then gives the game the changed files (MntPoints::Open), as for gparam
+static void PrepareEvents() {
+    if (!emevd_frames_to_seconds_on) {
+        return;
+    }
+    unsigned files = 0;
+    unsigned waits = 0;
+    PrepareEventFolder(EventFolder, 1, &files, &waits);
+    LOG_INFO(Loader, "emevd patches: %u frame waits made waits in seconds in %u event scripts",
+             waits, files);
+}
+
+static void PreparePatchedFiles() {
+    PrepareGparams();
+    PrepareEvents();
+}
+
 void OnGameLoaded() {
     gparam_store_clear();
     gparam_rule_count = 0;
+    emevd_frames_to_seconds_on = false;
     ApplyCatalogPatches();
     // Each repository in the patches folder, by its files.json
     const char* const patch_dir = Common::FS::GetUserPathUTF8(Common::FS::PathType::PatchesDir);
     RDIR* const dir = retro_opendir_include_hidden(patch_dir, true);
     if (!dir) {
-        PrepareGparams();
+        PreparePatchedFiles();
         return;
     }
     while (retro_readdir(dir)) {
@@ -525,7 +620,7 @@ void OnGameLoaded() {
         }
     }
     retro_closedir(dir);
-    PrepareGparams();
+    PreparePatchedFiles();
 }
 
 void PatchMemory(const patchInfo& patch) {

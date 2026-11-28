@@ -365,6 +365,11 @@ build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address
     $L/encodings/encoding_deflate.c $L/encodings/encoding_crc32.c $L/features/features_cpu.c -lm \
     -o "$OUT/gparam_patch_test"
 "$OUT/gparam_patch_test"
+# An event script's frame waits made waits in seconds (common/emevd_patch.h)
+build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/emevd_patch_test.c \
+    src/common/emevd_patch.c -o "$OUT/emevd_patch_test"
+"$OUT/emevd_patch_test"
 # Asynchronous shader compilation: a draw is left out only of an image the game drew into the
 # frame before
 build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \

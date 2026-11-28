@@ -59,7 +59,17 @@ int gparam_apply(unsigned char* data, size_t len, const gparam_rule_t* rules, un
 int gparam_patch_dcx(const unsigned char* src, size_t len, const gparam_rule_t* rules,
                      unsigned count, unsigned char* out, size_t out_cap, size_t* out_len);
 
-/* The game's param files with the rules applied, by the guest path the game
+/* The edit gparam_patch_dcx_with makes to a decompressed file in place: the number of
+ * values changed, 0 for none, -1 when it is not a file of its kind */
+typedef int (*gparam_dcx_edit_t)(unsigned char* data, size_t len, void* ctx);
+
+/* gparam_patch_dcx with another edit than the rules: @edit(@ctx) on the decompressed file,
+ * the result compressed again into @out (the same returns) */
+int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_t edit, void* ctx,
+                          unsigned char* out, size_t out_cap, size_t* out_len);
+
+/* The game's files with the patches' edits made (its param files with the rules applied,
+ * its event scripts with their frame waits made waits in seconds), by the guest path the game
  * opens them by, made once before the game runs and only read after: the
  * file layer serves a file found here in place of the game's own. */
 #define GPARAM_STORE_MAX 512
