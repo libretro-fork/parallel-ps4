@@ -160,7 +160,7 @@
               Choice="%u FPS"
               Rates="60,90,120,144,165,180,240,360,480,960,display"
               FrameRate="1"
-              Note="The game at a steady frame rate above its 30: frames shown as soon as each is done, its frame skipping off, and the game's timing (physics, animation, camera, effects, the sound engine's update) fixed for the rate. Match display takes the display's own refresh rate. The core runs the frontend and the console's vblanks at the rate, so there is nothing else to set. shadPS4's 60 to 960 FPS++, made one patch: the values that change with the rate are worked out from it, which gives rates they did not have, such as 144 and 165, exactly as theirs at the rates they had. Beyond theirs: the game's parts that are stepped each frame by a time handed to them (fifty of them: FPS++ gave 49 1/60 at every rate and one the rate's frame) step by the frame's own time, the one the world steps by, so they keep pace with it at any rate and when frames come late; the cloth's stiffness (it is solved once more each frame, so it was pulled harder the higher the rate; now as hard per second as at 30), the shortest fade of effects and two other one-frame times (a frame at the rate, not 1/60 or 1/30), a per-frame budget (one frame's share), and how fast the stick turns the model in the character creator."
+              Note="The game at a steady frame rate above its 30: frames shown as soon as each is done, its frame skipping off, and the game's timing (physics, animation, camera, effects, the sound engine's update) fixed for the rate. Match display takes the display's own refresh rate. The core runs the frontend and the console's vblanks at the rate, so there is nothing else to set. shadPS4's 60 to 960 FPS++, made one patch: the values that change with the rate are worked out from it, which gives rates they did not have, such as 144 and 165, exactly as theirs at the rates they had. Beyond theirs: the game's parts that are stepped each frame by a time handed to them (fifty of them: FPS++ gave 49 1/60 at every rate and one the rate's frame) step by the frame's own time, the one the world steps by, so they keep pace with it at any rate and when frames come late; the cloth's stiffness (it is solved once more each frame, so it was pulled harder the higher the rate; now as hard per second as at 30), the shortest fade of effects and two other one-frame times (a frame at the rate, not 1/60 or 1/30), a per-frame budget (one frame's share), and how fast the stick turns the model in the character creator. Trails (the effects library's tracers) keep their length: a trail drawn with a point every frame was given room for its length's worth of points at 30 frames a second, the rate the game starts the effects library with, so above 30 its newest points pushed out the oldest and it was cut short (to a quarter at 120); its room is now worked out for the rate."
               Author="Kyo"
               PatchVer="1.0"
               AppVer="01.09"
@@ -469,6 +469,10 @@
             <Line Type="bytes" Address="0x0243493D" Value="E9BEBA0803909090"/>
             <Line Type="bytes" Address="0x015E4ABF" Value="E9ACB9ED03"/>
             <Line Type="bytes" Address="0x054C0400" Value="4D8DBC246802000031C0803D5A244A0000743D488B0D9EE447004885C974316683795000752A488B0D2BFC47004885C9741C488B49084885C97413F6816801000001750C4883B9F8000000007502B0018805AA3A610084C0740941C744241800000000E9DD44F7FC0F1F840000000000803D893A610000754A418BB664020000893586993F008B3D6C993F004183FD01BA0100000083D20031C9E8E903B0FD488B3D72993F00488DB560FFFFFF488D4DB8BA010000004531C0E83AF1AFFDE9414612FC4883EC5048C744244000000000488B3D41993F00488DB560FFFFFF488D4DB8BA010000004C8D442440E807F1AFFDC7442434000000008B3DF9983F004889E6E8E1F0AFFD837C2434007526418BB6640200008935F1983F008B3DD7983F004183FD01BA0100000083D20031C9E85403B0FD4883C450E9C74512FC"/>
+            <Line Type="bytes" Address="0x02EC4810" Value="B8"/>
+            <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
+            <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
+            <Line Type="rate_u32" Address="0x02EB522D" Value="N"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
@@ -847,6 +851,10 @@
             <Line Type="bytes" Address="0x0243493D" Value="E9BEBA0803909090"/>
             <Line Type="bytes" Address="0x015E4ABF" Value="E9ACB9ED03"/>
             <Line Type="bytes" Address="0x054C0400" Value="4D8DBC246802000031C0803D5A244A0000743D488B0D9EE447004885C974316683795000752A488B0D2BFC47004885C9741C488B49084885C97413F6816801000001750C4883B9F8000000007502B0018805AA3A610084C0740941C744241800000000E9DD44F7FC0F1F840000000000803D893A610000754A418BB664020000893586993F008B3D6C993F004183FD01BA0100000083D20031C9E8E903B0FD488B3D72993F00488DB560FFFFFF488D4DB8BA010000004531C0E83AF1AFFDE9414612FC4883EC5048C744244000000000488B3D41993F00488DB560FFFFFF488D4DB8BA010000004C8D442440E807F1AFFDC7442434000000008B3DF9983F004889E6E8E1F0AFFD837C2434007526418BB6640200008935F1983F008B3DD7983F004183FD01BA0100000083D20031C9E85403B0FD4883C450E9C74512FC"/>
+            <Line Type="bytes" Address="0x02EC4810" Value="B8"/>
+            <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
+            <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
+            <Line Type="rate_u32" Address="0x02EB522D" Value="N"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
