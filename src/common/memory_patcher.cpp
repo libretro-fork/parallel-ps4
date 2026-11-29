@@ -498,8 +498,9 @@ static void PrepareGparams() {
             continue;
         }
         const auto bytes = view->Bytes();
-        // The game's compressor packs tighter than the core's: room for a larger file
-        const size_t cap = bytes.size() * 2 + 4096;
+        // The game's compressor packs tighter than the core's (Kraken far tighter): room by
+        // the file's decompressed size
+        const size_t cap = gparam_dcx_out_cap(bytes.data(), bytes.size());
         unsigned char* const out = static_cast<unsigned char*>(malloc(cap));
         size_t out_len = 0;
         const int changed = out ? gparam_patch_dcx(bytes.data(), bytes.size(), gparam_rules,
@@ -557,8 +558,9 @@ static void PrepareEventFolder(const char* folder, int depth, unsigned* files, u
             continue;
         }
         const auto bytes = view->Bytes();
-        // The game's compressor packs tighter than the core's: room for a larger file
-        const size_t cap = bytes.size() * 2 + 4096;
+        // The game's compressor packs tighter than the core's (Kraken far tighter): room by
+        // the file's decompressed size
+        const size_t cap = gparam_dcx_out_cap(bytes.data(), bytes.size());
         unsigned char* const out = static_cast<unsigned char*>(malloc(cap));
         size_t out_len = 0;
         const int changed =

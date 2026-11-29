@@ -10,6 +10,7 @@
 #include <retro_atomic.h>
 
 #include "common/gparam_patch.h"
+#include "common/kraken_decode.h"
 
 /* The bytes of a value of each GPARAM type (0: a type with no value the
  * rules change, or none) and how it is read: 1 to 8 whole numbers (signed 8,
@@ -356,11 +357,14 @@ int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_
     unsigned char* plain;
     void* stream;
     size_t got = 0, wrote = 0;
-    int status, changed, result = -1;
+    int status, changed, result = -1, kraken = 0;
     if (out_len)
         *out_len = 0;
-    if (!src || len < 0x4c || memcmp(src, "DCX\0", 4) != 0 || memcmp(src + 0x18, "DCS\0", 4) != 0 ||
-        memcmp(src + 0x24, "DCP\0DFLT", 8) != 0)
+    if (!src || len < 0x4c || memcmp(src, "DCX\0", 4) != 0 || memcmp(src + 0x18, "DCS\0", 4) != 0)
+        return -1;
+    if (memcmp(src + 0x24, "DCP\0KRAK", 8) == 0)
+        kraken = 1;
+    else if (memcmp(src + 0x24, "DCP\0DFLT", 8) != 0)
         return -1;
     /* The header's last chunk, DCA, says where the compressed bytes start */
     if (memcmp(src + 0x44, "DCA\0", 4) != 0)
@@ -374,21 +378,30 @@ int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_
     plain = (unsigned char*)malloc(plain_size);
     if (!plain)
         return -1;
-    stream = rinflate_new(15);
-    if (!stream) {
-        free(plain);
-        return -1;
+    if (kraken) {
+        if (kraken_decode(src + head, packed_size, plain, plain_size) != 0) {
+            free(plain);
+            return -1;
+        }
+        got = plain_size;
+        status = RDEFLATE_PROCESS_END;
+    } else {
+        stream = rinflate_new(15);
+        if (!stream) {
+            free(plain);
+            return -1;
+        }
+        rinflate_set_in(stream, src + head, packed_size);
+        rinflate_set_out(stream, plain, plain_size);
+        do {
+            size_t r = 0, w = 0;
+            status = rinflate_process(stream, &r, &w);
+            got += w;
+            if (r == 0 && w == 0 && status == RDEFLATE_PROCESS_NEXT)
+                break;
+        } while (status == RDEFLATE_PROCESS_NEXT);
+        rinflate_free(stream);
     }
-    rinflate_set_in(stream, src + head, packed_size);
-    rinflate_set_out(stream, plain, plain_size);
-    do {
-        size_t r = 0, w = 0;
-        status = rinflate_process(stream, &r, &w);
-        got += w;
-        if (r == 0 && w == 0 && status == RDEFLATE_PROCESS_NEXT)
-            break;
-    } while (status == RDEFLATE_PROCESS_NEXT);
-    rinflate_free(stream);
     if (status != RDEFLATE_PROCESS_END || got != plain_size) {
         free(plain);
         return -1;
@@ -412,6 +425,13 @@ int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_
         rdeflate_free(stream);
         if (status == RDEFLATE_PROCESS_END && wrote <= 0xffffffffu) {
             memcpy(out, src, head);
+            if (kraken) {
+                /* Written back as the game's other kind, zlib (DFLT), which its loader
+                 * takes as well: the header of its DFLT files (version 0x10000, level 9) */
+                gparam_put_be32(out + 4, 0x10000);
+                memcpy(out + 0x28, "DFLT", 4);
+                out[0x30] = 9;
+            }
             gparam_put_be32(out + 0x20, (uint32_t)wrote);
             if (out_len)
                 *out_len = head + wrote;
@@ -420,6 +440,19 @@ int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_
     }
     free(plain);
     return result;
+}
+
+size_t gparam_dcx_out_cap(const unsigned char* src, size_t len) {
+    size_t cap = len * 2 + 4096;
+    if (src && len >= 0x4c && memcmp(src, "DCX\0", 4) == 0) {
+        const size_t head = 0x44 + (size_t)gparam_be32(src + 0x48);
+        const size_t plain = gparam_be32(src + 0x1c);
+        /* zlib's worst: a stored block's 5 bytes for each 16 KB, its own 6, some to spare */
+        const size_t bound = head + plain + plain / 16 + 1024;
+        if (head <= 0x1000 && plain <= 0x4000000 && bound > cap)
+            cap = bound;
+    }
+    return cap;
 }
 
 typedef struct gparam_stored {

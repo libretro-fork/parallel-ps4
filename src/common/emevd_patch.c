@@ -14,7 +14,7 @@
 #define EMEVD_BANK_CONDITION 1
 #define EMEVD_BANK_WAIT 1001
 
-/* Version 0xCC (Bloodborne) and 0xCD (Dark Souls III, which adds a block of
+/* Version 0xCC (Bloodborne) and 0xCD (Dark Souls III and Sekiro, which add a block of
  * strings after the arguments, at 0x80): the same header up to there, the same
  * events, instructions and parameters, the same banks */
 #define EMEVD_HEADER_SIZE 0x80
@@ -102,8 +102,9 @@ int emevd_frames_to_seconds(unsigned char* data, size_t len) {
             const int32_t bank = (int32_t)emevd_le32(in);
             const int32_t id = (int32_t)emevd_le32(in + 4);
             const uint64_t arg_len = emevd_le64(in + 8);
-            unsigned char* args = data + arguments + emevd_le64(in + 16);
-            /* Where the values are, and how many */
+            /* Where the values are (taken once they are known to be there: an
+             * instruction without values has no place for them, all ones), and how many */
+            unsigned char* args;
             unsigned at, values, v;
             uint64_t p;
             int filled = 0;
@@ -128,6 +129,7 @@ int emevd_frames_to_seconds(unsigned char* data, size_t len) {
             }
             if (filled)
                 continue;
+            args = data + arguments + emevd_le64(in + 16);
             for (v = 0; v < values; v++)
                 emevd_frames_at(args + at + 4 * v);
             emevd_put_le32(in + 4, (uint32_t)(id - 1));

@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /* Graphics param files changed as the game reads them (common/gparam_patch.h):
- * a GPARAM file made here, alone, in a BND4 and in a DCX. */
+ * a GPARAM file made here, alone, in a BND4 and in a DCX (zlib, and Kraken in a
+ * stored block, written back as zlib). */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -280,11 +281,66 @@ static void test_dcx(void) {
     CHECK(gparam_patch_dcx(dcx, 0x4c + packed, &r, 1, out, sizeof(out), &out_len) == -1);
 }
 
+/* A DCX file of Oodle Kraken (KRAK) as Sekiro's are, its GPARAM in one stored
+ * block: read, changed, written back as zlib (DFLT, as the games' DFLT files'
+ * header); one with a part the decoder does not do left alone */
+static void test_dcx_kraken(void) {
+    static unsigned char plain[0x300];
+    static unsigned char dcx[0x1000];
+    static unsigned char out[0x1000];
+    static unsigned char back[0x300];
+    gparam_rule_t r;
+    size_t out_len = 0, got = 0, len;
+    void* s;
+    make_gparam(plain);
+    memset(dcx, 0, sizeof(dcx));
+    memcpy(dcx, "DCX\0", 4);
+    put_be32(dcx + 4, 0x11000);
+    put_be32(dcx + 8, 0x18);
+    put_be32(dcx + 0x0c, 0x24);
+    put_be32(dcx + 0x10, 0x44);
+    put_be32(dcx + 0x14, 0x4c);
+    memcpy(dcx + 0x18, "DCS\0", 4);
+    put_be32(dcx + 0x1c, 0x300);
+    put_be32(dcx + 0x20, 0x302);
+    memcpy(dcx + 0x24, "DCP\0KRAK", 8);
+    put_be32(dcx + 0x2c, 0x20);
+    dcx[0x30] = 6;
+    memcpy(dcx + 0x44, "DCA\0", 4);
+    put_be32(dcx + 0x48, 8);
+    dcx[0x4c] = 0x4c;
+    dcx[0x4d] = 0x06;
+    memcpy(dcx + 0x4e, plain, 0x300);
+    len = 0x4e + 0x300;
+    CHECK(gparam_dcx_out_cap(dcx, len) >= 0x4c + 0x300 + 0x300 / 16);
+
+    CHECK(gparam_rule_parse(&r, "ShadowParam", "Shadow Map Resolution", "max", "3"));
+    CHECK(gparam_patch_dcx(dcx, len, &r, 1, out, sizeof(out), &out_len) == 1);
+    CHECK(out_len > 0x4c && memcmp(out, "DCX\0\0\1\0\0", 8) == 0 &&
+          memcmp(out + 8, dcx + 8, 0x18) == 0 && memcmp(out + 0x24, "DCP\0DFLT", 8) == 0 &&
+          out[0x30] == 9 && memcmp(out + 0x31, dcx + 0x31, 0x1b) == 0);
+    s = rinflate_new(15);
+    rinflate_set_in(s, out + 0x4c, out_len - 0x4c);
+    rinflate_set_out(s, back, sizeof(back));
+    CHECK(rinflate_process(s, NULL, &got) == RDEFLATE_PROCESS_END);
+    rinflate_free(s);
+    CHECK(got == 0x300);
+    plain[RES_AT] = 3;
+    CHECK(memcmp(back, plain, 0x300) == 0);
+    /* Read again as DFLT: nothing left to change */
+    CHECK(gparam_patch_dcx(out, out_len, &r, 1, dcx + 0x800, 0x800, &got) == 0);
+    /* With checksums: not read, left as it is */
+    dcx[0x4d] = 0x86;
+    CHECK(gparam_patch_dcx(dcx, len, &r, 1, out, sizeof(out), &out_len) == -1);
+    CHECK(out_len == 0);
+}
+
 int main(void) {
     test_rules();
     test_plain();
     test_bnd();
     test_dcx();
+    test_dcx_kraken();
     if (failures) {
         printf("gparam_patch_test: %d failures\n", failures);
         return 1;

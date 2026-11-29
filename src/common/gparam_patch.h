@@ -50,7 +50,9 @@ int gparam_rule_parse(gparam_rule_t* rule, const char* param, const char* field,
  * changed; -1 when @data is neither or is malformed (nothing changed then). */
 int gparam_apply(unsigned char* data, size_t len, const gparam_rule_t* rules, unsigned count);
 
-/* A DCX file (DFLT: zlib) of a GPARAM or a BND4 of them, @src of @len bytes,
+/* A DCX file (DFLT: zlib; or KRAK: Oodle Kraken, of the kinds
+ * common/kraken_decode.h reads, written back as DFLT, which the games' loader
+ * reads too) of a GPARAM or a BND4 of them, @src of @len bytes,
  * with @rules applied: written to @out, whose room is @out_cap, its size in
  * *@out_len. The number of values changed (0: nothing to change, nothing
  * written); -1 when @src is not such a file or the result is over
@@ -67,6 +69,11 @@ typedef int (*gparam_dcx_edit_t)(unsigned char* data, size_t len, void* ctx);
  * the result compressed again into @out (the same returns) */
 int gparam_patch_dcx_with(const unsigned char* src, size_t len, gparam_dcx_edit_t edit, void* ctx,
                           unsigned char* out, size_t out_cap, size_t* out_len);
+
+/* Room enough in @out for gparam_patch_dcx(_with) of the DCX file @src (@len
+ * bytes) whatever it was compressed with: its decompressed size as zlib takes it
+ * at worst, or twice its size, the larger */
+size_t gparam_dcx_out_cap(const unsigned char* src, size_t len);
 
 /* The game's files with the patches' edits made (its param files with the rules applied,
  * its event scripts with their frame waits made waits in seconds), by the guest path the game

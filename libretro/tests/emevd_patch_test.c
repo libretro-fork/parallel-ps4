@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /* Event scripts' frame waits made waits in seconds (common/emevd_patch.h): an
- * EMEVD file of version 0xCC (Bloodborne) or 0xCD (Dark Souls III) made here. */
+ * EMEVD file of version 0xCC (Bloodborne) or 0xCD (Dark Souls III, Sekiro) made here. */
 
 #include <stdio.h>
 #include <string.h>
@@ -69,7 +69,9 @@ static void instruction(unsigned char* f, unsigned index, long bank, long id, un
         put64(in + 16, arg_used);
         arg_used += len;
     } else {
-        put32(in + 16, 0xffffffffUL); /* the game's: no place */
+        /* The games' own: no place, all ones (a pointer to it would be out of bounds) */
+        put32(in + 16, 0xffffffffUL);
+        put32(in + 20, 0xffffffffUL);
     }
     put32(in + 24, 0xffffffffUL);
 }
@@ -159,7 +161,7 @@ static void test_frames_version(unsigned long version) {
     CHECK(emevd_frames_to_seconds(f, sizeof(f)) == 0);
 }
 
-/* Bloodborne's (0xCC) and Dark Souls III's (0xCD) */
+/* Bloodborne's (0xCC) and Dark Souls III's and Sekiro's (0xCD) */
 static void test_frames(void) {
     test_frames_version(0xcc);
     test_frames_version(0xcd);

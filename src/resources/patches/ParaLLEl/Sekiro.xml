@@ -24,6 +24,16 @@
         </PatchList>
     </Metadata>
     <Metadata Title="Sekiro: Shadows Die Twice"
+              Name="HLE Emulation"
+              Note="As Dark Souls III's. The game's event scripts (event/*.emevd.dcx, what happens in each area: doors, bosses' entrances, items, messages) read by the core as the game loads them and changed there, before the game sees them; the files on disk are as they were. Their waits counted in frames (wait so many frames, true once so many frames have passed: 261 in the game's scripts, most of them a wait of a frame) are made the same waits in seconds, a frame counted as a 30th of a second: above 30 frames a second a wait in frames would end sooner, and the scripts run at the pace they were made for at any frame rate. At 30 frames a second nothing changes. A wait whose length an event's parameters give when it runs is left in frames (none in the game's scripts). Sekiro's scripts are compressed with Oodle Kraken: the core reads them and gives the game the changed ones compressed with zlib, which the game reads as well (Bloodborne's and Dark Souls III's are); a script the core cannot read is left as it is. The scripts are read once as the game starts. Found by the scripts' own instructions, so every version of the game gets it. And the wait after the player dies for good (no resurrection taken), which is in the game's code and not in the scripts, is cut: the game waits 5 seconds (the DEATH screen; HostDead, then HostDead_1, which takes the player back to the last Sculptor's Idol) before it starts loading; that wait is made 0, a length the game's own code also uses for its waits. It was already in seconds (the frame rate did not change it). The death screen may then show for less time than before, or not at all, before the screen goes to loading. The resurrection prompt and its waits are left alone. Found by the game's own code, so every version of the game that has it gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="emevd" Op="frames_to_seconds"/>
+            <Line Type="mask" Address="C7 45 ?? 00 00 A0 40 48 8B 38 48 85 FF 74 ?? 48 8D 55 ?? BE A0 0F 00 00 31 C9 45 31 C0 41 B9 01 00 00 00" Value="00000000" Offset="3"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Sekiro: Shadows Die Twice"
               Name="Unlock FPS"
               Group="Frame Rate"
               Choice="%u FPS"
