@@ -147,9 +147,21 @@ int main(void) {
 
   for (i = 0; i < THREADS; i++)
     threads[i] = sthread_create(producer, (void *)(size_t)i);
-  /* The overlay's thread: frames until every notification has shown */
-  while (shown < THREADS * EACH && frame < 100000) {
+  /* The overlay's thread: frames until every notification has shown. A frame
+   * with nothing to show costs well under a microsecond, and a producer can be
+   * off its CPU between taking its ticket and publishing (the next in line
+   * then waits for it), so the bound is seconds of such frames, not 100000
+   * (about 30 ms, which a producer's time off its CPU could outlast). If it is
+   * reached, the producers can no longer finish (nothing frees their slots):
+   * this fails without joining them, where joining would wait forever. */
+  while (shown < THREADS * EACH) {
     const ovl_draw_data_t *dd;
+    if (frame >= 20000000u) {
+      printf("FAIL every notification shown (%d of %d after %u frames)\n",
+             shown, THREADS * EACH, frame);
+      printf("ovl_queue_test: 1 failures\n");
+      return 1;
+    }
     ovl_new_frame(1920.0f, 1080.0f, 1.0f / 60.0f);
     ovl_notify_draw();
     dd = ovl_render();
