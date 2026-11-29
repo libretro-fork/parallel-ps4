@@ -252,8 +252,26 @@ struct Info : InfoPersistent {
             tess_constants = *snapshot->tess;
             return;
         }
-        // A hull shader's discovery reads them where they are: its translation depends on
-        // them before the walker is made (the one read of the game's memory left there)
+        if (snapshot && snapshot->discover_only) {
+            // A discovery (on the compiler thread, after the draw) reads nothing of the game's:
+            // the constants' V# is in memory the game may have reused by then (Sekiro's read a
+            // V# of 0 and faulted). The walker a discovery is for comes from what the shader
+            // reads, not from these values, and its program is thrown away; the translation
+            // after it has the draw's own (CaptureSnapshot). So: values the hull and domain
+            // passes take without a fault or an assert. Strides of a vec4 (never 0: they
+            // divide), and an output base past 0, so a hull shader is taken as not passing
+            // through, whose attribute regions assert the least.
+            tess_constants = TessellationDataConstantBuffer{};
+            tess_constants.ls_stride = 16;
+            tess_constants.hs_cp_stride = 16;
+            tess_constants.num_patches = 1;
+            tess_constants.hs_output_base = 16;
+            tess_constants.patch_const_size = 16;
+            tess_constants.patch_output_size = 16;
+            tess_constants.patch_const_base = 32;
+            return;
+        }
+        // Read where they are: on the drawing thread, while the draw's memory is valid
         auto buf = ReadUdReg<AmdGpu::Buffer>(static_cast<u32>(tess_consts_ptr_base),
                                              static_cast<u32>(tess_consts_dword_offset));
         VAddr tess_constants_addr = buf.base_address;
