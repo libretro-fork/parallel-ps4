@@ -212,6 +212,10 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
     std::vector<std::pair<VAddr, u64>> executable_segments;
     std::vector<uintptr_t> function_starts;
 #endif
+    // An executable segment past its memory size, to the end of its mapping: the most room,
+    // for the patches' code (MemoryPatcher::g_eboot_cave_begin)
+    VAddr cave_begin = 0;
+    VAddr cave_end = 0;
     for (u16 i = 0; i < elf_header.e_phnum; i++) {
         const auto header_type = elf.ElfPheaderTypeStr(elf_pheader[i].p_type);
         switch (elf_pheader[i].p_type) {
@@ -235,6 +239,11 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
             LOG_INFO(Core_Linker, "segment_mode ..........: %s", (segment_mode).c_str());
 
             add_segment(elf_pheader[i]);
+            if ((elf_pheader[i].p_flags & PF_EXEC) &&
+                segment_memory_size - elf_pheader[i].p_memsz > cave_end - cave_begin) {
+                cave_begin = segment_addr + elf_pheader[i].p_memsz;
+                cave_end = segment_addr + segment_memory_size;
+            }
 #ifdef ARCH_X86_64
             if (elf_pheader[i].p_flags & PF_EXEC) {
                 PrePatchInstructions(segment_addr, segment_file_size);
@@ -321,6 +330,8 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
         if (lower_name == "eboot.bin" || lower_name.ends_with(".elf")) {
             MemoryPatcher::g_eboot_address = base_virtual_addr;
             MemoryPatcher::g_eboot_image_size = base_size;
+            MemoryPatcher::g_eboot_cave_begin = cave_begin;
+            MemoryPatcher::g_eboot_cave_end = cave_end;
             strlcpy(MemoryPatcher::g_eboot_name, name.c_str(), sizeof(MemoryPatcher::g_eboot_name));
             MemoryPatcher::OnGameLoaded();
         }

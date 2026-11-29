@@ -33,6 +33,10 @@ namespace MemoryPatcher {
 
 EXPORT uintptr_t g_eboot_address;
 uint64_t g_eboot_image_size;
+uintptr_t g_eboot_cave_begin;
+uintptr_t g_eboot_cave_end;
+// Where the next "cave" mask_jump32 line's code goes in g_eboot_cave_begin..g_eboot_cave_end
+static uintptr_t cave_next;
 char g_eboot_name[256];
 char g_game_serial[32];
 // The Patch Manager's choice (SetCatalogPatches)
@@ -594,6 +598,7 @@ static void PreparePatchedFiles() {
 }
 
 void OnGameLoaded() {
+    cave_next = (g_eboot_cave_begin + 15) & ~static_cast<uintptr_t>(15);
     gparam_store_clear();
     gparam_rule_count = 0;
     emevd_frames_to_seconds_on = false;
@@ -681,16 +686,6 @@ void PatchMemory(const patchInfo& patch) {
         }
         const uintptr_t patch_address = base_address + patch.maskOffset;
 
-        // Fills the original region (jump_size bytes) with NOPs
-        memset(reinterpret_cast<void*>(patch_address), 0x90, static_cast<size_t>(jump_size));
-
-        // Use "Target" to locate the start of the code cave
-        const uintptr_t jump_target = PatternScan(patch.targetStr);
-        if (jump_target == 0) {
-            LOG_ERROR(Loader, "PatternScan failed to Target with pattern: %s", patch.targetStr);
-            return;
-        }
-
         // Converts the Value attribute to a byte array (payload)
         u8* const payload = static_cast<u8*>(malloc(value_length / 2 + 1));
         if (!payload) {
@@ -702,6 +697,34 @@ void PatchMemory(const patchInfo& patch) {
             free(payload);
             return;
         }
+
+        // Where the code goes: "cave", the next room past the end of the code segment
+        // (g_eboot_cave_begin), or where "Target" is found. Found before anything is written:
+        // a target not found leaves the game's code as it is, not a run of NOPs
+        uintptr_t jump_target = 0;
+        if (strcmp(patch.targetStr, "cave") == 0) {
+            const uintptr_t need = static_cast<uintptr_t>(payload_size) + 5;
+            if (cave_next != 0 && cave_next + need <= g_eboot_cave_end) {
+                jump_target = cave_next;
+                cave_next = (cave_next + need + 15) & ~static_cast<uintptr_t>(15);
+            } else {
+                LOG_ERROR(Loader, "Patch %s: no room left past the game's code, not applied",
+                          patch.modNameStr);
+                free(payload);
+                return;
+            }
+        } else {
+            jump_target = PatternScan(patch.targetStr);
+            if (jump_target == 0) {
+                LOG_ERROR(Loader, "PatternScan failed to Target with pattern: %s",
+                          patch.targetStr);
+                free(payload);
+                return;
+            }
+        }
+
+        // Fills the original region (jump_size bytes) with NOPs
+        memset(reinterpret_cast<void*>(patch_address), 0x90, static_cast<size_t>(jump_size));
 
         // Calculates the end of the code cave (where the return jump will be inserted)
         const uintptr_t code_cave_end = jump_target + static_cast<uintptr_t>(payload_size);

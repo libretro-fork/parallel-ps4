@@ -18,6 +18,12 @@ namespace MemoryPatcher {
 
 extern EXPORT uintptr_t g_eboot_address;
 extern uint64_t g_eboot_image_size;
+/// The executable's code segment past its end, to the end of its last page: mapped with the
+/// code (readable, executable), zeroed, and nothing of the game's (it is not in the file, and
+/// the game's memory size for the segment stops before it). A mask_jump32 line whose Target is
+/// "cave" has its code put there, so that it needs no zeroes of the game's to find. 0, 0: none.
+extern uintptr_t g_eboot_cave_begin;
+extern uintptr_t g_eboot_cave_end;
 /// The executable's file name, as the patches name it (AppElf)
 extern char g_eboot_name[256];
 /// The game's serial, to find its patches by
