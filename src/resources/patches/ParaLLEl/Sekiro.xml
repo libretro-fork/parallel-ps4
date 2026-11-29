@@ -23,4 +23,30 @@
             <Line Type="mask" Address="48 B9 00 01 00 00 00 04 00 00 49 8D BD 00 08 00 00" Value="00020000" Offset="6"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Sekiro: Shadows Die Twice"
+              Name="Unlock FPS"
+              Group="Frame Rate"
+              Choice="%u FPS"
+              Rates="60,90,120,144,165,180,240,360,480,960,display"
+              FrameRate="1"
+              GroupNote="The game's frame rate, in place of its 30. The core runs the frontend and the console's vblanks at it, so nothing else needs setting; the PS4 Pro core option is not needed. A change applies at the next start of the game."
+              Note="As Dark Souls III's. The game has its own variable frame rate mode (Game.IsVFRMode), which it turns on only on a PS4 Pro: in it, it steps the world by the frames' measured time, where without it every frame is a 30th of a second whatever its length. Its frame pacer has a cap of its own at any rate (a frame time of 1 / its frames per second, flipping as soon as a frame is done), which nothing turns on. This turns the variable frame rate mode on on any console, and the pacer's own cap on at the rate picked, Match display taking the display's refresh rate. Found by the game's own code, so every version of the game that has it gets it. Things the game ties to 30 frames a second elsewhere have not been gone through yet."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="41 83 FC 01 4C 8D 65 98 48 8D 35 ?? ?? ?? ?? BA 0E 00 00 00 48 89 5D C0 C4 E1 F9 6E C0 4C 89 E7 41 0F 94 C6" Value="41B60190" Offset="32"/>
+            <Line Type="mask" Address="66 41 C7 85 64 03 00 00 00 00 E8" Value="01" Offset="8"/>
+            <Line Type="rate_f32" Address="FF FF FF FF FF FF FF FF 03 00 00 00 10 00 00 00 00 00 F0 41 00 00 F0 41 00 00 00 00 00 00 80 3F" Value="N" Offset="16"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Sekiro: Shadows Die Twice"
+              Name="Skip Intro + warning message"
+              Note="As Bloodborne's and Dark Souls III's. At start the game queues its boot screens one after another: the illegal copy warning, then the Activision, FromSoftware and CubeGame logos. Each is queued only if a check says so, and one that is not to be shown is left out. This leaves every one of them out. It also skips the message Bloodborne's patch skips (text 400003), in the same function, at the same jump (a JMP in place of the JNE). Found by the game's own code, so every version of the game that has it gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="4C 8B 25 ?? ?? ?? ?? 48 89 D0 48 89 FB 84 C9 49 8B 14 24" Value="31C9" Offset="13"/>
+            <Line Type="mask" Address="48 8B 46 08 83 78 04 07 75 7A 48 8B 58 38" Value="EB" Offset="8"/>
+        </PatchList>
+    </Metadata>
 </Patch>
