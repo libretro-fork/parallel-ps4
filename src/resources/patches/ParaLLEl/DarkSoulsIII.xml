@@ -83,4 +83,20 @@
             <Line Type="mask" Address="90 8B 3E 83 FF 02 75 F9 48 FF C2" Value="F390833E0275F990" Offset="0"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Unlock FPS"
+              Group="Frame Rate"
+              Choice="%u FPS"
+              Rates="60,90,120,144,165,180,240,360,480,960,display"
+              FrameRate="1"
+              GroupNote="The game's frame rate, in place of its 30. The core runs the frontend and the console's vblanks at it, so nothing else needs setting; the PS4 Pro core option is not needed. A change applies at the next start of the game."
+              Note="The game has its own variable frame rate mode (Game.IsVFRMode), which it turns on only on a PS4 Pro: in it, it steps the world by the frames' measured time (averaged over 16 frames, at most a 20th of a second), where without it every frame is a 30th of a second whatever its length. Its frame pacer caps that at 30 or 60 frames a second; it also has a cap of its own at any rate (a frame time of 1 / its frames per second, flipping as soon as a frame is done), which nothing turns on. This turns the variable frame rate mode on on any console, and the pacer's own cap on at the rate picked, Match display taking the display's refresh rate. Found by the game's own code, so every version of the game that has it gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="44 0F B6 3D ?? ?? ?? ?? 4C 8D 6D 98 48 8D 35 ?? ?? ?? ?? 4C 89 EF" Value="41BF010000006690" Offset="0"/>
+            <Line Type="mask" Address="41 C7 86 54 03 00 00 ?? ?? ?? ?? 41 C6 86 58 03 00 00 ?? 41 C7 86 5C 03 00 00" Value="01" Offset="18"/>
+            <Line Type="rate_f32" Address="41 C7 86 54 03 00 00 ?? ?? ?? ?? 41 C6 86 58 03 00 00 ?? 41 C7 86 5C 03 00 00" Value="N" Offset="7"/>
+        </PatchList>
+    </Metadata>
 </Patch>

@@ -209,7 +209,11 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
         const bool is_halve = strcmp(type, "mask_halve") == 0;
         const bool is_gparam = strcmp(type, "gparam") == 0;
         const bool is_emevd = strcmp(type, "emevd") == 0;
-        if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd) {
+        // A rate line with an Offset is found by its pattern, as a mask line is: every version
+        const bool is_rate_mask =
+            patch_rate_is_line(type) && patch_line.attribute("Offset").value()[0] != '\0';
+        if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd &&
+            !is_rate_mask) {
             continue;
         }
         // A line for some rates only (MinRate, MaxRate): for those, and never without a rate
@@ -243,6 +247,12 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
                 patch.targetStr = "";
                 patch.sizeStr = "";
                 patch.patchMask = PatchMask::None;
+                if (is_rate_mask) {
+                    // Address is then the pattern, Offset where the value goes from its start
+                    patch.patchMask = PatchMask::Mask;
+                    patch.maskOffset = static_cast<int>(
+                        strtol(patch_line.attribute("Offset").value(), nullptr, 10));
+                }
                 PatchMemory(patch);
             }
             continue;
