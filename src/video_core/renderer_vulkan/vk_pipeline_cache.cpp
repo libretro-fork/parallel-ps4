@@ -83,6 +83,9 @@ struct PipelineCache::CompileJob {
     /// Discover: the translation went on to the end (GuestSnapshot::finished), and the job has
     /// made the program as a Program job does
     bool finished{};
+    /// Discover: it found where the tessellation constants are, and stopped for their values
+    /// (GuestSnapshot::tess_wanted)
+    bool tess_wanted{};
     u64 hash{};
     size_t perm_idx{};
     Shader::RuntimeInfo runtime{};
@@ -1099,6 +1102,15 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
                                   CompileJob::Kind::Discover, 0, program);
         job->snapshot.discover_only = true;
         job->snapshot.finished = &job->finished;
+        job->snapshot.tess_wanted = &job->tess_wanted;
+        if (program->tess_located) {
+            // Read here, at the draw, where they are valid: the discovery goes on with them
+            Shader::Info& info = program->info;
+            info.user_data = params.user_data;
+            info.ReadTessConstantBuffer(job->snap_tess);
+            info.user_data = {};
+            job->snapshot.tess = &job->snap_tess;
+        }
         program->discovery_submitted = true;
         Submit(job);
         return PendingResult();
@@ -1402,6 +1414,15 @@ void PipelineCache::FileJob(CompileJob& job) {
         Program* placeholder = FindProgram(job.hash);
         ASSERT(placeholder && placeholder->pending && !placeholder->discovered);
         if (job.code_changed) {
+            placeholder->discovery_submitted = false;
+            break;
+        }
+        if (job.tess_wanted) {
+            // Where its tessellation constants are: the next draw reads them, and submits the
+            // discovery again with them
+            placeholder->info = static_cast<Shader::Info&&>(job.program->info);
+            placeholder->info.user_data = {};
+            placeholder->tess_located = true;
             placeholder->discovery_submitted = false;
             break;
         }

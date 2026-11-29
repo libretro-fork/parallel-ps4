@@ -610,7 +610,7 @@ void DomainShaderTransform(const IR::Program& program, const RuntimeInfo& runtim
 }
 
 // Run before either hull or domain transform
-void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
+bool TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
     TessellationDataConstantBuffer tess_constants;
     Shader::Info& info = program.info;
     // Find the TessellationDataConstantBuffer V#
@@ -665,6 +665,13 @@ void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
     }
 
     ASSERT(info.tess_consts_dword_offset >= 0);
+    if (info.snapshot && info.snapshot->discover_only && !info.snapshot->tess) {
+        // Found where the constants are; their values are the next draw's (GuestSnapshot)
+        if (info.snapshot->tess_wanted) {
+            *info.snapshot->tess_wanted = true;
+        }
+        return false;
+    }
 
     TessConstantUseWalker walker;
 
@@ -759,6 +766,7 @@ void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info) {
     }
 
     ConstantPropagationPass(program.post_order_blocks);
+    return true;
 }
 
 } // namespace Shader::Optimization

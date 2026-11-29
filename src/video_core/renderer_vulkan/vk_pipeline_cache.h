@@ -60,6 +60,10 @@ struct Program {
     /// job that found the game's code changed under it is submitted again at the next draw.
     bool discovery_submitted = false;
     bool discovered = false;
+    /// A hull or domain shader's discovery found where its tessellation constants are (info)
+    /// and stopped: the next is made with their values, read at the draw
+    /// (Shader::GuestSnapshot::tess_wanted)
+    bool tess_located = false;
     bool submitted = false;
 
     Program() = default;

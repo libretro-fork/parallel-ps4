@@ -99,10 +99,14 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::ReadLaneEliminationPass(program);
     if (info.sw_stage == SwStage::TessellationControl) {
-        Shader::Optimization::TessellationPreprocess(program, runtime_info);
+        if (!Shader::Optimization::TessellationPreprocess(program, runtime_info)) {
+            return program;
+        }
         Shader::Optimization::HullShaderTransform(program, runtime_info);
     } else if (info.sw_stage == SwStage::TessellationEval) {
-        Shader::Optimization::TessellationPreprocess(program, runtime_info);
+        if (!Shader::Optimization::TessellationPreprocess(program, runtime_info)) {
+            return program;
+        }
         Shader::Optimization::DomainShaderTransform(program, runtime_info);
     }
     Shader::Optimization::RingAccessElimination(program, runtime_info);

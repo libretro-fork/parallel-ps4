@@ -65,6 +65,11 @@ struct GuestSnapshot {
     /// stage). Its translation then goes on to the end where it stopped, instead of being made
     /// again from the start by a translation after the next draw. Null: a discovery stops.
     bool* finished = nullptr;
+    /// For a discovery of a hull or domain shader without @tess: set when it has found where
+    /// its tessellation constants are (Info::tess_consts_ptr_base, tess_consts_dword_offset)
+    /// and stopped there, as their values decide the rest of the translation. The next draw
+    /// reads them, where they are valid, and the discovery is made again with them (@tess).
+    bool* tess_wanted = nullptr;
 };
 
 enum class Qualifier : u8 {
@@ -255,20 +260,10 @@ struct Info : InfoPersistent {
         if (snapshot && snapshot->discover_only) {
             // A discovery (on the compiler thread, after the draw) reads nothing of the game's:
             // the constants' V# is in memory the game may have reused by then (Sekiro's read a
-            // V# of 0 and faulted). The walker a discovery is for comes from what the shader
-            // reads, not from these values, and its program is thrown away; the translation
-            // after it has the draw's own (CaptureSnapshot). So: values the hull and domain
-            // passes take without a fault or an assert. Strides of a vec4 (never 0: they
-            // divide), and an output base past 0, so a hull shader is taken as not passing
-            // through, whose attribute regions assert the least.
+            // V# of 0 and faulted). Without the draw's (@snapshot->tess) it only finds where
+            // they are and stops there (GuestSnapshot::tess_wanted), before anything takes
+            // these: the hull and domain passes assert on values that are not the shader's.
             tess_constants = TessellationDataConstantBuffer{};
-            tess_constants.ls_stride = 16;
-            tess_constants.hs_cp_stride = 16;
-            tess_constants.num_patches = 1;
-            tess_constants.hs_output_base = 16;
-            tess_constants.patch_const_size = 16;
-            tess_constants.patch_output_size = 16;
-            tess_constants.patch_const_base = 32;
             return;
         }
         // Read where they are: on the drawing thread, while the draw's memory is valid
