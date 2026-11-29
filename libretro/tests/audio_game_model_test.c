@@ -127,7 +127,10 @@ static void write_buffer(unsigned* count) {
  * whole frame has gone by (game_clock_woken_waiting): without the hold, which the core has,
  * the case passed only while the mixer happened to run soon enough, and under ThreadSanitizer
  * on a busy host now and then it did not. */
-static float fmod_ring[2][BUFFER * 2];
+/* The ring's samples, each an atomic: the output can be at a slot while the mixer refills it
+ * (the very thing the case counts as a miss), and that must be a count, not a data race. The
+ * values are the count's two 14-bit halves, whole numbers made floats when output. */
+static retro_atomic_int_t fmod_ring[2][BUFFER * 2];
 static retro_atomic_int_t fmod_free; /* slots the mixer may fill */
 static retro_eventcount_t fmod_ec;
 /* Each slot's fills, counted by the mixer once it has filled it: a slot output with the count
@@ -165,8 +168,9 @@ static void fmod_mixer_thread(void* data) {
             break;
         retro_sleep_us(1000); /* its mixing: the host's time, counted running */
         for (i = 0; i < BUFFER; i++, count++) {
-            fmod_ring[slot][i * 2 + 0] = (float)(count & 0x3fff);
-            fmod_ring[slot][i * 2 + 1] = (float)((count >> 14) & 0x3fff);
+            retro_atomic_store_relaxed_int(&fmod_ring[slot][i * 2 + 0], (int)(count & 0x3fff));
+            retro_atomic_store_relaxed_int(&fmod_ring[slot][i * 2 + 1],
+                                           (int)((count >> 14) & 0x3fff));
         }
         retro_atomic_fetch_add_int(&fmod_filled[slot], 1);
         slot ^= 1;
@@ -199,7 +203,7 @@ static void fmod_output_thread(void* data) {
     retro_sleep_us(1500);
     while (!retro_atomic_load_acquire_int(&stop)) {
         unsigned left = BUFFER;
-        const float* src = fmod_ring[slot];
+        retro_atomic_int_t* src = fmod_ring[slot];
 #ifndef MODEL_UNPACED
         uint64_t due;
 #endif
@@ -233,7 +237,9 @@ static void fmod_output_thread(void* data) {
         while (left) {
             float* dst = NULL;
             const unsigned got = audio_mix_input_reserve(port, &dst, left);
-            memcpy(dst, src, got * 2 * sizeof(float));
+            unsigned k;
+            for (k = 0; k < got * 2; k++)
+                dst[k] = (float)retro_atomic_load_relaxed_int(&src[k]);
             src += got * 2;
             audio_mix_input_commit(port, got);
             left -= got;
