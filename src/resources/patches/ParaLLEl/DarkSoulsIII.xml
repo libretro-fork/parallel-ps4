@@ -84,6 +84,16 @@
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
+              Name="Skip Intro + warning message"
+              Note="As Bloodborne's. At start the game queues its boot screens one after another: the illegal copy warning, then the ESRB, Bandai Namco, FromSoftware and copyright logos. Each is queued only if a check of the console's region says so, and one that is not to be shown is left out (in some regions none of them is shown). This leaves every one of them out. It also skips the message Bloodborne's patch skips (text 400003), in the same function, at the same jump (a JMP in place of the JNE). Found by the game's own code, so every version of the game that has it gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="4C 8B 25 ?? ?? ?? ?? 49 89 D7 49 89 F5 49 89 FE 84 C9 49 8B 04 24" Value="31C9" Offset="16"/>
+            <Line Type="mask" Address="48 8B 46 08 83 78 04 07 75 7A 48 8B 58 38" Value="EB" Offset="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
               Name="Unlock FPS"
               Group="Frame Rate"
               Choice="%u FPS"

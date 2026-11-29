@@ -28,6 +28,8 @@
 
 static audio_mix_shared_t pool; /* the memory the two processes share */
 static retro_atomic_int_t ticks, stop;
+/* Set once the port has a frame queued and waits for room: the game's first frame's sound */
+static retro_atomic_int_t filled;
 static retro_eventcount_t tick_ec;
 static audio_mix_input_t* port;
 
@@ -44,6 +46,7 @@ static void port_thread(void* data) {
                 retro_eventcount_cancel_wait(audio_mix_input_room_ec(port));
                 break;
             }
+            retro_atomic_store_release_int(&filled, 1);
             retro_eventcount_commit_wait(audio_mix_input_room_ec(port), key);
         }
         if (retro_atomic_load_acquire_int(&stop))
@@ -104,9 +107,13 @@ int main(void) {
     retro_eventcount_init(&tick_ec);
     retro_atomic_int_init(&ticks, 0);
     retro_atomic_int_init(&stop, 0);
+    retro_atomic_int_init(&filled, 0);
     threads[0] = sthread_create(port_thread, NULL);
     threads[1] = sthread_create(frame_thread, NULL);
-    retro_sleep_us(2000); /* the game starts: its first frame's sound */
+    /* The game starts: its first frame's sound. Waited for, not given 2 ms (a thread can
+     * be off its CPU longer than that, and the sound then came from run 1) */
+    while (!retro_atomic_load_acquire_int(&filled))
+        retro_sleep(0);
 
     srand(7);
     for (run = 0; run < RUNS; run++) {
