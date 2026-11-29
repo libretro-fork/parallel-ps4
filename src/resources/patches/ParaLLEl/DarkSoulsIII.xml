@@ -27,11 +27,49 @@
     </Metadata>
     <Metadata Title="Dark Souls III"
               Name="HLE Emulation"
-              Note="The game's event scripts (event/*.emevd.dcx, what happens in each area: doors, lifts, bosses' entrances, items, messages) read by the core as the game loads them and changed there, before the game sees them; the files on disk are as they were. Their waits counted in frames (wait so many frames, true once so many frames have passed: 249 in the game's scripts, most of them a wait of a frame or two) are made the same waits in seconds, a frame counted as a 30th of a second: above 30 frames a second a wait in frames would end sooner, and the scripts run at the pace they were made for at any frame rate. At 30 frames a second nothing changes. A wait whose length an event's parameters give when it runs is left in frames (none in the game's scripts). The scripts are read once as the game starts. Found by the scripts' own instructions, so every version of the game gets it."
+              Note="The game's event scripts (event/*.emevd.dcx, what happens in each area: doors, lifts, bosses' entrances, items, messages) read by the core as the game loads them and changed there, before the game sees them; the files on disk are as they were. Their waits counted in frames (wait so many frames, true once so many frames have passed: 249 in the game's scripts, most of them a wait of a frame or two) are made the same waits in seconds, a frame counted as a 30th of a second: above 30 frames a second a wait in frames would end sooner, and the scripts run at the pace they were made for at any frame rate. At 30 frames a second nothing changes. A wait whose length an event's parameters give when it runs is left in frames (none in the game's scripts). The scripts are read once as the game starts. Found by the scripts' own instructions, so every version of the game gets it. And the wait after the player dies, which is in the game's code and not in the scripts, is cut: when the player dies, the game waits 5 seconds (the YOU DIED screen; HostDead, then HostDead_1, which takes the player back to the bonfire) before it starts loading; that wait is made 0. It was already in seconds (the frame rate did not change it). The death message may then show for less time than before, or not at all, before the screen goes to loading. The waits when a co-op partner or an invader dies are left alone. Found by the game's own code, so every version of the game that has it gets it."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="emevd" Op="frames_to_seconds"/>
+            <Line Type="mask" Address="C5 FA 10 05 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? BE A0 0F 00 00 31 C9 45 31 C0 41 B9 01 00 00 00 4C 89 F7 41 C6 46 60 00" Value="C5F857C00F1F4000" Offset="0"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Highest Model Detail Everywhere"
+              Group="Model Detail"
+              Choice="Highest everywhere"
+              GroupNote="How much detail models are drawn with. The game picks a detail level for each model's mesh and for its textures from its distance; each choice shifts that pick, the same way, everywhere. Found by the game's own code, so every version of the game that has it gets it."
+              Note="Every model is drawn with its most detailed mesh, and its full-detail textures, at any distance: the bias is -2. It costs GPU time: more triangles far away. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BBFEFFFFFF90" Offset="0"/>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BBFEFFFFFF90" Offset="0"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Lower Model Detail Everywhere"
+              Group="Model Detail"
+              Choice="Lower"
+              Note="Every model drops one detail level sooner: the bias is 1, so a model drawn at full detail is drawn at level 1, and one at level 1 at level 2. Faster, less detail. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BB0100000090" Offset="0"/>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BB0100000090" Offset="0"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Lowest Model Detail Everywhere"
+              Group="Model Detail"
+              Choice="Lowest everywhere"
+              Note="Every model is drawn with its least detailed mesh and textures at any distance: the bias is 2. The fastest, the least detail. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BB0200000090" Offset="0"/>
+            <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BB0200000090" Offset="0"/>
         </PatchList>
     </Metadata>
 </Patch>

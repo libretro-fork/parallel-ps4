@@ -277,12 +277,18 @@ static void parallel_patches(int argc, char** argv) {
         /* Bloodborne has nineteen more: the Model Detail group's, the Frame Rate
          * group's, the graphics settings' (gparam lines), Job Wait Pause and HLE
          * Emulation (an emevd line) */
-        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 3u : 2u), "its patches");
+        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 6u : 2u), "its patches");
         if (f == 1) {
             /* Dark Souls III's event scripts are of the same family (0xCD) */
             const int hle = find(&cat, "HLE Emulation");
             CHECK(hle >= 0 && cat.entries[hle].versions[0] == '\0',
                   "Dark Souls III's HLE Emulation, for every version");
+            {
+                const int lod = find(&cat, "Highest Model Detail Everywhere");
+                CHECK(lod >= 0 && cat.entries[lod].versions[0] == '\0' &&
+                          strcmp(cat.entries[lod].group, "Model Detail") == 0,
+                      "Dark Souls III's Model Detail, for every version");
+            }
         }
         if (f == 0) {
             const int pause = find(&cat, "Job Wait Pause");
@@ -352,7 +358,7 @@ static void parallel_patches(int argc, char** argv) {
             size_t n, first = 0;
             unsigned m;
             CHECK(cat.entries[entry].versions[0] == '\0', "for every version");
-            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 3u : 2u),
+            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 6u : 2u),
                   "a metadata for each patch");
             for (m = 0; m < cat.metadata_count; m++) {
                 const char* name = rxml_node_attrib(cat.metadata[m].node, "Name");
