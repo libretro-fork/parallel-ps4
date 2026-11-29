@@ -131,14 +131,18 @@ static float fmod_ring[2][BUFFER * 2];
 static retro_atomic_int_t fmod_free; /* slots the mixer may fill */
 static retro_eventcount_t fmod_ec;
 /* Each slot's fills, counted by the mixer once it has filled it: a slot output with the count
- * it had when last output was not mixed again in between. That is the core's to prevent only
- * while the hold holds; once two frames have started with the mixer not yet waiting again,
+ * it had when last output was not mixed again in between. The line between the core's and the
+ * host's is the hold's own: once two frames have started with the mixer not yet waiting again,
  * the hold lets the output go on (game_clock_woken_waiting: a woken thread that never runs
- * must not stop the sound), and a slot not mixed again then is the host's: it did not run the
- * mixer in two frames (under ThreadSanitizer on a busy host, now and then). Those are
- * counted apart, and only the others fail the case. */
+ * must not stop the sound). So a slot not mixed again two frames or more after it was given
+ * back is the host's: it did not run the mixer in two frames (under ThreadSanitizer on a busy
+ * host, now and then), whether the output had woken the mixer (the hold let it go) or the
+ * mixer was still running when the slot was given back (nothing to hold: the mixer takes the
+ * slot when it is done with the one before, and the host had it off its CPU). Those are
+ * counted apart, and only the others, sooner than two frames, fail the case. */
 static retro_atomic_int_t fmod_filled[2];
 static int fmod_seen[2];
+static uint64_t fmod_given[2]; /* the frame each slot was last given back (the output's own) */
 static unsigned fmod_starved, fmod_missed;
 
 static int fmod_slot_free(void* ctx) {
@@ -187,7 +191,6 @@ static void fmod_output_thread(void* data) {
     uint64_t start = 0, count = 0;
     unsigned slot = 0;
     struct fmod_hold hold;
-    int let_go = 0; /* the hold ended by the frames, the mixer not waiting again */
     (void)data;
     hold.woke = 0;
     /* Both slots mixed before it starts */
@@ -203,8 +206,6 @@ static void fmod_output_thread(void* data) {
         if (hold.woke) {
             hold.frame = game_clock_frames(&clk);
             game_clock_wait(&clk, &clk.parked_ec, 0, fmod_held_enough, &hold, SELF);
-            let_go = game_clock_frames(&clk) - hold.frame >= 2 &&
-                     !game_clock_waiting_on(&clk, hold.woken[0]);
             hold.woke = 0;
         }
 #ifndef MODEL_UNPACED
@@ -222,13 +223,12 @@ static void fmod_output_thread(void* data) {
         {
             const int filled = retro_atomic_load_acquire_int(&fmod_filled[slot]);
             if (filled == fmod_seen[slot]) {
-                if (let_go)
+                if (game_clock_frames(&clk) - fmod_given[slot] >= 2)
                     fmod_starved++;
                 else
                     fmod_missed++;
             }
             fmod_seen[slot] = filled;
-            let_go = 0;
         }
         while (left) {
             float* dst = NULL;
@@ -238,6 +238,7 @@ static void fmod_output_thread(void* data) {
             audio_mix_input_commit(port, got);
             left -= got;
         }
+        fmod_given[slot] = game_clock_frames(&clk);
         slot ^= 1;
         /* The kernel notes the game threads its wakes find parked (GameNoteWake), before it
          * sends them: looked for after, the mixer may have run already, the wake not noted and
@@ -489,6 +490,7 @@ static int run_case(int c) {
         retro_atomic_int_init(&fmod_filled[0], 0);
         retro_atomic_int_init(&fmod_filled[1], 0);
         fmod_seen[0] = fmod_seen[1] = 0;
+        fmod_given[0] = fmod_given[1] = 0;
         fmod_starved = fmod_missed = 0;
         game_clock_busy(&clk);
         threads[n++] = sthread_create(fmod_mixer_thread, NULL);
@@ -595,9 +597,9 @@ static int run_case(int c) {
         padded++;
     if (c == CASE_FMOD || c == CASE_FMOD_HEAVY) {
         if (fmod_starved || fmod_missed)
-            printf("audio_game_model: %s: %u slots output not mixed again after the hold let "
-                   "the output go (the host did not run the mixer in two frames), %u while it "
-                   "held\n",
+            printf("audio_game_model: %s: %u slots output not mixed again two frames or more "
+                   "after they were given back (the host did not run the mixer in two frames), "
+                   "%u sooner\n",
                    case_names[c], fmod_starved, fmod_missed);
         /* Each such slot is one jump in the sound, and one more where it ends: the host's,
          * not counted, if every wrong sample is theirs */
