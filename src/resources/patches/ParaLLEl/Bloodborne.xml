@@ -481,6 +481,13 @@
             <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
             <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
             <Line Type="rate_u32" Address="0x02EB522D" Value="N"/>
+            <Line Type="bytes" Address="0x0162DAAA" Value="FFC0418987EC0100003B0507C56F037C530F1F4000"/>
+            <Line Type="rate_u32" Address="0x04D29FC0" Value="N" MaxRate="120"/>
+            <Line Type="rate_u32" Address="0x0162DB65" Value="N" MaxRate="120"/>
+            <Line Type="rate_f32" Address="0x04D25210" Value="-N" MaxRate="120"/>
+            <Line Type="rate_u32" Address="0x04D29FC0" Value="120" MinRate="121"/>
+            <Line Type="rate_u32" Address="0x0162DB65" Value="120" MinRate="121"/>
+            <Line Type="rate_f32" Address="0x04D25210" Value="-120" MinRate="121"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
@@ -863,6 +870,13 @@
             <Line Type="rate_u32" Address="0x02EC4811" Value="N"/>
             <Line Type="bytes" Address="0x02EB522C" Value="B8"/>
             <Line Type="rate_u32" Address="0x02EB522D" Value="N"/>
+            <Line Type="bytes" Address="0x0162DAAA" Value="FFC0418987EC0100003B0507C56F037C530F1F4000"/>
+            <Line Type="rate_u32" Address="0x04D29FC0" Value="N" MaxRate="120"/>
+            <Line Type="rate_u32" Address="0x0162DB65" Value="N" MaxRate="120"/>
+            <Line Type="rate_f32" Address="0x04D25210" Value="-N" MaxRate="120"/>
+            <Line Type="rate_u32" Address="0x04D29FC0" Value="120" MinRate="121"/>
+            <Line Type="rate_u32" Address="0x0162DB65" Value="120" MinRate="121"/>
+            <Line Type="rate_f32" Address="0x04D25210" Value="-120" MinRate="121"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"

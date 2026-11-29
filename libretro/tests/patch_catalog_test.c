@@ -196,9 +196,10 @@ static void resolution_match(void) {
  * An executable given (argv) is patched as the emulator does it: exactly once. */
 /* No two lines of one patch write the same bytes, save a line of zeroes that clears a block
  * the lines after it fill: one written over another leaves bytes neither meant (a jump into a
- * cave whose last byte another line rewrote went to no code at all, and the game crashed) */
+ * cave whose last byte another line rewrote went to no code at all, and the game crashed).
+ * Lines limited to rates that never meet (MinRate, MaxRate) are never both written. */
 static void no_line_overwrites(const char* file) {
-    static unsigned long start[1024], end[1024];
+    static unsigned long start[1024], end[1024], lo[1024], hi[1024];
     static int zero[1024], at[1024];
     unsigned m;
     for (m = 0; m < cat.metadata_count; m++) {
@@ -238,11 +239,18 @@ static void no_line_overwrites(const char* file) {
                 if (value[k] != '0')
                     zero[n] = 0;
             at[n] = index;
+            {
+                const char* min_rate = rxml_node_attrib(line, "MinRate");
+                const char* max_rate = rxml_node_attrib(line, "MaxRate");
+                lo[n] = min_rate ? strtoul(min_rate, NULL, 10) : 0;
+                hi[n] = max_rate ? strtoul(max_rate, NULL, 10) : ~0UL;
+            }
             n++;
         }
         for (i = 0; i < n; i++)
             for (j = i + 1; j < n; j++)
-                if (start[i] < end[j] && start[j] < end[i] && !zero[i]) {
+                if (start[i] < end[j] && start[j] < end[i] && !zero[i] && lo[i] <= hi[j] &&
+                    lo[j] <= hi[i]) {
                     printf("patch_catalog: %s: %s: line %d (0x%lx) and line %d (0x%lx) write the "
                            "same bytes\n",
                            file, name ? name : "?", at[i], start[i], at[j], start[j]);
