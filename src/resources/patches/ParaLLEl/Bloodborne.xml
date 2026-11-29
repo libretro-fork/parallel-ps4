@@ -541,7 +541,6 @@
             <Line Type="bytes" Address="0x04D270E4" Value="8988883C"/>
             <Line Type="bytes" Address="0x04D27554" Value="8988883C"/>
             <Line Type="bytes" Address="0x04D275F4" Value="8988883C"/>
-            <Line Type="bytes" Address="0x04D27720" Value="8988883C"/>
             <Line Type="bytes" Address="0x04D27C4C" Value="8988883C"/>
             <Line Type="bytes" Address="0x04D28E98" Value="8988883C"/>
             <Line Type="bytes" Address="0x02434FA8" Value="89F8FFFF"/>
@@ -737,7 +736,6 @@
             <Line Type="rate_f32" Address="0x04D02F74" Value="N"/>
             <Line Type="rate_f32" Address="0x04D02F78" Value="N"/>
             <Line Type="rate_f32" Address="0x04D02F7C" Value="N"/>
-            <Line Type="bytes" Address="0x04D28418" Value="8988883C"/>
             <Line Type="rate_u32" Address="0x01929676" Value="N/6"/>
             <Line Type="bytes" Address="0x01914C24" Value="C5FA5E458C0F1F00"/>
             <Line Type="bytes" Address="0x02713D76" Value="488B057BC72203C5FA10A064020000C5DA5D25D7256102E9E71F00009090909090909090"/>
