@@ -37,6 +37,36 @@ uintptr_t g_eboot_cave_begin;
 uintptr_t g_eboot_cave_end;
 // Where the next "cave" mask_jump32 line's code goes in g_eboot_cave_begin..g_eboot_cave_end
 static uintptr_t cave_next;
+// Code put past the end of the game's code by a cave_code line, by its Name: a mask_jump32
+// line's Value calls or jumps to it as @Name (a rel32 to it), so that code several lines need
+// is there once
+struct CaveLabel {
+    char name[32];
+    uintptr_t address;
+};
+static constexpr int CaveLabelsMax = 32;
+static CaveLabel cave_labels[CaveLabelsMax];
+static int cave_label_count;
+
+static uintptr_t FindCaveLabel(const char* name, size_t length) {
+    for (int i = 0; i < cave_label_count; ++i) {
+        if (strlen(cave_labels[i].name) == length &&
+            memcmp(cave_labels[i].name, name, length) == 0) {
+            return cave_labels[i].address;
+        }
+    }
+    return 0;
+}
+
+// Room for @need bytes past the end of the game's code, 16-byte aligned; 0 when there is none
+static uintptr_t TakeCaveRoom(uintptr_t need) {
+    if (cave_next == 0 || cave_next + need > g_eboot_cave_end) {
+        return 0;
+    }
+    const uintptr_t at = cave_next;
+    cave_next = (cave_next + need + 15) & ~static_cast<uintptr_t>(15);
+    return at;
+}
 char g_eboot_name[256];
 char g_game_serial[32];
 // The Patch Manager's choice (SetCatalogPatches)
@@ -176,11 +206,33 @@ void GetAppVersion(char* out, size_t size) {
     }
 }
 
-// The bytes of @hex (two digits each) into @out, at most @size; how many, or -1 when a pair
-// is not hex
-long ParseHexBytes(const char* hex, u8* out, size_t size) {
+// A mask_jump32 or cave_code line's Value: hex bytes, and @Name for the rel32 to a cave_code
+// line's code (label - (its place + 4)), into @out as they will be at @at; how many bytes,
+// or -1 when a pair is not hex or a Name is not one put there
+long ParsePayload(const char* hex, u8* out, size_t size, uintptr_t at) {
     size_t count = 0;
-    for (size_t i = 0; hex[i] && hex[i + 1] && count < size; i += 2) {
+    size_t i = 0;
+    while (hex[i] && count < size) {
+        if (hex[i] == '@') {
+            size_t n = i + 1;
+            while ((hex[n] >= 'A' && hex[n] <= 'Z') || (hex[n] >= 'a' && hex[n] <= 'z') ||
+                   (hex[n] >= '0' && hex[n] <= '9') || hex[n] == '_') {
+                ++n;
+            }
+            const uintptr_t label = FindCaveLabel(hex + i + 1, n - i - 1);
+            if (label == 0 || count + 4 > size) {
+                return -1;
+            }
+            const s32 rel =
+                static_cast<s32>(static_cast<s64>(label) - static_cast<s64>(at + count + 4));
+            memcpy(out + count, &rel, sizeof(rel));
+            count += 4;
+            i = n;
+            continue;
+        }
+        if (!hex[i + 1]) {
+            return -1;
+        }
         const char pair[3] = {hex[i], hex[i + 1], '\0'};
         char* end = nullptr;
         const unsigned long byte = strtoul(pair, &end, 16);
@@ -188,6 +240,7 @@ long ParseHexBytes(const char* hex, u8* out, size_t size) {
             return -1;
         }
         out[count++] = static_cast<u8>(byte);
+        i += 2;
     }
     return static_cast<long>(count);
 }
@@ -213,10 +266,12 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
         const bool is_halve = strcmp(type, "mask_halve") == 0;
         const bool is_gparam = strcmp(type, "gparam") == 0;
         const bool is_emevd = strcmp(type, "emevd") == 0;
+        const bool is_cave_code = strcmp(type, "cave_code") == 0;
         // A rate line with an Offset is found by its pattern, as a mask line is: every version
         const bool is_rate_mask =
             patch_rate_is_line(type) && patch_line.attribute("Offset").value()[0] != '\0';
         if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd &&
+            !is_cave_code &&
             !is_rate_mask) {
             continue;
         }
@@ -258,6 +313,38 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
                         strtol(patch_line.attribute("Offset").value(), nullptr, 10));
                 }
                 PatchMemory(patch);
+            }
+            continue;
+        }
+
+        if (is_cave_code) {
+            // The core's own kind of line: code put past the end of the game's code once, by
+            // its Name, for mask_jump32 lines to call (@Name). Put there once: a second line of
+            // the same Name (another entry's copy of it) uses the first's
+            const char* const label = patch_line.attribute("Name").value();
+            const char* const code = patch_line.attribute("Value").value();
+            const size_t label_length = strlen(label);
+            if (label_length != 0 && FindCaveLabel(label, label_length) != 0) {
+                continue;
+            }
+            u8 bytes[1024];
+            const long length = ParsePayload(code, bytes, sizeof(bytes), 0);
+            uintptr_t at = 0;
+            if (label_length == 0 || label_length >= sizeof(cave_labels[0].name) ||
+                cave_label_count == CaveLabelsMax || length <= 0) {
+                LOG_ERROR(Loader, "Patch %s: its cave_code line %s is not one, not applied",
+                          current_patch_name, label);
+            } else if ((at = TakeCaveRoom(static_cast<uintptr_t>(length))) == 0) {
+                LOG_ERROR(Loader, "Patch %s: no room left past the game's code for %s",
+                          current_patch_name, label);
+            } else {
+                // Again for where it is, for any @Name in it of code put there before it
+                ParsePayload(code, bytes, sizeof(bytes), at);
+                memcpy(reinterpret_cast<void*>(at), bytes, static_cast<size_t>(length));
+                strlcpy(cave_labels[cave_label_count].name, label,
+                        sizeof(cave_labels[0].name));
+                cave_labels[cave_label_count].address = at;
+                cave_label_count++;
             }
             continue;
         }
@@ -601,6 +688,7 @@ static void PreparePatchedFiles() {
 
 void OnGameLoaded() {
     cave_next = (g_eboot_cave_begin + 15) & ~static_cast<uintptr_t>(15);
+    cave_label_count = 0;
     gparam_store_clear();
     gparam_rule_count = 0;
     emevd_frames_to_seconds_on = false;
@@ -689,13 +777,18 @@ void PatchMemory(const patchInfo& patch) {
         const uintptr_t patch_address = base_address + patch.maskOffset;
 
         // Converts the Value attribute to a byte array (payload)
-        u8* const payload = static_cast<u8*>(malloc(value_length / 2 + 1));
+        // At most 4 bytes for each 2 characters (@N)
+        const size_t payload_room = value_length * 2 + 4;
+        u8* const payload = static_cast<u8*>(malloc(payload_room));
         if (!payload) {
             return;
         }
-        const long payload_size = ParseHexBytes(patch.valueStr, payload, value_length / 2 + 1);
+        // @Name: the rel32 to a cave_code line's code, worked out again below for where the
+        // payload goes
+        const long payload_size = ParsePayload(patch.valueStr, payload, payload_room, 0);
         if (payload_size < 0) {
-            LOG_ERROR(Loader, "Invalid byte in Value: %s", patch.valueStr);
+            LOG_ERROR(Loader, "Patch %s: invalid byte, or code not put there, in Value: %s",
+                      patch.modNameStr, patch.valueStr);
             free(payload);
             return;
         }
@@ -705,11 +798,8 @@ void PatchMemory(const patchInfo& patch) {
         // a target not found leaves the game's code as it is, not a run of NOPs
         uintptr_t jump_target = 0;
         if (strcmp(patch.targetStr, "cave") == 0) {
-            const uintptr_t need = static_cast<uintptr_t>(payload_size) + 5;
-            if (cave_next != 0 && cave_next + need <= g_eboot_cave_end) {
-                jump_target = cave_next;
-                cave_next = (cave_next + need + 15) & ~static_cast<uintptr_t>(15);
-            } else {
+            jump_target = TakeCaveRoom(static_cast<uintptr_t>(payload_size) + 5);
+            if (jump_target == 0) {
                 LOG_ERROR(Loader, "Patch %s: no room left past the game's code, not applied",
                           patch.modNameStr);
                 free(payload);
@@ -724,6 +814,8 @@ void PatchMemory(const patchInfo& patch) {
                 return;
             }
         }
+
+        ParsePayload(patch.valueStr, payload, payload_room, jump_target);
 
         // Fills the original region (jump_size bytes) with NOPs
         memset(reinterpret_cast<void*>(patch_address), 0x90, static_cast<size_t>(jump_size));
