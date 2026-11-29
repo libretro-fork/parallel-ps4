@@ -106,7 +106,7 @@
               Name="Frame Rate 30, Lower Input Delay"
               Group="Frame Rate"
               Choice="30 FPS, lower input delay"
-              GroupNote="The game's frame rate, in place of its 30. Each choice shows frames as soon as they are done and turns the game's frame skipping off; above 30 the game's timing (physics, animation, camera, effects, the sound engine) is fixed for the rate, and the core runs the frontend and the console's vblanks at it, so nothing else needs setting. Match display takes the display's refresh rate. While the game loads an area (a lamp, a death, a door between areas), each choice lets it run as fast as it can instead: no frame time to wait for, and no waiting for each frame to be shown (a frame is shown when the one before is), so loading is held up by reading and decoding the files, not by the frame rate, at 30 frames a second as at 120. The game also sets up what it loads a slice a frame (600 or 1000 items a frame in three places, 10 or 8 while a cutscene or menu is up); while loading, each slice is everything there is, so a stage is done in one frame instead of over as many as its size asks. Leave shadPS4's Faster loading screens patch off with these: it changes the same code. A change applies at the next start of the game."
+              GroupNote="The game's frame rate, in place of its 30. Each choice shows frames as soon as they are done and turns the game's frame skipping off; above 30 the game's timing (physics, animation, camera, effects, the sound engine, the menus' scrolling text) is fixed for the rate, and the core runs the frontend and the console's vblanks at it, so nothing else needs setting. Match display takes the display's refresh rate. While the game loads an area (a lamp, a death, a door between areas), each choice lets it run as fast as it can instead: no frame time to wait for, and no waiting for each frame to be shown (a frame is shown when the one before is), so loading is held up by reading and decoding the files, not by the frame rate, at 30 frames a second as at 120. The game also sets up what it loads a slice a frame (600 or 1000 items a frame in three places, 10 or 8 while a cutscene or menu is up); while loading, each slice is everything there is, so a stage is done in one frame instead of over as many as its size asks. Leave shadPS4's Faster loading screens patch off with these: it changes the same code. A change applies at the next start of the game."
               Note="The game's own 30 frames a second, shown as soon as each is done instead of waiting for every other vblank, and without its frame skipping: the input reaches the screen sooner. shadPS4's 30 FPS++."
               Author="Kyo"
               PatchVer="1.0"
@@ -234,6 +234,8 @@
             <Line Type="rate_f32" Address="0x025df519" Value="1/(2*N)"/>
             <Line Type="bytes" Address="0x04BEFDCC" Value="8988883C"/>
             <Line Type="bytes" Address="0x04C9F358" Value="00007042"/>
+            <Line Type="bytes" Address="0x019EBEA0" Value="E9FB47AD03CCCCCCCCCCCCCCCCCCCCCC"/>
+            <Line Type="bytes" Address="0x054C06A0" Value="C5FA590514000000C5FA594740C5FA104F38C5F25CC8C5FA114F38C30000F041"/>
             <Line Type="rate_f32" Address="0x04CAD65C" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04CAD660" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04CAD664" Value="1/N"/>
@@ -719,6 +721,8 @@
             <Line Type="bytes" Address="0x02C0137D" Value="E84AFFFFFF"/>
             <Line Type="bytes" Address="0x047DF584" Value="0000803E"/>
             <Line Type="bytes" Address="0x04C9F358" Value="00007042"/>
+            <Line Type="bytes" Address="0x019EBEA0" Value="E9FB47AD03CCCCCCCCCCCCCCCCCCCCCC"/>
+            <Line Type="bytes" Address="0x054C06A0" Value="C5FA590514000000C5FA594740C5FA104F38C5F25CC8C5FA114F38C30000F041"/>
             <Line Type="rate_f32" Address="0x04CF6420" Value="3/N"/>
             <Line Type="rate_f32" Address="0x04CF6424" Value="3/N"/>
             <Line Type="rate_f32" Address="0x04CF6428" Value="3/N"/>
