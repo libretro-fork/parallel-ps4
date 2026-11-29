@@ -25,4 +25,13 @@
             <Line Type="mask" Address="41 C7 85 F4 07 00 00 00 01 00 00 41 C7 85 F8 07 00 00 00 04 00 00" Value="00020000" Offset="18"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="HLE Emulation"
+              Note="The game's event scripts (event/*.emevd.dcx, what happens in each area: doors, lifts, bosses' entrances, items, messages) read by the core as the game loads them and changed there, before the game sees them; the files on disk are as they were. Their waits counted in frames (wait so many frames, true once so many frames have passed: 249 in the game's scripts, most of them a wait of a frame or two) are made the same waits in seconds, a frame counted as a 30th of a second: above 30 frames a second a wait in frames would end sooner, and the scripts run at the pace they were made for at any frame rate. At 30 frames a second nothing changes. A wait whose length an event's parameters give when it runs is left in frames (none in the game's scripts). The scripts are read once as the game starts. Found by the scripts' own instructions, so every version of the game gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="emevd" Op="frames_to_seconds"/>
+        </PatchList>
+    </Metadata>
 </Patch>

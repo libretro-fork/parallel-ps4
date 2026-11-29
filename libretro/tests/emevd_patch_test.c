@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /* Event scripts' frame waits made waits in seconds (common/emevd_patch.h): an
- * EMEVD file of version 0xCC made here. */
+ * EMEVD file of version 0xCC (Bloodborne) or 0xCD (Dark Souls III) made here. */
 
 #include <stdio.h>
 #include <string.h>
@@ -78,13 +78,13 @@ static unsigned char* args_of(unsigned char* f, unsigned index) {
     return f + ARGUMENTS + get32(f + INSTRUCTIONS + index * 0x20 + 16);
 }
 
-static void make(unsigned char* f) {
+static void make_version(unsigned char* f, unsigned long version) {
     unsigned char* ev;
     memset(f, 0, FILE_SIZE);
     arg_used = 0;
     memcpy(f, "EVD\0", 4);
     f[5] = 0xff;
-    put32(f + 8, 0xcc);
+    put32(f + 8, version);
     put32(f + 0xc, FILE_SIZE);
     put64(f + 0x10, 2);
     put64(f + 0x18, EVENTS);
@@ -135,9 +135,13 @@ static void make(unsigned char* f) {
     put32(f + PARAMETERS + 24, 4);
 }
 
-static void test_frames(void) {
+static void make(unsigned char* f) {
+    make_version(f, 0xcc);
+}
+
+static void test_frames_version(unsigned long version) {
     unsigned char f[FILE_SIZE];
-    make(f);
+    make_version(f, version);
     CHECK(emevd_frames_to_seconds(f, sizeof(f)) == 5);
     CHECK(get32(f + INSTRUCTIONS + 4) == 0 && getf(args_of(f, 0)) == 2.0f);
     CHECK(get32(f + INSTRUCTIONS + 0x20 + 4) == 2 && getf(args_of(f, 1)) == 1.0f &&
@@ -155,6 +159,12 @@ static void test_frames(void) {
     CHECK(emevd_frames_to_seconds(f, sizeof(f)) == 0);
 }
 
+/* Bloodborne's (0xCC) and Dark Souls III's (0xCD) */
+static void test_frames(void) {
+    test_frames_version(0xcc);
+    test_frames_version(0xcd);
+}
+
 static void test_malformed(void) {
     unsigned char f[FILE_SIZE], copy[FILE_SIZE];
     make(f);
@@ -165,9 +175,9 @@ static void test_malformed(void) {
     /* An instruction count past the file */
     put64(f + EVENTS + 8, 0x100000);
     CHECK(emevd_frames_to_seconds(f, sizeof(f)) == -1);
-    /* Not version 0xCC, not an EMEVD */
+    /* Not version 0xCC or 0xCD, not an EMEVD */
     make(f);
-    put32(f + 8, 0xcd);
+    put32(f + 8, 0xce);
     CHECK(emevd_frames_to_seconds(f, sizeof(f)) == -1);
     make(f);
     f[0] = 'X';

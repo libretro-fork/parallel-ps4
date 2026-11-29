@@ -4,8 +4,9 @@
 #ifndef SHADPS4_COMMON_EMEVD_PATCH_H
 #define SHADPS4_COMMON_EMEVD_PATCH_H
 
-/* FromSoftware's event scripts (EMEVD, the 64-bit version 0xCC of Bloodborne's
- * .emevd.dcx files of the event folder), changed as the game reads them. A script waits in
+/* FromSoftware's event scripts (EMEVD, the 64-bit versions 0xCC of Bloodborne's
+ * and 0xCD of Dark Souls III's .emevd.dcx files of the event folder), changed as
+ * the game reads them. A script waits in
  * seconds or in frames: "wait so many frames" and "true once so many frames
  * have passed" count the frames the game draws, so above 30 frames a second
  * they end sooner (at 120, in a quarter of the time the script was made for).

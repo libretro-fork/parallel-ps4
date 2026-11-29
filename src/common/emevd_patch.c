@@ -14,6 +14,9 @@
 #define EMEVD_BANK_CONDITION 1
 #define EMEVD_BANK_WAIT 1001
 
+/* Version 0xCC (Bloodborne) and 0xCD (Dark Souls III, which adds a block of
+ * strings after the arguments, at 0x80): the same header up to there, the same
+ * events, instructions and parameters, the same banks */
 #define EMEVD_HEADER_SIZE 0x80
 #define EMEVD_EVENT_SIZE 0x30
 #define EMEVD_INSTRUCTION_SIZE 0x20
@@ -53,7 +56,7 @@ int emevd_frames_to_seconds(unsigned char* data, size_t len) {
     uint64_t e;
     int changed = 0;
     if (!data || len < EMEVD_HEADER_SIZE || memcmp(data, "EVD\0", 4) != 0 || data[4] != 0 ||
-        data[5] != 0xff || emevd_le32(data + 8) != 0xcc)
+        data[5] != 0xff || (emevd_le32(data + 8) != 0xcc && emevd_le32(data + 8) != 0xcd))
         return -1;
     event_count = emevd_le64(data + 0x10);
     events = emevd_le64(data + 0x18);
