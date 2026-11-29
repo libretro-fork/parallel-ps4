@@ -194,6 +194,63 @@ static void resolution_match(void) {
  * finds MagicOrchestra's update time by its text and halves it, leaving the rest of the line;
  * Lower Audio Latency's finds FMOD's mixer blocks in its code and makes the 4 kept 2.
  * An executable given (argv) is patched as the emulator does it: exactly once. */
+/* No two lines of one patch write the same bytes, save a line of zeroes that clears a block
+ * the lines after it fill: one written over another leaves bytes neither meant (a jump into a
+ * cave whose last byte another line rewrote went to no code at all, and the game crashed) */
+static void no_line_overwrites(const char* file) {
+    static unsigned long start[1024], end[1024];
+    static int zero[1024], at[1024];
+    unsigned m;
+    for (m = 0; m < cat.metadata_count; m++) {
+        const char* name = rxml_node_attrib(cat.metadata[m].node, "Name");
+        struct rxml_node* line = cat.metadata[m].node->children;
+        unsigned n = 0, i, j;
+        int index = 0;
+        while (line && (!line->name || strcmp(line->name, "PatchList") != 0))
+            line = line->next;
+        for (line = line ? line->children : NULL; line; line = line->next) {
+            const char* type;
+            const char* address;
+            const char* value;
+            size_t len, k;
+            if (!line->name || strcmp(line->name, "Line") != 0)
+                continue;
+            index++;
+            type = rxml_node_attrib(line, "Type");
+            address = rxml_node_attrib(line, "Address");
+            value = rxml_node_attrib(line, "Value");
+            if (!type || !address || !value)
+                continue;
+            if (strcmp(type, "bytes") == 0)
+                len = strlen(value) / 2;
+            else if (strncmp(type, "rate_", 5) == 0)
+                len = 4;
+            else
+                continue; /* masks find their bytes; the others are not code */
+            if (n == 1024) {
+                CHECK(0, "fewer than 1024 lines in a patch");
+                break;
+            }
+            start[n] = strtoul(address, NULL, 16);
+            end[n] = start[n] + (unsigned long)len;
+            zero[n] = strcmp(type, "bytes") == 0;
+            for (k = 0; zero[n] && value[k]; k++)
+                if (value[k] != '0')
+                    zero[n] = 0;
+            at[n] = index;
+            n++;
+        }
+        for (i = 0; i < n; i++)
+            for (j = i + 1; j < n; j++)
+                if (start[i] < end[j] && start[j] < end[i] && !zero[i]) {
+                    printf("patch_catalog: %s: %s: line %d (0x%lx) and line %d (0x%lx) write the "
+                           "same bytes\n",
+                           file, name ? name : "?", at[i], start[i], at[j], start[j]);
+                    CHECK(0, "no line writes over another");
+                }
+    }
+}
+
 static void parallel_patches(int argc, char** argv) {
     static const char* const files[] = {"src/resources/patches/ParaLLEl/Bloodborne.xml",
                                         "src/resources/patches/ParaLLEl/DarkSoulsIII.xml",
@@ -375,6 +432,7 @@ static void parallel_patches(int argc, char** argv) {
                 }
             }
         }
+        no_line_overwrites(files[f]);
         patch_catalog_free(&cat);
         free(data);
     }

@@ -236,9 +236,6 @@
             <Line Type="rate_f32" Address="0x04C9F358" Value="N"/>
             <Line Type="bytes" Address="0x019EBEA0" Value="E9FB47AD03CCCCCCCCCCCCCCCCCCCCCC"/>
             <Line Type="bytes" Address="0x054C06A0" Value="C5FA590514000000C5FA594740C5FA104F38C5F25CC8C5FA114F38C30000F041"/>
-            <Line Type="bytes" Address="0x01E46BD6" Value="E9F59A6703909090"/>
-            <Line Type="bytes" Address="0x01E46CD9" Value="E9229A6703"/>
-            <Line Type="bytes" Address="0x054C06D0" Value="57C5FA100D2FA22900C5F2590D4B000000C5F25D0D47000000C5FA1005837C0600E852E2AFFD5FE9E26498FC0F1F4000C5FA100D00A22900C5F2590D1C000000C5F25D0D18000000C5F0C6C900C5F859C1C5F8585F10E9B36598FC900000F04100004040"/>
             <Line Type="rate_f32" Address="0x04CAD65C" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04CAD660" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04CAD664" Value="1/N"/>
@@ -519,7 +516,7 @@
             <Line Type="bytes" Address="0x024348AD" Value="41C644241400"/>
             <Line Type="bytes" Address="0x02434840" Value="41C744241800000000"/>
             <Line Type="bytes" Address="0x0243485A" Value="41C744241800000000"/>
-            <Line Type="bytes" Address="0x0243487E" Value="41C74424188988883B"/>
+            <Line Type="bytes" Address="0x0243487E" Value="41C7442418"/>
             <Line Type="bytes" Address="0x024348B3" Value="41C744241800000000"/>
             <Line Type="bytes" Address="0x024349D5" Value="448B3B"/>
             <Line Type="bytes" Address="0x02418E39" Value="8988883C"/>
@@ -632,7 +629,6 @@
             <Line Type="bytes" Address="0x02483EC3" Value="90"/>
             <Line Type="bytes" Address="0x02483EC4" Value="90"/>
             <Line Type="bytes" Address="0x02483EC5" Value="90"/>
-            <Line Type="bytes" Address="0x02715D71" Value="E881090000"/>
             <Line Type="bytes" Address="0x02FBF178" Value="4831C0C3"/>
             <Line Type="bytes" Address="0x0486AAB4" Value="0000803F"/>
             <Line Type="bytes" Address="0x0486AABC" Value="0000803F"/>
