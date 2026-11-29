@@ -167,7 +167,7 @@
               Choice="%u FPS"
               Rates="60,90,120,144,165,180,240,360,480,960,display"
               FrameRate="1"
-              Note="The game at a steady frame rate above its 30: frames shown as soon as each is done, its frame skipping off, and the game's timing (physics, animation, camera, effects, the sound engine's update) fixed for the rate. Match display takes the display's own refresh rate. The core runs the frontend and the console's vblanks at the rate, so there is nothing else to set. shadPS4's 60 to 960 FPS++, made one patch: the values that change with the rate are worked out from it, which gives rates they did not have, such as 144 and 165, exactly as theirs at the rates they had. Beyond theirs: the game's parts that are stepped each frame by a time handed to them (fifty of them: FPS++ gave 49 1/60 at every rate and one the rate's frame) step by the frame's own time, the one the world steps by, so they keep pace with it at any rate and when frames come late; the cloth's stiffness (it is solved once more each frame, so it was pulled harder the higher the rate; now as hard per second as at 30), the shortest fade of effects and two other one-frame times (a frame at the rate, not 1/60 or 1/30), a per-frame budget (one frame's share), and how fast the stick turns the model in the character creator. Trails (the effects library's tracers) keep their length: a trail drawn with a point every frame was given room for its length's worth of points at 30 frames a second, the rate the game starts the effects library with, so above 30 its newest points pushed out the oldest and it was cut short (to a quarter at 120); its room is now worked out for the rate."
+              Note="The game at a steady frame rate above its 30: frames shown as soon as each is done, its frame skipping off, and the game's timing (physics, animation, camera, effects, the sound engine's update) fixed for the rate. Match display takes the display's own refresh rate. The core runs the frontend and the console's vblanks at the rate, so there is nothing else to set. shadPS4's 60 to 960 FPS++, made one patch: the values that change with the rate are worked out from it, which gives rates they did not have, such as 144 and 165, exactly as theirs at the rates they had. Beyond theirs: the game's parts that are stepped each frame by a time handed to them (fifty of them: FPS++ gave 49 1/60 at every rate and one the rate's frame) step by the frame's own time, the one the world steps by, so they keep pace with it at any rate and when frames come late; the shortest fade of effects and two other one-frame times (a frame at the rate, not 1/60 or 1/30), a per-frame budget (one frame's share), and how fast the stick turns the model in the character creator. Trails (the effects library's tracers) keep their length: a trail drawn with a point every frame was given room for its length's worth of points at 30 frames a second, the rate the game starts the effects library with, so above 30 its newest points pushed out the oldest and it was cut short (to a quarter at 120); its room is now worked out for the rate."
               Author="Kyo"
               PatchVer="1.0"
               AppVer="01.09"
@@ -242,11 +242,6 @@
             <Line Type="rate_f32" Address="0x04CADC08" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04CADD28" Value="1/N"/>
             <Line Type="rate_f32" Address="0x04C88688" Value="1/N"/>
-            <Line Type="rate_f32" Address="0x04B693F0" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB63E4" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB8474" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB91C0" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB98B8" Value="30/N"/>
             <Line Type="rate_f32" Address="0x04D28DFC" Value="45/N"/>
             <Line Type="bytes" Address="0x01972A7D" Value="E97ED5B4036690"/>
             <Line Type="bytes" Address="0x054C0000" Value="8B0502A929008945D0E9762A4BFC"/>
@@ -529,11 +524,6 @@
             <Line Type="bytes" Address="0x02418E39" Value="8988883C"/>
             <Line Type="bytes" Address="0x02434883" Value="8988883C"/>
             <Line Type="bytes" Address="0x025B3271" Value="4831F6"/>
-            <Line Type="rate_f32" Address="0x04B693F0" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB63E4" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB8474" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB91C0" Value="30/N"/>
-            <Line Type="rate_f32" Address="0x04BB98B8" Value="30/N"/>
             <Line Type="bytes" Address="0x02434863" Value="48B90000000000000000"/>
             <Line Type="bytes" Address="0x02434887" Value="48B90000000000000000"/>
             <Line Type="rate_f32" Address="0x04CAD65C" Value="1/N"/>
