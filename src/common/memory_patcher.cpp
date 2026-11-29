@@ -208,7 +208,8 @@ void GetAppVersion(char* out, size_t size) {
 
 // A mask_jump32 or cave_code line's Value: hex bytes, and @Name for the rel32 to a cave_code
 // line's code (label - (its place + 4)), into @out as they will be at @at; how many bytes,
-// or -1 when a pair is not hex or a Name is not one put there
+// or -1 when a pair is not hex or a Name is not one put there. A Name runs over letters,
+// digits and _, so one with more bytes after it ends with a ; (E8@pow;C3), which is skipped
 long ParsePayload(const char* hex, u8* out, size_t size, uintptr_t at) {
     size_t count = 0;
     size_t i = 0;
@@ -227,7 +228,7 @@ long ParsePayload(const char* hex, u8* out, size_t size, uintptr_t at) {
                 static_cast<s32>(static_cast<s64>(label) - static_cast<s64>(at + count + 4));
             memcpy(out + count, &rel, sizeof(rel));
             count += 4;
-            i = n;
+            i = hex[n] == ';' ? n + 1 : n;
             continue;
         }
         if (!hex[i + 1]) {
