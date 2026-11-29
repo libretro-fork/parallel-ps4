@@ -72,4 +72,15 @@
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BB0200000090" Offset="0"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Job Wait Pause"
+              Note="The game's job system waits for its worker threads in two loops that read a flag, a counter or a job's state over and over as fast as the CPU can, with nothing in between, as Bloodborne's does. This puts a PAUSE instruction (the CPU's own hint that a loop is waiting on another thread) in each: the loop waits as long as it did, but leaves more of the core to the other thread on it (with Hyper-Threading or SMT) and draws less power, and the CPU does not have to undo what it guessed ahead when the wait ends. In the first, the PAUSE takes the place of padding the compiler left before the loop, and the loop's jump back goes to it; the second (waiting for a job's state to be 2) has no room, so it compares the state in memory instead of loading it into a register first, which leaves room for the PAUSE in the same bytes (the register is not used after it). Found by the game's own code, so every version of the game that has these loops gets it."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="mask" Address="66 90 80 3D ?? ?? ?? ?? 00 0F 84 F0 00 00 00 48 8B 43 70" Value="F390" Offset="0"/>
+            <Line Type="mask" Address="45 3B 27 0F 8F FA FE FF FF 8B 43 08 83 F8 02" Value="F8" Offset="5"/>
+            <Line Type="mask" Address="90 8B 3E 83 FF 02 75 F9 48 FF C2" Value="F390833E0275F990" Offset="0"/>
+        </PatchList>
+    </Metadata>
 </Patch>
