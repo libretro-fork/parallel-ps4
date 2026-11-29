@@ -719,7 +719,6 @@
             <Line Type="bytes" Address="0x02C0137D" Value="E84AFFFFFF"/>
             <Line Type="bytes" Address="0x047DF584" Value="0000803E"/>
             <Line Type="bytes" Address="0x04C9F358" Value="00007042"/>
-            <Line Type="bytes" Address="0x04CAD7FC" Value="00007042"/>
             <Line Type="rate_f32" Address="0x04CF6420" Value="3/N"/>
             <Line Type="rate_f32" Address="0x04CF6424" Value="3/N"/>
             <Line Type="rate_f32" Address="0x04CF6428" Value="3/N"/>
