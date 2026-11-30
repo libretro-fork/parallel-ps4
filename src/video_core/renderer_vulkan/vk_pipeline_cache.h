@@ -65,6 +65,9 @@ struct Program {
     /// (Shader::GuestSnapshot::tess_wanted)
     bool tess_located = false;
     bool submitted = false;
+    /// Its code stores to memory (a buffer or an image it writes, or an atomic): 1, or 0; -1
+    /// not yet looked at. Known from the code itself, so before it is translated
+    s8 writes_memory = -1;
 
     Program() = default;
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
@@ -147,6 +150,8 @@ public:
 private:
     bool RefreshGraphicsKey();
     [[nodiscard]] bool DrawsIntoSmallTargets() const;
+    /// Whether a stage of the draw being set up writes to memory (Program::writes_memory)
+    bool StagesWriteMemory();
     bool RefreshGraphicsStages();
     bool RefreshComputeKey();
 
@@ -157,7 +162,7 @@ private:
 
     /// Asynchronous compilation: whether a draw whose pipeline is not ready is left out;
     /// worked out once a draw (@skip starts at -1)
-    bool SkipUnready(int& skip, MaySkip may_skip, void* ctx) const;
+    bool SkipUnready(int& skip, MaySkip may_skip, void* ctx);
     /// Binds a stage's program for a graphics pipeline: false where the stage is off or its
     /// program is being compiled
     bool BindStage(Shader::Backend::Bindings& binding, Shader::HwStage stage_in,

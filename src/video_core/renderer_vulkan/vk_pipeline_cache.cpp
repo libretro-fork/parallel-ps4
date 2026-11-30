@@ -14,6 +14,7 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
@@ -641,7 +642,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                                                            MaySkip may_skip, void* ctx) {
     draw_indirect_params = params;
     // Asynchronous: a draw whose pipeline is not ready is skipped, but one into small images,
-    // or into an image the game did not draw into the frame before (@may_skip), only waits
+    // one whose shaders write to memory (StagesWriteMemory: Sekiro's voxelization writes its
+    // lighting volume, a 3D image, beside the target it renders into), or into an image the
+    // game did not draw into the frame before (@may_skip), only waits
     // for it, as compute work does. Worked out only if the pipeline turns out not to be
     // ready: a draw whose pipeline is made pays nothing for the option.
     int skip = -1;
@@ -1083,6 +1086,44 @@ void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     job.snapshot.reads = {job.snap_reads.data(), job.snap_reads.size()};
 }
 
+// Whether the code stores to memory: a buffer or an image it writes (MUBUF, MTBUF and MIMG
+// stores and atomics). Read from the code, so known before it is translated
+static bool CodeWritesMemory(std::span<const u32> code) {
+    using namespace Shader::Gcn;
+    GcnCodeSlice slice(code.data(), code.data() + code.size());
+    GcnDecodeContext decoder;
+    while (!slice.atEnd()) {
+        const GcnInst inst = decoder.decodeInstruction(slice);
+        const u32 op = static_cast<u32>(inst.opcode);
+        switch (inst.encoding) {
+        case InstEncoding::MUBUF: {
+            const u32 mubuf = op - static_cast<u32>(OpcodeMap::OP_MAP_MUBUF);
+            if ((mubuf >= 4 && mubuf <= 7) || (mubuf >= 24 && mubuf <= 96)) {
+                return true;
+            }
+            break;
+        }
+        case InstEncoding::MTBUF: {
+            const u32 mtbuf = op - static_cast<u32>(OpcodeMap::OP_MAP_MTBUF);
+            if (mtbuf >= 4 && mtbuf <= 7) {
+                return true;
+            }
+            break;
+        }
+        case InstEncoding::MIMG: {
+            const u32 mimg = op - static_cast<u32>(OpcodeMap::OP_MAP_MIMG);
+            if ((mimg >= 8 && mimg <= 11) || (mimg >= 15 && mimg <= 31)) {
+                return true;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
 PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
@@ -1096,6 +1137,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         program = new Program(hw_stage, sw_stage, params);
         program->pending = true;
         ptr_table_insert(&program_cache, params.hash, program);
+    }
+    if (program->writes_memory < 0) {
+        program->writes_memory = CodeWritesMemory(params.code) ? 1 : 0;
     }
     if (program->pending && !program->discovery_submitted) {
         CompileJob* job = MakeJob(hw_stage, sw_stage, params, runtime_info, binding,
@@ -1579,9 +1623,42 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     }
 }
 
-bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) const {
+// Every stage the draw runs, not only those bound so far (a stage being translated stops the
+// binding of the ones after it): what it writes (a voxel volume, a buffer of particles) the
+// game keeps and does not draw again, so a draw that writes is never left out. Each stage's
+// code is looked at once (Program::writes_memory)
+bool PipelineCache::StagesWriteMemory() {
+    const AmdGpu::Regs& regs = liverpool->regs;
+    for (u32 stage = 0; stage <= static_cast<u32>(Shader::HwStage::Local); ++stage) {
+        if (!regs.stage_enable.IsStageEnabled(stage)) {
+            continue;
+        }
+        const AmdGpu::ShaderProgram* pgm = regs.ProgramForStage(stage);
+        if (!pgm || !pgm->Address<u32*>()) {
+            continue;
+        }
+        const Shader::ShaderParams params = AmdGpu::GetParams(*pgm);
+        Program* const program = FindProgram(params.hash);
+        bool writes;
+        if (program && program->writes_memory >= 0) {
+            writes = program->writes_memory != 0;
+        } else {
+            writes = CodeWritesMemory(params.code);
+            if (program) {
+                program->writes_memory = writes ? 1 : 0;
+            }
+        }
+        if (writes) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) {
     if (skip < 0) {
-        skip = async_compile && !DrawsIntoSmallTargets() && (!may_skip || may_skip(ctx));
+        skip = async_compile && !DrawsIntoSmallTargets() && !StagesWriteMemory() &&
+               (!may_skip || may_skip(ctx));
     }
     return skip != 0;
 }
