@@ -9,14 +9,16 @@
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 
-#define BUSY 400u  /* draws in a frame from which it counts as one of the game proper */
-#define APART 300u /* frames from one written frame to the next */
-#define AT_MOST 3u /* frames written in all */
+#define BUSY 400u   /* draws in a frame from which it counts as one of the game proper */
+#define APART 300u  /* frames from one written frame to the next of a run */
+#define PER_RUN 3u  /* frames written in a run */
+#define RUNS 3u     /* runs in all: once the game is first shown, and after each of two loads */
+#define LOADING 60u /* frames in a row with few draws that count as a loading screen */
 
 static RFILE* file;
 static unsigned long flips;
-static unsigned written;
-static unsigned long draws, last_written;
+static unsigned written, runs;
+static unsigned long draws, last_written, quiet;
 static const char* frame_dir;
 
 static void note(const char* what, const uint64_t* v) {
@@ -34,17 +36,29 @@ void frame_notes_flip(const char* dir) {
         file = NULL;
     }
     ++flips;
-    /* The frame after a busy one, so not a logo or a loading screen */
-    if (dir && draws >= BUSY && written < AT_MOST && (!written || flips - last_written >= APART) &&
-        strlen(dir) < 3900) {
-        char path[4096];
-        sprintf(path, "%s/frame_%05lu.txt", dir, flips);
-        file = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-        if (file) {
-            ++written;
-            last_written = flips;
-            frame_dir = dir;
-            vk_device_fault_sink(note);
+    if (draws < BUSY) {
+        ++quiet;
+    } else {
+        /* The first busy frame, or the first after a loading screen (a warp, a death): a new
+         * run, so a frame before a load can be set beside one after it */
+        if (!runs || (quiet >= LOADING && runs < RUNS)) {
+            ++runs;
+            written = 0;
+        }
+        quiet = 0;
+        /* The frame after a busy one, so not a logo or a loading screen */
+        if (dir && written < PER_RUN && (!written || flips - last_written >= APART) &&
+            strlen(dir) < 3900) {
+            char path[4096];
+            sprintf(path, "%s/frame_%05lu.txt", dir, flips);
+            file = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
+                                   RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            if (file) {
+                ++written;
+                last_written = flips;
+                frame_dir = dir;
+                vk_device_fault_sink(note);
+            }
         }
     }
     draws = 0;

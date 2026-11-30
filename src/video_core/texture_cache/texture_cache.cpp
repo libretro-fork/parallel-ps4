@@ -1124,23 +1124,20 @@ void TextureCache::RefreshImage(Image& image) {
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
         False(image.flags & ImageFlagBits::CpuDirty)) {
-        // The image size should be less than page size to be considered MaybeCpuDirty
-        // So this calculation should be very uncommon and reasonably fast
-        // For now we'll just check up to 64 first pixels
+        // A write elsewhere in the one page the image lies in: whether it changed the image is
+        // told by the whole of it, as MarkAsMaybeDirty hashed it before the write (a page at
+        // most). Only the first pixels were told before, so a small texture the game wrote again
+        // with the same first block kept what it had until a load dropped it
         const u8* addr = reinterpret_cast<const u8*>(image.info.guest_address);
-        const u32 w = Common::Min(image.info.size.width, u32(8));
-        const u32 h = Common::Min(image.info.size.height, u32(8));
-
-        const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
-        const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
-        const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = xxh3_64(addr, size, 0);
+        const u64 hash = xxh3_64(addr, image.info.guest_size, 0);
         if (image.cpu_hash == hash) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
         }
-        image.cpu_hash = hash;
     }
+    // Taken again at the next write to its page, when the memory is what is uploaded now: one
+    // kept from before an upload could match a write back to older contents
+    image.cpu_hash = 0;
 
     const u32 num_layers = image.info.resources.layers;
     const u32 num_mips = image.info.resources.levels;

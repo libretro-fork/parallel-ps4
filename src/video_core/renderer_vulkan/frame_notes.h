@@ -13,10 +13,13 @@ RETRO_BEGIN_DECLS
 /* A diagnostic: all that is noted for the GPU during one frame
  * (vk_device_fault_mark: each draw and dispatch with its shaders, targets,
  * textures and registers, each copy, clear and upload) is written as text, a
- * line a note, to frame_<number>.txt in @dir. Three frames are written: the
- * first that follows a frame with many draws (so not a logo or a loading
- * screen), and two more, five seconds apart. Called when the game shows a
- * frame, on the thread that records; a null @dir ends it. */
+ * line a note, to frame_<number>.txt in @dir. Frames are written in runs of
+ * three: the first that follows a frame with many draws (so not a logo or a
+ * loading screen), and two more, five seconds apart. A run is made when the
+ * game is first shown, and again after each of the next two loading screens
+ * (a warp, a death), so that the same place before and after a load can be
+ * set side by side. Called when the game shows a frame, on the thread that
+ * records; a null @dir ends it. */
 void frame_notes_flip(const char* dir);
 
 /* A draw was asked for: counted, to tell a frame of the game proper */
