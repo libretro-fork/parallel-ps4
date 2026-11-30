@@ -163,8 +163,14 @@ static void test_plain(void) {
     CHECK(gparam_apply(d, len, rules, 1) == 0);
     CHECK(gparam_rule_parse(&rules[0], "Other", "Shadow Map Resolution", "min", "0"));
     CHECK(gparam_apply(d, len, rules, 1) == 1 && get32(d + OTHER_AT) == 0);
+    /* Version 5 (Dark Souls III, Sekiro) has the same layout: read the same way */
+    d[8] = 5;
+    CHECK(gparam_rule_parse(&rules[0], "Other", "Shadow Map Resolution", "set", "2"));
+    CHECK(gparam_apply(d, len, rules, 1) == 1 && get32(d + OTHER_AT) == 2);
     /* Not a GPARAM; a broken one is left alone */
     d[8] = 2;
+    CHECK(gparam_apply(d, len, rules, 1) == -1);
+    d[8] = 4;
     CHECK(gparam_apply(d, len, rules, 1) == -1);
     d[8] = 3;
     put32(d + 0x10, 0x7fffffff);

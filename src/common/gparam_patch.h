@@ -5,7 +5,9 @@
 #define SHADPS4_COMMON_GPARAM_PATCH_H
 
 /* Patch lines that change the values of FromSoftware's graphics param files
- * (GPARAM, version 3: Bloodborne's drawparam .gparam.dcx and .gparambnd.dcx)
+ * (GPARAM, version 3: Bloodborne's drawparam .gparam.dcx and .gparambnd.dcx;
+ * version 5, the same layout of params, fields and values: Dark Souls III's
+ * and Sekiro's)
  * as the game reads them: a field of a param, both by the names the files
  * give them (ShadowParam, Shadow Map Resolution), set to a value, raised to
  * it, lowered to it or multiplied by it, in every file that has it. The game

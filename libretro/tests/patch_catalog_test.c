@@ -285,7 +285,7 @@ static void parallel_patches(int argc, char** argv) {
         /* Bloodborne has nineteen more: the Model Detail group's, the Frame Rate
          * group's, the graphics settings' (gparam lines), Job Wait Pause and HLE
          * Emulation (an emevd line) */
-        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 9u : 8u), "its patches");
+        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 9u : 14u), "its patches");
         if (f == 1) {
             /* Dark Souls III's event scripts are of the same family (0xCD) */
             const int hle = find(&cat, "HLE Emulation");
@@ -341,6 +341,13 @@ static void parallel_patches(int argc, char** argv) {
                 CHECK(hle >= 0 && cat.entries[hle].versions[0] == '\0',
                       "Sekiro's HLE Emulation, for every version");
                 CHECK(hle == entry + 1, "Sekiro's HLE Emulation, right after Lower Audio Latency");
+            }
+            {
+                /* Graphics settings by its drawparam files (GPARAM version 5), as Bloodborne's */
+                const int shadow = find(&cat, "Shadow Map Resolution Highest");
+                CHECK(shadow >= 0 && cat.entries[shadow].versions[0] == '\0' &&
+                          strcmp(cat.entries[shadow].group, "Shadow Quality") == 0,
+                      "Sekiro's Shadow Quality, grouped, for every version");
             }
         }
         if (f == 0) {
@@ -411,7 +418,7 @@ static void parallel_patches(int argc, char** argv) {
             size_t n, first = 0;
             unsigned m;
             CHECK(cat.entries[entry].versions[0] == '\0', "for every version");
-            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 9u : 8u),
+            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 9u : 14u),
                   "a metadata for each patch");
             for (m = 0; m < cat.metadata_count; m++) {
                 const char* name = rxml_node_attrib(cat.metadata[m].node, "Name");
