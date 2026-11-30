@@ -163,6 +163,8 @@ private:
     /// Asynchronous compilation: whether a draw whose pipeline is not ready is left out;
     /// worked out once a draw (@skip starts at -1)
     bool SkipUnready(int& skip, MaySkip may_skip, void* ctx);
+    /// For frame notes: the draw being set up is left out until its pipeline is made
+    void NoteSkipped() const;
     /// Binds a stage's program for a graphics pipeline: false where the stage is off or its
     /// program is being compiled
     bool BindStage(Shader::Backend::Bindings& binding, Shader::HwStage stage_in,

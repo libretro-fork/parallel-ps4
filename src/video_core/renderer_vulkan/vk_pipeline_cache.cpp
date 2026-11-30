@@ -638,6 +638,15 @@ bool PipelineCache::DrawsIntoSmallTargets() const {
     return any;
 }
 
+void PipelineCache::NoteSkipped() const {
+    const AmdGpu::Regs& regs = liverpool->regs;
+    instance.Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
+                  "pixel shader<<32",
+                  1,
+                  u64(regs.vs_program.Address<VAddr>() & 0xffffffffu) |
+                      u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32);
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            MaySkip may_skip, void* ctx) {
     draw_indirect_params = params;
@@ -652,7 +661,19 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         DrainCompiled();
         stage_pending = false;
         if (!RefreshGraphicsKey()) {
-            if (!stage_pending || SkipUnready(skip, may_skip, ctx)) {
+            if (!stage_pending) {
+                // Its stages are ones the core does not draw with: say which, for frame notes
+                const AmdGpu::Regs& regs = liverpool->regs;
+                instance.Note("draw left out: reason (2 stages refused), stage enable, gs onchip|"
+                              "streamout config<<32, geometry supported|tessellation supported<<1",
+                              2, regs.stage_enable.raw,
+                              u64(regs.vgt_gs_mode.onchip) | u64(regs.vgt_strmout_config.raw) << 32,
+                              u64(instance.IsGeometryStageSupported()) |
+                                  u64(instance.IsTessellationSupported()) << 1);
+                return nullptr;
+            }
+            if (SkipUnready(skip, may_skip, ctx)) {
+                NoteSkipped();
                 return nullptr;
             }
             WaitCompiled();
@@ -666,6 +687,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             if (num_pending_pipelines == MaxPendingPipelines) {
                 // As many in the making as there is room for: this one waits its turn
                 if (SkipUnready(skip, may_skip, ctx)) {
+                    NoteSkipped();
                     return nullptr;
                 }
                 WaitCompiled();
@@ -720,6 +742,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             Submit(job);
         }
         if (SkipUnready(skip, may_skip, ctx)) {
+            NoteSkipped();
             return nullptr;
         }
         WaitCompiled();

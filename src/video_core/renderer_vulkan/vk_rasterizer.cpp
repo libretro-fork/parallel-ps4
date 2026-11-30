@@ -342,6 +342,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 
     PrepareRenderState(pipeline);
     if (!BindResources(pipeline)) {
+        instance.Note("draw left out: reason (3 resources not bound)", 3);
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);
@@ -413,6 +414,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
     PrepareRenderState(pipeline);
     if (!BindResources(pipeline)) {
+        instance.Note("draw left out: reason (3 resources not bound)", 3);
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);
@@ -915,16 +917,18 @@ void Rasterizer::DumpCapturedTextures() {
         if (was_seen) {
             continue;
         }
-        seen[num_seen] = index;
         const VideoCore::ImageId image_id{index};
         if (texture_cache.DumpImagePixels(image_id, num_seen)) {
+            // Only images read back count against the room: a busy frame reads more than it
+            // has of textures loaded from the game's files, which have nothing to show
+            seen[num_seen] = index;
             const VideoCore::Image& image = texture_cache.GetImage(image_id);
             instance.Note("pixels written: image at, number in the file's name, format, "
                           "w|h<<16",
                           image.info.guest_address, num_seen, u64(image.info.pixel_format),
                           u64(image.HostSize().width) | u64(image.HostSize().height) << 16);
+            ++num_seen;
         }
-        ++num_seen;
     }
     capture_textures.clear();
 }
