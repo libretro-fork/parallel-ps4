@@ -24,6 +24,7 @@
 #include "common/combiner.h"
 #include "common/error.h"
 #include "common/event_count.h"
+#include "common/io_stats.h"
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
 #include "common/singleton.h"
@@ -453,7 +454,7 @@ static constexpr u64 FileBounceSize = 256_KB;
 static thread_local std::unique_ptr<u8[]> file_buf{};
 
 // @at: the offset of a positional read (pread), or -1 for a read at the file position
-static s64 ReadFileImpl(Core::FileSys::File* file, void* buf, u64 nbytes, s64 at) {
+static s64 ReadFileBody(Core::FileSys::File* file, void* buf, u64 nbytes, s64 at) {
     const auto* memory = Core::Memory::Instance();
     // Invalidate up to the actual number of bytes that could be read.
     const u64 size = file->GetSize();
@@ -503,6 +504,15 @@ static s64 ReadFileImpl(Core::FileSys::File* file, void* buf, u64 nbytes, s64 at
         }
     }
     return total;
+}
+
+// Counted for the frame notes (common/io_stats.h)
+static s64 ReadFileImpl(Core::FileSys::File* file, void* buf, u64 nbytes, s64 at) {
+    const s64 bytes = ReadFileBody(file, buf, nbytes, at);
+    if (bytes > 0) {
+        io_stats_read(static_cast<u64>(bytes));
+    }
+    return bytes;
 }
 
 s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
@@ -1594,6 +1604,7 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, OrbisKernelIovec* iov, s32 iovcnt, s64 off
                     at += n;
                     total_read += static_cast<s64>(n);
                 }
+                io_stats_read(static_cast<u64>(total_read));
                 return total_read;
             }
         }

@@ -6,6 +6,7 @@
 
 #include <streams/file_stream.h>
 
+#include "common/io_stats.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 
@@ -30,7 +31,14 @@ static void note(const char* what, const uint64_t* v) {
 }
 
 void frame_notes_flip(const char* dir) {
+    uint64_t io[4];
+    /* The frame's file reads, taken every frame so each count is one frame's */
+    io_stats_flip(io);
+    io[3] = 0;
     if (file) {
+        note("file reads: done|asynchronous asked<<32, kilobytes, longest asynchronous wait in "
+             "frames|asynchronous not done<<32",
+             io);
         vk_device_fault_sink(NULL);
         filestream_close(file);
         file = NULL;

@@ -3,13 +3,15 @@
 
 /* Frame notes (video_core/renderer_vulkan/frame_notes.h): which frames are
  * written. A run of three once the game is first shown, five seconds apart, and
- * another after each of the next two loading screens; none after that. */
+ * another after each of the next two loading screens; none after that. And
+ * the file reads each frame notes (common/io_stats.h). */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/io_stats.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 
@@ -59,6 +61,29 @@ int main(int argc, char** argv) {
         return 1;
     }
     strcpy(dir, argv[1]);
+    {
+        /* A frame's reads: two done (2 KB and a byte, 3 KB counted), three asked
+         * asynchronously; done a frame later, the longest wait is a frame */
+        uint64_t v[3];
+        unsigned asked;
+        io_stats_flip(v);
+        io_stats_read(2048);
+        io_stats_read(1);
+        asked = io_stats_asked(3);
+        io_stats_flip(v);
+        if (v[0] != (2u | (uint64_t)3u << 32) || v[1] != 3u || v[2] != ((uint64_t)3u << 32)) {
+            printf("FAIL: a frame's reads counted as %llx %llx %llx\n", (unsigned long long)v[0],
+                   (unsigned long long)v[1], (unsigned long long)v[2]);
+            return 1;
+        }
+        io_stats_done(asked, 3);
+        io_stats_flip(v);
+        if (v[0] != 0u || v[1] != 0u || v[2] != 1u) {
+            printf("FAIL: the next frame's counted as %llx %llx %llx\n", (unsigned long long)v[0],
+                   (unsigned long long)v[1], (unsigned long long)v[2]);
+            return 1;
+        }
+    }
     /* The game, a load, the game, a load, the game, a load, the game */
     frames(1000, 500);
     frames(100, 10);

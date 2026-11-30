@@ -13,6 +13,7 @@
 #include <retro_atomic.h>
 #include "aio.h"
 #include "common/assert.h"
+#include "common/io_stats.h"
 #include "common/logging/log.h"
 #include "common/run_once.h"
 #include "core/libraries/kernel/equeue.h"
@@ -47,6 +48,8 @@ struct AioBatch {
     retro_atomic_int_t flight{0};
     bool write = false;
     u32 count = 0;
+    // The frame its reads were asked in, for the frame notes (common/io_stats.h)
+    unsigned asked_frame = 0;
     std::array<OrbisKernelAioRWRequest, AioMaxBatch> requests{};
 };
 
@@ -92,6 +95,9 @@ static void AioWorker(void*) {
                                   failed ? ORBIS_KERNEL_AIO_STATE_ABORTED
                                          : ORBIS_KERNEL_AIO_STATE_COMPLETED) ||
              ((expected = static_cast<s32>(retro_atomic_load_acquire_int(&batch->state))), false));
+            if (!batch->write) {
+                io_stats_done(batch->asked_frame, batch->count);
+            }
             // Done with it: nothing of the game's is touched from here, and the time it held
             // moves on
             retro_atomic_store_release_int(&batch->flight, 0);
@@ -157,6 +163,7 @@ static OrbisKernelAioSubmitId Submit(const OrbisKernelAioRWRequest* req, u32 cou
     }
     batch.write = write;
     batch.count = count;
+    batch.asked_frame = write ? 0 : io_stats_asked(count);
     std::memcpy(batch.requests.data(), req, count * sizeof(*req));
     retro_atomic_store_relaxed_int(&batch.state, ORBIS_KERNEL_AIO_STATE_PROCESSING);
     retro_atomic_store_release_int(&batch.flight, 1);
