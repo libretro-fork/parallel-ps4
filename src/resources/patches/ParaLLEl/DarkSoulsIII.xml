@@ -160,4 +160,82 @@
             <Line Type="mask_jump32" Address="C5 FA 10 4D DC C5 F2 59 0D ?? ?? ?? ?? C5 FA 58 C1 C5 FA 11 03" Value="488D6424D8C5F8113C244889442410C7442418CDCC4C3EC744241C0000F041C74424200000803FC744242400000000488B832CFDFFFF4885C07463C5FA10B808010000C5C2597C241CC5F82E7C2420734D7A4BC5F82E7C24247643C5FA117C241CC7442418CDCC4C3FC5FA107C2418C4E341217C241C10E8@ds3pow;C5FA117C241CC5FA107C2420C5C25C7C241CC5F259CFC5F8103C24488B442410EB10C5F8103C24488B442410C5F2594C2418488D642428" Target="cave" Offset="5" Size="8"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Shadow Map Resolution Highest"
+              Group="Shadow Quality"
+              Choice="Highest everywhere"
+              GroupNote="Shadow detail, as Bloodborne's. The game's graphics settings are kept per area, in its graphics param files (param/drawparam, one for each map and each of its lighting variants), and each area picks its own. These choices change the values in those files as the game reads them: the game's own settings, with no code changed, in every version of the game. Each choice raises a setting to a level the game itself uses in some of its areas, so nothing is asked of the engine that it does not do somewhere already. A change applies at the next start of the game."
+              Note="Every area's shadows drawn into the largest shadow map the game uses: Shadow Map Resolution 3, which 38 of the 131 values in its drawparam files have (82 are 0, 6 are 1, 5 are 2); the areas set lower get 3 too. More GPU time and memory where it was lower, nothing elsewhere. What the steps between 0 and 3 are in pixels is not known."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="ShadowParam" Field="Shadow Map Resolution" Op="max" Value="3"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Shadow Distance x1.5"
+              Group="Shadow Distance"
+              Choice="1.5 times as far"
+              GroupNote="How far shadows are drawn, as Bloodborne's. The game's graphics settings are kept per area, in its graphics param files (param/drawparam, one for each map and each of its lighting variants), and each area picks its own. These choices change the values in those files as the game reads them: the game's own settings, with no code changed, in every version of the game. Each choice raises a setting to a level the game itself uses in some of its areas, so nothing is asked of the engine that it does not do somewhere already. A change applies at the next start of the game."
+              Note="Shadows reach 1.5 times as far before they fade: the far cascades (Cascade Dist 1->2 and 2->3) and the fade (Far Fade Start, Far Fade Dist) of every area are multiplied by 1.5. The nearest cascade is left as it is, so shadows near the player keep their detail; the far ones are spread over more ground, so they are coarser. Best with Shadow Quality at Highest."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 1->2" Op="mul" Value="1.5"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 2->3" Op="mul" Value="1.5"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Start" Op="mul" Value="1.5"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Dist" Op="mul" Value="1.5"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Shadow Distance x2"
+              Group="Shadow Distance"
+              Choice="2 times as far"
+              Note="Shadows reach 2 times as far before they fade: the far cascades (Cascade Dist 1->2 and 2->3) and the fade (Far Fade Start, Far Fade Dist) of every area are multiplied by 2. The nearest cascade is left as it is, so shadows near the player keep their detail; the far ones are spread over more ground, so they are coarser. Best with Shadow Quality at Highest."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 1->2" Op="mul" Value="2"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 2->3" Op="mul" Value="2"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Start" Op="mul" Value="2"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Dist" Op="mul" Value="2"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Shadow Distance x3"
+              Group="Shadow Distance"
+              Choice="3 times as far"
+              Note="Shadows reach 3 times as far before they fade: the far cascades (Cascade Dist 1->2 and 2->3) and the fade (Far Fade Start, Far Fade Dist) of every area are multiplied by 3. The nearest cascade is left as it is, so shadows near the player keep their detail; the far ones are spread over more ground, so they are coarser. Best with Shadow Quality at Highest."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 1->2" Op="mul" Value="3"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Cascade Dist 2->3" Op="mul" Value="3"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Start" Op="mul" Value="3"/>
+            <Line Type="gparam" Param="ShadowParam" Field="Far Fade Dist" Op="mul" Value="3"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Depth of Field Quality High"
+              Group="Depth of Field Quality"
+              Choice="High"
+              GroupNote="The quality of the depth of field blur, as Bloodborne's. The game's graphics settings are kept per area, in its graphics param files (param/drawparam, one for each map and each of its lighting variants), and each area picks its own. These choices change the values in those files as the game reads them: the game's own settings, with no code changed, in every version of the game. Each choice raises a setting to a level the game itself uses in some of its areas, so nothing is asked of the engine that it does not do somewhere already. A change applies at the next start of the game."
+              Note="Depth of field (the blur of what is out of focus) at DepthOfFieldQuality 8 at least, in every area: areas set lower are raised to 8 (the game's areas use 1 to 12; 76 of its 92 values are below 8). That a higher number is a finer blur is read from its name; it is not confirmed."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="Setting Info" Field="DepthOfFieldQuality" Op="max" Value="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Dark Souls III"
+              Name="Depth of Field Quality Highest"
+              Group="Depth of Field Quality"
+              Choice="Highest"
+              Note="Depth of field (the blur of what is out of focus) at DepthOfFieldQuality 12, the highest any of the game's areas has, in every area. That a higher number is a finer blur is read from its name; it is not confirmed."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="gparam" Param="Setting Info" Field="DepthOfFieldQuality" Op="max" Value="12"/>
+        </PatchList>
+    </Metadata>
 </Patch>

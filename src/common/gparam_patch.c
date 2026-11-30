@@ -192,7 +192,7 @@ static int gparam_apply_one(unsigned char* data, size_t len, const gparam_rule_t
     uint32_t i;
     int changed = 0;
     static const unsigned char magic[8] = {'f', 0, 'i', 0, 'l', 0, 't', 0};
-    /* Version 3 (Bloodborne) and 5 (Dark Souls III, Sekiro): the same layout of params,
+    /* Version 3 (Bloodborne, Dark Souls III) and 5 (Sekiro): the same layout of params,
      * fields and values, all this reads */
     if (len < 0x30 || memcmp(data, magic, 8) != 0 ||
         (gparam_le32(data + 8) != 3 && gparam_le32(data + 8) != 5))

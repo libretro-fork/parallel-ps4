@@ -285,7 +285,7 @@ static void parallel_patches(int argc, char** argv) {
         /* Bloodborne has nineteen more: the Model Detail group's, the Frame Rate
          * group's, the graphics settings' (gparam lines), Job Wait Pause and HLE
          * Emulation (an emevd line) */
-        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 9u : 14u), "its patches");
+        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 15u : 14u), "its patches");
         if (f == 1) {
             /* Dark Souls III's event scripts are of the same family (0xCD) */
             const int hle = find(&cat, "HLE Emulation");
@@ -315,6 +315,16 @@ static void parallel_patches(int argc, char** argv) {
                           strcmp(cat.entries[unlock].group, "Frame Rate") == 0 &&
                           strstr(cat.entries[unlock].rates, "display") != NULL,
                       "Dark Souls III's Unlock FPS, rated, for every version");
+            }
+            {
+                /* Bloodborne's graphics settings, by the names in its own param files */
+                const int shadow = find(&cat, "Shadow Map Resolution Highest");
+                const int dof = find(&cat, "Depth of Field Quality Highest");
+                CHECK(shadow >= 0 && cat.entries[shadow].versions[0] == '\0' &&
+                          strcmp(cat.entries[shadow].group, "Shadow Quality") == 0,
+                      "Dark Souls III's Shadow Quality, for every version");
+                CHECK(dof >= 0 && strcmp(cat.entries[dof].group, "Depth of Field Quality") == 0,
+                      "Dark Souls III's Depth of Field Quality");
             }
         }
         if (f == 2) {
@@ -418,7 +428,7 @@ static void parallel_patches(int argc, char** argv) {
             size_t n, first = 0;
             unsigned m;
             CHECK(cat.entries[entry].versions[0] == '\0', "for every version");
-            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 9u : 14u),
+            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 15u : 14u),
                   "a metadata for each patch");
             for (m = 0; m < cat.metadata_count; m++) {
                 const char* name = rxml_node_attrib(cat.metadata[m].node, "Name");

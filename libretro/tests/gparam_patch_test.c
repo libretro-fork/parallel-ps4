@@ -163,7 +163,7 @@ static void test_plain(void) {
     CHECK(gparam_apply(d, len, rules, 1) == 0);
     CHECK(gparam_rule_parse(&rules[0], "Other", "Shadow Map Resolution", "min", "0"));
     CHECK(gparam_apply(d, len, rules, 1) == 1 && get32(d + OTHER_AT) == 0);
-    /* Version 5 (Dark Souls III, Sekiro) has the same layout: read the same way */
+    /* Version 5 (Sekiro) has the same layout: read the same way */
     d[8] = 5;
     CHECK(gparam_rule_parse(&rules[0], "Other", "Shadow Map Resolution", "set", "2"));
     CHECK(gparam_apply(d, len, rules, 1) == 1 && get32(d + OTHER_AT) == 2);
