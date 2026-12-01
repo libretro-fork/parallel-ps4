@@ -273,6 +273,19 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
     }
 }
 
+// A type-0 packet's words, @available of them at @body, written to the registers from its base
+// on, those within the register file
+void Liverpool::WriteType0(const PM4Header* header, const u32* body, size_t available) {
+    const u32 base = header->type0.base.Value();
+    u32 count = header->type0.NumWords();
+    if (count > available) {
+        count = static_cast<u32>(available);
+    }
+    for (u32 i = 0; i < count && base + i < Regs::NumRegs; ++i) {
+        regs.reg_array[base + i] = body[i];
+    }
+}
+
 Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
 
     const uintptr_t base_addr = reinterpret_cast<uintptr_t>(dcb.data());
@@ -286,10 +299,14 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
         default:
             UNREACHABLE_MSG("Wrong PM4 type %u", type);
             break;
-        case 0:
-            UNREACHABLE_MSG("Unimplemented PM4 type 0, base reg: %u, size: %u",
-                            header->type0.base.Value(), header->type0.NumWords());
-            break;
+        case 0: {
+            // A type-0 packet writes its words to registers one after another from its base,
+            // as the command processor does (Dark Souls III has one, base 1, as it enters an
+            // area). It stopped the core with "Unimplemented PM4 type 0".
+            WriteType0(header, dcb.data() + 1, dcb.size() - 1);
+            dcb = NextPacket(dcb, header->type0.NumWords() + 1);
+            continue;
+        }
         case 2:
             // Type-2 packet are used for padding purposes
             dcb = NextPacket(dcb, 1);
@@ -993,6 +1010,17 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         if (header->type == 2) {
             // Type-2 packet are used for padding purposes
             next_dw_off = 1;
+            acb = NextPacket(acb, next_dw_off);
+            if constexpr (!is_indirect) {
+                *queue.read_addr += next_dw_off;
+                *queue.read_addr %= queue.ring_size_dw;
+            }
+            continue;
+        }
+
+        if (header->type == 0) {
+            // Registers written one after another, as in the graphics queue
+            WriteType0(header, reinterpret_cast<const u32*>(header) + 1, next_dw_off - 1);
             acb = NextPacket(acb, next_dw_off);
             if constexpr (!is_indirect) {
                 *queue.read_addr += next_dw_off;
