@@ -212,9 +212,10 @@ void GetAppVersion(char* out, size_t size) {
 }
 
 // A mask_jump32 or cave_code line's Value: hex bytes, and @Name for the rel32 to a cave_code
-// line's code (label - (its place + 4)), into @out as they will be at @at; how many bytes,
-// or -1 when a pair is not hex or a Name is not one put there. A Name runs over letters,
-// digits and _, so one with more bytes after it ends with a ; (E8@pow;C3), which is skipped
+// line's code or a cave_ref line's place (label - (its place + 4)), into @out as they will be
+// at @at; how many bytes, or -1 when a pair is not hex or a Name is not one put there. A
+// Name runs over letters, digits and _, so one with more bytes after it ends with a ;
+// (E8@pow;C3), which is skipped
 long ParsePayload(const char* hex, u8* out, size_t size, uintptr_t at) {
     size_t count = 0;
     size_t i = 0;
@@ -274,11 +275,12 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
         const bool is_emevd = strcmp(type, "emevd") == 0;
         const bool is_param = strcmp(type, "param") == 0;
         const bool is_cave_code = strcmp(type, "cave_code") == 0;
+        const bool is_cave_ref = strcmp(type, "cave_ref") == 0;
         // A rate line with an Offset is found by its pattern, as a mask line is: every version
         const bool is_rate_mask =
             patch_rate_is_line(type) && patch_line.attribute("Offset").value()[0] != '\0';
         if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd &&
-            !is_param && !is_cave_code &&
+            !is_param && !is_cave_code && !is_cave_ref &&
             !is_rate_mask) {
             continue;
         }
@@ -351,6 +353,43 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
                 strlcpy(cave_labels[cave_label_count].name, label,
                         sizeof(cave_labels[0].name));
                 cave_labels[cave_label_count].address = at;
+                cave_label_count++;
+            }
+            continue;
+        }
+
+        if (is_cave_ref) {
+            // The core's own kind of line: a place in the game (a global it reads, say) by its
+            // Name, for mask_jump32 and cave_code lines to reach as @Name (a rel32 to it, as an
+            // instruction's [rip+rel32]) wherever this version of the game has it. Address is
+            // the pattern of an instruction of the game that reaches it rip-relative, Offset
+            // where its rel32 is from the pattern's start, Tail the bytes of the instruction
+            // after the rel32 (an immediate; 0 when empty). Put first in a patch: a line using
+            // @Name before it, or where the pattern is not found, is not applied.
+            const char* const label = patch_line.attribute("Name").value();
+            const char* const pattern = patch_line.attribute("Address").value();
+            const char* const offset = patch_line.attribute("Offset").value();
+            const size_t label_length = strlen(label);
+            if (label_length != 0 && FindCaveLabel(label, label_length) != 0) {
+                continue;
+            }
+            const uintptr_t found = offset[0] ? PatternScan(pattern) : 0;
+            if (label_length == 0 || label_length >= sizeof(cave_labels[0].name) ||
+                cave_label_count == CaveLabelsMax || !offset[0]) {
+                LOG_ERROR(Loader, "Patch %s: its cave_ref line %s is not one, not applied",
+                          current_patch_name, label);
+            } else if (found == 0) {
+                LOG_ERROR(Loader, "Patch %s: the pattern of %s is not in the game, not applied: %s",
+                          current_patch_name, label, pattern);
+            } else {
+                const uintptr_t at = found + static_cast<uintptr_t>(strtoul(offset, nullptr, 0));
+                const uintptr_t tail =
+                    static_cast<uintptr_t>(strtoul(patch_line.attribute("Tail").value(), nullptr, 0));
+                s32 rel;
+                memcpy(&rel, reinterpret_cast<const void*>(at), sizeof(rel));
+                strlcpy(cave_labels[cave_label_count].name, label, sizeof(cave_labels[0].name));
+                cave_labels[cave_label_count].address =
+                    static_cast<uintptr_t>(static_cast<s64>(at + 4 + tail) + rel);
                 cave_label_count++;
             }
             continue;
