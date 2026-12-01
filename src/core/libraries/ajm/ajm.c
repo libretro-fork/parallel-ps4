@@ -176,7 +176,7 @@ u32 PS4_SYSV_ABI sceAjmInstanceCodecType(u32 instance_id) {
 int PS4_SYSV_ABI sceAjmInstanceCreate(u32 context_id, u32 codec_type, u64 flags,
                                       u32* out_instance) {
     ajm_context_t* c;
-    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_INFO, "sceAjmInstanceCreate",
+    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_DEBUG, "sceAjmInstanceCreate",
           "called context = %u, codec_type = %s, flags = 0x%llx", context_id,
           enum_name(&enum_names_AjmCodecType, (int64_t)codec_type), (unsigned long long)flags);
     c = ajm_find_context(context_id);
@@ -188,7 +188,7 @@ int PS4_SYSV_ABI sceAjmInstanceCreate(u32 context_id, u32 codec_type, u64 flags,
 
 int PS4_SYSV_ABI sceAjmInstanceDestroy(u32 context_id, u32 instance_id) {
     ajm_context_t* c;
-    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_INFO, "sceAjmInstanceDestroy",
+    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_DEBUG, "sceAjmInstanceDestroy",
           "called context = %u, instance = %u", context_id, instance_id);
     c = ajm_find_context(context_id);
     if (c == NULL) {

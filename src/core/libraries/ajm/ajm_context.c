@@ -196,7 +196,7 @@ s32 ajm_context_instance_create(ajm_context_t* c, u32 codec_type, u64 flags, u32
     }
     retro_atomic_store_relaxed_int(&c->instance_next, (index + 1) % NUM_INSTANCE_SLOTS);
     *out_instance = ((u32)index + 1) | (codec_type << 14);
-    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_INFO, "InstanceCreate", "instance = %u", *out_instance);
+    c_log(C_LOG_LIB_AJM, C_LOG_LEVEL_DEBUG, "InstanceCreate", "instance = %u", *out_instance);
     return ORBIS_OK;
 }
 

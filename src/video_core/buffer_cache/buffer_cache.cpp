@@ -450,7 +450,10 @@ void BufferCache::WaitWritebacks(VAddr addr, u64 size, bool on_gpu_thread) {
     }
     if (on_gpu_thread) {
         WaitWritebacksHere(addr, size);
-    } else {
+    } else if (WritebackLanding(addr, size)) {
+        // From another thread only when one lands in it: the round trip to the GPU thread
+        // waited out the frame it was recording, for every map and unmap the game made while
+        // anything at all was being read back
         liverpool->SendCommand<true>([this, addr, size] { WaitWritebacksHere(addr, size); });
     }
 }
