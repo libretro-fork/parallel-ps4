@@ -61,6 +61,10 @@ typedef struct patch_catalog_entry {
     /* FrameRate="1": the rate picked is the game's frame rate, and the
      * frontend's: the core runs at it */
     int frame_rate;
+    /* ExtraMemory="<MB>": the game needs that much memory more than a console's while the
+     * patch is on (a larger heap of its own); the core gives it at least that much (its
+     * Extra Memory option is raised to it, never lowered). 0 when not given. */
+    unsigned extra_memory;
     /* The sizes ("1920x1080") a patch is for, or NULL: Display, the size of
      * the picture the game puts out, and Render, the size it draws at. The
      * first patch of a group may give the group's sizes with no patch on

@@ -163,6 +163,11 @@ static int patch_catalog_read(patch_catalog_t* cat, unsigned* cap, struct rxml_n
                 const char* frame_rate = rxml_node_attrib(node, "FrameRate");
                 e->frame_rate = frame_rate && strcmp(frame_rate, "1") == 0;
             }
+            {
+                const char* extra = rxml_node_attrib(node, "ExtraMemory");
+                const unsigned long mb = extra ? strtoul(extra, NULL, 10) : 0;
+                e->extra_memory = mb > 20000 ? 20000u : (unsigned)mb;
+            }
             patch_catalog_key(e->key, sizeof(e->key), serial, name);
             entry = (int)cat->count++;
         } else {

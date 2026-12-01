@@ -306,6 +306,14 @@ static void parallel_patches(int argc, char** argv) {
                   "the Resolution group, for every version");
             CHECK(patch_catalog_match(&cat, "Resolution", -1, "Resolution") == -1,
                   "no choice of it is the game's own 1920x1080");
+            {
+                /* Above 2560x1440 the game's graphics heap is made larger, and the memory
+                 * that takes is asked for (ExtraMemory) */
+                const int r2160 = find(&cat, "Resolution 3840x2160 (16:9)");
+                CHECK(r2160 >= 0 && cat.entries[r2160].extra_memory == 2112u &&
+                          cat.entries[r720].extra_memory == 0u,
+                      "the memory 3840x2160 needs, none at 1280x720");
+            }
         }
         if (f == 1) {
             /* Dark Souls III's event scripts are of the same family (0xCD) */

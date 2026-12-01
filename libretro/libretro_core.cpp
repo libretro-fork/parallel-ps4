@@ -587,6 +587,15 @@ void ReadPatchOptions(Libretro::SharedOptions& options) {
         break;
       }
     }
+    // A patch that needs more memory than a console's gets it (ExtraMemory): the Extra
+    // Memory option is raised to the most any patch switched on asks for
+    for (unsigned i = 0; i < patch_catalog.count; i++) {
+      if (options.patches_on[i / 32] & (1u << (i % 32))) {
+        options.extra_dmem_mbytes = std::max<std::int32_t>(
+            options.extra_dmem_mbytes,
+            static_cast<std::int32_t>(patch_catalog.entries[i].extra_memory));
+      }
+    }
 }
 
 // The sticks' dead zone, in libretro's units (0..0x7fff); read where the sticks are, here

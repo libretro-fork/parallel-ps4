@@ -334,10 +334,14 @@
               Choice="3200x1800 (16:9)"
               Display="3200x1800"
               Render="3200x1800"
+              ExtraMemory="1568"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="800C000008070000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000000201000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000000201000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000000201000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -346,10 +350,14 @@
               Choice="3840x2160 (16:9)"
               Display="3840x2160"
               Render="3840x2160"
+              ExtraMemory="2112"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="000F000070080000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000002401000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000002401000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000002401000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -382,10 +390,14 @@
               Choice="2560x1600 (16:10)"
               Display="2560x1600"
               Render="2560x1600"
+              ExtraMemory="1216"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="000A000040060000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -406,10 +418,14 @@
               Choice="3440x1440 (21:9)"
               Display="3440x1440"
               Render="3440x1440"
+              ExtraMemory="1392"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="700D0000A0050000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000F700000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000F700000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000F700000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -418,10 +434,14 @@
               Choice="5120x2160 (21:9)"
               Display="5120x2160"
               Render="5120x2160"
+              ExtraMemory="2688"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="0014000070080000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000004801000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000004801000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000004801000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -430,10 +450,14 @@
               Choice="3840x1080 (32:9)"
               Display="3840x1080"
               Render="3840x1080"
+              ExtraMemory="1216"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="000F000038040000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="000000EC00000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
@@ -442,10 +466,14 @@
               Choice="5120x1440 (32:9)"
               Display="5120x1440"
               Render="5120x1440"
+              ExtraMemory="1904"
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="80 07 00 00 38 04 00 00 00 00 C0 3F 00 00 C0 3F" Value="00140000A0050000" Offset="0"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000001701000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000001701000000" Offset="8"/>
+            <Line Type="mask" Address="00 00 00 0C 00 00 00 00 00 00 00 C0 00 00 00 00 00 00 00 02 00 00 00 00" Value="0000001701000000" Offset="8"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
