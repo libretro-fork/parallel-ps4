@@ -15,6 +15,7 @@
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
+#include "video_core/texture_cache/info_memo.h"
 #include "video_core/texture_cache/tile_manager.h"
 
 namespace AmdGpu {
@@ -164,6 +165,12 @@ public:
 
     /// Links the stencil plane of a depth surface to its depth image.
     void AssociateStencil(ImageId depth_id, const ImageInfo& depth_info);
+
+    /// The description of a texture bound by @sharp as @res, as ImageDesc(sharp, res): its
+    /// image's (ImageInfo) is the one worked out before for the same T#, when there is one
+    /// (info_memo). One thread: the GPU's.
+    void MakeTextureDesc(ImageDesc& desc, const AmdGpu::Image& sharp,
+                         const Shader::ImageResource& res);
 
     /// Changes whenever an image is registered or unregistered: the images found for a
     /// question stay the answer, and stay there, while it is the same
@@ -449,6 +456,10 @@ private:
     static constexpr size_t FIND_MEMO_SIZE = 256;
     std::array<FindMemo, FIND_MEMO_SIZE> find_memo{};
     u64 image_generation{1};
+    // The ImageInfo of each T# a texture was bound by lately (MakeTextureDesc): a pure
+    // function of its eight words and the resource's depth flag
+    info_memo_t info_memo;
+    ImageInfo info_memo_infos[INFO_MEMO_SLOTS];
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
     BlitHelper blit_helper;

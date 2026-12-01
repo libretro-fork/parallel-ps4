@@ -1329,7 +1329,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
             VideoCore::ImageId& image_id = image_bindings[num_images].image_id;
             VideoCore::TextureCache::ImageDesc& desc = image_bindings[num_images].desc;
             ++num_images;
-            new (&desc) VideoCore::TextureCache::ImageDesc(tsharp, image_desc);
+            texture_cache.MakeTextureDesc(desc, tsharp, image_desc);
 
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);

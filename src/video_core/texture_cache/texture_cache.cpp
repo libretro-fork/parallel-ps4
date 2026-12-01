@@ -88,6 +88,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
       readback_linear_images{emu_settings_get_readback_linear_images_enabled()} {
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
+    info_memo_init(&info_memo);
 
     // Made once at the most the GPU can hold, so no frame ever grows them; the other two
     // double only past what a frame normally holds.
@@ -953,6 +954,26 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
                     address, size);
     }
     return {};
+}
+
+void TextureCache::MakeTextureDesc(ImageDesc& desc, const AmdGpu::Image& sharp,
+                                   const Shader::ImageResource& res) {
+    // What ImageInfo(sharp, res) reads: the T# and whether it is read as depth (and whether
+    // the console is a Pro, the same all the way)
+    static_assert(sizeof(AmdGpu::Image) == 8 * sizeof(u32));
+    u32 key[INFO_MEMO_KEY_WORDS];
+    memcpy(key, &sharp, sizeof(AmdGpu::Image));
+    key[8] = res.is_depth ? 1u : 0u;
+    unsigned slot = 0;
+    if (info_memo_find(&info_memo, key, &slot)) {
+        desc.info = info_memo_infos[slot];
+    } else {
+        new (&desc.info) ImageInfo(sharp, res);
+        info_memo_infos[slot] = desc.info;
+        info_memo_store(&info_memo, slot, key);
+    }
+    new (&desc.view_info) ImageViewInfo(sharp, res);
+    desc.type = res.is_written ? BindingType::Storage : BindingType::Texture;
 }
 
 ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
