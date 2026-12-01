@@ -591,9 +591,12 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
         u64 expected_size =
             (static_cast<u64>(image_info.size.width) * static_cast<u64>(image_info.size.height) *
              static_cast<u64>(image_info.size.depth) * static_cast<u64>(image_info.num_bits) / 8);
+        // Said for the first few: each is long
+        static retro_atomic_int_t said_overlap{0};
+        if (retro_atomic_fetch_add_int(&said_overlap, 1) < 4) {
         LOG_ERROR(
             Render_Vulkan,
-            "Unresolvable image overlap with equal memory address:\n"
+            "Image overlap with equal memory address taken as a new image:\n"
             "=== OLD IMAGE (cached) ===\n"
             "  Address:        0x%" PRIxPTR "\n"
             "  Size:           0x%x bytes\n"
@@ -699,8 +702,15 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
             (static_cast<double>(image_info.guest_size) / expected_size - 1.0) * 100.0,
             merged_image_id.index, static_cast<int>(binding), scheduler.CurrentTick(),
             scheduler.CurrentTick() - cache_image.tick_accessed_last);
+        }
 
-        UNREACHABLE_MSG("Encountered unresolvable image overlap with equal memory address.");
+        // Another image at the same address, larger in the game's memory with the same tiling
+        // and no more mips or layers (Sekiro, after a while in game): the address taken by a new
+        // image, as one of another tiling is above. It stopped the core here before.
+        if (safe_to_delete) {
+            FreeImage(cache_image_id);
+        }
+        return {merged_image_id, -1, -1};
     }
 
     // Right overlap, the image requested is a possible subresource of the image from cache.
