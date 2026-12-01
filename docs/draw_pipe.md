@@ -47,7 +47,8 @@ does not wait for stage B, save when the ring between them is full.
 3. Shader user data through a snapshot the rasterizer installs per draw: `Shader::Info`'s
    `UserData()`, `FlatBuf()` and `FlatSize()` read a thread's own view (`ud_views`, none on
    every thread for now) or the Info's own. Done.
-4. The ring (C89, `retro_spsc`-like, with the full-ring event) and stage B's thread
-   (`rthreads`), behind the core option: draws and dispatches go through it, everything else
-   too, in order.
+4. The ring (C89, `video_core/amdgpu/draw_ring.h`, `libretro/tests/draw_ring_test.c`):
+   packets written in place and read where they lie, the one wait the ring full. Done. Then
+   stage B's thread (`rthreads`), behind the core option: draws and dispatches go through
+   it, everything else too, in order.
 5. Measure in a game; then the constant ring (stage A copies small read-only buffers itself).

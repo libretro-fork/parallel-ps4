@@ -525,6 +525,14 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/reg_blocks_test.c src/video_core/amdgpu/reg_blocks.c -o "$OUT/reg_blocks_test"
 "$OUT/reg_blocks_test"
+# The draw pipe's ring between its two threads: packets whole and in order, the ring full, cancelled
+for san in address,undefined thread; do
+    build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/draw_ring_test.c src/video_core/amdgpu/draw_ring.c $L/queues/retro_spsc.c \
+        $L/rthreads/retro_eventcount.c $L/rthreads/rthreads.c $L/features/features_cpu.c \
+        -o "$OUT/draw_ring_test" -lpthread
+    "$OUT/draw_ring_test"
+done
 # The frames' ten-bit format on a device, and a readback's narrowing of it to XRGB8888
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
     libretro/tests/frame_narrow_device_test.c -o "$OUT/frame_narrow_device_test" -ldl
