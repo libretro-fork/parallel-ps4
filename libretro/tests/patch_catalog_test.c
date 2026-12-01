@@ -292,8 +292,21 @@ static void parallel_patches(int argc, char** argv) {
         entry = find(&cat, "Lower Audio Latency");
         /* Bloodborne has nineteen more: the Model Detail group's, the Frame Rate
          * group's, the graphics settings' (gparam lines), Job Wait Pause and HLE
-         * Emulation (an emevd line) */
-        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 16u : 15u), "its patches");
+         * Emulation (an emevd line); Dark Souls III and Sekiro have the eighteen sizes of
+         * their Resolution group too */
+        CHECK(entry >= 0 && cat.count == (f == 0 ? 21u : f == 1 ? 34u : 33u), "its patches");
+        if (f != 0) {
+            /* Resolution, the sizes of Bloodborne's, found by their patterns: every version */
+            const int r1800 = find(&cat, "Resolution 3200x1800 (16:9)");
+            const int r720 = find(&cat, "Resolution 1280x720 (16:9)");
+            CHECK(r1800 >= 0 && r720 >= 0 && r720 < r1800 &&
+                      strcmp(cat.entries[r1800].group, "Resolution") == 0 &&
+                      cat.entries[r1800].versions[0] == '\0' &&
+                      strcmp(cat.entries[r1800].display, "3200x1800") == 0,
+                  "the Resolution group, for every version");
+            CHECK(patch_catalog_match(&cat, "Resolution", -1, "Resolution") == -1,
+                  "no choice of it is the game's own 1920x1080");
+        }
         if (f == 1) {
             /* Dark Souls III's event scripts are of the same family (0xCD) */
             const int hle = find(&cat, "HLE Emulation");
@@ -436,7 +449,7 @@ static void parallel_patches(int argc, char** argv) {
             size_t n, first = 0;
             unsigned m;
             CHECK(cat.entries[entry].versions[0] == '\0', "for every version");
-            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 16u : 15u),
+            CHECK(cat.metadata_count == (f == 0 ? 21u : f == 1 ? 34u : 33u),
                   "a metadata for each patch");
             for (m = 0; m < cat.metadata_count; m++) {
                 const char* name = rxml_node_attrib(cat.metadata[m].node, "Name");
