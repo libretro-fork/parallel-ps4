@@ -89,34 +89,37 @@
               Name="Highest Model Detail Everywhere"
               Group="Model Detail"
               Choice="Highest everywhere"
-              GroupNote="How much detail models are drawn with. The game picks a detail level for each model's mesh and for its textures from its distance; each choice shifts that pick, the same way, everywhere. Found by the game's own code, so every version of the game that has it gets it."
-              Note="Every model is drawn with its most detailed mesh, and its full-detail textures, at any distance: the bias is -2. It costs GPU time: more triangles far away. The game picks two detail levels for each model from its distance, one for its mesh and one for its textures, each 0 (full) to 2, from its LodBank, then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. Found by the game's own code, so every version of the game that has it gets it."
+              GroupNote="How much detail models are drawn with. The game picks a detail level for each model from its distance; each choice shifts that pick, the same way, everywhere. Found by the game's own code, so every version of the game that has it gets it."
+              Note="Every model is drawn with its most detailed mesh at any distance: the bias is -2. It costs GPU time: more triangles far away. The game keeps two detail levels for each model, the one it fades from and the one it fades to (picked from its distance, 0 (full) to 2, from its LodBank), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts. Found by the game's own code, so every version of the game that has it gets it."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 0D ?? ?? ?? ?? 41 8B 47 78 BB 02 00 00 00 01 C8 83 F8 03" Value="B9FEFFFFFF90" Offset="0"/>
+            <Line Type="mask_jump32" Address="41 03 4F 7C 78 0D 83 F9 03 B8 02 00 00 00 0F 4D C8 89 CA 41 89 97 98 00 00 00 48 8B 45 A0" Value="41899798000000413B9794000000751550418B477C4189477841C787800000000000803F58" Target="cave" Offset="19" Size="7"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Sekiro: Shadows Die Twice"
               Name="Lower Model Detail Everywhere"
               Group="Model Detail"
               Choice="Lower"
-              Note="Every model drops one detail level sooner: the bias is 1, so a model drawn at full detail is drawn at level 1, and one at level 1 at level 2. Faster, less detail. The game picks two detail levels for each model from its distance, one for its mesh and one for its textures, each 0 (full) to 2, from its LodBank, then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. Found by the game's own code, so every version of the game that has it gets it."
+              Note="Every model drops one detail level sooner: the bias is 1, so a model drawn at full detail is drawn at level 1, and one at level 1 at level 2. Faster, less detail. The game keeps two detail levels for each model, the one it fades from and the one it fades to (picked from its distance, 0 (full) to 2, from its LodBank), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts. Found by the game's own code, so every version of the game that has it gets it."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 0D ?? ?? ?? ?? 41 8B 47 78 BB 02 00 00 00 01 C8 83 F8 03" Value="B90100000090" Offset="0"/>
+            <Line Type="mask_jump32" Address="41 03 4F 7C 78 0D 83 F9 03 B8 02 00 00 00 0F 4D C8 89 CA 41 89 97 98 00 00 00 48 8B 45 A0" Value="41899798000000413B9794000000751550418B477C4189477841C787800000000000803F58" Target="cave" Offset="19" Size="7"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Sekiro: Shadows Die Twice"
               Name="Lowest Model Detail Everywhere"
               Group="Model Detail"
               Choice="Lowest everywhere"
-              Note="Every model is drawn with its least detailed mesh and textures at any distance: the bias is 2. The fastest, the least detail. The game picks two detail levels for each model from its distance, one for its mesh and one for its textures, each 0 (full) to 2, from its LodBank, then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. Found by the game's own code, so every version of the game that has it gets it."
+              Note="Every model is drawn with its least detailed mesh at any distance: the bias is 2. The fastest, the least detail. The game keeps two detail levels for each model, the one it fades from and the one it fades to (picked from its distance, 0 (full) to 2, from its LodBank), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps each sum within 0 to 2, unless the debug menu's LOD level override is set. It loads that bias once, in one place, for both levels and every model; this puts a fixed bias there in place of the load. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts. Found by the game's own code, so every version of the game that has it gets it."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 0D ?? ?? ?? ?? 41 8B 47 78 BB 02 00 00 00 01 C8 83 F8 03" Value="B90200000090" Offset="0"/>
+            <Line Type="mask_jump32" Address="41 03 4F 7C 78 0D 83 F9 03 B8 02 00 00 00 0F 4D C8 89 CA 41 89 97 98 00 00 00 48 8B 45 A0" Value="41899798000000413B9794000000751550418B477C4189477841C787800000000000803F58" Target="cave" Offset="19" Size="7"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Sekiro: Shadows Die Twice"

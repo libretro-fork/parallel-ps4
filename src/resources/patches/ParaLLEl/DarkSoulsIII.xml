@@ -39,37 +39,40 @@
               Name="Highest Model Detail Everywhere"
               Group="Model Detail"
               Choice="Highest everywhere"
-              GroupNote="How much detail models are drawn with. The game picks a detail level for each model's mesh and for its textures from its distance; each choice shifts that pick, the same way, everywhere. Found by the game's own code, so every version of the game that has it gets it."
-              Note="Every model is drawn with its most detailed mesh, and its full-detail textures, at any distance: the bias is -2. It costs GPU time: more triangles far away. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              GroupNote="How much detail models are drawn with. The game picks a detail level for each model from its distance; each choice shifts that pick, the same way, everywhere. Found by the game's own code, so every version of the game that has it gets it."
+              Note="Every model is drawn with its most detailed mesh at any distance: the bias is -2. It costs GPU time: more triangles far away. The game keeps two detail levels for each model, the one it fades from and the one it fades to, each 0 (full) to 2, picked from its distance from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BBFEFFFFFF90" Offset="0"/>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BBFEFFFFFF90" Offset="0"/>
+            <Line Type="mask_jump32" Address="03 59 74 78 0D 83 FB 02 B8 02 00 00 00 0F 4F D8 89 D8 89 81 8C 00 00 00 41 F6 40 10 01" Value="89818C0000003B8188000000750F508B4174894170C741780000803F58" Target="cave" Offset="18" Size="6"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
               Name="Lower Model Detail Everywhere"
               Group="Model Detail"
               Choice="Lower"
-              Note="Every model drops one detail level sooner: the bias is 1, so a model drawn at full detail is drawn at level 1, and one at level 1 at level 2. Faster, less detail. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              Note="Every model drops one detail level sooner: the bias is 1, so a model drawn at full detail is drawn at level 1, and one at level 1 at level 2. Faster, less detail. The game keeps two detail levels for each model, the one it fades from and the one it fades to, each 0 (full) to 2, picked from its distance from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BB0100000090" Offset="0"/>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BB0100000090" Offset="0"/>
+            <Line Type="mask_jump32" Address="03 59 74 78 0D 83 FB 02 B8 02 00 00 00 0F 4F D8 89 D8 89 81 8C 00 00 00 41 F6 40 10 01" Value="89818C0000003B8188000000750F508B4174894170C741780000803F58" Target="cave" Offset="18" Size="6"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
               Name="Lowest Model Detail Everywhere"
               Group="Model Detail"
               Choice="Lowest everywhere"
-              Note="Every model is drawn with its least detailed mesh and textures at any distance: the bias is 2. The fastest, the least detail. The game picks two detail levels for each model from its distance: one for its mesh, one for its textures, each 0 (full) to 2, from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there."
+              Note="Every model is drawn with its least detailed mesh at any distance: the bias is 2. The fastest, the least detail. The game keeps two detail levels for each model, the one it fades from and the one it fades to, each 0 (full) to 2, picked from its distance from the switch distances of its LodParam row (times the distance scales of its kind of model), then adds one bias of the game's own (the debug menu's LODレベルバイアス, 0) and keeps the sum within 0 to 2. It does that in one place, for both levels and every kind of model; this sets the bias there. A model changing detail level fades from one to the other, each drawn with half its pixels in a pattern, the two patterns making one whole; where the bias makes both levels the same mesh, the fade is ended at once (as the game does when a model first appears), or that mesh is drawn with one half only and holes show through it for as long as the fade lasts."
               PatchVer="1.0"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 70 78 0D 83 FB 02" Value="BB0200000090" Offset="0"/>
             <Line Type="mask" Address="8B 1D ?? ?? ?? ?? 31 C0 03 59 74 78 0D 83 FB 02" Value="BB0200000090" Offset="0"/>
+            <Line Type="mask_jump32" Address="03 59 74 78 0D 83 FB 02 B8 02 00 00 00 0F 4F D8 89 D8 89 81 8C 00 00 00 41 F6 40 10 01" Value="89818C0000003B8188000000750F508B4174894170C741780000803F58" Target="cave" Offset="18" Size="6"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
