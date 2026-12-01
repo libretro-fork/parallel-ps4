@@ -4,18 +4,6 @@
         <ID>CUSA08155</ID>
         <ID>CUSA07439</ID>
     </TitleID>
-    <Metadata Title="Dark Souls III: The Fire Fades Edition"
-              Name="30 FPS Fix (Proper Frame-Pacing)"
-              Note="Caps framerate to 30 with proper frame pacing."
-              Author="illusion"
-              PatchVer="1.0"
-              AppVer="01.03"
-              AppElf="eboot.bin">
-        <PatchList>
-            <Line Type="bytes" Address="0x01c041d6" Value="eb0e"/>
-            <Line Type="bytes" Address="0x025140c3" Value="be01000000eb03"/>
-        </PatchList>
-    </Metadata>
     <Metadata Title="Dark Souls III"
               Name="Debug Menu (READ NOTES)"
               Note="Left touchpad to open.\nThis patch requires files that are available on Nexus Mods, search for:\nnexusmods Dark Souls III Debug Menu PS4"

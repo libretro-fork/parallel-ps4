@@ -16,20 +16,6 @@
         </PatchList>
     </Metadata>
     <Metadata Title="Dark Souls III"
-              Name="30 FPS Fix (Proper Frame Pacing)"
-              Note="Caps framerate to 30 with proper frame pacing."
-              Author="illusion"
-              PatchVer="1.0"
-              AppVer="01.00"
-              AppElf="eboot.bin">
-        <PatchList>
-            <Line Type="bytes" Address="0x01c314f7" Value="c7430805000000"/>
-            <Line Type="bytes" Address="0x01c314fe" Value="eb07"/>
-            <Line Type="bytes" Address="0x031b9319" Value="be01000000"/>
-            <Line Type="bytes" Address="0x031b931e" Value="eb03"/>
-        </PatchList>
-    </Metadata>
-    <Metadata Title="Dark Souls III"
               Name="Enable MenuMan.EnableTopMenuDebug"
               Note="Enables Menu Debug, scroll to the right of settings to access during gameplay. (it doesn't have an icon)"
               Author="illusion"
