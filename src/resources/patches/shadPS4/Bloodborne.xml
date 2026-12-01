@@ -1757,6 +1757,104 @@ Note="2560x1440 resolution with proper lock-on/enemy/ally hp bar coordinates. Re
         </PatchList>
     </Metadata>
     <Metadata Title="Bloodborne"
+              Name="Resolution Patch 3200x1800 (16:9)"
+              Group="Resolution"
+              Choice="3200x1800 (16:9)"
+              Display="3200x1800"
+              Render="3200x1800"
+Note="3200x1800 resolution with proper lock-on/enemy/ally hp bar coordinates. Remember to increase dmem +4000mb or so in game-specific settings (this implies you also have at least 12gb of vram)."
+              Author="Kyo"
+              PatchVer="1.0"
+              AppVer="01.09"
+              AppElf="eboot.bin">
+        <PatchList>
+			<Line Type="bytes" Address="0x04b36dda" Value="00f7"/>
+			<Line Type="bytes" Address="0x04b36de2" Value="00a0"/>
+            <Line Type="bytes32" Address="0x055289f8" Value="0x000000a0"/>
+            <Line Type="bytes32" Address="0x055289fc" Value="0x0000005a"/>
+            <Line Type="bytes" Address="0x0183A35D" Value="398EE33F"/>
+            <Line Type="bytes32" Address="0x02196A6B" Value="0x000C80B8"/>
+            <Line Type="bytes32" Address="0x02196A6F" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02196A73" Value="00"/>
+            <Line Type="bytes32" Address="0x02358554" Value="0x000C80B8"/>
+            <Line Type="bytes32" Address="0x02358558" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x0235855C" Value="00"/>
+            <Line Type="bytes32" Address="0x02196A7A" Value="0x000708B8"/>
+            <Line Type="bytes32" Address="0x02196A7E" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02196A82" Value="00"/>
+            <Line Type="bytes32" Address="0x0235855D" Value="0x000708B9"/>
+            <Line Type="bytes32" Address="0x02358561" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02358565" Value="00"/>
+            <Line Type="bytes32" Address="0x019E83AF" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x019E83B3" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x019E83B7" Value="00"/>
+            <Line Type="bytes32" Address="0x01FFD491" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x01FFD495" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01FFD499" Value="00"/>
+            <Line Type="bytes32" Address="0x01FFD4D1" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x01FFD4D5" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01FFD4D9" Value="00"/>
+            <Line Type="bytes32" Address="0x01A44357" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x01A4435B" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A4435F" Value="00"/>
+            <Line Type="bytes32" Address="0x01A44C55" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x01A44C59" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A44C5D" Value="00"/>
+            <Line Type="bytes32" Address="0x01A452C7" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x01A452CB" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A452CF" Value="00"/>
+            <Line Type="bytes32" Address="0x01A44365" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x01A44369" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A4436D" Value="00"/>
+            <Line Type="bytes32" Address="0x01A44C63" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x01A44C67" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A44C6B" Value="00"/>
+            <Line Type="bytes32" Address="0x01A452D5" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x01A452D9" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x01A452DD" Value="00"/>
+            <Line Type="bytes32" Address="0x0212C674" Value="0x000780BE"/>
+            <Line Type="bytes32" Address="0x0212C678" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x0212C67C" Value="00"/>
+            <Line Type="bytes32" Address="0x0241848F" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x02418493" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02418497" Value="00"/>
+            <Line Type="bytes32" Address="0x02438BB9" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x02438BBD" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02438BC1" Value="00"/>
+            <Line Type="bytes32" Address="0x02438F59" Value="0x000780B8"/>
+            <Line Type="bytes32" Address="0x02438F5D" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02438F61" Value="00"/>
+            <Line Type="bytes32" Address="0x0212C6A4" Value="0x000438BE"/>
+            <Line Type="bytes32" Address="0x0212C6A8" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x0212C6AC" Value="00"/>
+            <Line Type="bytes32" Address="0x02418498" Value="0x000438B9"/>
+            <Line Type="bytes32" Address="0x0241849C" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x024184A0" Value="00"/>
+            <Line Type="bytes32" Address="0x02438BC7" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x02438BCB" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02438BCF" Value="00"/>
+            <Line Type="bytes32" Address="0x02438F67" Value="0x000438B8"/>
+            <Line Type="bytes32" Address="0x02438F6B" Value="0x401F0F00"/>
+            <Line Type="bytes" Address="0x02438F6F" Value="00"/>
+            <Line Type="bytes" Address="0x026C3DE4" Value="B8A0000000"/>
+            <Line Type="bytes" Address="0x026C3DF0" Value="B85A00000090"/>
+            <Line Type="bytes" Address="0x026C45BA" Value="48B8A00000005A0000004889842400020000909090"/>
+            <Line Type="bytes" Address="0x024B56D2" Value="9090909090909090909090"/>
+            <Line Type="bytes" Address="0x00E73A60" Value="31C0C3"/>
+            <Line Type="bytes" Address="0x00E73AA0" Value="31C0C3"/>
+            <Line Type="bytes" Address="0x00FC96ED" Value="EB13"/>
+            <Line Type="bytes" Address="0x00FC96FD" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FE93D1" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF35C2" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF35E9" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF37A2" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF37C9" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF2952" Value="9090909090"/>
+            <Line Type="bytes" Address="0x00FF2975" Value="9090909090"/>
+            <Line Type="bytes" Address="0x02594AA6" Value="418D4DFF83F97F7718C78424A0000000800C0000C78424A400000008070000EB1E418B8CC480010000898C24A0000000418B8CC484010000898C24A40000004D8DB4C484010000C68424B000000057C78424A80000003C000000C68424AC00000001498B8CC48801000048898C24BC000000C68424C400000003C68424C80000000390"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Bloodborne"
               Name="Resolution Patch 3840x2160 (16:9)"
               Group="Resolution"
               Choice="3840x2160 (16:9)"

@@ -185,6 +185,14 @@ static void resolution_match(void) {
               "the game's own 1080p");
         CHECK(patch_catalog_match(&cat, "Light Grid", r720, "Resolution") == -1,
               "none made for 1280x720");
+        {
+            /* The core's 3200x1800, between 2560x1440 and 3840x2160: no light grid is made
+             * for it */
+            const int r1800 = find(&cat, "Resolution Patch 3200x1800 (16:9)");
+            CHECK(r1800 > r1440, "3200x1800 after 2560x1440");
+            CHECK(patch_catalog_match(&cat, "Light Grid", r1800, "Resolution") == -1,
+                  "none made for 3200x1800");
+        }
     }
     free(data);
 }
