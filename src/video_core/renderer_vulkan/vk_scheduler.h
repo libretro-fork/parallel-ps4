@@ -423,6 +423,11 @@ public:
         return render_state;
     }
 
+    /// Whether a pass is open (render_state is the one it was begun with)
+    bool IsRendering() const {
+        return is_rendering;
+    }
+
     /// Returns the current pipeline dynamic state tracking.
     DynamicState& GetDynamicState() {
         return dynamic_state;

@@ -165,6 +165,12 @@ public:
     /// Links the stencil plane of a depth surface to its depth image.
     void AssociateStencil(ImageId depth_id, const ImageInfo& depth_info);
 
+    /// Changes whenever an image is registered or unregistered: the images found for a
+    /// question stay the answer, and stay there, while it is the same
+    u64 ImageGeneration() const {
+        return image_generation;
+    }
+
     /// Updates image contents if it was modified by CPU.
     void UpdateImage(ImageId image_id) {
         Image& image = slot_images[image_id];

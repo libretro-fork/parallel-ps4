@@ -243,10 +243,79 @@ bool Rasterizer::FilterDraw() {
     return true;
 }
 
+void Rasterizer::BuildTargetKey(const GraphicsPipeline* pipeline) {
+    const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
+    const AmdGpu::Regs& regs = liverpool->regs;
+    TargetKey& k = target_key;
+    // Byte for byte: what is not set is zero
+    memset(&k, 0, sizeof(k));
+    const u32 num_cbs = Common::BitWidth(key.mrt_mask);
+    for (u32 cb = 0; cb < num_cbs && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        memcpy(&k.color_buffers[cb], &regs.color_buffers[cb], sizeof(k.color_buffers[cb]));
+        memcpy(&k.cb_extent[cb], &liverpool->last_cb_extent[cb], sizeof(k.cb_extent[cb]));
+        k.color_samples[cb] = key.color_samples[cb];
+    }
+    memcpy(&k.depth_buffer, &regs.depth_buffer, sizeof(k.depth_buffer));
+    memcpy(&k.depth_view, &regs.depth_view, sizeof(k.depth_view));
+    memcpy(&k.depth_control, &regs.depth_control, sizeof(k.depth_control));
+    memcpy(&k.depth_render_control, &regs.depth_render_control, sizeof(k.depth_render_control));
+    memcpy(&k.db_extent, &liverpool->last_db_extent, sizeof(k.db_extent));
+    k.htile_address = regs.depth_htile_data_base.GetAddress();
+    memcpy(k.aa_sample_locs, regs.aa_sample_locs, sizeof(k.aa_sample_locs));
+    static_assert(sizeof(regs.color_control) == 4 && sizeof(regs.color_target_mask) == 4);
+    memcpy(&k.color_control, &regs.color_control, 4);
+    memcpy(&k.color_target_mask, &regs.color_target_mask, 4);
+    k.stencil_clear = regs.stencil_clear;
+    memcpy(&k.depth_clear, &regs.depth_clear, 4);
+    k.mrt_mask = key.mrt_mask;
+    k.num_samples = key.num_samples;
+    k.sample_locations = key.sample_locations;
+}
+
+bool Rasterizer::TargetMemoImagesCurrent() {
+    for (u32 i = 0; i <= AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+        const VideoCore::ImageId image_id =
+            i == AmdGpu::NUM_COLOR_BUFFERS ? target_memo.db_id : target_memo.cb_ids[i];
+        if (image_id && texture_cache.GetImage(image_id).binding.needs_rebind) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     // Prefetch render targets to handle overlaps with bound textures (e.g. mipgen)
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
     const AmdGpu::Regs& regs = liverpool->regs;
+
+    // The last draw's targets, when nothing they came from changed and its pass is still open
+    BuildTargetKey(pipeline);
+    target_memo_hit = false;
+    if (target_memo.valid && target_memo.generation == texture_cache.ImageGeneration() &&
+        scheduler.IsRendering() && scheduler.GetRenderState() == target_memo.state &&
+        memcmp(&target_memo.key, &target_key, sizeof(target_key)) == 0 &&
+        TargetMemoImagesCurrent()) {
+        const u64 tick = scheduler.CurrentTick();
+        for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+            const VideoCore::ImageId image_id = target_memo.cb_ids[cb];
+            cb_descs[cb].image_id = image_id;
+            if (image_id) {
+                VideoCore::Image& image = texture_cache.GetImage(bound_images.emplace_back(image_id));
+                image.binding.is_target = 1u;
+                image.tick_accessed_last = tick;
+            }
+        }
+        db_desc.image_id = target_memo.db_id;
+        if (target_memo.db_id) {
+            VideoCore::Image& image =
+                texture_cache.GetImage(bound_images.emplace_back(target_memo.db_id));
+            image.binding.is_target = 1u;
+            image.tick_accessed_last = tick;
+        }
+        target_memo_hit = true;
+        return;
+    }
+    target_memo.valid = false;
     if (regs.color_control.degamma_enable) {
         LOG_WARNING(Render_Vulkan, "Color buffers require gamma correction");
     }
@@ -1421,7 +1490,45 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     }
 }
 
+bool Rasterizer::BeginRenderingFromMemo(RenderState& state) {
+    for (u32 i = 0; i <= AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+        const bool is_depth = i == AmdGpu::NUM_COLOR_BUFFERS;
+        const VideoCore::ImageId image_id = is_depth ? target_memo.db_id : target_memo.cb_ids[i];
+        if (!image_id) {
+            continue;
+        }
+        // Uploads what the CPU wrote, if anything (which ends the pass: then not the memo's)
+        texture_cache.UpdateImage(image_id);
+        const VideoCore::Image& image = texture_cache.GetImage(image_id);
+        if (image.binding.is_bound || image.binding.needs_rebind ||
+            static_cast<const void*>(image.backing) != target_memo.backings[i] ||
+            static_cast<u32>(image.backing->state.layout) != target_memo.layouts[i]) {
+            return false;
+        }
+        // A fast clear since: the pass begins again with it
+        if (texture_cache.IsMetaCleared(target_memo.metas[i], target_memo.slices[i])) {
+            return false;
+        }
+    }
+    if (!scheduler.IsRendering() || !(scheduler.GetRenderState() == target_memo.state)) {
+        return false;
+    }
+    attachment_feedback_loop = false;
+    target_scale_num = target_memo.scale_num;
+    target_scale_den = target_memo.scale_den;
+    state = target_memo.state;
+    return true;
+}
+
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+    if (target_memo_hit) {
+        target_memo_hit = false;
+        RenderState memo_state;
+        if (BeginRenderingFromMemo(memo_state)) {
+            return memo_state;
+        }
+        target_memo.valid = false;
+    }
     attachment_feedback_loop = false;
     target_scale_num = 1;
     target_scale_den = 1;
@@ -1432,6 +1539,9 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     state.height = instance.GetMaxFramebufferHeight();
     state.num_layers = 0xffff;
     state.num_color_attachments = Common::BitWidth(key.mrt_mask);
+    // For target_memo: each target's metadata and slice
+    VAddr metas[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
+    u16 slices[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
     for (u32 cb = 0u; cb < state.num_color_attachments; ++cb) {
         VideoCore::ImageId& image_id = cb_descs[cb].image_id;
         VideoCore::TextureCache::ImageDesc& desc = cb_descs[cb].desc;
@@ -1451,6 +1561,8 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         const u16 mip = image_view.info.range.base.level;
 
         const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
+        metas[cb] = col_buf.CmaskAddress();
+        slices[cb] = slice;
         const bool is_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
         texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
 
@@ -1519,6 +1631,8 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         }
 
         const u16 slice = image_view.info.range.base.layer;
+        metas[AmdGpu::NUM_COLOR_BUFFERS] = htile_address;
+        slices[AmdGpu::NUM_COLOR_BUFFERS] = slice;
         const bool is_depth_clear =
             (regs.depth_render_control.depth_clear_enable && regs.depth_control.depth_enable &&
              regs.depth_control.depth_write_enable) ||
@@ -1596,6 +1710,46 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 
     if (state.num_layers == 0xffff) {
         state.num_layers = 1;
+    }
+
+    // Remembered for the next draw, unless the pass begins with a clear (the next draw's does
+    // not) or a target is also sampled
+    bool rememberable = !attachment_feedback_loop &&
+                        !state.depth_stencil_attachment.depth_clear &&
+                        !state.depth_stencil_attachment.stencil_clear;
+    for (u32 cb = 0u; cb < state.num_color_attachments; ++cb) {
+        rememberable &= !state.color_attachments[cb].is_clear;
+    }
+    target_memo.valid = false;
+    if (rememberable) {
+        TargetMemo& m = target_memo;
+        for (u32 i = 0; i <= AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+            const bool is_depth = i == AmdGpu::NUM_COLOR_BUFFERS;
+            const VideoCore::ImageId image_id =
+                is_depth ? db_desc.image_id
+                         : (i < state.num_color_attachments ? cb_descs[i].image_id
+                                                            : VideoCore::ImageId{});
+            if (is_depth) {
+                m.db_id = image_id;
+            } else {
+                m.cb_ids[i] = image_id;
+            }
+            m.backings[i] = nullptr;
+            m.layouts[i] = 0;
+            m.metas[i] = metas[i];
+            m.slices[i] = slices[i];
+            if (image_id) {
+                const VideoCore::Image& image = texture_cache.GetImage(image_id);
+                m.backings[i] = image.backing;
+                m.layouts[i] = static_cast<u32>(image.backing->state.layout);
+            }
+        }
+        memcpy(&m.key, &target_key, sizeof(m.key));
+        m.generation = texture_cache.ImageGeneration();
+        m.scale_num = target_scale_num;
+        m.scale_den = target_scale_den;
+        m.state = state;
+        m.valid = true;
     }
 
     return state;

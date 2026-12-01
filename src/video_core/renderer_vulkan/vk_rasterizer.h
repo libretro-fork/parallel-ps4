@@ -138,6 +138,14 @@ public:
 private:
     void PrepareRenderState(const GraphicsPipeline* pipeline);
     RenderState BeginRendering(const GraphicsPipeline* pipeline);
+    /// The registers and pipeline fields PrepareRenderState and BeginRendering read, as bytes
+    /// (TargetMemo)
+    void BuildTargetKey(const GraphicsPipeline* pipeline);
+    /// BeginRendering with the targets of TargetMemo: their state when nothing it depends on
+    /// changed, false when the full BeginRendering is needed
+    bool BeginRenderingFromMemo(RenderState& state);
+    /// No target of target_memo is to be found again (Image::binding.needs_rebind)
+    bool TargetMemoImagesCurrent();
     void Resolve();
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void DepthToColor(bool is_stencil, u32 sample);
@@ -210,6 +218,52 @@ private:
     Shader::PushData push_data;
 
     bool attachment_feedback_loop{};
+
+    /// The targets of the last draw, for the next: most draws go on drawing into the pass the
+    /// one before opened. Remembered after a full BeginRendering that had no clear and no
+    /// target also sampled; used while the target registers (key) are byte for byte the same,
+    /// no image was registered or unregistered (generation), the scheduler still has that
+    /// pass open, and each target is still clean, not sampled, not to be found again, on the
+    /// same backing in the same layout, and not fast cleared since. Any draw that does not
+    /// use it forgets it.
+    struct TargetKey {
+        AmdGpu::ColorBuffer color_buffers[AmdGpu::NUM_COLOR_BUFFERS];
+        AmdGpu::CbDbExtent cb_extent[AmdGpu::NUM_COLOR_BUFFERS];
+        AmdGpu::DepthBuffer depth_buffer;
+        AmdGpu::DepthView depth_view;
+        AmdGpu::DepthControl depth_control;
+        AmdGpu::DepthRenderControl depth_render_control;
+        AmdGpu::CbDbExtent db_extent;
+        u64 htile_address;
+        u32 aa_sample_locs[16];
+        u32 color_control;
+        u32 color_target_mask;
+        u32 stencil_clear;
+        u32 depth_clear;
+        u32 mrt_mask;
+        u8 color_samples[AmdGpu::NUM_COLOR_BUFFERS];
+        u8 num_samples;
+        u8 sample_locations;
+    };
+    struct TargetMemo {
+        bool valid;
+        u64 generation;
+        TargetKey key;
+        VideoCore::ImageId cb_ids[AmdGpu::NUM_COLOR_BUFFERS];
+        VideoCore::ImageId db_id;
+        const void* backings[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        u32 layouts[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        // Each target's fast clear metadata (CMASK, HTILE) and the slice drawn into
+        VAddr metas[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        u16 slices[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        u32 scale_num;
+        u32 scale_den;
+        RenderState state;
+    };
+    TargetMemo target_memo{};
+    TargetKey target_key{};
+    /// PrepareRenderState took the targets from target_memo
+    bool target_memo_hit{};
     // The scale the bound targets are made at on the GPU (Image::scale_num / scale_den),
     // which the viewports and scissors follow
     /// With precise readbacks the GPU is given what has been recorded every so many draws and
