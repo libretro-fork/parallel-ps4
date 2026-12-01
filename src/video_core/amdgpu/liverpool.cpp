@@ -57,6 +57,7 @@ Liverpool::Liverpool() : guest_markers_enabled{emu_settings_get_vkguest_markers(
     retro_eventcount_init(&work_ec);
     retro_eventcount_init(&idle_ec);
     retro_eventcount_init(&command_done_ec);
+    retro_eventcount_init(&progress_ec);
     stop_thread_start(
         &process_thread, [](void* self) { static_cast<Liverpool*>(self)->Process(); }, this);
 }
@@ -86,6 +87,7 @@ Liverpool::~Liverpool() {
             delete command;
         }
     }
+    retro_eventcount_free(&progress_ec);
     retro_eventcount_free(&command_done_ec);
     retro_eventcount_free(&idle_ec);
     retro_eventcount_free(&work_ec);
@@ -96,6 +98,8 @@ void Liverpool::SubmitFinished() {
         // Idle once the draw pipe's second thread has recorded it too
         retro_atomic_fetch_add_int(&pipe_submits, 1);
         InOrder(SubmitRecordedInOrder, nullptr, 0);
+    } else {
+        Retired();
     }
     if (static_cast<u32>(retro_atomic_fetch_sub_int(&num_submits, 1)) == 1) {
         retro_eventcount_notify(&idle_ec);
@@ -104,6 +108,7 @@ void Liverpool::SubmitFinished() {
 
 void Liverpool::SubmitRecordedInOrder(void* ctx, const u32*, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
+    self->Retired();
     if (static_cast<u32>(retro_atomic_fetch_sub_int(&self->pipe_submits, 1)) == 1) {
         retro_eventcount_notify(&self->idle_ec);
     }
@@ -895,8 +900,12 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                             sizeof(PM4CmdMemSemaphore) / sizeof(u32),
                             mem_semaphore->Address<VAddr>(), sizeof(u64));
                 } else {
-                    while (!mem_semaphore->Signaled()) {
-                        YIELD_GFX();
+                    if (!mem_semaphore->Signaled()) {
+                        GameWaitBegin();
+                        while (!mem_semaphore->Signaled()) {
+                            YIELD_GFX();
+                        }
+                        GameWaitEnd();
                     }
                     mem_semaphore->Decrement();
                 }
@@ -911,8 +920,12 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
-                while (!rewind->Valid()) {
-                    YIELD_GFX();
+                if (!rewind->Valid()) {
+                    GameWaitBegin();
+                    while (!rewind->Valid()) {
+                        YIELD_GFX();
+                    }
+                    GameWaitEnd();
                 }
                 break;
             }
@@ -936,6 +949,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                         const PM4CmdWaitRegMem* wait_reg_mem;
                         const u32* reg_array;
                     } label_wait{wait_reg_mem, regs.reg_array};
+                    GameWaitBegin();
                     videoout_port_wait_vo_label(
                         vo_port,
                         [](void* ctx) -> int {
@@ -943,10 +957,15 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                             return w->wait_reg_mem->Test(w->reg_array) ? 1 : 0;
                         },
                         &label_wait);
+                    GameWaitEnd();
                     break;
                 }
-                while (!wait_reg_mem->Test(regs.reg_array)) {
-                    YIELD_GFX();
+                if (!wait_reg_mem->Test(regs.reg_array)) {
+                    GameWaitBegin();
+                    while (!wait_reg_mem->Test(regs.reg_array)) {
+                        YIELD_GFX();
+                    }
+                    GameWaitEnd();
                 }
                 break;
             }
@@ -1170,8 +1189,12 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 break;
             }
             const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
-            while (!rewind->Valid()) {
-                YIELD_ASC(vqid);
+            if (!rewind->Valid()) {
+                GameWaitBegin();
+                while (!rewind->Valid()) {
+                    YIELD_ASC(vqid);
+                }
+                GameWaitEnd();
             }
             break;
         }
@@ -1260,8 +1283,12 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 InOrder(SemaphoreSignalInOrder, header, sizeof(PM4CmdMemSemaphore) / sizeof(u32),
                         mem_semaphore->Address<VAddr>(), sizeof(u64));
             } else {
-                while (!mem_semaphore->Signaled()) {
-                    YIELD_ASC(vqid);
+                if (!mem_semaphore->Signaled()) {
+                    GameWaitBegin();
+                    while (!mem_semaphore->Signaled()) {
+                        YIELD_ASC(vqid);
+                    }
+                    GameWaitEnd();
                 }
                 mem_semaphore->Decrement();
             }
@@ -1271,8 +1298,12 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             const AmdGpu::PM4CmdWaitRegMem* wait_reg_mem =
                 reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
-            while (!wait_reg_mem->Test(regs.reg_array)) {
-                YIELD_ASC(vqid);
+            if (!wait_reg_mem->Test(regs.reg_array)) {
+                GameWaitBegin();
+                while (!wait_reg_mem->Test(regs.reg_array)) {
+                    YIELD_ASC(vqid);
+                }
+                GameWaitEnd();
             }
             break;
         }
@@ -1432,9 +1463,11 @@ void Liverpool::SubmitGfx(Common::Span<const u32> dcb, Common::Span<const u32> c
     }
     // Counted before it is visible, so the GPU thread never takes num_submits below zero
     if (!ccb.empty()) {
+        retro_atomic_fetch_add_int(&submit_seq, 1);
         retro_atomic_fetch_add_int(&num_submits, 1);
         ce_submits.Push(ProcessCeUpdate(ccb).handle);
     }
+    retro_atomic_fetch_add_int(&submit_seq, 1);
     retro_atomic_fetch_add_int(&num_submits, 1);
     queue.submits.Push(task.handle);
     retro_eventcount_notify(&work_ec);
@@ -1452,6 +1485,7 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, Common::Span<const u32> acb) {
              ((mapped = static_cast<u32>(retro_atomic_load_acquire_int(&num_mapped_queues))),
               false))) {
     }
+    retro_atomic_fetch_add_int(&submit_seq, 1);
     retro_atomic_fetch_add_int(&num_submits, 1);
     queue.submits.Push(task.handle);
     retro_eventcount_notify(&work_ec);
@@ -1481,6 +1515,38 @@ extern "C" void gnm_gpu_reserve_copy_buffer_space(void) {
 extern "C" void gnm_gpu_on_idle(void (*on_idle)(void)) {
     Platform::IrqC::Instance()->Register(
         Platform::InterruptId::GpuIdle, [on_idle](Platform::InterruptId) { on_idle(); }, nullptr);
+}
+
+extern "C" u32 gnm_gpu_submitted(void) {
+    return liverpool ? static_cast<u32>(retro_atomic_load_acquire_int(&liverpool->submit_seq)) : 0;
+}
+
+extern "C" bool gnm_gpu_caught_up(u32 stamp) {
+    return !liverpool || liverpool->CaughtUp(stamp);
+}
+
+extern "C" bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop) {
+    if (!liverpool) {
+        return true;
+    }
+    for (;;) {
+        const int key = retro_eventcount_prepare_wait(&liverpool->progress_ec);
+        if (retro_atomic_load_acquire_int(stop) != 0) {
+            retro_eventcount_cancel_wait(&liverpool->progress_ec);
+            return false;
+        }
+        if (liverpool->CaughtUp(stamp)) {
+            retro_eventcount_cancel_wait(&liverpool->progress_ec);
+            return true;
+        }
+        retro_eventcount_commit_wait(&liverpool->progress_ec, key);
+    }
+}
+
+extern "C" void gnm_gpu_wake_progress_waits(void) {
+    if (liverpool) {
+        retro_eventcount_notify(&liverpool->progress_ec);
+    }
 }
 
 extern "C" bool gnm_gpu_is_idle(void) {

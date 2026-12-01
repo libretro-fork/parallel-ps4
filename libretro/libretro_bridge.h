@@ -111,9 +111,10 @@ void PushImage(std::uint32_t image, int generation, std::uint32_t width,
 /// A pad's motors, 0 to 255 each, as the game set them. The pad is the controller's index.
 void SetRumble(std::uint32_t pad, std::uint8_t small_motor, std::uint8_t large_motor);
 
-/// The frontend's frames so far, one a retro_run (shared_state.h, vblank_ticks); it wraps.
+/// The frames of the game's time started so far (host.cpp's frame thread): one a retro_run,
+/// but for those dropped while the GPU catches up; it wraps.
 std::uint32_t VblankTicks();
-/// Until the frontend's frames are past @seen, the emulator quits, or *@stop is
+/// Until the frames started are past @seen, the emulator quits, or *@stop is
 /// nonzero (set it, then WakeVblankWaits). Nothing is timed: it parks on the
 /// core's notify. @return false when stopped or quitting.
 bool WaitVblankTicks(std::uint32_t seen, retro_atomic_int_t *stop);

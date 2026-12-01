@@ -387,6 +387,39 @@ private:
     /// Submissions this thread is done with that the draw pipe's second thread has still to
     /// record (counted down there, in order)
     retro_atomic_int_t pipe_submits{};
+
+public:
+    /// The GPU's progress, for the game's time (libretro/host.cpp's frame thread: no frame is
+    /// handed to the game while the work submitted some frames before is not done): the
+    /// submissions made and those done (recorded, with the draw pipe), counts that wrap, and
+    /// how many queues wait on the game's memory (WaitRegMem, a semaphore, a rewind, the
+    /// video out's label), which may need the game's time to go on
+    retro_atomic_int_t submit_seq{};
+    retro_atomic_int_t retire_seq{};
+    retro_atomic_int_t game_waits{};
+    retro_eventcount_t progress_ec{};
+    /// Whether the submissions up to @stamp (submit_seq then) are done, or a queue waits on
+    /// the game
+    bool CaughtUp(u32 stamp) const {
+        if (retro_atomic_load_acquire_int(&game_waits) > 0) {
+            return true;
+        }
+        const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&retire_seq));
+        return static_cast<s32>(done - stamp) >= 0;
+    }
+
+private:
+    void Retired() {
+        retro_atomic_fetch_add_int(&retire_seq, 1);
+        retro_eventcount_notify(&progress_ec);
+    }
+    void GameWaitBegin() {
+        retro_atomic_fetch_add_int(&game_waits, 1);
+        retro_eventcount_notify(&progress_ec);
+    }
+    void GameWaitEnd() {
+        retro_atomic_fetch_sub_int(&game_waits, 1);
+    }
     retro_atomic_int_t num_commands{};
     retro_atomic_int_t submit_done{};
     mpsc_stack_t commands{};

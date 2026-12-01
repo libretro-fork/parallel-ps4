@@ -9,6 +9,7 @@
  * to. */
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #include <retro_common_api.h>
 
 #include "common/types.h"
@@ -28,6 +29,13 @@ void gnm_gpu_reserve_copy_buffer_space(void);
 void gnm_gpu_on_idle(void (*on_idle)(void));
 /* Liverpool::IsGpuIdle */
 bool gnm_gpu_is_idle(void);
+/* The GPU's progress, for the game's time: the submissions so far (a count that wraps);
+ * whether those up to @stamp are done, or a queue waits on the game's memory (Liverpool::
+ * CaughtUp); the same, waited for, until *@stop (false then); and those waits woken */
+u32 gnm_gpu_submitted(void);
+bool gnm_gpu_caught_up(u32 stamp);
+bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop);
+void gnm_gpu_wake_progress_waits(void);
 /* Liverpool::SubmitGfx of @dcb_dw words at @dcb and @ccb_dw at @ccb, borrowed as there */
 void gnm_gpu_submit_gfx(const u32* dcb, u32 dcb_dw, const u32* ccb, u32 ccb_dw);
 /* Liverpool::SubmitAsc to the queue the game knows as @gnm_vqid */

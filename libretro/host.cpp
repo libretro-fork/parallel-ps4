@@ -40,6 +40,7 @@
 #include "common/thread_name.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/fs.h"
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/system/userservice.h"
@@ -169,6 +170,18 @@ void WatchQuit() {
 // playing gets its next frame (audio_mix_feed_clip), and the next frame of the game's time
 // starts (game_clock_frame). On a thread of its own, which does nothing else, so that none of
 // it waits on what the present thread is busy with (a flip, an image to draw into).
+//
+// No frame is started while the GPU work submitted FrameGpuSlack frames before it is not done
+// (the GPU then waits on nothing of the game's): the game is never given more time than its GPU
+// work could have taken. Fast-forwarding, the frontend's frames come far faster than the GPU
+// can draw them, and a GPU hitch of a second became half a minute of the game's time (Code
+// Vein: "GameThread timed out waiting for RenderThread after 30 secs"). The frames that come
+// meanwhile are dropped, not handed out at once after: the game runs as fast as its GPU, as a
+// console with a slow GPU would. The vblanks and the game's sound follow the frames started
+// (admitted_ticks), not the frontend's.
+static constexpr std::uint32_t FrameGpuSlack = 4;
+static retro_atomic_int_t admitted_ticks;
+
 static void FrameThread(void*) {
     thread_name_set("shadPS4:Frames");
     std::uint32_t ticks =
@@ -178,13 +191,16 @@ static void FrameThread(void*) {
     const unsigned frame_rate =
         shared->options.frame_rate ? shared->options.frame_rate : 60u;
     unsigned sound_carry = 0;
+    // The GPU's submissions as each of the last FrameGpuSlack frames started
+    std::uint32_t issued[FrameGpuSlack] = {};
+    std::uint32_t started = 0;
     for (;;) {
         const int key = wakes.vblank.Prepare();
         if (retro_atomic_load_acquire_int(&shared->quit) != 0) {
             wakes.vblank.Cancel();
             return;
         }
-        const std::uint32_t now =
+        std::uint32_t now =
             static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&shared->vblank_ticks));
         if (now == ticks) {
             wakes.vblank.Wait(key);
@@ -192,6 +208,19 @@ static void FrameThread(void*) {
         }
         wakes.vblank.Cancel();
         for (; ticks != now; ++ticks) {
+          if (started >= FrameGpuSlack) {
+            const std::uint32_t owed = issued[started % FrameGpuSlack];
+            if (!gnm_gpu_caught_up(owed)) {
+              if (!gnm_gpu_wait_caught_up(owed, &shared->quit)) {
+                return;
+              }
+              // The frontend's frames that came meanwhile are dropped: this one starts,
+              // and the loop ends with it
+              now = static_cast<std::uint32_t>(
+                  retro_atomic_load_acquire_int(&shared->vblank_ticks));
+              ticks = now - 1;
+            }
+          }
           // A frame's worth of the clip: 48000 / the frame rate, its fraction
           // carried
           sound_carry += 48000u;
@@ -199,7 +228,12 @@ static void FrameThread(void*) {
           sound_carry -= sound * frame_rate;
           audio_mix_feed_clip(sound);
           game_clock_frame(Libraries::Kernel::GameClock());
+          issued[started % FrameGpuSlack] = gnm_gpu_submitted();
+          ++started;
+          retro_atomic_fetch_add_int(&admitted_ticks, 1);
         }
+        // The vblanks of the frames started (WaitVblankTicks)
+        wakes.vblank.Notify();
         audio_mix_notify_room();
     }
 }
@@ -666,8 +700,9 @@ void SetRumble(std::uint32_t pad, std::uint8_t small_motor, std::uint8_t large_m
 }
 
 
+// The frames of the game's time started (FrameThread), which its vblanks follow
 std::uint32_t VblankTicks() {
-    return shared ? static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&shared->vblank_ticks))
+    return shared ? static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&admitted_ticks))
                   : 0;
 }
 
@@ -688,8 +723,7 @@ bool WaitVblankTicks(std::uint32_t seen, retro_atomic_int_t *stop) {
       wakes.vblank.Cancel();
       return false;
     }
-    if (static_cast<std::uint32_t>(
-            retro_atomic_load_acquire_int(&shared->vblank_ticks)) != seen) {
+    if (static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&admitted_ticks)) != seen) {
       wakes.vblank.Cancel();
       return true;
     }
