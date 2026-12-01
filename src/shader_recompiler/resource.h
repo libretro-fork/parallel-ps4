@@ -110,7 +110,7 @@ struct BufferResource {
             buffer.stride = 0;
             buffer.num_records <<= post_op_dw2_shift;
         } else if (post_op == SharpFetchPostOp::OffsetByProgramBase) {
-            buffer.base_address += info.pgm_base;
+            buffer.base_address += info.PgmBase();
         }
         if (!buffer.Valid()) {
             return AmdGpu::Buffer::Null();

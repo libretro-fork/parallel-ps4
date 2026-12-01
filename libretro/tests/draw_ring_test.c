@@ -144,6 +144,7 @@ int main(void) {
         sthread_join(t);
         CHECK(rd.read == 2, "the reader got what was written, then was let go");
         CHECK(draw_ring_begin(ring, 1) == NULL, "no room once cancelled");
+        CHECK(draw_ring_cancelled(ring), "says it was cancelled");
         draw_ring_free(ring);
     }
 

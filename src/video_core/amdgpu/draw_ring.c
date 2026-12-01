@@ -171,6 +171,10 @@ void draw_ring_cancel(draw_ring_t* r) {
     retro_eventcount_notify(&r->writable);
 }
 
+int draw_ring_cancelled(const draw_ring_t* r) {
+    return draw_ring_is_cancelled(r);
+}
+
 uint64_t draw_ring_full_waits(const draw_ring_t* r) {
     return r->full_waits;
 }

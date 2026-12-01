@@ -1613,6 +1613,21 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     // The cache is started again at the next start (WarmUp: another build's stamp)
     Storage::DataBase::Instance().SaveCopy(Storage::BlobType::ShaderProfile, "build", "-", 1);
 
+    if (defer_sink) {
+        // With the draw pipe, its second thread may be recording with the program's
+        // description, which is replaced in place below: the kept permutation stays for this
+        // session. Its module is let go of.
+        const VkShaderModule unused = static_cast<VkShaderModule>(job.module);
+        Defer(
+            [](void* a, void* b) {
+                vkDestroyShaderModule(static_cast<VkDevice>(a), static_cast<VkShaderModule>(b),
+                                      nullptr);
+            },
+            instance.GetDevice(), unused);
+        job.module = VkShaderModule{};
+        return;
+    }
+
     // The pipelines made with the kept permutation go, once the GPU is done with them
     const u64 perm_hash = HashCombine(job.hash, job.perm_idx);
     struct StalePipeline {

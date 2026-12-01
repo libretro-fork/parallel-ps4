@@ -123,6 +123,7 @@ struct UdView {
     u32 user_data_size;
     const u32* flat;
     u32 flat_size;
+    VAddr pgm_base;
 };
 inline constexpr u32 MaxUdViews = 8;
 inline thread_local UdView ud_views[MaxUdViews];
@@ -212,6 +213,16 @@ struct Info : InfoPersistent {
     Info(HwStage stage_, SwStage l_stage_, ShaderParams params)
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
           user_data{params.user_data} {}
+
+    /// The program's base this thread reads: its view's (ud_views), else the Info's own
+    VAddr PgmBase() const noexcept {
+        for (u32 i = 0; i < num_ud_views; ++i) {
+            if (ud_views[i].info == this) {
+                return ud_views[i].pgm_base;
+            }
+        }
+        return pgm_base;
+    }
 
     /// The user data this thread reads: its view's (ud_views), else the Info's own
     std::span<const u32> UserData() const noexcept {

@@ -7,7 +7,13 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <retro_atomic.h>
+#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
+
 #include "common/interval_set.h"
+#include "common/target_addrs.h"
+#include "video_core/amdgpu/draw_ring.h"
 #include "common/published.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
@@ -129,6 +135,25 @@ public:
     /// A frame of the game's is done
     void OnFlip();
 
+    /// The draw pipe (docs/draw_pipe.md), with the Draw Pipe option: the GPU thread (stage
+    /// A) decodes, keeps the registers and picks each draw's pipeline, and a thread of the
+    /// rasterizer's own (stage B) records it, and does everything else the GPU thread asks
+    /// of the rasterizer, in the order asked. Null without it.
+    [[nodiscard]] bool PipeOn() const noexcept {
+        return pipe != nullptr;
+    }
+    /// @fn(@ctx, @data, @words) on the thread that records, in order with the draws before
+    /// it: stage B, given a copy of @data, when called on stage A; else here and now
+    using InOrderFn = void (*)(void* ctx, const u32* data, u32 words);
+    void InOrder(InOrderFn fn, void* ctx, const void* data, u32 words);
+    /// Stage A passed on a flip of the game's: its count of the frames (target_addrs.h)
+    void OnFlipSent() {
+        ++pipe_frame;
+    }
+    /// Before the GPU thread reads the game's memory where a write earlier in the stream may
+    /// land (CondExec): with the draw pipe, waits until stage B has done those writes
+    void BeforeMemoryRead();
+
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
     }
@@ -152,6 +177,41 @@ private:
         return *db_extent_view;
     }
     const AmdGpu::ComputeProgram& CsRegs() const;
+
+    /// The draw pipe's own (PipeOn)
+    using PipeFn = void (*)(Rasterizer* self, const u32* payload, u32 words);
+    /// Whether this is stage A (the GPU thread, with the pipe on)
+    bool OnStageA() const;
+    /// Stage A: room for a packet for @fn of @words words, in the ring; null once the pipe
+    /// is stopping. The registers written since the packet before go first. PipeEnd sends it.
+    u32* PipeBegin(PipeFn fn, u32 words);
+    void PipeEnd();
+    void PipeFlushRegs();
+    void PipeStart();
+    void PipeStop();
+    static void PipeThread(void* self);
+    /// Stage A: a draw or dispatch, its pipeline picked here, recorded on stage B
+    enum class PipeWorkKind : u32 { Draw, DrawIndirect, Dispatch, DispatchIndirect };
+    void PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, VAddr arg_address,
+                  u32 offset, u32 stride, u32 max_count, VAddr count_address, u16 vertex_sgpr,
+                  u16 instance_sgpr);
+    static void PipeRunWork(Rasterizer* self, const u32* payload, u32 words);
+    /// Stage A's answer to whether a draw may be left out while its pipeline is made
+    static bool PipeMaySkip(void* self);
+    /// Stage A: the draw's targets drawn into this frame (target_addrs.h)
+    void PipeMarkTargets();
+    static void PipeNote(void* ctx, const char* what, u64 a, u64 b, u64 c, u64 d);
+    static void PipeDefer(void* ctx, PipelineCache::DeferFn fn, void* a, void* b);
+    /// Stage A: what is read back into [@addr, @addr + @size) landed, by stage B (only when
+    /// something is being read back there: else nothing is waited for)
+    void PipeWaitWritebacks(VAddr addr, u64 size);
+    /// Stage B has done the packet stage A numbered @seq (pipe_sent), and stage A waits for
+    /// that: only before it reads the game's memory where a write sent before may land
+    bool PipeReached(u32 seq) const;
+    void PipeWaitReached(u32 seq);
+    void PipeWaitDone(retro_atomic_int_t* done);
+    /// The compute pipeline of a dispatch: stage A's pick on stage B, else the cache's
+    const ComputePipeline* DispatchPipeline();
 
     void PrepareRenderState(const GraphicsPipeline* pipeline);
     RenderState BeginRendering(const GraphicsPipeline* pipeline);
@@ -294,6 +354,29 @@ private:
     const AmdGpu::CbDbExtent* db_extent_view{};
     // Null: the running queue's (Liverpool::GetCsRegs)
     const AmdGpu::ComputeProgram* cs_regs_view{};
+
+    /// The draw pipe: the ring, stage B's thread, its registers; stage A's targets and frame
+    /// count; stage B's pipeline for the draw or dispatch it records, picked on stage A
+    draw_ring_t* pipe{};
+    sthread_t* pipe_thread{};
+    uintptr_t pipe_b_thread{};
+    retro_atomic_int_t pipe_b_tid{};
+    retro_eventcount_t pipe_done_ec{};
+    /// Stage A's count of the packets it sent, the last copy into the game's memory and the
+    /// last write of any kind among them; stage B's count of those it has done
+    u32 pipe_sent{};
+    u32 pipe_copy_seq{};
+    u32 pipe_write_seq{};
+    retro_atomic_int_t pipe_done{};
+    u64 pipe_read_waits{};
+    AmdGpu::Regs* pipe_regs{};
+    target_addrs_t* pipe_targets{};
+    u32 pipe_frame{1};
+    /// The targets stage A marked last, and in which frame: marked again only when they change
+    u64 pipe_marked[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
+    u32 pipe_marked_frame{};
+    const Pipeline* pipe_picked{};
+    bool pipe_has_picked{};
 
     /// The targets of the last draw, for the next: most draws go on drawing into the pass the
     /// one before opened. Remembered after a full BeginRendering that had no clear and no

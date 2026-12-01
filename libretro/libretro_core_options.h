@@ -414,6 +414,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          {NULL, NULL},
      },
      "enabled"},
+    {// Off by default until it has been run in games (docs/draw_pipe.md).
+     "shadps4_draw_pipe",
+     "Draw Pipe (experimental)",
+     NULL,
+     "Records each draw on a second thread while the GPU thread reads the next "
+     "commands and picks the next draw's pipeline. Lock-free; may give more "
+     "frames a second where the GPU thread is the bottleneck. Has no effect "
+     "with Readbacks on. Takes effect at the next start.",
+     NULL,
+     "video",
+     {
+         {"disabled", NULL},
+         {"enabled", NULL},
+         {NULL, NULL},
+     },
+     "disabled"},
 #if defined(__aarch64__) && !defined(SHADPS4_ENABLE_FEX_GUEST_CPU)
     {// On by default: without it Sonic Mania's music, which the game decodes
      // itself, was silent while its sound effects played. Only the ARM build

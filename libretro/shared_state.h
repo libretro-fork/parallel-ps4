@@ -24,7 +24,7 @@
 namespace Libretro {
 
 inline constexpr std::uint32_t SHARED_MAGIC = 0x34505368; // "hSP4"
-inline constexpr std::uint32_t SHARED_VERSION = 32;
+inline constexpr std::uint32_t SHARED_VERSION = 33;
 
 // MAX_WIDTH, MAX_HEIGHT and FRAME_BYTES, a frame's size at most, are in
 // libretro_bridge.h
@@ -121,6 +121,8 @@ struct SharedOptions {
     std::uint32_t dump_shaders;
     std::uint32_t sample_positions;
     std::uint32_t copy_gpu_buffers;
+    /// Draw Pipe: each draw on two threads (docs/draw_pipe.md). Fixed for the session.
+    std::uint32_t draw_pipe;
     /// Shader Compilation: Asynchronous (1), a draw whose pipeline is being made is skipped;
     /// Wait (0)
     std::uint32_t async_shaders;

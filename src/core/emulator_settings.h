@@ -158,6 +158,7 @@ enum emu_settings_section {
     EMU_SETTING(internal_screen_height, "internal_screen_height", GPU, UINT, 720, 0, GEN)          \
     EMU_SETTING(null_gpu, "null_gpu", GPU, BOOL, false, OVR, GEN)                                  \
     EMU_SETTING(copy_gpu_buffers, "copy_gpu_buffers", GPU, BOOL, false, OVR, GEN)                  \
+    EMU_SETTING(draw_pipe, "draw_pipe", GPU, BOOL, false, OVR, GEN)                                \
     EMU_SETTING(async_shaders, "async_shaders", GPU, BOOL, true, OVR, GEN)                         \
     EMU_SETTING(readbacks_mode, "readbacks_mode", GPU, UINT, EMU_READBACKS_DISABLED, OVR, GEN)     \
     EMU_SETTING(readback_import, "readback_import", GPU, UINT, EMU_READBACK_IMPORT_ON_USE, OVR,    \

@@ -485,6 +485,11 @@ public:
 
     /// The same for what is not a command of its own (what the next one works on)
     void Note(const char* what, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0) const;
+    /// From here on, this thread's notes go to @forward(@ctx, ...) instead (null: noted
+    /// again): the draw pipe's first thread hands them to the second, which notes them in
+    /// order with what it records
+    using NoteForward = void (*)(void* ctx, const char* what, u64 a, u64 b, u64 c, u64 d);
+    static void SetThreadNoteForward(NoteForward forward, void* ctx);
 
     /// Returns the total memory budget available to the device.
     [[nodiscard]] u64 GetTotalMemoryBudget() const {

@@ -984,7 +984,19 @@ void Instance::ReportDeviceLost() const {
                            device_checkpoints ? vkGetQueueCheckpointDataNV : nullptr);
 }
 
+static thread_local Instance::NoteForward note_forward;
+static thread_local void* note_forward_ctx;
+
+void Instance::SetThreadNoteForward(NoteForward forward, void* ctx) {
+    note_forward = forward;
+    note_forward_ctx = ctx;
+}
+
 void Instance::Note(const char* what, u64 a, u64 b, u64 c, u64 d) const {
+    if (note_forward) {
+        note_forward(note_forward_ctx, what, a, b, c, d);
+        return;
+    }
     vk_device_fault_mark(what, a, b, c, d);
 }
 

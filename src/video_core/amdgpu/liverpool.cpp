@@ -92,9 +92,50 @@ Liverpool::~Liverpool() {
 }
 
 void Liverpool::SubmitFinished() {
+    if (rasterizer && rasterizer->PipeOn()) {
+        // Idle once the draw pipe's second thread has recorded it too
+        retro_atomic_fetch_add_int(&pipe_submits, 1);
+        InOrder(SubmitRecordedInOrder, nullptr, 0);
+    }
     if (static_cast<u32>(retro_atomic_fetch_sub_int(&num_submits, 1)) == 1) {
         retro_eventcount_notify(&idle_ec);
     }
+}
+
+void Liverpool::SubmitRecordedInOrder(void* ctx, const u32*, u32) {
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
+    if (static_cast<u32>(retro_atomic_fetch_sub_int(&self->pipe_submits, 1)) == 1) {
+        retro_eventcount_notify(&self->idle_ec);
+    }
+}
+
+void Liverpool::GpuIdleInOrder(void*, const u32*, u32) {
+    Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
+}
+
+void Liverpool::InOrder(InOrderFn fn, const void* data, u32 words) {
+    if (rasterizer) {
+        rasterizer->InOrder(fn, this, data, words);
+    } else {
+        fn(this, static_cast<const u32*>(data), words);
+    }
+}
+
+void Liverpool::RunCommand(Command* command) {
+    command->func();
+    if (retro_atomic_int_t* done = command->done) {
+        // The sender's: it may be gone as soon as done is set
+        retro_atomic_store_release_int(done, 1);
+        retro_eventcount_notify(&command_done_ec);
+    } else {
+        delete command;
+    }
+}
+
+void Liverpool::RunCommandInOrder(void* ctx, const u32* data, u32) {
+    Command* command;
+    memcpy(&command, data, sizeof(command));
+    static_cast<Liverpool*>(ctx)->RunCommand(command);
 }
 
 void Liverpool::ProcessCeQueue() {
@@ -121,6 +162,15 @@ void Liverpool::ProcessCommands() {
         while (node) {
             AmdGpu::Liverpool::Command* command = reinterpret_cast<Command*>(node);
             node = node->next;
+            if (rasterizer && rasterizer->PipeOn()) {
+                // Run by the draw pipe's second thread, in order with the draws before it
+                if (command->is_flip) {
+                    rasterizer->OnFlipSent();
+                }
+                retro_atomic_fetch_sub_int(&num_commands, 1);
+                InOrder(RunCommandInOrder, &command, sizeof(command) / sizeof(u32));
+                continue;
+            }
             command->func();
             retro_atomic_fetch_sub_int(&num_commands, 1);
             if (retro_atomic_int_t* done = command->done) {
@@ -199,7 +249,7 @@ void Liverpool::Process() {
             }
         }
 
-        Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
+        InOrder(GpuIdleInOrder, nullptr, 0);
     }
 }
 
@@ -242,8 +292,11 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
         }
         case PM4ItOpcode::WaitOnDeCounterDiff: {
             const u32 diff = it_body[0];
-            while (cblock.ce_count >= cblock.de_count &&
-                   (cblock.ce_count - cblock.de_count) >= diff) {
+            // By the draws recorded: what it dumps over may still be read by one to come
+            while (cblock.ce_count >= static_cast<u32>(retro_atomic_load_acquire_int(
+                                          &cblock.de_count_recorded)) &&
+                   (cblock.ce_count - static_cast<u32>(retro_atomic_load_acquire_int(
+                                          &cblock.de_count_recorded))) >= diff) {
                 YIELD_CE();
             }
             break;
@@ -735,49 +788,21 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     MarkField(regs.cp_strmout_cntl);
                 } else if (event->event_index.Value() == EventIndex::ZpassDone) {
                     if (event->event_type.Value() == EventType::PixelPipeStatDump) {
-                        static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
                         static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
-                        u64* results = event->Address<u64*>();
-                        for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
-                            *results = pixel_counter | OcclusionCounterValidMask;
-                        }
+                        const u64 occlusion[3] = {event->Address<u64>(), pixel_counter,
+                                                  u64{num_counter_pairs}};
+                        InOrder(OcclusionInOrder, occlusion, sizeof(occlusion) / (sizeof(u32)));
                         pixel_counter += OcclusionCounterStep;
                     }
                 }
                 break;
             }
             case PM4ItOpcode::EventWriteEos: {
-                const AmdGpu::PM4CmdEventWriteEos* event_eos =
-                    reinterpret_cast<const PM4CmdEventWriteEos*>(header);
-                if (rasterizer) {
-                    rasterizer->OnFence();
-                }
-                event_eos->SignalFence([](void* address, u64 data, u32 num_bytes) {
-                    Core::MemoryManager* memory = Core::Memory::Instance();
-                    ASSERT(memory->TryWriteBacking(address, &data, num_bytes));
-                });
-                if (event_eos->command == PM4CmdEventWriteEos::Command::GdsStore) {
-                    ASSERT(event_eos->size == 1);
-                    if (rasterizer) {
-                        rasterizer->Finish();
-                        const u32 value = rasterizer->ReadDataFromGds(event_eos->gds_index);
-                        *event_eos->Address() = value;
-                    }
-                }
+                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32));
                 break;
             }
             case PM4ItOpcode::EventWriteEop: {
-                const AmdGpu::PM4CmdEventWriteEop* event_eop =
-                    reinterpret_cast<const PM4CmdEventWriteEop*>(header);
-                if (rasterizer) {
-                    rasterizer->OnFence();
-                }
-                event_eop->SignalFence(
-                    [](void* address, u64 data, u32 num_bytes) {
-                        Core::MemoryManager* memory = Core::Memory::Instance();
-                        ASSERT(memory->TryWriteBacking(address, &data, num_bytes));
-                    },
-                    [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
+                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32));
                 break;
             }
             case PM4ItOpcode::DmaData: {
@@ -821,16 +846,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdWriteData* write_data =
                     reinterpret_cast<const PM4CmdWriteData*>(header);
                 ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
-                const u32 data_size = (header->type3.count.Value() - 2) * 4;
-                u64* address = write_data->Address<u64*>();
-                if (!write_data->wr_one_addr.Value()) {
-                    if (rasterizer) {
-                        rasterizer->OnFence();
-                    }
-                    memcpy(address, write_data->data, data_size);
-                } else {
+                if (write_data->wr_one_addr.Value()) {
                     UNREACHABLE();
                 }
+                InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1);
                 break;
             }
             case PM4ItOpcode::CopyData: {
@@ -848,7 +867,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdMemSemaphore* mem_semaphore =
                     reinterpret_cast<const PM4CmdMemSemaphore*>(header);
                 if (mem_semaphore->IsSignaling()) {
-                    mem_semaphore->Signal();
+                    InOrder(SemaphoreSignalInOrder, header,
+                            sizeof(PM4CmdMemSemaphore) / sizeof(u32));
                 } else {
                     while (!mem_semaphore->Signaled()) {
                         YIELD_GFX();
@@ -923,6 +943,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             }
             case PM4ItOpcode::IncrementDeCounter: {
                 ++cblock.de_count;
+                InOrder(DeCounterInOrder, nullptr, 0);
                 break;
             }
             case PM4ItOpcode::WaitOnCeCounter: {
@@ -952,23 +973,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     LOG_WARNING(Render_Vulkan, "IT_GET_LOD_STATS of %u words", count);
                     break;
                 }
-                u64 address = 0;
-                const unsigned reports =
-                    lod_stats_packet(reinterpret_cast<const u32*>(header) + 1, &address);
-                u64 entries[LOD_STATS_BANKS];
-                lod_stats_collect(entries);
-                // Through the backing: the buffer may be on pages the GPU's tracking protects
-                Core::MemoryManager* memory = Core::Memory::Instance();
-                bool written = reports != 0;
-                for (unsigned i = 0; written && i < reports; i++) {
-                    written = memory->TryWriteBacking(
-                        reinterpret_cast<void*>(address + LOD_STATS_REPORT_OFFSET +
-                                                u64{i} * LOD_STATS_REPORT_BYTES),
-                        entries, sizeof(entries));
-                }
-                if (!written) {
-                    LOG_WARNING(Render_Vulkan, "IT_GET_LOD_STATS: no room at 0x%" PRIx64, address);
-                }
+                InOrder(LodStatsInOrder, header, header->type3.NumWords() + 1);
                 break;
             }
             case PM4ItOpcode::CondExec: {
@@ -976,6 +981,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdCondExec*>(header);
                 if (cond_exec->command.Value() != 0) {
                     LOG_WARNING(Render, "IT_COND_EXEC used a reserved command");
+                }
+                if (rasterizer) {
+                    rasterizer->BeforeMemoryRead();
                 }
                 const bool skip = *cond_exec->Address() == false;
                 if (skip) {
@@ -1213,22 +1221,17 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             const AmdGpu::PM4CmdWriteData* write_data =
                 reinterpret_cast<const PM4CmdWriteData*>(header);
             ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
-            const u32 data_size = (header->type3.count.Value() - 2) * 4;
-            if (!write_data->wr_one_addr.Value()) {
-                if (rasterizer) {
-                    rasterizer->OnFence();
-                }
-                memcpy(write_data->Address<void*>(), write_data->data, data_size);
-            } else {
+            if (write_data->wr_one_addr.Value()) {
                 UNREACHABLE();
             }
+            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1);
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
             const AmdGpu::PM4CmdMemSemaphore* mem_semaphore =
                 reinterpret_cast<const PM4CmdMemSemaphore*>(header);
             if (mem_semaphore->IsSignaling()) {
-                mem_semaphore->Signal();
+                InOrder(SemaphoreSignalInOrder, header, sizeof(PM4CmdMemSemaphore) / sizeof(u32));
             } else {
                 while (!mem_semaphore->Signaled()) {
                     YIELD_ASC(vqid);
@@ -1247,18 +1250,11 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
-            const AmdGpu::PM4CmdReleaseMem* release_mem =
-                reinterpret_cast<const PM4CmdReleaseMem*>(header);
-            if (rasterizer) {
-                rasterizer->OnFence();
-            }
-            release_mem->SignalFence(
-                [pipe_id = queue.pipe_id] {
-                    Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
-                },
-                [this](VAddr dst, u16 gds_index, u16 num_dwords) {
-                    rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
-                });
+            // The queue's pipe, then the packet
+            u32 release[1 + sizeof(PM4CmdReleaseMem) / sizeof(u32)];
+            release[0] = queue.pipe_id;
+            memcpy(release + 1, header, sizeof(PM4CmdReleaseMem));
+            InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32));
             break;
         }
         case PM4ItOpcode::EventWrite: {
@@ -1277,6 +1273,104 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             *queue.read_addr %= queue.ring_size_dw;
         }
     }
+}
+
+void Liverpool::EventEosInOrder(void* ctx, const u32* data, u32) {
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
+    const PM4CmdEventWriteEos* event_eos = reinterpret_cast<const PM4CmdEventWriteEos*>(data);
+    if (self->rasterizer) {
+        self->rasterizer->OnFence();
+    }
+    event_eos->SignalFence([](void* address, u64 value, u32 num_bytes) {
+        Core::MemoryManager* memory = Core::Memory::Instance();
+        ASSERT(memory->TryWriteBacking(address, &value, num_bytes));
+    });
+    if (event_eos->command == PM4CmdEventWriteEos::Command::GdsStore) {
+        ASSERT(event_eos->size == 1);
+        if (self->rasterizer) {
+            self->rasterizer->Finish();
+            const u32 value = self->rasterizer->ReadDataFromGds(event_eos->gds_index);
+            *event_eos->Address() = value;
+        }
+    }
+}
+
+void Liverpool::EventEopInOrder(void* ctx, const u32* data, u32) {
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
+    const PM4CmdEventWriteEop* event_eop = reinterpret_cast<const PM4CmdEventWriteEop*>(data);
+    if (self->rasterizer) {
+        self->rasterizer->OnFence();
+    }
+    event_eop->SignalFence(
+        [](void* address, u64 value, u32 num_bytes) {
+            Core::MemoryManager* memory = Core::Memory::Instance();
+            ASSERT(memory->TryWriteBacking(address, &value, num_bytes));
+        },
+        [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
+}
+
+void Liverpool::WriteDataInOrder(void* ctx, const u32* data, u32) {
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
+    const PM4CmdWriteData* write_data = reinterpret_cast<const PM4CmdWriteData*>(data);
+    const PM4Header* header = reinterpret_cast<const PM4Header*>(data);
+    const u32 data_size = (header->type3.count.Value() - 2) * 4;
+    if (self->rasterizer) {
+        self->rasterizer->OnFence();
+    }
+    memcpy(write_data->Address<void*>(), write_data->data, data_size);
+}
+
+void Liverpool::SemaphoreSignalInOrder(void*, const u32* data, u32) {
+    reinterpret_cast<const PM4CmdMemSemaphore*>(data)->Signal();
+}
+
+void Liverpool::LodStatsInOrder(void*, const u32* data, u32) {
+    u64 address = 0;
+    const unsigned reports = lod_stats_packet(data + 1, &address);
+    u64 entries[LOD_STATS_BANKS];
+    lod_stats_collect(entries);
+    // Through the backing: the buffer may be on pages the GPU's tracking protects
+    Core::MemoryManager* memory = Core::Memory::Instance();
+    bool written = reports != 0;
+    for (unsigned i = 0; written && i < reports; i++) {
+        written = memory->TryWriteBacking(
+            reinterpret_cast<void*>(address + LOD_STATS_REPORT_OFFSET +
+                                    u64{i} * LOD_STATS_REPORT_BYTES),
+            entries, sizeof(entries));
+    }
+    if (!written) {
+        LOG_WARNING(Render_Vulkan, "IT_GET_LOD_STATS: no room at 0x%" PRIx64, address);
+    }
+}
+
+void Liverpool::OcclusionInOrder(void*, const u32* data, u32) {
+    static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+    u64 occlusion[3];
+    memcpy(occlusion, data, sizeof(occlusion));
+    u64* results = reinterpret_cast<u64*>(occlusion[0]);
+    for (u64 i = 0; i < occlusion[2]; ++i, results += 2) {
+        *results = occlusion[1] | OcclusionCounterValidMask;
+    }
+}
+
+void Liverpool::ReleaseMemInOrder(void* ctx, const u32* data, u32) {
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
+    const u32 pipe_id = data[0];
+    const PM4CmdReleaseMem* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(data + 1);
+    if (self->rasterizer) {
+        self->rasterizer->OnFence();
+    }
+    release_mem->SignalFence(
+        [pipe_id] {
+            Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
+        },
+        [self](VAddr dst, u16 gds_index, u16 num_dwords) {
+            self->rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
+        });
+}
+
+void Liverpool::DeCounterInOrder(void* ctx, const u32*, u32) {
+    retro_atomic_fetch_add_int(&static_cast<Liverpool*>(ctx)->cblock.de_count_recorded, 1);
 }
 
 Liverpool::CmdBuffer Liverpool::CopyCmdBuffers(Common::Span<const u32> dcb,
@@ -1396,6 +1490,8 @@ extern "C" void gnm_gpu_set_gs_ring_sizes(u32 esgs, u32 gsvs) {
     if (liverpool) {
         liverpool->regs.vgt_esgs_ring_size = esgs;
         liverpool->regs.vgt_gsvs_ring_size = gsvs;
+        // Marked by the draw pipe's first thread, which keeps the registers
+        retro_atomic_store_release_int(&liverpool->gs_rings_written, 1);
     }
 }
 

@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef __linux__
+#include <unistd.h>
+#endif
+
 #include <retro_atomic.h>
+#include "common/thread_name.h"
 #include <rthreads/rthreads.h>
 #include "common/enum_names.h"
 #include "core/emulator_settings.h"
@@ -54,6 +59,11 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     cb_extent_view = liverpool->last_cb_extent;
     db_extent_view = &liverpool->last_db_extent;
     if (!emu_settings_get_null_gpu()) {
+        // Without readbacks only: a fault of the GPU thread's would wait for stage B there
+        if (emu_settings_get_draw_pipe() &&
+            emu_settings_get_readbacks_mode() == EMU_READBACKS_DISABLED) {
+            PipeStart();
+        }
         liverpool->BindRasterizer(this);
     }
     memory->SetRasterizer(this);
@@ -64,7 +74,9 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     });
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    PipeStop();
+}
 
 void Rasterizer::OnFlip() {
     texture_cache.NextDrawFrame();
@@ -98,6 +110,9 @@ bool Rasterizer::TargetsDrawnLastFrame() {
 }
 
 const GraphicsPipeline* Rasterizer::DrawPipeline(const DrawIndirectParams params) {
+    if (pipe_has_picked) {
+        return static_cast<const GraphicsPipeline*>(pipe_picked);
+    }
     return pipeline_cache.GetGraphicsPipeline(
         params, [](void* self) { return static_cast<Rasterizer*>(self)->TargetsDrawnLastFrame(); },
         this);
@@ -428,6 +443,10 @@ void Rasterizer::EliminateFastClear() {
 }
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+    if (OnStageA()) {
+        PipeWork(PipeWorkKind::Draw, is_indexed, index_offset, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
 
     scheduler.PopPendingOperations();
 
@@ -496,6 +515,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset) {
+    if (OnStageA()) {
+        PipeWork(PipeWorkKind::DrawIndirect, is_indexed, 0, arg_address, offset, stride,
+                 max_count, count_address, vertex_sgpr_offset, instance_sgpr_offset);
+        return;
+    }
 
     scheduler.PopPendingOperations();
 
@@ -584,6 +608,10 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 }
 
 void Rasterizer::DispatchDirect() {
+    if (OnStageA()) {
+        PipeWork(PipeWorkKind::Dispatch, false, 0, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
 
     scheduler.PopPendingOperations();
     if (early_flush) {
@@ -591,7 +619,7 @@ void Rasterizer::DispatchDirect() {
     }
 
     const AmdGpu::ComputeProgram& cs_program = CsRegs();
-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    const ComputePipeline* pipeline = DispatchPipeline();
     if (!pipeline) {
         return;
     }
@@ -625,6 +653,10 @@ void Rasterizer::DispatchDirect() {
 }
 
 void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
+    if (OnStageA()) {
+        PipeWork(PipeWorkKind::DispatchIndirect, false, 0, address, offset, size, 0, 0, 0, 0);
+        return;
+    }
 
     scheduler.PopPendingOperations();
     if (early_flush) {
@@ -632,7 +664,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     }
 
     const AmdGpu::ComputeProgram& cs_program = CsRegs();
-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    const ComputePipeline* pipeline = DispatchPipeline();
     if (!pipeline) {
         return;
     }
@@ -689,6 +721,12 @@ void Rasterizer::FlushEarly() {
 }
 
 u64 Rasterizer::Flush() {
+    if (OnStageA()) {
+        if (PipeBegin([](Rasterizer* self, const u32*, u32) { self->Flush(); }, 0)) {
+            PipeEnd();
+        }
+        return 0;
+    }
     const u64 current_tick = scheduler.CurrentTick();
     SubmitInfo info{};
     scheduler.Flush(info);
@@ -696,10 +734,22 @@ u64 Rasterizer::Flush() {
 }
 
 void Rasterizer::Finish() {
+    if (OnStageA()) {
+        if (PipeBegin([](Rasterizer* self, const u32*, u32) { self->Finish(); }, 0)) {
+            PipeEnd();
+        }
+        return;
+    }
     scheduler.Finish();
 }
 
 void Rasterizer::OnSubmit() {
+    if (OnStageA()) {
+        if (PipeBegin([](Rasterizer* self, const u32*, u32) { self->OnSubmit(); }, 0)) {
+            PipeEnd();
+        }
+        return;
+    }
     VertexCapture::OnSubmit();
     buffer_cache.TickFrame();
     texture_cache.ProcessDownloadImages();
@@ -708,6 +758,12 @@ void Rasterizer::OnSubmit() {
 }
 
 void Rasterizer::OnFence() {
+    if (OnStageA()) {
+        if (PipeBegin([](Rasterizer* self, const u32*, u32) { self->OnFence(); }, 0)) {
+            PipeEnd();
+        }
+        return;
+    }
     texture_cache.ProcessDownloadImages();
 }
 
@@ -2025,6 +2081,25 @@ void Rasterizer::DepthToColor(bool is_stencil, u32 sample) {
 }
 
 void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
+    if (OnStageA()) {
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) {
+                    VAddr addr;
+                    memcpy(&addr, p, sizeof(addr));
+                    self->FillBuffer(addr, p[2], p[3], p[4] != 0);
+                },
+                5)) {
+            memcpy(p, &address, sizeof(address));
+            p[2] = num_bytes;
+            p[3] = value;
+            p[4] = is_gds;
+            PipeEnd();
+        }
+        if (!is_gds) {
+            pipe_copy_seq = pipe_sent;
+        }
+        return;
+    }
     ASSERT_MSG(address % 4 == 0 && num_bytes % 4 == 0,
                "FillBuffer address and size must be a multiple of 4 bytes");
     if (!is_gds) {
@@ -2046,6 +2121,27 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
 }
 
 void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
+    if (OnStageA()) {
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) {
+                    VAddr d, s;
+                    memcpy(&d, p, sizeof(d));
+                    memcpy(&s, p + 2, sizeof(s));
+                    self->CopyBuffer(d, s, p[4], p[5] != 0, p[6] != 0);
+                },
+                7)) {
+            memcpy(p, &dst, sizeof(dst));
+            memcpy(p + 2, &src, sizeof(src));
+            p[4] = num_bytes;
+            p[5] = dst_gds;
+            p[6] = src_gds;
+            PipeEnd();
+        }
+        if (!dst_gds) {
+            pipe_copy_seq = pipe_sent;
+        }
+        return;
+    }
     if (!dst_gds && !buffer_cache.IsRegionGpuModified(dst, num_bytes)) {
         if (!src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
             !texture_cache.FindImageFromRange(src, num_bytes)) {
@@ -2084,7 +2180,13 @@ bool Rasterizer::InvalidateMemory(VAddr addr, u64 size, bool assume_locks) {
         return false;
     }
     // An asynchronous read back into it still landing lands before the CPU writes there
-    buffer_cache.WaitWritebacks(addr, size, assume_locks);
+    if (OnStageA()) {
+        // Stage A's own write (the constant engine's dump): stage B lands it, and the GPU
+        // thread waits for that here, which a command would not (it is the one to pass it on)
+        PipeWaitWritebacks(addr, size);
+    } else {
+        buffer_cache.WaitWritebacks(addr, size, assume_locks);
+    }
     buffer_cache.InvalidateMemory(addr, size, assume_locks);
     texture_cache.InvalidateMemory(addr, size);
     return true;
@@ -2488,6 +2590,21 @@ void Rasterizer::ScopeMarkerBegin(const char* str, bool from_guest) {
         (!from_guest && !emu_settings_get_vkhost_markers())) {
         return;
     }
+    if (OnStageA()) {
+        // The label, ended by its NUL, after a word for from_guest
+        const size_t len = strnlen(str, MarkerBytes - 1);
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) {
+                    self->ScopeMarkerBegin(reinterpret_cast<const char*>(p + 1), p[0] != 0);
+                },
+                static_cast<u32>(1 + (len + 1 + 3) / 4))) {
+            p[0] = from_guest;
+            memcpy(p + 1, str, len);
+            reinterpret_cast<char*>(p + 1)[len] = '\0';
+            PipeEnd();
+        }
+        return;
+    }
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     const VkDebugUtilsLabelEXT label{
         .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
@@ -2501,6 +2618,14 @@ void Rasterizer::ScopeMarkerEnd(bool from_guest) {
         (!from_guest && !emu_settings_get_vkhost_markers())) {
         return;
     }
+    if (OnStageA()) {
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) { self->ScopeMarkerEnd(p[0] != 0); }, 1)) {
+            p[0] = from_guest;
+            PipeEnd();
+        }
+        return;
+    }
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     vkCmdEndDebugUtilsLabelEXT(cmdbuf);
 }
@@ -2508,6 +2633,21 @@ void Rasterizer::ScopeMarkerEnd(bool from_guest) {
 void Rasterizer::ScopedMarkerInsert(const char* str, bool from_guest) {
     if ((from_guest && !emu_settings_get_vkguest_markers()) ||
         (!from_guest && !emu_settings_get_vkhost_markers())) {
+        return;
+    }
+    if (OnStageA()) {
+        // The label, ended by its NUL, after a word for from_guest
+        const size_t len = strnlen(str, MarkerBytes - 1);
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) {
+                    self->ScopedMarkerInsert(reinterpret_cast<const char*>(p + 1), p[0] != 0);
+                },
+                static_cast<u32>(1 + (len + 1 + 3) / 4))) {
+            p[0] = from_guest;
+            memcpy(p + 1, str, len);
+            reinterpret_cast<char*>(p + 1)[len] = '\0';
+            PipeEnd();
+        }
         return;
     }
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
@@ -2523,6 +2663,23 @@ void Rasterizer::ScopedMarkerInsertColor(const char* str, const u32 color, bool 
         (!from_guest && !emu_settings_get_vkhost_markers())) {
         return;
     }
+    if (OnStageA()) {
+        // from_guest, the colour, then the label ended by its NUL
+        const size_t len = strnlen(str, MarkerBytes - 1);
+        if (u32* const p = PipeBegin(
+                [](Rasterizer* self, const u32* p, u32) {
+                    self->ScopedMarkerInsertColor(reinterpret_cast<const char*>(p + 2), p[1],
+                                                  p[0] != 0);
+                },
+                static_cast<u32>(2 + (len + 1 + 3) / 4))) {
+            p[0] = from_guest;
+            p[1] = color;
+            memcpy(p + 2, str, len);
+            reinterpret_cast<char*>(p + 2)[len] = '\0';
+            PipeEnd();
+        }
+        return;
+    }
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     const VkDebugUtilsLabelEXT label{
         .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
@@ -2534,13 +2691,546 @@ void Rasterizer::ScopedMarkerInsertColor(const char* str, const u32 color, bool 
 }
 
 uintptr_t Rasterizer::GetGpuCommandProcessorThread() {
-    return liverpool->GetGpuCommandProcessorThread();
+    // With the draw pipe, the thread that records and holds the caches is stage B
+    return pipe ? pipe_b_thread : liverpool->GetGpuCommandProcessorThread();
 }
 
 #ifdef __linux__
 u32 Rasterizer::GetGpuCommandProcessorThreadId() {
-    return liverpool->GetGpuCommandProcessorThreadId();
+    return pipe ? static_cast<u32>(retro_atomic_load_acquire_int(&pipe_b_tid))
+                : liverpool->GetGpuCommandProcessorThreadId();
 }
 #endif
+
+// The draw pipe (docs/draw_pipe.md)
+
+namespace {
+
+/// Which thread this is to the draw pipe: 0 not known yet, 1 stage A, 2 another
+thread_local int pipe_role;
+
+/// The ring's packets: the register blocks written since the packet before, and a call (its
+/// function first, then what it reads)
+constexpr u32 PipeKindRegs = 1;
+constexpr u32 PipeKindCall = 2;
+constexpr size_t PipeRingBytes = 16_MB;
+
+/// A draw or dispatch, its pipeline picked on stage A; its stages' user data follow it
+struct PipeWorkPacket {
+    u32 kind;
+    u32 is_indexed;
+    u32 index_offset;
+    u32 offset;
+    u32 stride;
+    u32 max_count;
+    u16 vertex_sgpr;
+    u16 instance_sgpr;
+    u32 num_views;
+    u64 arg_address;
+    u64 count_address;
+    const Pipeline* pipeline;
+    AmdGpu::CbDbExtent cb_extent[AmdGpu::NUM_COLOR_BUFFERS];
+    AmdGpu::CbDbExtent db_extent;
+    u32 pad;
+    AmdGpu::ComputeProgram cs;
+};
+static_assert(sizeof(PipeWorkPacket) % 8 == 0);
+
+/// A stage's user data as stage A left it: its user data and flattened user data words
+/// follow, rounded up to 8 bytes
+struct PipeView {
+    const Shader::Info* info;
+    u64 pgm_base;
+    u32 user_data_size;
+    u32 flat_size;
+};
+static_assert(sizeof(PipeView) % 8 == 0);
+
+u32 PipeViewWords(const Shader::Info& info) {
+    const u32 words = static_cast<u32>(info.user_data.size() + info.flattened_ud_buf.size());
+    return static_cast<u32>(sizeof(PipeView) / sizeof(u32)) + ((words + 1) & ~1u);
+}
+
+} // namespace
+
+bool Rasterizer::OnStageA() const {
+    if (!pipe) {
+        return false;
+    }
+    if (pipe_role == 0) {
+        if (sthread_get_current_thread_id() == liverpool->GetGpuCommandProcessorThread()) {
+            pipe_role = 1;
+            // The pipeline cache's notes, in order with what stage B records
+            Instance::SetThreadNoteForward(PipeNote, const_cast<Rasterizer*>(this));
+        } else {
+            pipe_role = 2;
+        }
+    }
+    return pipe_role == 1;
+}
+
+void Rasterizer::PipeStart() {
+    pipe = draw_ring_new(PipeRingBytes);
+    if (!pipe) {
+        LOG_WARNING(Render_Vulkan, "Draw pipe: no ring to be had, off");
+        return;
+    }
+    retro_atomic_int_init(&pipe_done, 0);
+    if (!retro_eventcount_init_lock_free(&pipe_done_ec)) {
+        LOG_WARNING(Render_Vulkan, "Draw pipe: no lock-free wait to be had, off");
+        draw_ring_free(pipe);
+        pipe = nullptr;
+        return;
+    }
+    pipe_regs = new AmdGpu::Regs{};
+    pipe_targets = new target_addrs_t;
+    target_addrs_init(pipe_targets);
+    pipe_thread = sthread_create(PipeThread, this);
+    if (!pipe_thread) {
+        LOG_WARNING(Render_Vulkan, "Draw pipe: no thread to be had, off");
+        draw_ring_free(pipe);
+        pipe = nullptr;
+        retro_eventcount_free(&pipe_done_ec);
+        delete pipe_regs;
+        pipe_regs = nullptr;
+        delete pipe_targets;
+        pipe_targets = nullptr;
+        return;
+    }
+    pipe_b_thread = sthread_get_thread_id(pipe_thread);
+    // Stage B reads its own copy of the registers, which the first packets fill
+    regs_view = pipe_regs;
+    pipeline_cache.SetDeferSink(PipeDefer, this);
+    liverpool->track_reg_writes = true;
+    liverpool->MarkAllRegs();
+    LOG_INFO(Render_Vulkan, "Draw pipe: on (each draw on two threads)");
+}
+
+void Rasterizer::PipeStop() {
+    if (!pipe) {
+        return;
+    }
+    // Stage B records what is left in the ring, then ends
+    draw_ring_cancel(pipe);
+    sthread_join(pipe_thread);
+    pipe_thread = nullptr;
+    LOG_INFO(Render_Vulkan,
+             "Draw pipe: the ring was full %llu times; the GPU thread waited %llu times for "
+             "a write into memory before reading it",
+             static_cast<unsigned long long>(draw_ring_full_waits(pipe)),
+             static_cast<unsigned long long>(pipe_read_waits));
+    draw_ring_free(pipe);
+    pipe = nullptr;
+    retro_eventcount_free(&pipe_done_ec);
+    liverpool->track_reg_writes = false;
+    pipeline_cache.SetDeferSink(nullptr, nullptr);
+    regs_view = &liverpool->regs;
+    delete pipe_regs;
+    pipe_regs = nullptr;
+    delete pipe_targets;
+    pipe_targets = nullptr;
+}
+
+void Rasterizer::PipeThread(void* arg) {
+    Rasterizer* const self = static_cast<Rasterizer*>(arg);
+    thread_name_set("shadPS4:GpuRecorder");
+#ifdef __linux__
+    retro_atomic_store_release_int(&self->pipe_b_tid, static_cast<int>(gettid()));
+#endif
+    pipe_role = 2;
+    u32 kind = 0;
+    u32 words = 0;
+    u32 done = 0;
+    while (const u32* p = draw_ring_next(self->pipe, &kind, &words)) {
+        if (kind == PipeKindRegs) {
+            reg_blocks_apply(self->pipe_regs->reg_array, p, words);
+        } else {
+            PipeFn fn;
+            memcpy(&fn, p, sizeof(fn));
+            fn(self, p + 2, words - 2);
+        }
+        draw_ring_done(self->pipe);
+        // How far stage B has got, for a read of stage A's that waits on a write before it
+        ++done;
+        retro_atomic_store_release_int(&self->pipe_done, static_cast<int>(done));
+        retro_eventcount_notify(&self->pipe_done_ec);
+    }
+    retro_eventcount_thread_cleanup();
+}
+
+void Rasterizer::PipeFlushRegs() {
+    if (retro_atomic_exchange_int(&liverpool->gs_rings_written, 0) != 0) {
+        liverpool->MarkField(liverpool->regs.vgt_esgs_ring_size);
+        liverpool->MarkField(liverpool->regs.vgt_gsvs_ring_size);
+    }
+    reg_blocks_t& marks = liverpool->reg_writes;
+    while (marks.count != 0) {
+        constexpr u32 MaxBlocks = DRAW_RING_MAX_WORDS / REG_BLOCK_PACKED_WORDS;
+        const u32 blocks = marks.count < MaxBlocks ? marks.count : MaxBlocks;
+        u32* const p = draw_ring_begin(pipe, blocks * REG_BLOCK_PACKED_WORDS);
+        if (!p) {
+            return;
+        }
+        const size_t packed = reg_blocks_pack(&marks, liverpool->regs.reg_array, p,
+                                              blocks * REG_BLOCK_PACKED_WORDS);
+        ASSERT(packed == blocks * REG_BLOCK_PACKED_WORDS);
+        draw_ring_end(pipe, PipeKindRegs);
+        ++pipe_sent;
+    }
+}
+
+u32* Rasterizer::PipeBegin(PipeFn fn, u32 words) {
+    PipeFlushRegs();
+    u32* const p = draw_ring_begin(pipe, 2 + words);
+    if (!p) {
+        return nullptr;
+    }
+    memcpy(p, &fn, sizeof(fn));
+    return p + 2;
+}
+
+void Rasterizer::PipeEnd() {
+    draw_ring_end(pipe, PipeKindCall);
+    ++pipe_sent;
+}
+
+void Rasterizer::InOrder(InOrderFn fn, void* ctx, const void* data, u32 words) {
+    if (!OnStageA()) {
+        fn(ctx, static_cast<const u32*>(data), words);
+        return;
+    }
+    u32* const p = PipeBegin(
+        [](Rasterizer*, const u32* p, u32 w) {
+            InOrderFn f;
+            void* c;
+            memcpy(&f, p, sizeof(f));
+            memcpy(&c, p + 2, sizeof(c));
+            f(c, p + 4, w - 4);
+        },
+        4 + words);
+    if (!p) {
+        return;
+    }
+    memcpy(p, &fn, sizeof(fn));
+    memcpy(p + 2, &ctx, sizeof(ctx));
+    if (words) {
+        memcpy(p + 4, data, words * sizeof(u32));
+    }
+    PipeEnd();
+    pipe_write_seq = pipe_sent;
+}
+
+void Rasterizer::PipeNote(void* ctx, const char* what, u64 a, u64 b, u64 c, u64 d) {
+    Rasterizer* const self = static_cast<Rasterizer*>(ctx);
+    u32* const p = self->PipeBegin(
+        [](Rasterizer* self, const u32* p, u32) {
+            const char* w;
+            u64 v[4];
+            memcpy(&w, p, sizeof(w));
+            memcpy(v, p + 2, sizeof(v));
+            self->instance.Note(w, v[0], v[1], v[2], v[3]);
+        },
+        10);
+    if (!p) {
+        return;
+    }
+    const u64 v[4] = {a, b, c, d};
+    memcpy(p, &what, sizeof(what));
+    memcpy(p + 2, v, sizeof(v));
+    self->PipeEnd();
+}
+
+void Rasterizer::PipeDefer(void* ctx, PipelineCache::DeferFn fn, void* a, void* b) {
+    Rasterizer* const self = static_cast<Rasterizer*>(ctx);
+    if (!self->OnStageA()) {
+        self->scheduler.DeferOperation([fn, a, b] { fn(a, b); });
+        return;
+    }
+    // Deferred on stage B, after the draws picked before it, which may use what goes
+    u32* const p = self->PipeBegin(
+        [](Rasterizer* self, const u32* p, u32) {
+            PipelineCache::DeferFn f;
+            void* x;
+            void* y;
+            memcpy(&f, p, sizeof(f));
+            memcpy(&x, p + 2, sizeof(x));
+            memcpy(&y, p + 4, sizeof(y));
+            self->scheduler.DeferOperation([f, x, y] { f(x, y); });
+        },
+        6);
+    if (!p) {
+        return;
+    }
+    memcpy(p, &fn, sizeof(fn));
+    memcpy(p + 2, &a, sizeof(a));
+    memcpy(p + 4, &b, sizeof(b));
+    self->PipeEnd();
+}
+
+bool Rasterizer::PipeMaySkip(void* arg) {
+    // TargetsDrawnLastFrame, by the targets' addresses and stage A's count of the frames
+    Rasterizer* const self = static_cast<Rasterizer*>(arg);
+    const AmdGpu::Regs& regs = self->liverpool->regs;
+    bool any = false;
+    bool all = true;
+    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
+        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
+            if (col_buf && regs.color_target_mask.GetMask(cb)) {
+                any = true;
+                all &= target_addrs_recurring_draw(self->pipe_targets, col_buf.Address(),
+                                                   self->pipe_frame) != 0;
+            }
+        }
+    }
+    if (regs.depth_buffer.DepthValid()) {
+        any = true;
+        all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.DepthAddress(),
+                                           self->pipe_frame) != 0;
+    } else if (regs.depth_buffer.StencilValid()) {
+        any = true;
+        all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.StencilAddress(),
+                                           self->pipe_frame) != 0;
+    }
+    return any && all;
+}
+
+void Rasterizer::PipeMarkTargets() {
+    const AmdGpu::Regs& regs = liverpool->regs;
+    u64 addrs[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
+    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
+        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
+            if (col_buf && regs.color_target_mask.GetMask(cb)) {
+                addrs[cb] = col_buf.Address();
+            }
+        }
+    }
+    if (regs.depth_buffer.DepthValid()) {
+        addrs[AmdGpu::NUM_COLOR_BUFFERS] = regs.depth_buffer.DepthAddress();
+    } else if (regs.depth_buffer.StencilValid()) {
+        addrs[AmdGpu::NUM_COLOR_BUFFERS] = regs.depth_buffer.StencilAddress();
+    }
+    if (pipe_marked_frame == pipe_frame && memcmp(addrs, pipe_marked, sizeof(addrs)) == 0) {
+        return;
+    }
+    for (const u64 addr : addrs) {
+        if (addr) {
+            target_addrs_draw(pipe_targets, addr, pipe_frame);
+        }
+    }
+    memcpy(pipe_marked, addrs, sizeof(addrs));
+    pipe_marked_frame = pipe_frame;
+}
+
+bool Rasterizer::PipeReached(u32 seq) const {
+    const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&pipe_done));
+    return static_cast<s32>(done - seq) >= 0;
+}
+
+void Rasterizer::PipeWaitReached(u32 seq) {
+    if (PipeReached(seq)) {
+        return;
+    }
+    ++pipe_read_waits;
+    for (;;) {
+        const int key = retro_eventcount_prepare_wait(&pipe_done_ec);
+        if (PipeReached(seq) || draw_ring_cancelled(pipe)) {
+            retro_eventcount_cancel_wait(&pipe_done_ec);
+            return;
+        }
+        retro_eventcount_commit_wait(&pipe_done_ec, key);
+    }
+}
+
+void Rasterizer::BeforeMemoryRead() {
+    // Before stage A reads the game's memory where an earlier write of the stream may land
+    // (CondExec): every write sent so far done by stage B
+    if (OnStageA()) {
+        PipeWaitReached(pipe_write_seq);
+    }
+}
+
+void Rasterizer::PipeWaitDone(retro_atomic_int_t* done) {
+    for (;;) {
+        const int key = retro_eventcount_prepare_wait(&pipe_done_ec);
+        if (retro_atomic_load_acquire_int(done) != 0) {
+            retro_eventcount_cancel_wait(&pipe_done_ec);
+            return;
+        }
+        retro_eventcount_commit_wait(&pipe_done_ec, key);
+    }
+}
+
+void Rasterizer::PipeWaitWritebacks(VAddr addr, u64 size) {
+    if (!buffer_cache.WritebackLanding(addr, size)) {
+        return;
+    }
+    retro_atomic_int_t done;
+    retro_atomic_int_init(&done, 0);
+    retro_atomic_int_t* const done_ptr = &done;
+    u32* const p = PipeBegin(
+        [](Rasterizer* self, const u32* p, u32) {
+            VAddr a;
+            u64 s;
+            retro_atomic_int_t* d;
+            memcpy(&a, p, sizeof(a));
+            memcpy(&s, p + 2, sizeof(s));
+            memcpy(&d, p + 4, sizeof(d));
+            self->buffer_cache.WaitWritebacks(a, s, true);
+            retro_atomic_store_release_int(d, 1);
+            retro_eventcount_notify(&self->pipe_done_ec);
+        },
+        6);
+    if (!p) {
+        return;
+    }
+    memcpy(p, &addr, sizeof(addr));
+    memcpy(p + 2, &size, sizeof(size));
+    memcpy(p + 4, &done_ptr, sizeof(done_ptr));
+    PipeEnd();
+    PipeWaitDone(&done);
+}
+
+const ComputePipeline* Rasterizer::DispatchPipeline() {
+    if (pipe_has_picked) {
+        return static_cast<const ComputePipeline*>(pipe_picked);
+    }
+    return pipeline_cache.GetComputePipeline();
+}
+
+void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, VAddr arg_address,
+                          u32 offset, u32 stride, u32 max_count, VAddr count_address,
+                          u16 vertex_sgpr, u16 instance_sgpr) {
+    // The pick walks the game's memory (the stages' resource tables): a copy into it sent
+    // before is to be done first. Waited for here, at the read, not at each copy.
+    PipeWaitReached(pipe_copy_seq);
+
+    // The pipeline, picked here from Liverpool's registers: none for a draw that is something
+    // else (FilterDraw does it on stage B, from the same registers)
+    const Pipeline* pipeline = nullptr;
+    if (kind == PipeWorkKind::Draw || kind == PipeWorkKind::DrawIndirect) {
+        if (ClassifyDraw(liverpool->regs) == SpecialDraw::None) {
+            DrawIndirectParams params{};
+            if (kind == PipeWorkKind::DrawIndirect) {
+                params.vertex_sgpr_offset = vertex_sgpr;
+                params.instance_sgpr_offset = instance_sgpr;
+                params.is_indirect = true;
+            }
+            const GraphicsPipeline* graphics =
+                pipeline_cache.GetGraphicsPipeline(params, PipeMaySkip, this);
+            if (graphics) {
+                PipeMarkTargets();
+            }
+            pipeline = graphics;
+        }
+    } else {
+        pipeline = pipeline_cache.GetComputePipeline();
+    }
+
+    // Its stages' user data as the pick left them: stage B reads them where they lie
+    const Shader::Info* const* stages = nullptr;
+    const u32 num_stages = pipeline ? pipeline->GetStages(&stages) : 0;
+    u32 words = static_cast<u32>(sizeof(PipeWorkPacket) / sizeof(u32));
+    u32 num_views = 0;
+    for (u32 i = 0; i < num_stages; ++i) {
+        if (stages[i]) {
+            words += PipeViewWords(*stages[i]);
+            ++num_views;
+        }
+    }
+    ASSERT_MSG(num_views <= Shader::MaxUdViews && words <= DRAW_RING_MAX_WORDS - 2,
+               "Draw pipe: a draw of %u stages and %u words", num_views, words);
+
+    u32* const p = PipeBegin(PipeRunWork, words);
+    if (!p) {
+        return;
+    }
+    PipeWorkPacket* const w = reinterpret_cast<PipeWorkPacket*>(p);
+    w->kind = static_cast<u32>(kind);
+    w->is_indexed = is_indexed;
+    w->index_offset = index_offset;
+    w->offset = offset;
+    w->stride = stride;
+    w->max_count = max_count;
+    w->vertex_sgpr = vertex_sgpr;
+    w->instance_sgpr = instance_sgpr;
+    w->num_views = num_views;
+    w->arg_address = arg_address;
+    w->count_address = count_address;
+    w->pipeline = pipeline;
+    memcpy(w->cb_extent, liverpool->last_cb_extent, sizeof(w->cb_extent));
+    w->db_extent = liverpool->last_db_extent;
+    w->pad = 0;
+    if (kind == PipeWorkKind::Dispatch || kind == PipeWorkKind::DispatchIndirect) {
+        memcpy(&w->cs, &liverpool->GetCsRegs(), sizeof(w->cs));
+    }
+    u32* q = p + sizeof(PipeWorkPacket) / sizeof(u32);
+    for (u32 i = 0; i < num_stages; ++i) {
+        const Shader::Info* const info = stages[i];
+        if (!info) {
+            continue;
+        }
+        PipeView v;
+        v.info = info;
+        v.pgm_base = info->pgm_base;
+        v.user_data_size = static_cast<u32>(info->user_data.size());
+        v.flat_size = static_cast<u32>(info->flattened_ud_buf.size());
+        memcpy(q, &v, sizeof(v));
+        u32* const data = q + sizeof(PipeView) / sizeof(u32);
+        if (v.user_data_size) {
+            memcpy(data, info->user_data.data(), v.user_data_size * sizeof(u32));
+        }
+        if (v.flat_size) {
+            memcpy(data + v.user_data_size, info->flattened_ud_buf.data(),
+                   v.flat_size * sizeof(u32));
+        }
+        q += PipeViewWords(*info);
+    }
+    PipeEnd();
+}
+
+void Rasterizer::PipeRunWork(Rasterizer* self, const u32* p, u32) {
+    const PipeWorkPacket* const w = reinterpret_cast<const PipeWorkPacket*>(p);
+    // The stages read their user data from the packet, the targets' size hints and the
+    // compute registers too
+    const u32* q = p + sizeof(PipeWorkPacket) / sizeof(u32);
+    for (u32 i = 0; i < w->num_views; ++i) {
+        PipeView v;
+        memcpy(&v, q, sizeof(v));
+        const u32* const data = q + sizeof(PipeView) / sizeof(u32);
+        Shader::ud_views[i] = Shader::UdView{v.info, data, v.user_data_size,
+                                             data + v.user_data_size, v.flat_size,
+                                             static_cast<VAddr>(v.pgm_base)};
+        q = data + ((v.user_data_size + v.flat_size + 1) & ~1u);
+    }
+    Shader::num_ud_views = w->num_views;
+    self->cb_extent_view = w->cb_extent;
+    self->db_extent_view = &w->db_extent;
+    self->pipe_picked = w->pipeline;
+    self->pipe_has_picked = true;
+    switch (static_cast<PipeWorkKind>(w->kind)) {
+    case PipeWorkKind::Draw:
+        self->Draw(w->is_indexed != 0, w->index_offset);
+        break;
+    case PipeWorkKind::DrawIndirect:
+        self->DrawIndirect(w->is_indexed != 0, w->arg_address, w->offset, w->stride, w->max_count,
+                           w->count_address, w->vertex_sgpr, w->instance_sgpr);
+        break;
+    case PipeWorkKind::Dispatch:
+        self->cs_regs_view = &w->cs;
+        self->DispatchDirect();
+        break;
+    case PipeWorkKind::DispatchIndirect:
+        self->cs_regs_view = &w->cs;
+        self->DispatchIndirect(w->arg_address, w->offset, w->stride);
+        break;
+    }
+    self->cs_regs_view = nullptr;
+    self->pipe_has_picked = false;
+    self->pipe_picked = nullptr;
+    Shader::num_ud_views = 0;
+}
+
 
 } // namespace Vulkan

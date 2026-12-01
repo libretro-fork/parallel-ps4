@@ -55,6 +55,9 @@ void draw_ring_done(draw_ring_t* r);
  * returns what is left, then NULL. Not reversible. */
 void draw_ring_cancel(draw_ring_t* r);
 
+/* Whether draw_ring_cancel was called (any thread) */
+int draw_ring_cancelled(const draw_ring_t* r);
+
 /* How many times stage A has found the ring full (stage A's own count) */
 uint64_t draw_ring_full_waits(const draw_ring_t* r);
 

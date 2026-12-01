@@ -130,6 +130,8 @@ public:
     /// Before the CPU goes on in @addr, @size: waits for the write-backs into it still landing.
     /// On the GPU thread when @on_gpu_thread, else it is sent there.
     void WaitWritebacks(VAddr addr, u64 size, bool on_gpu_thread);
+    /// Whether an asynchronous read back still to land overlaps [@addr, @addr + @size)
+    bool WritebackLanding(VAddr addr, u64 size);
 
     /// Finds a buffer for the specified region; *@out_offset gets where in it the region is.
     [[nodiscard]] const Buffer* ObtainBuffer(VAddr device_addr, u32 size, u64* out_offset,
@@ -222,8 +224,6 @@ private:
     /// other windows it has lately read (hot_windows.h)
     void DownloadMemoryNow(const Buffer* arena, VAddr window, u64 size);
 
-    /// Whether an asynchronous read back still to land overlaps [@addr, @addr + @size)
-    bool WritebackLanding(VAddr addr, u64 size);
 
     /// Writes what DownloadMemory read back through @download into the game's memory, once the
     /// GPU is done with it

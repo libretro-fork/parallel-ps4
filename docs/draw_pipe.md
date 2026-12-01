@@ -32,7 +32,8 @@ does not wait for stage B, save when the ring between them is full.
   still has to read.
 - **Faults and other threads:** the caches stage B owns are already lock-free (combiners);
   write faults from the game's threads go on as now.
-- **Core option**, off by default until it has been run in games; with it off nothing changes.
+- **Core option** (Draw Pipe), off by default until it has been run in games; with it off
+  nothing changes.
 
 ## What goes where (step 4)
 
@@ -46,15 +47,42 @@ the constant engine's counters). Stage B writes everything the game or the GPU c
 | PM4 decoding, register writes and their marks | the register blocks written since the packet before |
 | which draws are special (`ClassifyDraw`) and the pipeline of the others | the draw, its pipeline and its user data snapshots |
 | the compute pipeline of a dispatch | the dispatch, its compute registers and user data |
-| waits on memory and on the constant engine | `WriteData`, end-of-pipe and end-of-shader fences and their interrupts, `MemSemaphore` signals, occlusion results, `GetLodStats`, `DmaData` |
+| waits on memory and on the constant engine | `WriteData`, end-of-pipe and end-of-shader fences and their interrupts, `ReleaseMem`, `MemSemaphore` signals, occlusion results, `GetLodStats`, `DmaData` |
 | the constant engine's `DumpConstRam` (stage A reads what it dumps) | the drawing engine's counter, which the constant engine waits on before it dumps over constants a draw still to be recorded reads |
 | the pipeline cache, its compiles and what it lets go of | `PipelineCache::Defer` (`SetDeferSink`): deferred on stage B's scheduler after the draws before it |
 | whether a draw may be left out while its pipeline is made, by target address (`common/target_addrs.h`, its own frame count, counted at each flip it sends) | |
 | | commands sent to the GPU thread (`SendCommand`): flips and the rest |
-| | submissions, flushes, markers, the device-loss notes |
+| | submissions, flushes, markers, the device-loss notes (stage A's notes go to stage B, `Instance::SetThreadNoteForward`) |
+| | the end of a submission (`Liverpool::pipe_submits`: the GPU is idle once stage B has recorded it) and the idle interrupt |
 
 Stage B counts as the GPU thread where a fault handler asks (it holds the caches' locks
 while it writes).
+
+### The waits beside the full ring
+
+- **A read after a copy into the game's memory** (`DmaData` to memory, a fill or a copy):
+  stage A reads the game's memory for each draw's pick (the tables its resources are walked
+  from), and a game may copy what a draw's tables point at just before the draw. Stage A
+  notes the copy's packet and goes on; before its next pick it waits until stage B has done
+  that packet (`PipeWaitReached`), and only if it has not yet. Several copies in a row cost
+  one wait; copies with no pick after them before stage B gets there cost none. Decided by a
+  council of three agents (correctness, speed, the rules) over a wait at every copy, which
+  would have emptied stage B's queue each time. Next: wait only when the tables the pick
+  reads overlap the copy (the walker's read ranges are not exposed yet).
+- **`CondExec`**: its condition is read on stage A; it first waits until stage B has done
+  every write sent before it (fences, labels, `WriteData`). Rare.
+- **A write fault of stage A's own** (the constant engine's dump) on memory something is
+  being read back into: stage B lands the read back and stage A waits for it
+  (`PipeWaitWritebacks`); a command would not do, stage A being the one to pass it on.
+
+### What it does not do yet
+
+- With GPU Readbacks on the pipe stays off: a read fault of stage A's would wait for the
+  GPU thread, which with the pipe is stage B, through a command stage A has to pass on.
+- A cached shader permutation found to differ from its translation is kept for the session
+  (the cache is started again at the next start, as before): the program's description is
+  replaced in place, while stage B may be recording with it.
+- Not run in a game yet.
 
 ## Steps
 
@@ -64,15 +92,14 @@ while it writes).
    module copies the marked blocks into a packet and applies them to a register file, with a
    test (`common`: `video_core/amdgpu/reg_blocks.h`, `libretro/tests/reg_blocks_test.c`).
    Done; the marks are taken only while the pipe runs (`Liverpool::track_reg_writes`).
-   Still to mark when the pipe runs: `sceGnmSetGsRingSizes`, which the game's thread writes
-   into the registers itself.
 3. Shader user data through a snapshot the rasterizer installs per draw: `Shader::Info`'s
    `UserData()`, `FlatBuf()` and `FlatSize()` read a thread's own view (`ud_views`, none on
    every thread for now) or the Info's own. Done.
 4. The ring (C89, `video_core/amdgpu/draw_ring.h`, `libretro/tests/draw_ring_test.c`):
    packets written in place and read where they lie, the one wait the ring full. Done.
    What stage A needs to pick pipelines on its own: `PipelineCache::Defer` and its sink,
-   `Rasterizer::ClassifyDraw`, `common/target_addrs.h`. Done. Then
-   stage B's thread (`rthreads`), behind the core option: draws and dispatches go through
-   it, everything else too, in order.
+   `Rasterizer::ClassifyDraw`, `common/target_addrs.h`. Done. Stage B's thread, behind the
+   core option Draw Pipe (off by default): draws and dispatches go through it, everything
+   else too, in order, as in the table above. Done; `sceGnmSetGsRingSizes` is marked by
+   stage A (`Liverpool::gs_rings_written`).
 5. Measure in a game; then the constant ring (stage A copies small read-only buffers itself).

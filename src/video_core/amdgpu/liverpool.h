@@ -70,6 +70,8 @@ struct Liverpool {
     // marked only while it runs (track_reg_writes)
     reg_blocks_t reg_writes{};
     bool track_reg_writes{};
+    /// The game's thread wrote the GS ring sizes (sceGnmSetGsRingSizes) into the registers
+    retro_atomic_int_t gs_rings_written{};
     static_assert(Regs::NumRegs == REG_BLOCKS_NUM_REGS);
 
     /// The @words registers from @first on were written
@@ -109,7 +111,7 @@ public:
     void WaitGpuIdle() noexcept {
         for (;;) {
             const int key = retro_eventcount_prepare_wait(&idle_ec);
-            if (static_cast<u32>(retro_atomic_load_seq_cst_int(&num_submits)) == 0) {
+            if (IsGpuIdle()) {
                 retro_eventcount_cancel_wait(&idle_ec);
                 return;
             }
@@ -117,8 +119,10 @@ public:
         }
     }
 
+    /// No submission left, nor one the draw pipe's second thread has still to record
     bool IsGpuIdle() const {
-        return static_cast<u32>(retro_atomic_load_seq_cst_int(&num_submits)) == 0;
+        return static_cast<u32>(retro_atomic_load_seq_cst_int(&num_submits)) == 0 &&
+               static_cast<u32>(retro_atomic_load_seq_cst_int(&pipe_submits)) == 0;
     }
 
     void SetVoPort(VideoOutPort* port) {
@@ -150,6 +154,14 @@ public:
             PushCommand(
                 new Command{{}, Common::UniqueFunction<void>{static_cast<F&&>(func)}, nullptr});
         }
+    }
+
+    /// SendCommand for a flip of the game's: the draw pipe's first thread counts the frames
+    /// by them (common/target_addrs.h)
+    template <typename F>
+    void SendFlipCommand(F&& func) {
+        PushCommand(new Command{{}, Common::UniqueFunction<void>{static_cast<F&&>(func)}, nullptr,
+                                true});
     }
 
     void ReserveCopyBufferSpace() {
@@ -308,7 +320,31 @@ private:
         /// Set once it has run, where the sender waits; else the command was allocated and
         /// is deleted once it has run.
         retro_atomic_int_t* done;
+        /// A flip of the game's (SendFlipCommand)
+        bool is_flip = false;
     };
+    /// A command taken from the stack runs, and its sender is told (or it is deleted)
+    void RunCommand(Command* command);
+    /// The same on the thread that records, in order (Rasterizer::InOrder): *@data the
+    /// Command*
+    static void RunCommandInOrder(void* ctx, const u32* data, u32 words);
+
+    /// @fn(this, @data, @words) on the thread that records, in order with the draws before
+    /// it: the draw pipe's second thread when it runs (with a copy of @data), else here and
+    /// now. What the game or the GPU can see is written so (docs/draw_pipe.md).
+    using InOrderFn = void (*)(void* ctx, const u32* data, u32 words);
+    void InOrder(InOrderFn fn, const void* data, u32 words);
+    /// The packets so written (@data a copy of the PM4 packet; the occlusion results' own)
+    static void EventEosInOrder(void* ctx, const u32* data, u32 words);
+    static void EventEopInOrder(void* ctx, const u32* data, u32 words);
+    static void WriteDataInOrder(void* ctx, const u32* data, u32 words);
+    static void SemaphoreSignalInOrder(void* ctx, const u32* data, u32 words);
+    static void LodStatsInOrder(void* ctx, const u32* data, u32 words);
+    static void OcclusionInOrder(void* ctx, const u32* data, u32 words);
+    static void ReleaseMemInOrder(void* ctx, const u32* data, u32 words);
+    static void DeCounterInOrder(void* ctx, const u32* data, u32 words);
+    static void SubmitRecordedInOrder(void* ctx, const u32* data, u32 words);
+    static void GpuIdleInOrder(void* ctx, const u32* data, u32 words);
     void PushCommand(Command* command) {
         retro_atomic_fetch_add_int(&num_commands, 1);
         mpsc_stack_push(&commands, &command->node);
@@ -327,6 +363,9 @@ private:
 
         u32 ce_count{};
         u32 de_count{};
+        /// de_count as the draws are recorded: the constant engine waits on it before it
+        /// dumps over constants (the draw pipe's second thread counts it, else it is de_count)
+        retro_atomic_int_t de_count_recorded{};
         static u8 constants_heap[48_KB];
     } cblock{};
 
@@ -335,6 +374,9 @@ private:
     const bool guest_markers_enabled;
     stop_thread_t process_thread = STOP_THREAD_INIT;
     retro_atomic_int_t num_submits{};
+    /// Submissions this thread is done with that the draw pipe's second thread has still to
+    /// record (counted down there, in order)
+    retro_atomic_int_t pipe_submits{};
     retro_atomic_int_t num_commands{};
     retro_atomic_int_t submit_done{};
     mpsc_stack_t commands{};
