@@ -1204,17 +1204,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 if (Regs().clipper_control.user_clip_plane_enable == 0) {
                     buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
                 } else {
+                    // The planes straight from the registers into the stream buffer: x, y, z
+                    // and w of each, the bits of the floats the shader reads
+                    static_assert(sizeof(AmdGpu::ClipUserData) == 4 * sizeof(u32));
                     VideoCore::StreamBuffer& vk_buffer = buffer_cache.GetStreamBuffer();
-                    float planes[AmdGpu::NUM_CLIP_PLANES * 4] = {};
-                    for (u32 i = 0; i < AmdGpu::NUM_CLIP_PLANES; ++i) {
-                        const AmdGpu::ClipUserData& plane = Regs().clip_user_data[i];
-                        planes[i * 4 + 0] = Common::BitCast<float>(plane.data_x);
-                        planes[i * 4 + 1] = Common::BitCast<float>(plane.data_y);
-                        planes[i * 4 + 2] = Common::BitCast<float>(plane.data_z);
-                        planes[i * 4 + 3] = Common::BitCast<float>(plane.data_w);
-                    }
-                    const u32 ubo_size = static_cast<u32>(sizeof(planes));
-                    const u64 offset = vk_buffer.Copy(planes, ubo_size, alignment);
+                    const u32 ubo_size =
+                        static_cast<u32>(sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES);
+                    const u64 offset = vk_buffer.Copy(Regs().clip_user_data, ubo_size, alignment);
                     buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
                 }
             } else if (desc.buffer_type == Shader::BufferType::BdaPagetable) {
