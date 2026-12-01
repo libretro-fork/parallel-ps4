@@ -44,7 +44,9 @@ does not wait for stage B, save when the ring between them is full.
    Done; the marks are taken only while the pipe runs (`Liverpool::track_reg_writes`).
    Still to mark when the pipe runs: `sceGnmSetGsRingSizes`, which the game's thread writes
    into the registers itself.
-3. Shader user data through a snapshot the rasterizer installs per draw.
+3. Shader user data through a snapshot the rasterizer installs per draw: `Shader::Info`'s
+   `UserData()`, `FlatBuf()` and `FlatSize()` read a thread's own view (`ud_views`, none on
+   every thread for now) or the Info's own. Done.
 4. The ring (C89, `retro_spsc`-like, with the full-ring event) and stage B's thread
    (`rthreads`), behind the core option: draws and dispatches go through it, everything else
    too, in order.

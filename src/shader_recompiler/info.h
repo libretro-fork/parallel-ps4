@@ -111,6 +111,23 @@ struct InfoPersistent {
         : hw_stage{hw_stage_}, sw_stage{sw_stage_}, pgm_hash{pgm_hash_} {}
 };
 
+struct Info;
+
+/// A thread's own view of the user data of an Info (docs/draw_pipe.md): the draw pipe's second
+/// thread reads the user data its draw was set up with, not the Info's own, which the GPU
+/// thread is already setting up for the draws after it. None on every other thread, which
+/// reads the Info's own.
+struct UdView {
+    const Info* info;
+    const u32* user_data;
+    u32 user_data_size;
+    const u32* flat;
+    u32 flat_size;
+};
+inline constexpr u32 MaxUdViews = 8;
+inline thread_local UdView ud_views[MaxUdViews];
+inline thread_local u32 num_ud_views;
+
 struct Info : InfoPersistent {
     struct AttributeFlags {
         bool Get(IR::Attribute attrib, u32 comp = 0) const {
@@ -196,15 +213,43 @@ struct Info : InfoPersistent {
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
           user_data{params.user_data} {}
 
+    /// The user data this thread reads: its view's (ud_views), else the Info's own
+    std::span<const u32> UserData() const noexcept {
+        for (u32 i = 0; i < num_ud_views; ++i) {
+            if (ud_views[i].info == this) {
+                return {ud_views[i].user_data, ud_views[i].user_data_size};
+            }
+        }
+        return user_data;
+    }
+    /// The flattened user data this thread reads, as UserData
+    const u32* FlatBuf() const noexcept {
+        for (u32 i = 0; i < num_ud_views; ++i) {
+            if (ud_views[i].info == this) {
+                return ud_views[i].flat;
+            }
+        }
+        return flattened_ud_buf.data();
+    }
+    size_t FlatSize() const noexcept {
+        for (u32 i = 0; i < num_ud_views; ++i) {
+            if (ud_views[i].info == this) {
+                return ud_views[i].flat_size;
+            }
+        }
+        return flattened_ud_buf.size();
+    }
+
     template <typename T>
     inline T ReadUdSharp(u32 sharp_idx) const noexcept {
-        return *reinterpret_cast<const T*>(&flattened_ud_buf[sharp_idx]);
+        return *reinterpret_cast<const T*>(&FlatBuf()[sharp_idx]);
     }
 
     template <typename T>
     T ReadUdReg(u32 ptr_index, u32 dword_offset) const noexcept {
         T data;
-        const u32* base = user_data.data();
+        const std::span<const u32> ud = UserData();
+        const u32* base = ud.data();
         if (ptr_index != IR::NumScalarRegs && snapshot && !snapshot->discover_only) {
             static_assert(sizeof(T) <= sizeof(SnapshotRead::data));
             std::memset(&data, 0, sizeof(T));
@@ -217,7 +262,7 @@ struct Info : InfoPersistent {
             return data;
         }
         if (ptr_index != IR::NumScalarRegs) {
-            std::memcpy(&base, &user_data[ptr_index], sizeof(base));
+            std::memcpy(&base, &ud[ptr_index], sizeof(base));
             base = reinterpret_cast<const u32*>(VAddr(base) & 0xFFFFFFFFFFFFULL);
         }
         std::memcpy(&data, base + dword_offset, sizeof(T));
