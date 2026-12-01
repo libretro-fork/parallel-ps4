@@ -50,6 +50,16 @@ public:
     }
 
     /// Returns true if anisotropic filtering is supported
+    /// Whether occlusion queries count samples, not just say whether any passed
+    bool IsOcclusionQueryPreciseSupported() const {
+        return features.occlusionQueryPrecise;
+    }
+
+    /// Whether a query pool's queries can be reset from the host (vkResetQueryPool)
+    bool IsHostQueryResetSupported() const {
+        return vk12_features.hostQueryReset;
+    }
+
     bool IsAnisotropicFilteringSupported() const {
         return features.samplerAnisotropy;
     }

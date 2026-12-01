@@ -14,6 +14,7 @@
 #include "common/interval_set.h"
 #include "common/target_addrs.h"
 #include "video_core/amdgpu/draw_ring.h"
+#include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_writes.h"
 #include "video_core/buffer_cache/const_ring.h"
 #include "common/published.h"
@@ -155,6 +156,11 @@ public:
     /// of it with ~0: not known)
     void InOrder(InOrderFn fn, void* ctx, const void* data, u32 words, VAddr write_addr = 0,
                  u64 write_size = 0);
+    /// The game dumped its depth block's pixel counters at @addr, @pairs of them (ZPASS_DONE),
+    /// on the thread that records: false when the host's occlusion queries are not to be had
+    /// (the counters are then made up as before). See occlusion_book.h.
+    bool OcclusionDump(VAddr addr, u32 pairs);
+
     /// Stage A passed on a flip of the game's: its count of the frames (target_addrs.h)
     void OnFlipSent() {
         ++pipe_frame;
@@ -186,6 +192,22 @@ private:
         return *db_extent_view;
     }
     const AmdGpu::ComputeProgram& CsRegs() const;
+
+    /// The game's occlusion queries (OcclusionDump): the host's query pool, a slot a draw
+    /// counted in a window, and their bookkeeping; the results read and written into the
+    /// game's memory once the GPU is done (OcclusionResult, on the scheduler's thread for
+    /// that), those still to come counted for the destructor
+    VkQueryPool occlusion_pool{};
+    occ_book_t* occlusion_book{};
+    bool occlusion_precise{};
+    retro_atomic_int_t occlusion_pending{};
+    retro_eventcount_t occlusion_ec{};
+    /// Before and after a draw: counted in a slot if a window is open
+    bool OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot);
+    void OcclusionEnd(VkCommandBuffer cmdbuf, bool counted, u32 slot);
+    void OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, u32 bound, bool overflow);
+    void OcclusionStart();
+    void OcclusionStop();
 
     /// The draw pipe's own (PipeOn)
     using PipeFn = void (*)(Rasterizer* self, const u32* payload, u32 words);

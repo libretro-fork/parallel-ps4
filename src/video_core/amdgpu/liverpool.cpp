@@ -1403,10 +1403,16 @@ void Liverpool::LodStatsInOrder(void*, const u32* data, u32) {
     }
 }
 
-void Liverpool::OcclusionInOrder(void*, const u32* data, u32) {
+void Liverpool::OcclusionInOrder(void* ctx, const u32* data, u32) {
     static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+    Liverpool* const self = static_cast<Liverpool*>(ctx);
     u64 occlusion[3];
     memcpy(occlusion, data, sizeof(occlusion));
+    // The host's occlusion queries, where it has them: the pixels the draws let through
+    if (self->rasterizer &&
+        self->rasterizer->OcclusionDump(occlusion[0], static_cast<u32>(occlusion[2]))) {
+        return;
+    }
     u64* results = reinterpret_cast<u64*>(occlusion[0]);
     for (u64 i = 0; i < occlusion[2]; ++i, results += 2) {
         *results = occlusion[1] | OcclusionCounterValidMask;

@@ -534,6 +534,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
     libretro/tests/const_ring_test.c src/video_core/buffer_cache/const_ring.c \
     src/video_core/amdgpu/pending_writes.c -o "$OUT/const_ring_test"
 "$OUT/const_ring_test"
+# The game's occlusion queries kept as windows of host query slots
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/occlusion_book_test.c src/video_core/amdgpu/occlusion_book.c \
+    -o "$OUT/occlusion_book_test"
+"$OUT/occlusion_book_test"
 # The draw pipe's ring between its two threads: packets whole and in order, the ring full, cancelled
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \

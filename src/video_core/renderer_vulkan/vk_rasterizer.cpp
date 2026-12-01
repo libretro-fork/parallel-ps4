@@ -75,6 +75,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     regs_view = &liverpool->regs;
     cb_extent_view = liverpool->last_cb_extent;
     db_extent_view = &liverpool->last_db_extent;
+    OcclusionStart();
     if (!emu_settings_get_null_gpu()) {
         if (emu_settings_get_draw_pipe()) {
             PipeStart();
@@ -91,6 +92,153 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
 
 Rasterizer::~Rasterizer() {
     PipeStop();
+    OcclusionStop();
+}
+
+namespace {
+/// The host's query slots for the game's occlusion queries (occlusion_book.h)
+constexpr u32 OcclusionSlots = 16384;
+/// A counter's valid bit; what a window's pixels read as when not known (made up, as before
+/// the host's queries: many pixels passed)
+constexpr u64 OcclusionValid = 0x8000000000000000ULL;
+constexpr u64 OcclusionUnknown = 0x2FFFFFFULL;
+} // namespace
+
+void Rasterizer::OcclusionStart() {
+    retro_atomic_int_init(&occlusion_pending, 0);
+    if (emu_settings_get_null_gpu() || !instance.IsHostQueryResetSupported()) {
+        return;
+    }
+    VkQueryPoolCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_OCCLUSION;
+    info.queryCount = OcclusionSlots;
+    if (vkCreateQueryPool(instance.GetDevice(), &info, nullptr, &occlusion_pool) != VK_SUCCESS) {
+        occlusion_pool = VK_NULL_HANDLE;
+        return;
+    }
+    vkResetQueryPool(instance.GetDevice(), occlusion_pool, 0, OcclusionSlots);
+    retro_eventcount_init(&occlusion_ec);
+    occlusion_book = new occ_book_t;
+    occ_book_init(occlusion_book, OcclusionSlots);
+    occlusion_precise = instance.IsOcclusionQueryPreciseSupported();
+}
+
+void Rasterizer::OcclusionStop() {
+    if (!occlusion_pool) {
+        return;
+    }
+    // The results still to come are written first (the scheduler's thread, once the GPU is
+    // done): they read the pool
+    for (;;) {
+        const int key = retro_eventcount_prepare_wait(&occlusion_ec);
+        if (retro_atomic_load_acquire_int(&occlusion_pending) == 0) {
+            retro_eventcount_cancel_wait(&occlusion_ec);
+            break;
+        }
+        retro_eventcount_commit_wait(&occlusion_ec, key);
+    }
+    vkDestroyQueryPool(instance.GetDevice(), occlusion_pool, nullptr);
+    occlusion_pool = VK_NULL_HANDLE;
+    retro_eventcount_free(&occlusion_ec);
+    delete occlusion_book;
+    occlusion_book = nullptr;
+}
+
+bool Rasterizer::OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot) {
+    if (!occlusion_book || !occ_book_draw(occlusion_book, slot)) {
+        return false;
+    }
+    vkCmdBeginQuery(cmdbuf, occlusion_pool, *slot,
+                    occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    return true;
+}
+
+void Rasterizer::OcclusionEnd(VkCommandBuffer cmdbuf, bool counted, u32 slot) {
+    if (counted) {
+        vkCmdEndQuery(cmdbuf, occlusion_pool, slot);
+    }
+}
+
+bool Rasterizer::OcclusionDump(VAddr addr, u32 pairs) {
+    if (!occlusion_book) {
+        return false;
+    }
+    u64* const counters = reinterpret_cast<u64*>(addr);
+    u32 first = 0;
+    u32 end = 0;
+    u32 bound = 0;
+    int overflow = 0;
+    if (occ_book_dump(occlusion_book, addr, &first, &end, &bound, &overflow) == 1) {
+        // A query's start: every counter at 0, valid; the pixels go in the end's first
+        for (u32 i = 0; i < pairs; ++i) {
+            counters[i * 2] = OcclusionValid;
+        }
+        return true;
+    }
+    // Its end: not ready (the valid bits clear, as Gnm's isReady reads them) until the GPU is
+    // done with its draws; then their pixels, written from the scheduler's thread
+    for (u32 i = 0; i < pairs; ++i) {
+        counters[i * 2] = 0;
+    }
+    retro_atomic_fetch_add_int(&occlusion_pending, 1);
+    scheduler.DeferPriorityOperation([this, addr, pairs, first, end, bound, overflow] {
+        OcclusionResult(addr, pairs, first, end, bound, overflow != 0);
+    });
+    return true;
+}
+
+void Rasterizer::OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, u32 bound,
+                                 bool overflow) {
+    const VkDevice device = instance.GetDevice();
+    u64 pixels = 0;
+    bool known = !overflow;
+    // The window's slots, in turn round the ring: each its count and whether it is there
+    for (u32 count = first; known && count != end;) {
+        const u32 at = count & (OcclusionSlots - 1);
+        const u32 left = end - count;
+        u32 n = OcclusionSlots - at < left ? OcclusionSlots - at : left;
+        if (n > 64) {
+            n = 64;
+        }
+        u64 values[64 * 2];
+        const VkResult r = vkGetQueryPoolResults(
+            device, occlusion_pool, at, n, sizeof(values), values, sizeof(u64) * 2,
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        if (r != VK_SUCCESS && r != VK_NOT_READY) {
+            known = false;
+            break;
+        }
+        for (u32 i = 0; i < n; ++i) {
+            if (values[i * 2 + 1] == 0) {
+                known = false;
+                break;
+            }
+            pixels += values[i * 2];
+        }
+        count += n;
+    }
+    // The counters' ends: the pixels in the first, the others none; the first last, as the
+    // game may look at it first
+    u64* const counters = reinterpret_cast<u64*>(end_addr);
+    for (u32 i = 1; i < pairs; ++i) {
+        counters[i * 2] = OcclusionValid;
+    }
+    counters[0] = (known ? pixels : OcclusionUnknown) | OcclusionValid;
+    // The slots no window needs any more, free again
+    const u32 freed = occ_book_freed(occlusion_book);
+    if (static_cast<s32>(bound - freed) > 0) {
+        for (u32 count = freed; count != bound;) {
+            const u32 at = count & (OcclusionSlots - 1);
+            const u32 left = bound - count;
+            const u32 n = OcclusionSlots - at < left ? OcclusionSlots - at : left;
+            vkResetQueryPool(device, occlusion_pool, at, n);
+            count += n;
+        }
+        occ_book_set_freed(occlusion_book, bound);
+    }
+    retro_atomic_fetch_sub_int(&occlusion_pending, 1);
+    retro_eventcount_notify(&occlusion_ec);
 }
 
 void Rasterizer::OnFlip() {
@@ -510,6 +658,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
                   vs_info.pgm_hash, pipeline->StageHash(Shader::SwStage::Fragment),
                   u64(regs.num_indices) | u64(is_indexed) << 32, regs.num_instances.NumInstances());
 
+    u32 occlusion_slot = 0;
+    const bool occlusion_counted = OcclusionBegin(cmdbuf, &occlusion_slot);
     if (is_indexed) {
         vkCmdDrawIndexed(cmdbuf, regs.num_indices, regs.num_instances.NumInstances(), 0,
                          s32(vertex_offset), instance_offset);
@@ -517,6 +667,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
         vkCmdDraw(cmdbuf, regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
                   instance_offset);
     }
+    OcclusionEnd(cmdbuf, occlusion_counted, occlusion_slot);
 
     ResetBindings(false);
     if (early_flush) {
@@ -593,6 +744,8 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
                   pipeline->StageHash(Shader::SwStage::Vertex),
                   pipeline->StageHash(Shader::SwStage::Fragment), arg_address + offset, max_count);
 
+    u32 occlusion_slot = 0;
+    const bool occlusion_counted = OcclusionBegin(cmdbuf, &occlusion_slot);
     if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
 
@@ -612,6 +765,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
             vkCmdDrawIndirect(cmdbuf, buffer->Handle(), base, max_count, stride);
         }
     }
+    OcclusionEnd(cmdbuf, occlusion_counted, occlusion_slot);
 
     ResetBindings(false);
     if (early_flush) {

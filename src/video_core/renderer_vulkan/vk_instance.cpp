@@ -538,6 +538,7 @@ bool Instance::CreateDevice() {
             .dualSrcBlend = features.dualSrcBlend,
             .logicOp = features.logicOp,
             .multiDrawIndirect = features.multiDrawIndirect,
+            .occlusionQueryPrecise = features.occlusionQueryPrecise,
             .depthClamp = features.depthClamp,
             .depthBiasClamp = features.depthBiasClamp,
             .fillModeNonSolid = features.fillModeNonSolid,
