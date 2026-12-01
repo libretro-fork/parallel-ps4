@@ -53,6 +53,11 @@ int occ_book_draw(occ_book_t* b, uint32_t* slot);
  * no pixels for a draw left out would say what the draw would have covered is hidden */
 void occ_book_missed(occ_book_t* b);
 
+/* Diagnostics (the core option): with @on, every query reads as visible (its pixels not
+ * known). Any thread. */
+void occ_book_set_all_visible(int on);
+int occ_book_all_visible(void);
+
 /* The game dumped its counters at @addr. 1: a window begins there. 0: the window begun 8
  * bytes before ends: its slots' counts [*@first, *@end), the count *@bound before which no
  * window needs the slots once these are read, and whether it overflowed (*@overflow). */

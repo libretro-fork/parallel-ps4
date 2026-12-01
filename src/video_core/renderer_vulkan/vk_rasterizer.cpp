@@ -198,7 +198,8 @@ void Rasterizer::OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, 
                                  bool overflow) {
     const VkDevice device = instance.GetDevice();
     u64 pixels = 0;
-    bool known = !overflow;
+    // The diagnostics option answers every query as visible
+    bool known = !overflow && !occ_book_all_visible();
     // The window's slots, in turn round the ring: each its count and whether it is there
     for (u32 count = first; known && count != end;) {
         const u32 at = count & (OcclusionSlots - 1);

@@ -24,7 +24,7 @@
 namespace Libretro {
 
 inline constexpr std::uint32_t SHARED_MAGIC = 0x34505368; // "hSP4"
-inline constexpr std::uint32_t SHARED_VERSION = 33;
+inline constexpr std::uint32_t SHARED_VERSION = 34;
 
 // MAX_WIDTH, MAX_HEIGHT and FRAME_BYTES, a frame's size at most, are in
 // libretro_bridge.h
@@ -110,6 +110,8 @@ struct SharedOptions {
     std::uint32_t red_zone;
     std::uint32_t show_fps;
     std::uint32_t vertex_capture;
+    /// Diagnostics: the game's occlusion queries all read as visible
+    std::uint32_t occlusion_visible;
     std::int32_t volume;
     /// How many of the frontend's ports are connected as pads, 1 to MAX_PADS.
     std::uint32_t pads;
@@ -214,6 +216,8 @@ struct SharedState {
         retro_atomic_int_t trophy_seconds;
         /// Diagnostics: switched on, the emulator captures a frame's vertex inputs
         retro_atomic_int_t vertex_capture;
+        /// Diagnostics: switched on, every occlusion query reads as visible
+        retro_atomic_int_t occlusion_visible;
     } live;
     retro_atomic_int_t options_serial;
 

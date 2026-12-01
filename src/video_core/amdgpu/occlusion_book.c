@@ -5,6 +5,16 @@
 
 #include "video_core/amdgpu/occlusion_book.h"
 
+static retro_atomic_int_t occ_book_visible;
+
+void occ_book_set_all_visible(int on) {
+    retro_atomic_store_release_int(&occ_book_visible, on ? 1 : 0);
+}
+
+int occ_book_all_visible(void) {
+    return retro_atomic_load_acquire_int(&occ_book_visible);
+}
+
 void occ_book_init(occ_book_t* b, uint32_t capacity) {
     memset(b, 0, sizeof(*b));
     b->capacity = capacity;

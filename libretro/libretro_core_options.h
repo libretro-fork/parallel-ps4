@@ -496,6 +496,23 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          {NULL, NULL},
      },
      "disabled"},
+    {"shadps4_occlusion_queries",
+     "Occlusion Queries (diagnostics)",
+     NULL,
+     "How the game's occlusion queries (how much of a box or sphere it draws "
+     "is not hidden) are answered. GPU counts the pixels, as the console "
+     "does. All Visible answers every one as visible, as before they were "
+     "counted: slower in games that hide what is out of sight that way (Code "
+     "Vein), and for finding out whether a flicker or a missing piece of the "
+     "picture comes from them. Takes effect at once.",
+     NULL,
+     "video",
+     {
+         {"gpu", "GPU"},
+         {"visible", "All Visible"},
+         {NULL, NULL},
+     },
+     "gpu"},
     {"shadps4_dump_shaders",
      "Dump Shaders (diagnostics)",
      NULL,
