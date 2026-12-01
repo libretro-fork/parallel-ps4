@@ -349,6 +349,7 @@ private:
     static void DeCounterInOrder(void* ctx, const u32* data, u32 words);
     static void SubmitRecordedInOrder(void* ctx, const u32* data, u32 words);
     static void GpuIdleInOrder(void* ctx, const u32* data, u32 words);
+    static void GfxFlipInOrder(void* ctx, const u32* data, u32 words);
     /// Sent from this thread itself (a fault of its own while it reads or writes the game's
     /// memory) with the draw pipe on: the command would wait for this thread to pass it on, so
     /// it goes straight to the draw pipe's second thread, which runs it in order. False: not so.

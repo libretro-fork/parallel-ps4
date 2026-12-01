@@ -109,6 +109,10 @@ void Liverpool::SubmitRecordedInOrder(void* ctx, const u32*, u32) {
     }
 }
 
+void Liverpool::GfxFlipInOrder(void*, const u32*, u32) {
+    Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
+}
+
 void Liverpool::GpuIdleInOrder(void*, const u32*, u32) {
     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
 }
@@ -388,7 +392,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 case PM4CmdNop::PayloadType::PatchedFlip: {
                     // There is no evidence that GPU CP drives flip events by parsing
                     // special NOP packets. For convenience lets assume that it does.
-                    Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
+                    // In order with the draws of the frame it flips (the draw pipe's second
+                    // thread with it on): the flip's handler reads the buffer's label, which
+                    // the frame's end-of-pipe write sets
+                    InOrder(GfxFlipInOrder, nullptr, 0);
                     break;
                 }
                 case PM4CmdNop::PayloadType::DebugMarkerPush: {

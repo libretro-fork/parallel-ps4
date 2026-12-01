@@ -53,6 +53,7 @@ the constant engine's counters). Stage B writes everything the game or the GPU c
 | whether a draw may be left out while its pipeline is made, by target address (`common/target_addrs.h`, its own frame count, counted at each flip it sends) | |
 | | commands sent to the GPU thread (`SendCommand`): flips and the rest |
 | | submissions, flushes, markers, the device-loss notes (stage A's notes go to stage B, `Instance::SetThreadNoteForward`) |
+| | the flip interrupt of a patched flip (`PatchedFlip` NOP): its handler reads the buffer's label, set by the frame's end-of-pipe write |
 | | the end of a submission (`Liverpool::pipe_submits`: the GPU is idle once stage B has recorded it) and the idle interrupt |
 
 Stage B counts as the GPU thread where a fault handler asks (it holds the caches' locks
