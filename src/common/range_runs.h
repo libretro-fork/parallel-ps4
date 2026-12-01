@@ -44,6 +44,21 @@ void range_runs_free(range_runs_t* rr);
 range_run_t* range_runs_begin(range_runs_t* rr);
 void range_runs_publish(range_runs_t* rr, unsigned count);
 
+/* The writer, between its writes: the runs published last and how many (*@count); NULL if
+ * they overflowed */
+const range_run_t* range_runs_published(const range_runs_t* rr, unsigned* count);
+
+/* The pieces in a range, in order, not overlapping: 1 and the next in *@base, *@end, or 0 */
+typedef int (*range_runs_next_fn)(void* ctx, uint64_t* base, uint64_t* end);
+
+/* The writer: what is in [@lo, @hi) changed, nothing outside it. Publishes the runs published
+ * last outside it and the pieces @next gives inside it (clipped to it), runs that meet made
+ * one. Its cost is the runs' count and the pieces', not a walk of everything. @return 0 when
+ * the runs published last are unknown (they overflowed): nothing is published then, and the
+ * writer publishes all of them itself. */
+int range_runs_republish(range_runs_t* rr, uint64_t lo, uint64_t hi, range_runs_next_fn next,
+                         void* ctx);
+
 /* Any thread. @return 1 if @addr lies in a run (*base, *end its run), 0 if it does not
  * (*base, *end the next run above it, or both 0 if none), -1 if the set is unknown */
 int range_runs_lookup(range_runs_t* rr, uint64_t addr, uint64_t* base, uint64_t* end);

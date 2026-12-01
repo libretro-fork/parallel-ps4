@@ -133,7 +133,37 @@ u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
     return clamped_size;
 }
 
-void MemoryManager::PublishMappedRuns() {
+void MemoryManager::PublishMappedRuns(VAddr lo, VAddr hi) {
+    if (lo < hi) {
+        // Out to the whole areas at the range's ends, which may have merged with others
+        const auto first = FindVMA(lo);
+        const auto last = FindVMA(hi - 1);
+        lo = first->second.base;
+        hi = last->second.base + last->second.size;
+        // Only the areas in it looked at again: a game mapping many small pieces walked all
+        // of the maps each time
+        struct Walk {
+            VMAHandle it;
+            VMAHandle end;
+            VAddr hi;
+            static int Next(void* ctx, uint64_t* base, uint64_t* end) {
+                Walk* const w = static_cast<Walk*>(ctx);
+                for (; w->it != w->end && w->it->second.base < w->hi; ++w->it) {
+                    const VirtualMemoryArea& vma = w->it->second;
+                    if (vma.IsMapped()) {
+                        *base = vma.base;
+                        *end = vma.base + vma.size;
+                        ++w->it;
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+        } walk{first, vma_map.end(), hi};
+        if (range_runs_republish(&mapped_runs, lo, hi, &Walk::Next, &walk)) {
+            return;
+        }
+    }
     range_run_t* runs = range_runs_begin(&mapped_runs);
     const unsigned capacity = mapped_runs.capacity;
     unsigned count = 0;
@@ -659,7 +689,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
-        MapsChange change{*this};
+        MapsChange change{*this, virtual_addr, virtual_addr + size};
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
         auto mapping_mutation = mapping_generation.BeginMutation();
 #endif
@@ -859,7 +889,7 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
-        MapsChange change{*this};
+        MapsChange change{*this, virtual_addr, virtual_addr + size};
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
         const auto mapping_mutation = mapping_generation.BeginMutation();
 #endif
@@ -931,7 +961,7 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
-        MapsChange change{*this};
+        MapsChange change{*this, virtual_addr, virtual_addr + size};
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
         const auto mapping_mutation = mapping_generation.BeginMutation();
 #endif
@@ -1019,7 +1049,7 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
-        MapsChange change{*this};
+        MapsChange change{*this, virtual_addr, virtual_addr + size};
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
         const auto mapping_mutation = mapping_generation.BeginMutation();
 #endif
@@ -1085,7 +1115,7 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
     vma.phys_areas.clear();
     vma.disallow_merge = false;
     vma.name = "";
-    MergeAdjacent(vma_map, new_it);
+    SearchFreeFreed(MergeAdjacent(vma_map, new_it)->second.base);
 
     if (vma_type != VMAType::Reserved && vma_type != VMAType::PoolReserved) {
         // Unmap the memory region.
@@ -1649,11 +1679,38 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
 
     // Align up the virtual_addr first.
     virtual_addr = Common::AlignUp(virtual_addr, alignment);
+
+    // A search like this one from no later found nothing below where it found room: start
+    // there (the room it found is taken now, or still free and found again)
+    SearchHint* hint = nullptr;
+    for (u32 i = 0; i < NumSearchHints; ++i) {
+        SearchHint& h = search_hints[i];
+        if (h.valid && h.size == size && h.alignment == alignment && h.from <= virtual_addr) {
+            hint = &h;
+            break;
+        }
+    }
+    const VAddr requested = virtual_addr;
+    if (hint && hint->found > virtual_addr) {
+        virtual_addr = Common::AlignUp(hint->found, alignment);
+    }
+    const auto remember = [&](VAddr found) {
+        if (!hint) {
+            hint = &search_hints[search_hint_next];
+            search_hint_next = (search_hint_next + 1) % NumSearchHints;
+            hint->size = size;
+            hint->alignment = alignment;
+            hint->from = requested;
+            hint->valid = true;
+        }
+        hint->found = found;
+        return found;
+    };
     auto it = FindVMA(virtual_addr);
 
     // If the VMA is free and contains the requested mapping we are done.
     if (it->second.IsFree() && it->second.Contains(virtual_addr, size)) {
-        return virtual_addr;
+        return remember(virtual_addr);
     }
 
     // If we didn't hit the return above, then we know the current VMA isn't suitable
@@ -1683,7 +1740,7 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
         // If there's enough space in the VMA, return the address.
         const u64 remaining_size = vma.base + vma.size - virtual_addr;
         if (remaining_size >= size) {
-            return virtual_addr;
+            return remember(virtual_addr);
         }
         it++;
     }
@@ -1693,6 +1750,15 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
               "Couldn't find a free mapping for address 0x%" PRIxPTR ", size 0x%" PRIx64,
               virtual_addr, size);
     return -1;
+}
+
+void MemoryManager::SearchFreeFreed(VAddr base) {
+    for (u32 i = 0; i < NumSearchHints; ++i) {
+        SearchHint& h = search_hints[i];
+        if (h.valid && h.found > base) {
+            h.found = base < h.from ? h.from : base;
+        }
+    }
 }
 
 MemoryManager::VMAHandle MemoryManager::MergeAdjacent(VMAMap& handle_map, VMAHandle iter) {

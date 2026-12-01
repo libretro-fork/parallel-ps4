@@ -380,6 +380,9 @@ private:
                          VMAType type, std::string_view name, u64 alignment);
 
     VAddr SearchFree(VAddr virtual_addr, u64 size, u32 alignment);
+    /// Address space at and above @base became free: searches known to find nothing below a
+    /// higher address may find something from @base now
+    void SearchFreeFreed(VAddr base);
 
     VMAHandle MergeAdjacent(VMAMap& map, VMAHandle iter);
 
@@ -402,6 +405,21 @@ private:
     PhysMap dmem_map;
     PhysMap fmem_map;
     VMAMap vma_map;
+    /// What the last searches for free address space learnt: one for @size at @alignment from
+    /// @from found no room below @found (where it found room). The searches walk the map from
+    /// their start, and a game that maps many small pieces (Unreal Engine's allocator: 16 KiB
+    /// pages and 80 KiB reservations by the thousand) made each walk all of them. Lowered when
+    /// address space below @found becomes free.
+    struct SearchHint {
+        u64 size;
+        VAddr from;
+        VAddr found;
+        u32 alignment;
+        bool valid;
+    };
+    static constexpr u32 NumSearchHints = 8;
+    SearchHint search_hints[NumSearchHints]{};
+    u32 search_hint_next = 0;
     /// Everything that reads or changes the maps runs here, one at a time, from the game's
     /// threads (a Combiner: no lock, no thread parked on another's lock). The GPU thread, which
     /// a change may be waiting on (rasterizer->UnmapMemory), never comes here: it writes through
@@ -411,17 +429,22 @@ private:
     static constexpr unsigned MaxMappedRuns = 16384;
     range_runs_t mapped_runs{};
 
-    void PublishMappedRuns();
+    /// The mapped runs again. With a range (@lo < @hi), only what is mapped in it is looked at
+    /// again; outside it the runs published last stand.
+    void PublishMappedRuns(VAddr lo = 0, VAddr hi = 0);
 
     /// Within a change to the maps: publishes the runs of mapped memory when it ends, or at
     /// Publish (before the GPU is told of a mapping, as the readers were let in there)
+    /// A change of the maps; with a range, the only address space whose mapping it changes
     struct MapsChange {
         MemoryManager& manager;
+        VAddr lo = 0;
+        VAddr hi = 0;
         bool published = false;
         void Publish() {
             if (!published) {
                 published = true;
-                manager.PublishMappedRuns();
+                manager.PublishMappedRuns(lo, hi);
             }
         }
         ~MapsChange() {

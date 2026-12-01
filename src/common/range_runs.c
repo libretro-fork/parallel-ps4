@@ -36,6 +36,61 @@ range_run_t* range_runs_begin(range_runs_t* rr) {
     return rr->runs[b];
 }
 
+const range_run_t* range_runs_published(const range_runs_t* rr, unsigned* count) {
+    const int b = retro_atomic_load_relaxed_int((retro_atomic_int_t*)&rr->current);
+    if (rr->overflow[b]) {
+        return NULL;
+    }
+    *count = rr->count[b];
+    return rr->runs[b];
+}
+
+/* Appends [base, end) to @runs, joining it to the last run when they meet */
+static void range_runs_add(range_run_t* runs, unsigned capacity, unsigned* count, uint64_t base,
+                           uint64_t end) {
+    if (base >= end)
+        return;
+    if (*count != 0 && *count <= capacity && runs[*count - 1].end == base) {
+        runs[*count - 1].end = end;
+        return;
+    }
+    if (*count < capacity) {
+        runs[*count].base = base;
+        runs[*count].end = end;
+    }
+    (*count)++;
+}
+
+int range_runs_republish(range_runs_t* rr, uint64_t lo, uint64_t hi, range_runs_next_fn next,
+                         void* ctx) {
+    unsigned old_count = 0, count = 0, i;
+    const range_run_t* const old = range_runs_published(rr, &old_count);
+    range_run_t* runs;
+    uint64_t base, end;
+    if (!old)
+        return 0;
+    runs = range_runs_begin(rr);
+    /* The runs below lo, cut at it */
+    for (i = 0; i < old_count && old[i].base < lo; i++)
+        range_runs_add(runs, rr->capacity, &count, old[i].base, old[i].end < lo ? old[i].end : lo);
+    /* What is in [lo, hi) now */
+    while (next(ctx, &base, &end)) {
+        if (base < lo)
+            base = lo;
+        if (end > hi)
+            end = hi;
+        range_runs_add(runs, rr->capacity, &count, base, end);
+    }
+    /* From the first run that ends past lo: what of it lies past hi, and all above */
+    for (i = 0; i < old_count && old[i].end <= lo; i++) {
+    }
+    for (; i < old_count; i++)
+        range_runs_add(runs, rr->capacity, &count, old[i].base > hi ? old[i].base : hi,
+                       old[i].end);
+    range_runs_publish(rr, count);
+    return 1;
+}
+
 void range_runs_publish(range_runs_t* rr, unsigned count) {
     const int b = rr->writing;
     rr->overflow[b] = count > rr->capacity;
