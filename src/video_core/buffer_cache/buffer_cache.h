@@ -101,6 +101,15 @@ public:
     /// Invalidates any buffer in the logical page range.
     void InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks = false);
 
+    /// The game's memory one write fault gives up the watch of: the aligned window around it
+    static constexpr u64 WriteFaultWindow = 64_KB;
+
+    /// After a write fault of the game at @device_addr (InvalidateMemory done): the other pages
+    /// of its WriteFaultWindow watched for its writes that hold nothing the GPU wrote are taken
+    /// as written too. A game fills its per-frame buffers page after page: one fault in place
+    /// of one a page.
+    void ExtendWriteFault(VAddr device_addr);
+
     /// Unmark a region as modified from the GPU.
     void UnmarkRegionAsGpuModified(VAddr device_addr, u64 size, bool is_write = false);
 

@@ -108,6 +108,9 @@ public:
     void CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds);
     u32 ReadDataFromGds(u32 gsd_offset);
     bool InvalidateMemory(VAddr addr, u64 size, bool assume_locks = false);
+    /// A write fault of the game at @addr: InvalidateMemory, then the other pages of the fault's
+    /// window that only the buffer cache watches are given up too (BufferCache::ExtendWriteFault)
+    bool OnWriteFault(VAddr addr, u64 size, bool assume_locks);
     bool ReadMemory(VAddr addr, u64 size, bool assume_locks = false);
     bool IsMapped(VAddr addr, u64 size);
     /// True when any of [addr, addr + size) is GPU mapped memory, where the pages may be protected

@@ -468,6 +468,11 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
     });
 }
 
+void BufferCache::ExtendWriteFault(VAddr device_addr) {
+    memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, WriteFaultWindow),
+                                     WriteFaultWindow);
+}
+
 void BufferCache::UnmarkRegionAsGpuModified(VAddr device_addr, u64 size, bool is_write) {
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, is_write);
     gpu_modified_ranges.Subtract(device_addr, size);

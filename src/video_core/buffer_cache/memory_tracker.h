@@ -77,6 +77,15 @@ public:
         });
     }
 
+    /// After a write fault of the game: the pages of [cpu_addr, cpu_addr + size) watched for
+    /// its writes that hold nothing the GPU wrote, taken as written (RegionManager's
+    /// MarkCleanPagesCpuModified). Regions not tracked are left alone.
+    void ExtendWriteFault(VAddr cpu_addr, u64 size) noexcept {
+        IteratePages(cpu_addr, size, [](RegionManager* manager, u64 offset, u64 size) {
+            manager->MarkCleanPagesCpuModified(offset, size);
+        });
+    }
+
     /// Removes all protection from a page and ensures GPU data has been flushed if requested
     template <typename OnFlush>
     void InvalidateRegion(VAddr cpu_addr, u64 size, OnFlush&& on_flush) noexcept {

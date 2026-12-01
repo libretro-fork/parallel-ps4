@@ -121,6 +121,37 @@ public:
         });
     }
 
+    /// After a write fault of the game in [offset, offset + size): its pages still watched for
+    /// the CPU's writes that hold nothing the GPU wrote are taken as written by the CPU, as the
+    /// faulting one is. Their watch is given up, so the game's next writes there make no fault
+    /// of their own; they are uploaded again when next used. Pages the GPU wrote are left as
+    /// they are (they are kept or read back first).
+    void MarkCleanPagesCpuModified(u64 offset, u64 size) {
+        const Bounds bounds = GetBounds(offset, size);
+        if (!AnyClear(cpu, bounds)) {
+            return;
+        }
+        combiner.Run([this, &bounds] {
+            RegionBits write_prot;
+            RegionBits read_prot;
+            Bounds watcher_bounds = MIN_BOUNDS;
+            bool update_watchers{};
+            IterateWords(bounds, [&](u64 index, u64 mask) {
+                update_watchers |= UpdateProtection<StateOp::Set, StateOp::None>(
+                    write_prot, read_prot, watcher_bounds, index, mask & ~cpu[index] & ~gpu[index]);
+            });
+            if (!update_watchers) {
+                return;
+            }
+            tracker->UpdatePageWatchersForRegion(cpu_addr, watcher_bounds, write_prot, read_prot,
+                                                 GetPageOp<Type::CPU>(StateOp::Set),
+                                                 PageOp::None);
+            IterateWords(bounds, [&](u64 index, u64 mask) {
+                UpdateState<StateOp::Set, StateOp::None>(index, mask & ~gpu[index]);
+            });
+        });
+    }
+
     template <Type type>
     bool IsRegionModified(u64 offset, u64 size) noexcept {
         const RegionBits& state = GetRegionBits<type>();
