@@ -50,7 +50,12 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
         copies.push_back(copy);
     }
 
-    static constexpr VkDeviceSize MaxDistanceForMerge = 64_MB;
+    // Copies are grouped while each group's source and destination stay within 64 KiB: a
+    // group's whole range is made current (uploaded where the CPU wrote) and marked, and the
+    // copies of a dispatch are a few KiB each spread over tens of MiB. At 64 MiB a group took
+    // in all that lay between them (Bloodborne's recomp: the copy shader's GPU time 1.5 ms a
+    // frame then, 0.6 ms at 64 KiB, with no frame rate lost).
+    static constexpr VkDeviceSize MaxDistanceForMerge = 64_KB;
     u32 batch_start = 0;
     u32 batch_end = 0;
 
