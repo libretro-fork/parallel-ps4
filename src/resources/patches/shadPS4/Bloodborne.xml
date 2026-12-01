@@ -379,19 +379,6 @@
             <Line Type="bytes" Address="0x04D2913C" Value="0000003F"/>
         </PatchList>
 	</Metadata>
-	<Metadata Title="Bloodborne"
-			  Name="FMOD Crash Fix"
-			  Note="May unintionally prevent some sound playback?"
-			  Author="Dasaav"
-			  PatchVer="1.0"
-			  AppVer="01.09"
-			  AppElf="eboot.bin">
-		<PatchList>
-			<Line Type="bytes" Address="0x01122534" Value="4989c8498d4d086681bdc8fcfffffe1f777e41898084000000"/>
-			<Line Type="bytes32" Address="0x11f3e4d" Value="0x00000170"/>
-			<Line Type="bytes32" Address="0x11f3eab" Value="0x00000118"/>
-		</PatchList>
-    </Metadata>
     <Metadata Title="Bloodborne" Name="Increased Graphics Heap Sizes"
 			  Author="auser1337"
 			  Note="This patch increases the graphic heap size, \nallowing more memory to be used. \nMUST BE USED WITH INCREASED DMEM. \nkeep in mind this is already in resolution patches above 1080p,\nbut some users requested it seperately. "

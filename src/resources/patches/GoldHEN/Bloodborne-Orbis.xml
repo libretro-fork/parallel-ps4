@@ -10,18 +10,6 @@
         <ID>CUSA03023</ID>
     </TitleID>
     <Metadata Title="Bloodborne"
-              Name="Skip Intro"
-              Author="illusion"
-              PatchVer="1.0"
-              AppVer="01.09"
-              AppElf="eboot.bin">
-        <PatchList>
-            <Line Type="bytes32" Address="0x04d99138" Value="0x00000000"/>
-            <Line Type="bytes32" Address="0x04d99154" Value="0x00000000"/>
-            <Line Type="bytes32" Address="0x04d9916e" Value="0x00000000"/>
-        </PatchList>
-    </Metadata>
-    <Metadata Title="Bloodborne"
               Name="30 FPS Fix (Proper Frame Pacing)"
               Group="Frame Rate"
               Choice="30 FPS, even pacing (GoldHEN)"
