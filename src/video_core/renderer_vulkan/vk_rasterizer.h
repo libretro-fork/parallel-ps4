@@ -14,6 +14,8 @@
 #include "common/interval_set.h"
 #include "common/target_addrs.h"
 #include "video_core/amdgpu/draw_ring.h"
+#include "video_core/amdgpu/pending_writes.h"
+#include "video_core/buffer_cache/const_ring.h"
 #include "common/published.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
@@ -145,7 +147,10 @@ public:
     /// @fn(@ctx, @data, @words) on the thread that records, in order with the draws before
     /// it: stage B, given a copy of @data, when called on stage A; else here and now
     using InOrderFn = void (*)(void* ctx, const u32* data, u32 words);
-    void InOrder(InOrderFn fn, void* ctx, const void* data, u32 words);
+    /// It writes [@write_addr, @write_addr + @write_size) of the game's memory, if any (all
+    /// of it with ~0: not known)
+    void InOrder(InOrderFn fn, void* ctx, const void* data, u32 words, VAddr write_addr = 0,
+                 u64 write_size = 0);
     /// Stage A passed on a flip of the game's: its count of the frames (target_addrs.h)
     void OnFlipSent() {
         ++pipe_frame;
@@ -369,6 +374,20 @@ private:
     u32 pipe_write_seq{};
     retro_atomic_int_t pipe_done{};
     u64 pipe_read_waits{};
+    /// Stage A's writes into the game's memory still to be done by stage B, by range; the
+    /// room it copies a draw's small read-only buffers into (step 5), the buffer that is it
+    pending_writes_t* pipe_writes{};
+    const_ring_t* pipe_consts{};
+    VideoCore::Buffer* pipe_consts_buffer{};
+    u32 pipe_consts_retire{};
+    u64 pipe_consts_bound{};
+    u64 pipe_consts_left{};
+    /// Stage A: a write into [@addr, @addr + @size) sent in the packet just sent
+    void PipeNoteWrite(VAddr addr, u64 size);
+    /// Stage A: the draw's read-only buffers of @info copied into the room, at @offsets
+    /// (one per buffer, ~0u where not); @written the ranges the draw writes
+    void PipeCopyConstants(const Shader::Info& info, u32* offsets, const VAddr* written,
+                           u32 num_written);
     AmdGpu::Regs* pipe_regs{};
     target_addrs_t* pipe_targets{};
     u32 pipe_frame{1};

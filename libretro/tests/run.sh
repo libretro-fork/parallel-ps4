@@ -529,6 +529,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/target_addrs_test.c src/common/target_addrs.c -o "$OUT/target_addrs_test"
 "$OUT/target_addrs_test"
+# The draw pipe's room for small read-only buffers, and its table of the writes still to be done
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/const_ring_test.c src/video_core/buffer_cache/const_ring.c \
+    src/video_core/amdgpu/pending_writes.c -o "$OUT/const_ring_test"
+"$OUT/const_ring_test"
 # The draw pipe's ring between its two threads: packets whole and in order, the ring full, cancelled
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \

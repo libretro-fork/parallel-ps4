@@ -102,4 +102,16 @@ while it writes).
    core option Draw Pipe (off by default): draws and dispatches go through it, everything
    else too, in order, as in the table above. Done; `sceGnmSetGsRingSizes` is marked by
    stage A (`Liverpool::gs_rings_written`).
-5. Measure in a game; then the constant ring (stage A copies small read-only buffers itself).
+5. The constant ring: stage A copies a draw's small read-only buffers (16 KiB at most, as
+   the buffer cache's stream buffer takes) from the game's memory into a room of its own
+   (`video_core/buffer_cache/const_ring.h`, 16 MiB, mapped) as it picks the draw, and the
+   packet says where; stage B binds them there instead of finding them in the buffer cache.
+   Taken only where stage B would have copied them too: none of it written by the GPU, nor
+   by a write sent before still to be done (`video_core/amdgpu/pending_writes.h`: the
+   ranges of the fences, labels, `WriteData`, DMA and the buffers the draws write, by the
+   packet they are in), nor by the draw itself. With no room free (the GPU not done with
+   it) the buffer is bound as before: no wait. Stage B gives the room back as the GPU's
+   ticks complete. bbport measured +32% for the pipe with its constant ring. Done; not run
+   in a game yet.
+6. Measure in a game. Then: wait before a pick only where the tables it walks overlap a
+   copy not done (the walker's read ranges).

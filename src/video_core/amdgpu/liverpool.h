@@ -333,7 +333,9 @@ private:
     /// it: the draw pipe's second thread when it runs (with a copy of @data), else here and
     /// now. What the game or the GPU can see is written so (docs/draw_pipe.md).
     using InOrderFn = void (*)(void* ctx, const u32* data, u32 words);
-    void InOrder(InOrderFn fn, const void* data, u32 words);
+    /// @write_addr, @write_size: what it writes of the game's memory (~0 size: not known)
+    void InOrder(InOrderFn fn, const void* data, u32 words, VAddr write_addr = 0,
+                 u64 write_size = 0);
     /// The packets so written (@data a copy of the PM4 packet; the occlusion results' own)
     static void EventEosInOrder(void* ctx, const u32* data, u32 words);
     static void EventEopInOrder(void* ctx, const u32* data, u32 words);

@@ -124,6 +124,9 @@ struct UdView {
     const u32* flat;
     u32 flat_size;
     VAddr pgm_base;
+    /// Per buffer of the stage, where the draw pipe's first thread put it in its room for
+    /// constants (Rasterizer's const_ring), or ~0u; null: none
+    const u32* const_offsets;
 };
 inline constexpr u32 MaxUdViews = 8;
 inline thread_local UdView ud_views[MaxUdViews];
@@ -213,6 +216,16 @@ struct Info : InfoPersistent {
     Info(HwStage stage_, SwStage l_stage_, ShaderParams params)
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
           user_data{params.user_data} {}
+
+    /// Where this thread's view says the draw pipe put the stage's buffers (UdView), or null
+    const u32* ConstOffsets() const noexcept {
+        for (u32 i = 0; i < num_ud_views; ++i) {
+            if (ud_views[i].info == this) {
+                return ud_views[i].const_offsets;
+            }
+        }
+        return nullptr;
+    }
 
     /// The program's base this thread reads: its view's (ud_views), else the Info's own
     VAddr PgmBase() const noexcept {

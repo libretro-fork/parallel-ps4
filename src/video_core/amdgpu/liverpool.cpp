@@ -113,9 +113,10 @@ void Liverpool::GpuIdleInOrder(void*, const u32*, u32) {
     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
 }
 
-void Liverpool::InOrder(InOrderFn fn, const void* data, u32 words) {
+void Liverpool::InOrder(InOrderFn fn, const void* data, u32 words, VAddr write_addr,
+                        u64 write_size) {
     if (rasterizer) {
-        rasterizer->InOrder(fn, this, data, words);
+        rasterizer->InOrder(fn, this, data, words, write_addr, write_size);
     } else {
         fn(this, static_cast<const u32*>(data), words);
     }
@@ -791,18 +792,25 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                         static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
                         const u64 occlusion[3] = {event->Address<u64>(), pixel_counter,
                                                   u64{num_counter_pairs}};
-                        InOrder(OcclusionInOrder, occlusion, sizeof(occlusion) / (sizeof(u32)));
+                        InOrder(OcclusionInOrder, occlusion, sizeof(occlusion) / (sizeof(u32)),
+                                occlusion[0], u64{num_counter_pairs} * 16);
                         pixel_counter += OcclusionCounterStep;
                     }
                 }
                 break;
             }
             case PM4ItOpcode::EventWriteEos: {
-                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32));
+                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32),
+                        reinterpret_cast<VAddr>(
+                            reinterpret_cast<const PM4CmdEventWriteEos*>(header)->Address()),
+                        sizeof(u64));
                 break;
             }
             case PM4ItOpcode::EventWriteEop: {
-                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32));
+                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32),
+                        reinterpret_cast<VAddr>(
+                            reinterpret_cast<const PM4CmdEventWriteEop*>(header)->Address<u32>()),
+                        sizeof(u64));
                 break;
             }
             case PM4ItOpcode::DmaData: {
@@ -849,7 +857,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 if (write_data->wr_one_addr.Value()) {
                     UNREACHABLE();
                 }
-                InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1);
+                InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
+                        write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
                 break;
             }
             case PM4ItOpcode::CopyData: {
@@ -868,7 +877,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdMemSemaphore*>(header);
                 if (mem_semaphore->IsSignaling()) {
                     InOrder(SemaphoreSignalInOrder, header,
-                            sizeof(PM4CmdMemSemaphore) / sizeof(u32));
+                            sizeof(PM4CmdMemSemaphore) / sizeof(u32),
+                            mem_semaphore->Address<VAddr>(), sizeof(u64));
                 } else {
                     while (!mem_semaphore->Signaled()) {
                         YIELD_GFX();
@@ -973,7 +983,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     LOG_WARNING(Render_Vulkan, "IT_GET_LOD_STATS of %u words", count);
                     break;
                 }
-                InOrder(LodStatsInOrder, header, header->type3.NumWords() + 1);
+                InOrder(LodStatsInOrder, header, header->type3.NumWords() + 1, 0, ~u64{0});
                 break;
             }
             case PM4ItOpcode::CondExec: {
@@ -1224,14 +1234,16 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             if (write_data->wr_one_addr.Value()) {
                 UNREACHABLE();
             }
-            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1);
+            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
+                    write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
             const AmdGpu::PM4CmdMemSemaphore* mem_semaphore =
                 reinterpret_cast<const PM4CmdMemSemaphore*>(header);
             if (mem_semaphore->IsSignaling()) {
-                InOrder(SemaphoreSignalInOrder, header, sizeof(PM4CmdMemSemaphore) / sizeof(u32));
+                InOrder(SemaphoreSignalInOrder, header, sizeof(PM4CmdMemSemaphore) / sizeof(u32),
+                        mem_semaphore->Address<VAddr>(), sizeof(u64));
             } else {
                 while (!mem_semaphore->Signaled()) {
                     YIELD_ASC(vqid);
@@ -1254,7 +1266,9 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             u32 release[1 + sizeof(PM4CmdReleaseMem) / sizeof(u32)];
             release[0] = queue.pipe_id;
             memcpy(release + 1, header, sizeof(PM4CmdReleaseMem));
-            InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32));
+            // The fence, or as much as a GDS copy can write
+            InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32),
+                    reinterpret_cast<const PM4CmdReleaseMem*>(header)->Address<VAddr>(), 256_KB);
             break;
         }
         case PM4ItOpcode::EventWrite: {
