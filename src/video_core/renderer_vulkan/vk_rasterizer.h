@@ -17,6 +17,9 @@
 
 namespace AmdGpu {
 struct Liverpool;
+union Regs;
+union CbDbExtent;
+struct ComputeProgram;
 }
 
 namespace Core {
@@ -136,6 +139,20 @@ public:
 #endif
 
 private:
+    /// The registers the draw or dispatch being recorded reads: Liverpool's, through pointers
+    /// so that a copy of them can stand in for them (the size hints of the colour and depth
+    /// targets with them; the compute program of the queue running, or a copy of it)
+    const AmdGpu::Regs& Regs() const {
+        return *regs_view;
+    }
+    const AmdGpu::CbDbExtent* CbExtent() const {
+        return cb_extent_view;
+    }
+    const AmdGpu::CbDbExtent& DbExtent() const {
+        return *db_extent_view;
+    }
+    const AmdGpu::ComputeProgram& CsRegs() const;
+
     void PrepareRenderState(const GraphicsPipeline* pipeline);
     RenderState BeginRendering(const GraphicsPipeline* pipeline);
     /// The registers and pipeline fields PrepareRenderState and BeginRendering read, as bytes
@@ -260,6 +277,11 @@ private:
     Shader::PushData push_data;
 
     bool attachment_feedback_loop{};
+    const AmdGpu::Regs* regs_view{};
+    const AmdGpu::CbDbExtent* cb_extent_view{};
+    const AmdGpu::CbDbExtent* db_extent_view{};
+    // Null: the running queue's (Liverpool::GetCsRegs)
+    const AmdGpu::ComputeProgram* cs_regs_view{};
 
     /// The targets of the last draw, for the next: most draws go on drawing into the pass the
     /// one before opened. Remembered after a full BeginRendering that had no clear and no

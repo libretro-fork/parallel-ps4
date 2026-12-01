@@ -50,6 +50,9 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       guest_markers_enabled{emu_settings_get_vkguest_markers()},
       early_flush{emu_settings_get_readbacks_mode() == EMU_READBACKS_PRECISE &&
                   instance_.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY} {
+    regs_view = &liverpool->regs;
+    cb_extent_view = liverpool->last_cb_extent;
+    db_extent_view = &liverpool->last_db_extent;
     if (!emu_settings_get_null_gpu()) {
         liverpool->BindRasterizer(this);
     }
@@ -71,7 +74,7 @@ bool Rasterizer::TargetsDrawnLastFrame() {
     // A draw is left out while its pipeline is made only if the game drew into every image
     // it draws into the frame before (common/target_frames.h): an image it draws once is
     // never made again, and one it has just started on holds nothing yet
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     bool any = false;
     bool all = true;
     if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
@@ -158,7 +161,7 @@ static void NoteRegisters(const Instance& instance, const AmdGpu::Regs& regs) {
 }
 
 bool Rasterizer::FilterDraw() {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     frame_notes_draw();
     NoteRegisters(instance, regs);
     // Every draw the game asks for, before anything is made of it
@@ -245,21 +248,21 @@ bool Rasterizer::FilterDraw() {
 
 void Rasterizer::BuildTargetKey(const GraphicsPipeline* pipeline) {
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     TargetKey& k = target_key;
     // Byte for byte: what is not set is zero
     memset(&k, 0, sizeof(k));
     const u32 num_cbs = Common::BitWidth(key.mrt_mask);
     for (u32 cb = 0; cb < num_cbs && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
         memcpy(&k.color_buffers[cb], &regs.color_buffers[cb], sizeof(k.color_buffers[cb]));
-        memcpy(&k.cb_extent[cb], &liverpool->last_cb_extent[cb], sizeof(k.cb_extent[cb]));
+        memcpy(&k.cb_extent[cb], &CbExtent()[cb], sizeof(k.cb_extent[cb]));
         k.color_samples[cb] = key.color_samples[cb];
     }
     memcpy(&k.depth_buffer, &regs.depth_buffer, sizeof(k.depth_buffer));
     memcpy(&k.depth_view, &regs.depth_view, sizeof(k.depth_view));
     memcpy(&k.depth_control, &regs.depth_control, sizeof(k.depth_control));
     memcpy(&k.depth_render_control, &regs.depth_render_control, sizeof(k.depth_render_control));
-    memcpy(&k.db_extent, &liverpool->last_db_extent, sizeof(k.db_extent));
+    memcpy(&k.db_extent, &DbExtent(), sizeof(k.db_extent));
     k.htile_address = regs.depth_htile_data_base.GetAddress();
     memcpy(k.aa_sample_locs, regs.aa_sample_locs, sizeof(k.aa_sample_locs));
     static_assert(sizeof(regs.color_control) == 4 && sizeof(regs.color_target_mask) == 4);
@@ -286,7 +289,7 @@ bool Rasterizer::TargetMemoImagesCurrent() {
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     // Prefetch render targets to handle overlaps with bound textures (e.g. mipgen)
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
 
     // The last draw's targets, when nothing they came from changed and its pass is still open
     BuildTargetKey(pipeline);
@@ -331,7 +334,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
             image_id = {};
             continue;
         }
-        const AmdGpu::CbDbExtent& hint = liverpool->last_cb_extent[cb];
+        const AmdGpu::CbDbExtent& hint = CbExtent()[cb];
         new (&desc) VideoCore::TextureCache::ImageDesc(col_buf, hint);
         image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
         VideoCore::Image& image = texture_cache.GetImage(image_id);
@@ -341,7 +344,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     if ((regs.depth_control.depth_enable && regs.depth_buffer.DepthValid()) ||
         (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid())) {
         const VAddr htile_address = regs.depth_htile_data_base.GetAddress();
-        const AmdGpu::CbDbExtent& hint = liverpool->last_db_extent;
+        const AmdGpu::CbDbExtent& hint = DbExtent();
         VideoCore::ImageId& image_id = db_desc.image_id;
         VideoCore::TextureCache::ImageDesc& desc = db_desc.desc;
         new (&desc) VideoCore::TextureCache::ImageDesc(regs.depth_buffer, regs.depth_view,
@@ -373,11 +376,11 @@ static void GetDrawOffsets(const AmdGpu::Regs& regs, const Shader::Info& info,
 }
 
 void Rasterizer::EliminateFastClear() {
-    AmdGpu::ColorBuffer& col_buf = liverpool->regs.color_buffers[0];
+    const AmdGpu::ColorBuffer& col_buf = Regs().color_buffers[0];
     if (!col_buf || !col_buf.info.fast_clear) {
         return;
     }
-    VideoCore::TextureCache::ImageDesc desc(col_buf, liverpool->last_cb_extent[0]);
+    VideoCore::TextureCache::ImageDesc desc(col_buf, CbExtent()[0]);
     const VideoCore::ImageId image_id = texture_cache.FindImage(desc);
     const VideoCore::ImageView& image_view = texture_cache.FindRenderTarget(image_id, desc);
     if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), col_buf.view.slice_start)) {
@@ -403,7 +406,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
         return;
     }
 
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     const GraphicsPipeline* pipeline = DrawPipeline();
     if (!pipeline) {
         return;
@@ -558,14 +561,14 @@ void Rasterizer::DispatchDirect() {
         FlushEarly();
     }
 
-    const AmdGpu::ComputeProgram& cs_program = liverpool->GetCsRegs();
+    const AmdGpu::ComputeProgram& cs_program = CsRegs();
     const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
     if (!pipeline) {
         return;
     }
 
     const Shader::Info& cs = pipeline->GetStage(Shader::SwStage::Compute);
-    if (ExecuteShaderHLE(cs, liverpool->regs, cs_program, *this)) {
+    if (ExecuteShaderHLE(cs, Regs(), cs_program, *this)) {
         return;
     }
 
@@ -599,7 +602,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
         FlushEarly();
     }
 
-    const AmdGpu::ComputeProgram& cs_program = liverpool->GetCsRegs();
+    const AmdGpu::ComputeProgram& cs_program = CsRegs();
     const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
     if (!pipeline) {
         return;
@@ -694,7 +697,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
     // Bind resource buffers and textures.
     Shader::Backend::Bindings binding{};
-    push_data = MakeUserData(liverpool->regs);
+    push_data = MakeUserData(Regs());
     const Shader::Info* const* stages = nullptr;
     const u32 num_stages = pipeline->GetStages(&stages);
     for (u32 i = 0; i < num_stages; ++i) {
@@ -721,7 +724,7 @@ void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_i
                                      u32 index_offset) {
     // For a vertex capture: which vertices of its inputs this draw reads. The bytes bound
     // after them are another mesh's.
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     u32 vertex_offset;
     u32 instance_offset;
     GetDrawOffsets(regs, pipeline->GetStage(Shader::SwStage::Vertex), pipeline->GetFetchShader(),
@@ -761,7 +764,7 @@ void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_i
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     VertexInputs<VkVertexInputAttributeDescription2EXT> attributes;
     VertexInputs<VkVertexInputBindingDescription2EXT> bindings;
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT> divisors;
@@ -921,7 +924,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
 }
 
 void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
 
     // Figure out index type and size.
     const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
@@ -1059,7 +1062,7 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     }
 
     // Ensure shader only has 2 bound buffers
-    const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
+    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
     if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() < 2 || info.buffers.size() > 3 ||
         !info.images.empty()) {
@@ -1117,7 +1120,7 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     }
 
     // Ensure shader only has 2 bound buffers
-    const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
+    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
     if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() < 2 || info.buffers.size() > 3 ||
         !info.images.empty()) {
@@ -1198,13 +1201,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
             } else if (desc.buffer_type == Shader::BufferType::ClipPlanes) {
                 // Permutations compiled without enabled planes never read the buffer, so the
                 // declared binding is satisfied with a null descriptor instead of a copy.
-                if (liverpool->regs.clipper_control.user_clip_plane_enable == 0) {
+                if (Regs().clipper_control.user_clip_plane_enable == 0) {
                     buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
                 } else {
                     VideoCore::StreamBuffer& vk_buffer = buffer_cache.GetStreamBuffer();
                     float planes[AmdGpu::NUM_CLIP_PLANES * 4] = {};
                     for (u32 i = 0; i < AmdGpu::NUM_CLIP_PLANES; ++i) {
-                        const AmdGpu::ClipUserData& plane = liverpool->regs.clip_user_data[i];
+                        const AmdGpu::ClipUserData& plane = Regs().clip_user_data[i];
                         planes[i * 4 + 0] = Common::BitCast<float>(plane.data_x);
                         planes[i * 4 + 1] = Common::BitCast<float>(plane.data_y);
                         planes[i * 4 + 2] = Common::BitCast<float>(plane.data_z);
@@ -1222,7 +1225,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 buffer_infos.emplace_back(fault_buffer->Handle(), 0, fault_buffer->SizeBytes());
             } else if (desc.buffer_type == Shader::BufferType::SharedMemory) {
                 VideoCore::StreamBuffer& lds_buffer = buffer_cache.GetStreamBuffer();
-                const AmdGpu::ComputeProgram& cs_program = liverpool->GetCsRegs();
+                const AmdGpu::ComputeProgram& cs_program = CsRegs();
                 const u32 lds_size = cs_program.SharedMemSize() * cs_program.NumWorkgroups();
                 u64 offset = 0;
                 u8* const data = lds_buffer.Map(lds_size, &offset, alignment);
@@ -1630,7 +1633,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     for (const Shader::SamplerResource& sampler : stage.samplers) {
         AmdGpu::Sampler ssharp = sampler.GetSharp(stage);
         if (!ssharp.Valid() || (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
-                                liverpool->regs.ta_bc_base.Address() == 0)) {
+                                Regs().ta_bc_base.Address() == 0)) {
             LOG_WARNING(Render_Vulkan,
                         "Rejecting invalid S# max_aniso=%u, filter_mode=%u, mip_filter=%u, "
                         "border_color_type=%u, border_color_base=0x%llx",
@@ -1638,11 +1641,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
                         static_cast<u32>(ssharp.filter_mode.Value()),
                         static_cast<u32>(ssharp.mip_filter.Value()),
                         static_cast<u32>(ssharp.border_color_type.Value()),
-                        static_cast<unsigned long long>(liverpool->regs.ta_bc_base.Address()));
+                        static_cast<unsigned long long>(Regs().ta_bc_base.Address()));
             ssharp = AmdGpu::Sampler{};
         }
         VkSampler_T* const vk_sampler =
-            texture_cache.GetSampler(ssharp, liverpool->regs.ta_bc_base, sampler.is_depth);
+            texture_cache.GetSampler(ssharp, Regs().ta_bc_base, sampler.is_depth);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
         VkWriteDescriptorSet& set_write = set_writes[set_write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
@@ -1696,7 +1699,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
     target_scale_num = 1;
     target_scale_den = 1;
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
     RenderState state;
     state.width = instance.GetMaxFramebufferWidth();
@@ -1920,30 +1923,30 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 }
 
 void Rasterizer::Resolve() {
-    const AmdGpu::CbDbExtent& mrt0_hint = liverpool->last_cb_extent[0];
-    const AmdGpu::CbDbExtent& mrt1_hint = liverpool->last_cb_extent[1];
-    VideoCore::TextureCache::ImageDesc mrt0_desc{liverpool->regs.color_buffers[0], mrt0_hint};
-    VideoCore::TextureCache::ImageDesc mrt1_desc{liverpool->regs.color_buffers[1], mrt1_hint};
+    const AmdGpu::CbDbExtent& mrt0_hint = CbExtent()[0];
+    const AmdGpu::CbDbExtent& mrt1_hint = CbExtent()[1];
+    VideoCore::TextureCache::ImageDesc mrt0_desc{Regs().color_buffers[0], mrt0_hint};
+    VideoCore::TextureCache::ImageDesc mrt1_desc{Regs().color_buffers[1], mrt1_hint};
     VideoCore::Image& mrt0_image = texture_cache.GetImage(texture_cache.FindImage(mrt0_desc, true));
     VideoCore::Image& mrt1_image = texture_cache.GetImage(texture_cache.FindImage(mrt1_desc, true));
 
     HostMarkerBegin("Resolve:MRT0=0x%" PRIx64 ":MRT1=0x%" PRIx64,
-                    liverpool->regs.color_buffers[0].Address(),
-                    liverpool->regs.color_buffers[1].Address());
+                    Regs().color_buffers[0].Address(),
+                    Regs().color_buffers[1].Address());
     runtime.ResolveImage(&mrt0_image, &mrt1_image, mrt0_desc.view_info.range,
                          mrt1_desc.view_info.range);
     ScopeMarkerEnd();
 }
 
 void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
-    AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
 
     VideoCore::TextureCache::ImageDesc read_desc = VideoCore::TextureCache::ImageDesc(
         regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), liverpool->last_db_extent, false);
+        regs.depth_htile_data_base.GetAddress(), DbExtent(), false);
     VideoCore::TextureCache::ImageDesc write_desc = VideoCore::TextureCache::ImageDesc(
         regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), liverpool->last_db_extent, true);
+        regs.depth_htile_data_base.GetAddress(), DbExtent(), true);
 
     VideoCore::Image& read_image = texture_cache.GetImage(texture_cache.FindImage(read_desc));
     const VideoCore::ImageId write_id = texture_cache.FindImage(write_desc);
@@ -1952,8 +1955,8 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
     texture_cache.AssociateStencil(write_id, write_desc.info);
 
     VideoCore::SubresourceRange sub_range;
-    sub_range.base.layer = liverpool->regs.depth_view.slice_start;
-    sub_range.extent.layers = liverpool->regs.depth_view.NumSlices() - sub_range.base.layer;
+    sub_range.base.layer = Regs().depth_view.slice_start;
+    sub_range.extent.layers = Regs().depth_view.NumSlices() - sub_range.base.layer;
 
     HostMarkerBegin("DepthStencilCopy:DR=0x%" PRIx64 ":SR=0x%" PRIx64 ":DW=0x%" PRIx64
                     ":SW=0x%" PRIx64,
@@ -1966,14 +1969,14 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
 }
 
 void Rasterizer::DepthToColor(bool is_stencil, u32 sample) {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[0];
 
     VideoCore::TextureCache::ImageDesc depth_desc = VideoCore::TextureCache::ImageDesc(
         regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), liverpool->last_db_extent, false);
+        regs.depth_htile_data_base.GetAddress(), DbExtent(), false);
     VideoCore::TextureCache::ImageDesc color_desc =
-        VideoCore::TextureCache::ImageDesc(col_buf, liverpool->last_cb_extent[0]);
+        VideoCore::TextureCache::ImageDesc(col_buf, CbExtent()[0]);
 
     const VideoCore::ImageId depth_id = texture_cache.FindImage(depth_desc);
     const VideoCore::ImageId color_id = texture_cache.FindImage(color_desc);
@@ -2080,6 +2083,10 @@ bool Rasterizer::ReadMemory(VAddr addr, u64 size, bool assume_locks) {
     return true;
 }
 
+const AmdGpu::ComputeProgram& Rasterizer::CsRegs() const {
+    return cs_regs_view ? *cs_regs_view : liverpool->GetCsRegs();
+}
+
 bool Rasterizer::IsMapped(VAddr addr, u64 size) {
     if (size == 0) {
         // There is no memory, so not mapped.
@@ -2130,7 +2137,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
     if (const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey(); key.sample_locations) {
         u8 locs[AMDGPU_SAMPLE_LOCS_MAX];
         if (const u32 grid =
-                amdgpu_sample_locs(liverpool->regs.aa_sample_locs, key.num_samples,
+                amdgpu_sample_locs(Regs().aa_sample_locs, key.num_samples,
                                    instance.SampleLocationGrid(key.num_samples), locs)) {
             dynamic_state.SetSampleLocations(static_cast<u8>(grid), key.num_samples, locs);
         }
@@ -2149,7 +2156,7 @@ static s16 CombinedScissorBottomRight(s16 scr, s16 win, s16 gen, s16 win_offset)
 }
 
 void Rasterizer::UpdateViewportScissorState() const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
 
     const bool enable_offset = !regs.window_scissor.window_offset_disable;
 
@@ -2307,7 +2314,7 @@ static bool StencilRefConflict(AmdGpu::CompareFunc func, const AmdGpu::StencilRe
 }
 
 void Rasterizer::UpdateDepthStencilState() const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     DynamicState& dynamic_state = scheduler.GetDynamicState();
 
     const bool depth_test_enabled =
@@ -2402,7 +2409,7 @@ static bool IsPatchListTopology(const AmdGpu::PrimitiveType type) {
 }
 
 void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     DynamicState& dynamic_state = scheduler.GetDynamicState();
 
     const bool prim_restart =
@@ -2427,13 +2434,13 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
 }
 
 void Rasterizer::UpdateRasterizationState() const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     DynamicState& dynamic_state = scheduler.GetDynamicState();
     dynamic_state.SetLineWidth(regs.line_control.Width());
 }
 
 void Rasterizer::UpdateColorBlendingState(const GraphicsPipeline* pipeline) const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::Regs& regs = Regs();
     DynamicState& dynamic_state = scheduler.GetDynamicState();
     dynamic_state.SetBlendConstants(regs.blend_constants);
     dynamic_state.SetColorWriteMasks(pipeline->GetGraphicsKey().write_masks);

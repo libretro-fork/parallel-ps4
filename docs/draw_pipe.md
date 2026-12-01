@@ -1,0 +1,48 @@
+# Draw pipe: each draw on two threads
+
+Bloodborne's recomp (bbport, `docs/parallel_gpu.md` there) split the GPU thread's work per draw
+in two: the GPU thread (stage A) decodes PM4, keeps the registers and picks the pipeline, and a
+second thread (stage B) does the rest of the draw (textures, buffers, targets, barriers,
+descriptors, dynamic state, recording). It measured +19% (16 threads and 4 cores / 8 threads
+alike) and, with a constant ring, +32% in Hunter's Nightmare. Its version takes locks and makes
+stage A wait for stage B to run dry about 7 times a frame. This core's is lock-free and stage A
+does not wait for stage B, save when the ring between them is full.
+
+## Design
+
+- **One ring**, single producer (stage A) and single consumer (stage B), of fixed size, made
+  once. Stage A writes packets; stage B reads them in order.
+- **Everything in order on stage B.** A draw or dispatch is a packet; so is every other thing
+  the rasterizer does from the GPU thread (fences and end-of-pipe events, WriteData, DmaData,
+  copies and fills, flips, markers, indirect draws). Stage B runs them in stream order, so
+  nothing the game can see (a fence, a label, a flip) gets ahead of a draw before it, and
+  stage A never drains stage B.
+- **The one wait:** the ring full. Stage A waits on an event stage B signals as it frees room
+  (`retro_eventcount`), no spinning, no sleeping.
+- **Registers:** stage B keeps its own register file. Liverpool marks the 32-word blocks it
+  writes; each packet carries the blocks written since the packet before, and stage B applies
+  them to its copy before it runs the packet. The rasterizer reads registers through
+  `Rasterizer::Regs()`, `CbExtent()`, `DbExtent()` and `CsRegs()`, which point at Liverpool's
+  on the GPU thread and at the copy on stage B.
+- **Shader user data:** what a stage's `Shader::Info` reads through its user data span and its
+  flattened user data is snapshotted with the packet (stage A fills it while it picks the
+  pipeline), and stage B reads the snapshot.
+- **Memory the game writes:** the end-of-pipe fence and the labels are written by stage B, in
+  order, after the draws before them are recorded, so the game cannot reuse memory a draw
+  still has to read.
+- **Faults and other threads:** the caches stage B owns are already lock-free (combiners);
+  write faults from the game's threads go on as now.
+- **Core option**, off by default until it has been run in games; with it off nothing changes.
+
+## Steps
+
+1. The rasterizer reads registers through `Regs()`, `CbExtent()`, `DbExtent()` and `CsRegs()`
+   (no change in behaviour). Done.
+2. Liverpool marks the register blocks it writes (a bitmap of 32-word blocks), and a C89
+   module copies the marked blocks into a packet and applies them to a register file, with a
+   test.
+3. Shader user data through a snapshot the rasterizer installs per draw.
+4. The ring (C89, `retro_spsc`-like, with the full-ring event) and stage B's thread
+   (`rthreads`), behind the core option: draws and dispatches go through it, everything else
+   too, in order.
+5. Measure in a game; then the constant ring (stage A copies small read-only buffers itself).
