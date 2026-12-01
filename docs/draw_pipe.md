@@ -61,14 +61,17 @@ while it writes).
 ### The waits beside the full ring
 
 - **A read after a copy into the game's memory** (`DmaData` to memory, a fill or a copy):
-  stage A reads the game's memory for each draw's pick (the tables its resources are walked
-  from), and a game may copy what a draw's tables point at just before the draw. Stage A
-  notes the copy's packet and goes on; before its next pick it waits until stage B has done
-  that packet (`PipeWaitReached`), and only if it has not yet. Several copies in a row cost
-  one wait; copies with no pick after them before stage B gets there cost none. Decided by a
-  council of three agents (correctness, speed, the rules) over a wait at every copy, which
-  would have emptied stage B's queue each time. Next: wait only when the tables the pick
-  reads overlap the copy (the walker's read ranges are not exposed yet).
+  stage A reads the game's memory for a draw's pick (the tables its resources are walked
+  from, the V#s its vertex buffers are read through), and a game may copy what a draw's
+  tables point at just before the draw. Stage A notes the copy's packet and goes on. A pick
+  made while such a copy is not done yet, whose pipeline did read the game's memory (a
+  stage with a table walker, a fetch shader or tessellation constants read through a
+  pointer), waits until stage B has done that packet (`PipeWaitReached`) and is made again;
+  a pick that read nothing there waits for nothing. Several copies in a row cost one wait.
+  Decided by a council of three agents (correctness, speed, the rules) over a wait at
+  every copy, which would have emptied stage B's queue each time. Finer still, later: wait
+  only when the tables walked overlap the copy (the walker would have to say where it
+  reads; its code is kept in the pipeline cache, so that changes the cache's walkers).
 - **`CondExec`**: its condition is read on stage A; it first waits until stage B has done
   every write sent before it (fences, labels, `WriteData`). Rare.
 - **A write fault of stage A's own** (the constant engine's dump) on memory something is
@@ -113,5 +116,4 @@ while it writes).
    it) the buffer is bound as before: no wait. Stage B gives the room back as the GPU's
    ticks complete. bbport measured +32% for the pipe with its constant ring. Done; not run
    in a game yet.
-6. Measure in a game. Then: wait before a pick only where the tables it walks overlap a
-   copy not done (the walker's read ranges).
+6. Measure in a game.

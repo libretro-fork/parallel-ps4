@@ -3164,6 +3164,19 @@ void Rasterizer::PipeWaitWritebacks(VAddr addr, u64 size) {
     PipeWaitDone(&done);
 }
 
+bool Rasterizer::PipePickReadMemory(const Pipeline& pipeline) {
+    const Shader::Info* const* stages = nullptr;
+    const u32 num_stages = pipeline.GetStages(&stages);
+    for (u32 i = 0; i < num_stages; ++i) {
+        const Shader::Info* const info = stages[i];
+        if (info && (info->srt_info.walker_func || info->has_fetch_shader ||
+                     info->tess_consts_dword_offset >= 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const ComputePipeline* Rasterizer::DispatchPipeline() {
     if (pipe_has_picked) {
         return static_cast<const ComputePipeline*>(pipe_picked);
@@ -3174,15 +3187,13 @@ const ComputePipeline* Rasterizer::DispatchPipeline() {
 void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, VAddr arg_address,
                           u32 offset, u32 stride, u32 max_count, VAddr count_address,
                           u16 vertex_sgpr, u16 instance_sgpr) {
-    // The pick walks the game's memory (the stages' resource tables): a copy into it sent
-    // before is to be done first. Waited for here, at the read, not at each copy.
-    PipeWaitReached(pipe_copy_seq);
-
     // The pipeline, picked here from Liverpool's registers: none for a draw that is something
     // else (FilterDraw does it on stage B, from the same registers)
-    const Pipeline* pipeline = nullptr;
-    if (kind == PipeWorkKind::Draw || kind == PipeWorkKind::DrawIndirect) {
-        if (ClassifyDraw(liverpool->regs) == SpecialDraw::None) {
+    const auto pick = [&]() -> const Pipeline* {
+        if (kind == PipeWorkKind::Draw || kind == PipeWorkKind::DrawIndirect) {
+            if (ClassifyDraw(liverpool->regs) != SpecialDraw::None) {
+                return nullptr;
+            }
             DrawIndirectParams params{};
             if (kind == PipeWorkKind::DrawIndirect) {
                 params.vertex_sgpr_offset = vertex_sgpr;
@@ -3194,10 +3205,19 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
             if (graphics) {
                 PipeMarkTargets();
             }
-            pipeline = graphics;
+            return graphics;
         }
-    } else {
-        pipeline = pipeline_cache.GetComputePipeline();
+        return pipeline_cache.GetComputePipeline();
+    };
+    // A pick may read the game's memory (its stages' resource tables, its vertex buffers'
+    // V#s), where a copy sent before may still have to land: then, if the pipeline picked
+    // did read it, the copy is waited for and the pick made again. A pick that read nothing
+    // there (no table walked, no V# read through a pointer) waits for nothing.
+    const bool copy_pending = !PipeReached(pipe_copy_seq);
+    const Pipeline* pipeline = pick();
+    if (copy_pending && pipeline && PipePickReadMemory(*pipeline)) {
+        PipeWaitReached(pipe_copy_seq);
+        pipeline = pick();
     }
 
     // Its stages' user data as the pick left them: stage B reads them where they lie

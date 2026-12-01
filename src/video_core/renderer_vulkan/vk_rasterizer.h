@@ -214,6 +214,9 @@ private:
     /// that: only before it reads the game's memory where a write sent before may land
     bool PipeReached(u32 seq) const;
     void PipeWaitReached(u32 seq);
+    /// Whether picking @pipeline read the game's memory: a stage walks its resource tables or
+    /// reads V#s through a pointer in its user data
+    static bool PipePickReadMemory(const Pipeline& pipeline);
     void PipeWaitDone(retro_atomic_int_t* done);
     /// The compute pipeline of a dispatch: stage A's pick on stage B, else the cache's
     const ComputePipeline* DispatchPipeline();
