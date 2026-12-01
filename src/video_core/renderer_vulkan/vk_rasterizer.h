@@ -163,6 +163,48 @@ private:
     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data);
     void BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding);
+
+    /// The textures a stage bound at its last draw, for the next: most draws bind the same
+    /// textures as the draw of the same shader before them. Kept after a draw that found
+    /// them all (no T# rejected, none written to as storage, none found again), by the
+    /// stage; taken while its T#s are byte for byte the same and no image was registered or
+    /// unregistered since (the images, their places and their views are those found then),
+    /// each still the one its T# found (a stencil still read through the same depth image),
+    /// not to be found again, on the same backing with the samples its view wants. The
+    /// draw then only does what each draw does: the bound flags, the update of what the CPU
+    /// wrote, the layout change, the usage and the descriptor.
+    struct TextureSetMemo {
+        static constexpr u32 MaxResources = 16;
+        static constexpr u32 MaxBindings = 16;
+        struct Binding {
+            VideoCore::ImageId found_id;
+            VideoCore::ImageId image_id;
+            VideoCore::TextureCache::ImageDesc desc;
+            VkImageView view;
+            const void* backing;
+        };
+        const Shader::Info* stage;
+        u64 pgm_hash;
+        u64 generation;
+        u32 num_resources;
+        u32 num_images;
+        u32 num_arrays;
+        bool valid;
+        AmdGpu::Image sharps[MaxResources];
+        u32 array_sizes[MaxResources];
+        Binding bindings[MaxBindings];
+    };
+    static constexpr u32 TextureSetSlots = 256;
+    TextureSetMemo texture_set_memo[TextureSetSlots]{};
+    static u32 TextureSetSlot(const Shader::Info* stage) {
+        const u64 p = reinterpret_cast<u64>(stage);
+        return static_cast<u32>((p >> 4) ^ (p >> 12) ^ (p >> 20)) & (TextureSetSlots - 1);
+    }
+    /// BindTextures' finding of the textures (both passes) from @memo; false, with nothing
+    /// done, when the memo is not this stage's or no longer holds
+    bool BindTexturesFromMemo(TextureSetMemo& memo, const Shader::Info& stage,
+                              const AmdGpu::Image* sharps, u32 num_resources, u32& num_images,
+                              Common::SmallVector<u32, 8>& array_sizes);
     bool BindResources(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
