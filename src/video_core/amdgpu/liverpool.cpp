@@ -133,6 +133,14 @@ void Liverpool::RunCommand(Command* command) {
     }
 }
 
+bool Liverpool::SendToRecorder(Command* command) {
+    if (!rasterizer || !rasterizer->PipeOnStageA()) {
+        return false;
+    }
+    InOrder(RunCommandInOrder, &command, sizeof(command) / sizeof(u32));
+    return true;
+}
+
 void Liverpool::RunCommandInOrder(void* ctx, const u32* data, u32) {
     Command* command;
     memcpy(&command, data, sizeof(command));

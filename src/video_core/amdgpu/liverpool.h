@@ -141,7 +141,9 @@ public:
             // On this thread's stack until it has run
             retro_atomic_int_t done{0};
             Command command{{}, Common::UniqueFunction<void>{[&func] { func(); }}, &done};
-            PushCommand(&command);
+            if (!SendToRecorder(&command)) {
+                PushCommand(&command);
+            }
             for (;;) {
                 const int key = retro_eventcount_prepare_wait(&command_done_ec);
                 if (retro_atomic_load_acquire_int(&done) != 0) {
@@ -347,6 +349,11 @@ private:
     static void DeCounterInOrder(void* ctx, const u32* data, u32 words);
     static void SubmitRecordedInOrder(void* ctx, const u32* data, u32 words);
     static void GpuIdleInOrder(void* ctx, const u32* data, u32 words);
+    /// Sent from this thread itself (a fault of its own while it reads or writes the game's
+    /// memory) with the draw pipe on: the command would wait for this thread to pass it on, so
+    /// it goes straight to the draw pipe's second thread, which runs it in order. False: not so.
+    bool SendToRecorder(Command* command);
+
     void PushCommand(Command* command) {
         retro_atomic_fetch_add_int(&num_commands, 1);
         mpsc_stack_push(&commands, &command->node);

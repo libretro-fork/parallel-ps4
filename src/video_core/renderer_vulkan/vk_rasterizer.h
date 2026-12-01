@@ -144,6 +144,10 @@ public:
     [[nodiscard]] bool PipeOn() const noexcept {
         return pipe != nullptr;
     }
+    /// Whether this thread is the draw pipe's first (the GPU thread, with the pipe on)
+    [[nodiscard]] bool PipeOnStageA() const {
+        return OnStageA();
+    }
     /// @fn(@ctx, @data, @words) on the thread that records, in order with the draws before
     /// it: stage B, given a copy of @data, when called on stage A; else here and now
     using InOrderFn = void (*)(void* ctx, const u32* data, u32 words);

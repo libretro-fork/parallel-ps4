@@ -420,8 +420,8 @@ struct retro_core_option_v2_definition option_defs_us[] = {
      NULL,
      "Records each draw on a second thread while the GPU thread reads the next "
      "commands and picks the next draw's pipeline. Lock-free; may give more "
-     "frames a second where the GPU thread is the bottleneck. Has no effect "
-     "with Readbacks on. Takes effect at the next start.",
+     "frames a second where the GPU thread is the bottleneck. Takes effect at "
+     "the next start.",
      NULL,
      "video",
      {

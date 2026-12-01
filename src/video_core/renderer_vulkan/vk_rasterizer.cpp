@@ -33,6 +33,23 @@
 
 namespace Vulkan {
 
+namespace {
+/// Each page of [@p, @p + @bytes) read once, before a packet is begun with it: a fault of
+/// the GPU thread's on the game's memory (with readbacks, a page the GPU wrote) may send a
+/// packet of its own, which it must not do with one begun
+void PipeTouch(const void* p, size_t bytes) {
+    if (!p || bytes == 0) {
+        return;
+    }
+    const uintptr_t start = reinterpret_cast<uintptr_t>(p);
+    const uintptr_t end = start + bytes;
+    for (uintptr_t page = start & ~uintptr_t{4095}; page < end; page += 4096) {
+        const uintptr_t at = page < start ? start : page;
+        (void)*reinterpret_cast<const volatile u8*>(at);
+    }
+}
+} // namespace
+
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
     // is encountered and implemented in the recompiler.
@@ -59,9 +76,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     cb_extent_view = liverpool->last_cb_extent;
     db_extent_view = &liverpool->last_db_extent;
     if (!emu_settings_get_null_gpu()) {
-        // Without readbacks only: a fault of the GPU thread's would wait for stage B there
-        if (emu_settings_get_draw_pipe() &&
-            emu_settings_get_readbacks_mode() == EMU_READBACKS_DISABLED) {
+        if (emu_settings_get_draw_pipe()) {
             PipeStart();
         }
         liverpool->BindRasterizer(this);
@@ -2605,6 +2620,7 @@ void Rasterizer::ScopeMarkerBegin(const char* str, bool from_guest) {
     if (OnStageA()) {
         // The label, ended by its NUL, after a word for from_guest
         const size_t len = strnlen(str, MarkerBytes - 1);
+        PipeTouch(str, len);
         if (u32* const p = PipeBegin(
                 [](Rasterizer* self, const u32* p, u32) {
                     self->ScopeMarkerBegin(reinterpret_cast<const char*>(p + 1), p[0] != 0);
@@ -2650,6 +2666,7 @@ void Rasterizer::ScopedMarkerInsert(const char* str, bool from_guest) {
     if (OnStageA()) {
         // The label, ended by its NUL, after a word for from_guest
         const size_t len = strnlen(str, MarkerBytes - 1);
+        PipeTouch(str, len);
         if (u32* const p = PipeBegin(
                 [](Rasterizer* self, const u32* p, u32) {
                     self->ScopedMarkerInsert(reinterpret_cast<const char*>(p + 1), p[0] != 0);
@@ -2678,6 +2695,7 @@ void Rasterizer::ScopedMarkerInsertColor(const char* str, const u32 color, bool 
     if (OnStageA()) {
         // from_guest, the colour, then the label ended by its NUL
         const size_t len = strnlen(str, MarkerBytes - 1);
+        PipeTouch(str, len);
         if (u32* const p = PipeBegin(
                 [](Rasterizer* self, const u32* p, u32) {
                     self->ScopedMarkerInsertColor(reinterpret_cast<const char*>(p + 2), p[1],
@@ -2774,6 +2792,9 @@ u32 PipeViewWords(const Shader::Info& info, bool consts) {
 
 /// The ranges a draw writes, which its read-only buffers are not copied from
 constexpr u32 PipeMaxWritten = 32;
+/// The buffers of a draw's stages copied into the room at most
+constexpr u32 PipeMaxConsts = 256;
+
 constexpr size_t PipeConstBytes = 16_MB;
 /// The largest buffer copied so: the buffer cache's own (BufferCache::STREAM_THRESHOLD)
 constexpr u64 PipeConstMax = 16_KB;
@@ -2958,6 +2979,7 @@ void Rasterizer::InOrder(InOrderFn fn, void* ctx, const void* data, u32 words, V
         fn(ctx, static_cast<const u32*>(data), words);
         return;
     }
+    PipeTouch(data, words * sizeof(u32));
     u32* const p = PipeBegin(
         [](Rasterizer*, const u32* p, u32 w) {
             InOrderFn f;
@@ -3251,6 +3273,28 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
         }
     }
 
+    // Its small read-only buffers copied into the room now, before the packet is begun (the
+    // copy reads the game's memory): where each went, for the packet
+    u32 const_offsets[PipeMaxConsts];
+    u32 num_consts = 0;
+    if (consts) {
+        for (u32 i = 0; i < num_stages; ++i) {
+            if (stages[i]) {
+                num_consts += static_cast<u32>(stages[i]->buffers.size());
+            }
+        }
+        consts = num_consts <= PipeMaxConsts;
+    }
+    if (consts) {
+        u32 at = 0;
+        for (u32 i = 0; i < num_stages; ++i) {
+            if (stages[i]) {
+                PipeCopyConstants(*stages[i], const_offsets + at, written, num_written);
+                at += static_cast<u32>(stages[i]->buffers.size());
+            }
+        }
+    }
+
     u32 words = static_cast<u32>(sizeof(PipeWorkPacket) / sizeof(u32));
     u32 num_views = 0;
     for (u32 i = 0; i < num_stages; ++i) {
@@ -3287,6 +3331,7 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
         memcpy(&w->cs, &liverpool->GetCsRegs(), sizeof(w->cs));
     }
     u32* q = p + sizeof(PipeWorkPacket) / sizeof(u32);
+    u32 const_at = 0;
     for (u32 i = 0; i < num_stages; ++i) {
         const Shader::Info* const info = stages[i];
         if (!info) {
@@ -3309,10 +3354,9 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
                    v.flat_size * sizeof(u32));
         }
         if (v.num_consts) {
-            // Its small read-only buffers, copied from the game's memory into the room here:
-            // where they are, straight into the packet
-            PipeCopyConstants(*info, data + v.user_data_size + v.flat_size, written,
-                              num_written);
+            memcpy(data + v.user_data_size + v.flat_size, const_offsets + const_at,
+                   v.num_consts * sizeof(u32));
+            const_at += v.num_consts;
         }
         q += PipeViewWords(*info, consts);
     }

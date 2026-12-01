@@ -60,6 +60,13 @@ while it writes).
 
 ### The waits beside the full ring
 
+- **A fault of stage A's own** that needs the GPU thread (with GPU Readbacks on: stage A
+  reads or writes a page the GPU wrote, which is flushed first): the command goes straight
+  to stage B (`Liverpool::SendToRecorder`), which runs it in order, and stage A waits for
+  it. Stage A reads the game's memory a packet copies before it begins the packet
+  (`PipeTouch`, and the constants copied before), so such a fault never comes with a
+  packet half written.
+
 - **A read after a copy into the game's memory** (`DmaData` to memory, a fill or a copy):
   stage A reads the game's memory for a draw's pick (the tables its resources are walked
   from, the V#s its vertex buffers are read through), and a game may copy what a draw's
@@ -80,8 +87,6 @@ while it writes).
 
 ### What it does not do yet
 
-- With GPU Readbacks on the pipe stays off: a read fault of stage A's would wait for the
-  GPU thread, which with the pipe is stage B, through a command stage A has to pass on.
 - A cached shader permutation found to differ from its translation is kept for the session
   (the cache is started again at the next start, as before): the program's description is
   replaced in place, while stage B may be recording with it.
