@@ -548,6 +548,11 @@ for i in 1 2 3; do
 done
 printf 'stamp' > "$OUT/blob_pack_bench_in/build.bin"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/blob_pack_bench" "$OUT/blob_pack_bench_in" "$OUT/blob_pack_bench.pack"
+# The PM4 parse's measuring tool kept building, and run on a few draws of each shape: it stops
+# with 1 unless its parse steps over exactly the packets it wrote and lands their registers
+build $CC -std=gnu89 -O1 -g -Wall -fsanitize=address,undefined -I$L/include \
+    tools/pm4_parse_bench.c $L/features/features_cpu.c -o "$OUT/pm4_parse_bench"
+ASAN_OPTIONS=detect_leaks=0 "$OUT/pm4_parse_bench" 200
 # The overlays' library against ImGui: the FPS counter's window, layout and glyphs where ImGui
 # put them, the atlas's white texel and baked lines, a notification and a trophy as ImGui drew
 # them, their images' slots freed after; the splash decoded on its thread and fitted as the
