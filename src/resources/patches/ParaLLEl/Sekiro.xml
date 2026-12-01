@@ -206,4 +206,13 @@
             <Line Type="gparam" Param="Lens Simulation" Field="HiResolutionBlur" Op="set" Value="1"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Sekiro: Shadows Die Twice"
+              Name="Dynamic Quality Scaling Off"
+              Note="The game turns its own graphics down when its frame rate drops (its load balancer, LoadBalancerParam): below 23 frames a second for 5 frames in a row it goes down a level, above 27 for 20 frames back up one, and each level cuts more: shadows at half resolution and without blur, ambient occlusion, depth of field, bloom, glow, light shafts, motion blur, half the particles, effects&apos; reflections, distortion and glow, and a shorter draw distance (LoadBalancerDrawDistScaleParam). Its thresholds were made for a console capped at 30; under emulation a stutter (a shader being compiled) can turn the graphics down for a while. This sets the threshold it goes down a level at to 0 frames a second in each of its three rows, so it never does: the graphics stay at the game&apos;s own settings whatever the frame rate. Made in the game&apos;s param files as it reads them, with no code changed, in every version of the game. A change applies at the next start of the game."
+              PatchVer="1.0"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="param" Param="LoadBalancerParam" Offset="0" FieldType="f32" Op="set" Value="0"/>
+        </PatchList>
+    </Metadata>
 </Patch>

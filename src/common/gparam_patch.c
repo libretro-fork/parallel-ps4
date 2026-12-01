@@ -184,6 +184,17 @@ static int gparam_edit_value(unsigned char* p, unsigned type, const gparam_rule_
     return 0;
 }
 
+int gparam_edit_typed(unsigned char* p, unsigned type, int op, double value) {
+    gparam_rule_t rule;
+    if (!p || type == 0 || type > 11)
+        return 0;
+    rule.param[0] = 0;
+    rule.field[0] = 0;
+    rule.op = op;
+    rule.value = value;
+    return gparam_edit_value(p, type, &rule);
+}
+
 /* The rules applied to one GPARAM file, @data of @len bytes. Values changed,
  * or -1 when it is not one */
 static int gparam_apply_one(unsigned char* data, size_t len, const gparam_rule_t* rules,

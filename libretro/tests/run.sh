@@ -370,6 +370,14 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     -o "$OUT/frame_notes_test" -lpthread -lm
 rm -rf "$OUT/frame_notes_dir" && mkdir -p "$OUT/frame_notes_dir"
 "$OUT/frame_notes_test" "$OUT/frame_notes_dir"
+# A game param's field changed in a BND4 of PARAM files, and Dark Souls III's regulation
+# encryption (common/param_patch.h)
+build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/param_patch_test.c src/common/param_patch.c \
+    src/common/gparam_patch.c src/common/kraken_decode.c $L/encodings/encoding_deflate.c \
+    $L/encodings/encoding_crc32.c $L/features/features_cpu.c $L/crypto/crypto.c -lm \
+    -o "$OUT/param_patch_test"
+"$OUT/param_patch_test"
 # A graphics param file's values changed as the game reads it (common/gparam_patch.h)
 build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
     -Isrc -I$L/include libretro/tests/gparam_patch_test.c src/common/gparam_patch.c \

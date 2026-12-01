@@ -47,6 +47,12 @@ typedef struct gparam_rule {
 int gparam_rule_parse(gparam_rule_t* rule, const char* param, const char* field, const char* op,
                       const char* value);
 
+/* One value at @p of a GPARAM type (1 to 4: signed 8, 16, 32, 64 bits; 5 to 8:
+ * unsigned; 9 float; 10 double; 11 bool) under @op (enum gparam_op) and @value,
+ * as a rule changes it: 1 when it changed, 0 when not (or the type is not one
+ * of those) */
+int gparam_edit_typed(unsigned char* p, unsigned type, int op, double value);
+
 /* Applies @rules to a GPARAM file, or to each GPARAM file stored (not
  * compressed) in a BND4, in place in @data (@len bytes). The number of values
  * changed; -1 when @data is neither or is malformed (nothing changed then). */

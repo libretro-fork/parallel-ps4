@@ -17,6 +17,7 @@
 #include "common/embedded_resources.h"
 #include "common/emevd_patch.h"
 #include "common/gparam_patch.h"
+#include "common/param_patch.h"
 #include "common/logging/log.h"
 #include "common/patch_halve.h"
 #include "common/patch_index.h"
@@ -77,6 +78,10 @@ static uint16_t catalog_rates[PATCH_CATALOG_MAX];
 // once all patches are read (PrepareGparams)
 static gparam_rule_t gparam_rules[GPARAM_RULES_MAX];
 static unsigned gparam_rule_count;
+// The param lines of the patches switched on, applied to the game's game params once all
+// patches are read (PrepareParams)
+static param_rule_t param_rules[PARAM_RULES_MAX];
+static unsigned param_rule_count;
 // An emevd line Op="frames_to_seconds" was read: the game's event scripts get their frame
 // waits as waits in seconds (common/emevd_patch.h), once all patches are read (PrepareEvents)
 static bool emevd_frames_to_seconds_on;
@@ -267,12 +272,13 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
         const bool is_halve = strcmp(type, "mask_halve") == 0;
         const bool is_gparam = strcmp(type, "gparam") == 0;
         const bool is_emevd = strcmp(type, "emevd") == 0;
+        const bool is_param = strcmp(type, "param") == 0;
         const bool is_cave_code = strcmp(type, "cave_code") == 0;
         // A rate line with an Offset is found by its pattern, as a mask line is: every version
         const bool is_rate_mask =
             patch_rate_is_line(type) && patch_line.attribute("Offset").value()[0] != '\0';
         if (!version_matches && !is_mask && !is_jump && !is_halve && !is_gparam && !is_emevd &&
-            !is_cave_code &&
+            !is_param && !is_cave_code &&
             !is_rate_mask) {
             continue;
         }
@@ -379,6 +385,27 @@ static void ApplyMetadata(const Common::Xml::Node& node, const char* app_version
                           current_patch_name, param, field, op, value);
             } else {
                 gparam_rule_count++;
+            }
+            continue;
+        }
+
+        if (is_param) {
+            // The core's own kind of line: a field of every row of one of the game's params,
+            // changed as the game reads its param files (common/param_patch.h)
+            const char* const param = patch_line.attribute("Param").value();
+            const char* const offset = patch_line.attribute("Offset").value();
+            const char* const ftype = patch_line.attribute("FieldType").value();
+            const char* const op = patch_line.attribute("Op").value();
+            const char* const value = patch_line.attribute("Value").value();
+            if (param_rule_count >= PARAM_RULES_MAX) {
+                LOG_ERROR(Loader, "Patch %s: more than %d param lines, %s %s not applied",
+                          current_patch_name, PARAM_RULES_MAX, param, offset);
+            } else if (!param_rule_parse(&param_rules[param_rule_count], param, offset, ftype, op,
+                                         value)) {
+                LOG_ERROR(Loader, "Patch %s: its param line %s +%s %s %s %s is not one, not applied",
+                          current_patch_name, param, offset, ftype, op, value);
+            } else {
+                param_rule_count++;
             }
             continue;
         }
@@ -682,7 +709,114 @@ static void PrepareEvents() {
              waits, files);
 }
 
+// Where the games keep their game params: Bloodborne's and Sekiro's gameparam.parambnd.dcx,
+// Dark Souls III's encrypted regulation
+static constexpr const char* ParamFolder = "/app0/param/gameparam";
+static constexpr const char* RegulationFolder = "/app0/param/regulation";
+
+static int ParamApplyCb(unsigned char* data, size_t len, void*) {
+    return param_apply(data, len, param_rules, param_rule_count);
+}
+
+// One param file at @path with the param lines applied, kept for the file layer; @encrypted for
+// Dark Souls III's regulation (AES, a DCX after a 16-byte IV, padded to whole blocks)
+static unsigned PrepareParamFile(const char* path, bool encrypted) {
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const auto view = mnt->ReadFile(path);
+    if (!view) {
+        return 0;
+    }
+    const auto bytes = view->Bytes();
+    const unsigned char* src = bytes.data();
+    size_t src_len = bytes.size();
+    unsigned char* plain = nullptr;
+    if (encrypted) {
+        if (src_len < 32 + 0x4c || (src_len - 16) % 16 != 0) {
+            return 0;
+        }
+        plain = static_cast<unsigned char*>(malloc(src_len));
+        if (!plain) {
+            return 0;
+        }
+        memcpy(plain, src, src_len);
+        param_regulation_decrypt(plain, src_len);
+        // The DCX's own length: its header and its compressed size (big-endian, at 0x20)
+        const unsigned char* dcx = plain + 16;
+        const size_t dcx_len = 0x4c + ((static_cast<size_t>(dcx[0x20]) << 24) |
+                                       (static_cast<size_t>(dcx[0x21]) << 16) |
+                                       (static_cast<size_t>(dcx[0x22]) << 8) | dcx[0x23]);
+        if (memcmp(dcx, "DCX\0", 4) != 0 || dcx_len > src_len - 16) {
+            LOG_ERROR(Loader, "param patches: %s is not a regulation the core reads", path);
+            free(plain);
+            return 0;
+        }
+        src = dcx;
+        src_len = dcx_len;
+    }
+    // The game's compressor packs tighter than the core's: room by the decompressed size
+    const size_t cap = gparam_dcx_out_cap(src, src_len) + 32;
+    unsigned char* const out = static_cast<unsigned char*>(malloc(cap));
+    size_t out_len = 0;
+    const int changed =
+        out ? gparam_patch_dcx_with(src, src_len, ParamApplyCb, nullptr, out + (encrypted ? 16 : 0),
+                                    cap - 32, &out_len)
+            : -1;
+    if (changed <= 0) {
+        if (changed < 0) {
+            LOG_ERROR(Loader, "param patches: %s could not be read, left as it is", path);
+        }
+        free(out);
+        free(plain);
+        return 0;
+    }
+    size_t file_len = out_len;
+    if (encrypted) {
+        // The IV as the game's, the DCX padded with zeros to whole blocks, encrypted again
+        memcpy(out, plain, 16);
+        const size_t padded = (out_len + 15) & ~static_cast<size_t>(15);
+        memset(out + 16 + out_len, 0, padded - out_len);
+        file_len = 16 + padded;
+        param_regulation_encrypt(out, file_len);
+    }
+    free(plain);
+    if (!gparam_store_add(path, out, file_len)) {
+        return 0;
+    }
+    return static_cast<unsigned>(changed);
+}
+
+// The param lines applied to the game's param files, once, before the game runs: the file
+// layer then gives the game the changed files (MntPoints::Open), as for gparam
+static void PrepareParams() {
+    if (param_rule_count == 0) {
+        return;
+    }
+    unsigned values = 0;
+    unsigned files = 0;
+    char path[GPARAM_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/gameparam.parambnd.dcx", ParamFolder);
+    unsigned n = PrepareParamFile(path, false);
+    values += n;
+    files += n > 0;
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    if (auto dir = mnt->OpenDir(RegulationFolder)) {
+        Core::FileSys::DirEntry entry;
+        while (dir->Next(entry)) {
+            if (entry.is_directory || !EndsWith(entry.name, ".regbnd.dcx.enc")) {
+                continue;
+            }
+            snprintf(path, sizeof(path), "%s/%s", RegulationFolder, entry.name.c_str());
+            n = PrepareParamFile(path, true);
+            values += n;
+            files += n > 0;
+        }
+    }
+    LOG_INFO(Loader, "param patches: %u values changed in %u of the game's param files", values,
+             files);
+}
+
 static void PreparePatchedFiles() {
+    PrepareParams();
     PrepareGparams();
     PrepareEvents();
 }
@@ -692,6 +826,7 @@ void OnGameLoaded() {
     cave_label_count = 0;
     gparam_store_clear();
     gparam_rule_count = 0;
+    param_rule_count = 0;
     emevd_frames_to_seconds_on = false;
     ApplyCatalogPatches();
     // Each repository in the patches folder, by its files.json
