@@ -34,6 +34,28 @@ does not wait for stage B, save when the ring between them is full.
   write faults from the game's threads go on as now.
 - **Core option**, off by default until it has been run in games; with it off nothing changes.
 
+## What goes where (step 4)
+
+Stage A runs Liverpool's PM4 decoding as now and keeps the registers; it reads the game's
+memory (command buffers, user data, the tables a shader's resources are walked from) and
+waits where the command buffers say to wait (`WaitRegMem`, `MemSemaphore` waits, `Rewind`,
+the constant engine's counters). Stage B writes everything the game or the GPU can see.
+
+| On stage A | Through the ring to stage B |
+| --- | --- |
+| PM4 decoding, register writes and their marks | the register blocks written since the packet before |
+| which draws are special (`ClassifyDraw`) and the pipeline of the others | the draw, its pipeline and its user data snapshots |
+| the compute pipeline of a dispatch | the dispatch, its compute registers and user data |
+| waits on memory and on the constant engine | `WriteData`, end-of-pipe and end-of-shader fences and their interrupts, `MemSemaphore` signals, occlusion results, `GetLodStats`, `DmaData` |
+| the constant engine's `DumpConstRam` (stage A reads what it dumps) | the drawing engine's counter, which the constant engine waits on before it dumps over constants a draw still to be recorded reads |
+| the pipeline cache, its compiles and what it lets go of | `PipelineCache::Defer` (`SetDeferSink`): deferred on stage B's scheduler after the draws before it |
+| whether a draw may be left out while its pipeline is made, by target address (`common/target_addrs.h`, its own frame count, counted at each flip it sends) | |
+| | commands sent to the GPU thread (`SendCommand`): flips and the rest |
+| | submissions, flushes, markers, the device-loss notes |
+
+Stage B counts as the GPU thread where a fault handler asks (it holds the caches' locks
+while it writes).
+
 ## Steps
 
 1. The rasterizer reads registers through `Regs()`, `CbExtent()`, `DbExtent()` and `CsRegs()`
@@ -48,7 +70,9 @@ does not wait for stage B, save when the ring between them is full.
    `UserData()`, `FlatBuf()` and `FlatSize()` read a thread's own view (`ud_views`, none on
    every thread for now) or the Info's own. Done.
 4. The ring (C89, `video_core/amdgpu/draw_ring.h`, `libretro/tests/draw_ring_test.c`):
-   packets written in place and read where they lie, the one wait the ring full. Done. Then
+   packets written in place and read where they lie, the one wait the ring full. Done.
+   What stage A needs to pick pipelines on its own: `PipelineCache::Defer` and its sink,
+   `Rasterizer::ClassifyDraw`, `common/target_addrs.h`. Done. Then
    stage B's thread (`rthreads`), behind the core option: draws and dispatches go through
    it, everything else too, in order.
 5. Measure in a game; then the constant ring (stage A copies small read-only buffers itself).

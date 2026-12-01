@@ -525,6 +525,10 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/reg_blocks_test.c src/video_core/amdgpu/reg_blocks.c -o "$OUT/reg_blocks_test"
 "$OUT/reg_blocks_test"
+# The frames drawn into, kept by the target's address, for the draw pipe's first thread
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/target_addrs_test.c src/common/target_addrs.c -o "$OUT/target_addrs_test"
+"$OUT/target_addrs_test"
 # The draw pipe's ring between its two threads: packets whole and in order, the ring full, cancelled
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \

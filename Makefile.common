@@ -272,7 +272,7 @@ CORE_SOURCES_C += src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_
 	src/video_core/amdgpu/lod_stats.c
 CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c)
 CORE_SOURCES_C += src/video_core/texture_cache/info_memo.c src/video_core/amdgpu/reg_blocks.c \
-                  src/video_core/amdgpu/draw_ring.c
+                  src/video_core/amdgpu/draw_ring.c src/common/target_addrs.c
 
 CORE_SOURCES_CXX += $(SCM_REV_CPP)
 CORE_SOURCES_CXX += $(addprefix libretro/,gpu_frames.cpp host.cpp libretro_core.cpp \

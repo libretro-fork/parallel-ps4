@@ -180,32 +180,28 @@ bool Rasterizer::FilterDraw() {
                   u64(regs.aa_sample_locs[0]) | u64(regs.aa_sample_locs[8]) << 32,
                   u64(Raw(regs.color_target_mask)) | u64(Raw(regs.color_shader_mask)) << 32,
                   u64(regs.num_indices) | u64(regs.primitive_type) << 32);
-    if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::EliminateFastClear) {
+    switch (ClassifyDraw(regs)) {
+    case SpecialDraw::None:
+        return true;
+    case SpecialDraw::EliminateFastClear:
         // Clears the render target if FCE is launched before any draws
         EliminateFastClear();
         return false;
-    }
-    if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::FmaskDecompress) {
+    case SpecialDraw::FmaskDecompress:
         // TODO: check for a valid MRT1 to promote the draw to the resolve pass.
         LOG_TRACE(Render_Vulkan, "FMask decompression pass skipped");
         ScopedMarkerInsert("FmaskDecompress");
         EliminateFastClear();
         return false;
-    }
-    if (regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Resolve) {
+    case SpecialDraw::Resolve:
         LOG_TRACE(Render_Vulkan, "Resolve pass");
         Resolve();
         return false;
-    }
-    if (regs.primitive_type == AmdGpu::PrimitiveType::None) {
+    case SpecialDraw::NoPrimitive:
         LOG_TRACE(Render_Vulkan, "Primitive type 'None' skipped");
         ScopedMarkerInsert("PrimitiveTypeNone");
         return false;
-    }
-
-    const AmdGpu::DepthRenderControl& db_control = regs.depth_render_control;
-    if ((db_control.depth_copy || db_control.stencil_copy) && regs.color_buffers[0] &&
-        regs.depth_buffer.NumSamples() > 1) {
+    case SpecialDraw::DepthToColor: {
         // The depth block writes what it reads to the first colour target in place of the
         // pixel shader's colour: how a game turns one sample of a multisampled depth buffer
         // into a texture it can read. Depth is the colour's red and stencil its green, and
@@ -213,6 +209,7 @@ bool Rasterizer::FilterDraw() {
         // channels in the mask is written. A depth buffer of one sample is left as it was
         // before this was known (the draw runs with its own shader): Sekiro on a base PS4
         // lost its picture with the copy done there, for a reason not yet found.
+        const AmdGpu::DepthRenderControl& db_control = regs.depth_render_control;
         const u32 mask = regs.color_target_mask.GetMask(0);
         const bool want_depth = db_control.depth_copy && (mask & 1);
         const bool want_stencil = db_control.stencil_copy && (mask & 2);
@@ -222,9 +219,47 @@ bool Rasterizer::FilterDraw() {
         }
         return false;
     }
+    case SpecialDraw::DepthStencilCopy: {
+        // Games may disable color buffer and enable force depth/stencil dirty and valid to
+        // do a copy from one depth-stencil surface to another, without a pixel shader.
+        // We need to detect this case and perform the copy, otherwise it will have no effect.
+        const bool depth_copy =
+            regs.depth_render_override.force_z_dirty && regs.depth_render_override.force_z_valid &&
+            regs.depth_buffer.DepthValid() && regs.depth_buffer.DepthWriteValid() &&
+            regs.depth_buffer.DepthAddress() != regs.depth_buffer.DepthWriteAddress();
+        const bool stencil_copy =
+            regs.depth_render_override.force_stencil_dirty &&
+            regs.depth_render_override.force_stencil_valid && regs.depth_buffer.StencilValid() &&
+            regs.depth_buffer.StencilWriteValid() &&
+            regs.depth_buffer.StencilAddress() != regs.depth_buffer.StencilWriteAddress();
+        LOG_TRACE(Render_Vulkan, "Performing depth-stencil override copy");
+        DepthStencilCopy(depth_copy, stencil_copy);
+        return false;
+    }
+    }
+    return true;
+}
 
-    const bool cb_disabled =
-        regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
+Rasterizer::SpecialDraw Rasterizer::ClassifyDraw(const AmdGpu::Regs& regs) {
+    using Mode = AmdGpu::ColorControl::OperationMode;
+    if (regs.color_control.mode == Mode::EliminateFastClear) {
+        return SpecialDraw::EliminateFastClear;
+    }
+    if (regs.color_control.mode == Mode::FmaskDecompress) {
+        return SpecialDraw::FmaskDecompress;
+    }
+    if (regs.color_control.mode == Mode::Resolve) {
+        return SpecialDraw::Resolve;
+    }
+    if (regs.primitive_type == AmdGpu::PrimitiveType::None) {
+        return SpecialDraw::NoPrimitive;
+    }
+    const AmdGpu::DepthRenderControl& db_control = regs.depth_render_control;
+    if ((db_control.depth_copy || db_control.stencil_copy) && regs.color_buffers[0] &&
+        regs.depth_buffer.NumSamples() > 1) {
+        return SpecialDraw::DepthToColor;
+    }
+    const bool cb_disabled = regs.color_control.mode == Mode::Disable;
     const bool depth_copy =
         regs.depth_render_override.force_z_dirty && regs.depth_render_override.force_z_valid &&
         regs.depth_buffer.DepthValid() && regs.depth_buffer.DepthWriteValid() &&
@@ -235,15 +270,9 @@ bool Rasterizer::FilterDraw() {
         regs.depth_buffer.StencilWriteValid() &&
         regs.depth_buffer.StencilAddress() != regs.depth_buffer.StencilWriteAddress();
     if (cb_disabled && (depth_copy || stencil_copy)) {
-        // Games may disable color buffer and enable force depth/stencil dirty and valid to
-        // do a copy from one depth-stencil surface to another, without a pixel shader.
-        // We need to detect this case and perform the copy, otherwise it will have no effect.
-        LOG_TRACE(Render_Vulkan, "Performing depth-stencil override copy");
-        DepthStencilCopy(depth_copy, stencil_copy);
-        return false;
+        return SpecialDraw::DepthStencilCopy;
     }
-
-    return true;
+    return SpecialDraw::None;
 }
 
 void Rasterizer::BuildTargetKey(const GraphicsPipeline* pipeline) {

@@ -126,6 +126,16 @@ public:
 
     const ComputePipeline* GetComputePipeline();
 
+    /// What the cache lets go of once the GPU is done with it (a pipeline, a shader module):
+    /// @fn(@a, @b), deferred on the scheduler, or handed to @sink(@ctx, ...) when one is set
+    /// (the draw pipe's: its second thread defers it after the draws picked before it)
+    using DeferFn = void (*)(void* a, void* b);
+    using DeferSink = void (*)(void* ctx, DeferFn fn, void* a, void* b);
+    void SetDeferSink(DeferSink sink, void* ctx) {
+        defer_sink = sink;
+        defer_ctx = ctx;
+    }
+
     /// A stage's program: its description, the module of its permutation and the permutation's
     /// hash; all null while it is being compiled
     struct Result {
@@ -237,6 +247,9 @@ private:
 private:
     const Instance& instance;
     Scheduler& scheduler;
+    DeferSink defer_sink{};
+    void* defer_ctx{};
+    void Defer(DeferFn fn, void* a, void* b = nullptr);
     AmdGpu::Liverpool* liverpool;
     DescriptorHeap desc_heap;
     VkPipelineCache pipeline_cache{VK_NULL_HANDLE};

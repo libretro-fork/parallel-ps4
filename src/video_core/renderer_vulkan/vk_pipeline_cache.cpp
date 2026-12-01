@@ -647,6 +647,14 @@ void PipelineCache::NoteSkipped() const {
                       u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32);
 }
 
+void PipelineCache::Defer(DeferFn fn, void* a, void* b) {
+    if (defer_sink) {
+        defer_sink(defer_ctx, fn, a, b);
+        return;
+    }
+    scheduler.DeferOperation([fn, a, b] { fn(a, b); });
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            MaySkip may_skip, void* ctx) {
     draw_indirect_params = params;
@@ -1576,7 +1584,7 @@ void PipelineCache::FileJob(CompileJob& job) {
         job.pipeline->SetStages(stage_ptrs);
         if (FindGraphicsPipeline(job.key, job.key_hash)) {
             // Made twice (its shader was replaced meanwhile): the first stays
-            scheduler.DeferOperation([p = job.pipeline] { delete p; });
+            Defer([](void* a, void*) { delete static_cast<GraphicsPipeline*>(a); }, job.pipeline);
             break;
         }
         ptr_table_insert(&graphics_pipelines, job.key_hash, job.pipeline);
@@ -1626,18 +1634,21 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     for (size_t i = 0; i < stale.size(); ++i) {
         GraphicsPipeline* const p = stale[i].pipeline;
         ptr_table_erase(&graphics_pipelines, stale[i].hash, p);
-        scheduler.DeferOperation([p] { delete p; });
+        Defer([](void* a, void*) { delete static_cast<GraphicsPipeline*>(a); }, p);
     }
     if (ComputePipeline* p = FindComputePipeline(ComputePipelineKey{perm_hash})) {
         ptr_table_erase(&compute_pipelines, perm_hash, p);
-        scheduler.DeferOperation([p] { delete p; });
+        Defer([](void* a, void*) { delete static_cast<ComputePipeline*>(a); }, p);
     }
 
     const VkShaderModule old_module = static_cast<VkShaderModule>(cached.module);
     cached.module = job.module;
-    scheduler.DeferOperation([device = instance.GetDevice(), old_module] {
-        vkDestroyShaderModule(device, old_module, nullptr);
-    });
+    Defer(
+        [](void* a, void* b) {
+            vkDestroyShaderModule(static_cast<VkDevice>(a), static_cast<VkShaderModule>(b),
+                                  nullptr);
+        },
+        instance.GetDevice(), old_module);
     // The permutations share the program's description: the translation's from now on
     program->info = static_cast<Shader::Info&&>(job.fresh);
     program->info.user_data = {};
