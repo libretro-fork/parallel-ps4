@@ -20,6 +20,12 @@ s32 PS4_SYSV_ABI internal__Mtxlock(kernel_pthread_mutex_t* mtx);
 s32 PS4_SYSV_ABI internal__Mtxunlock(kernel_pthread_mutex_t* mtx);
 s32 PS4_SYSV_ABI internal__Mtxdst(kernel_pthread_mutex_t* mtx);
 
+/* The C++ ABI's guards for function-local statics: acquire returns 1 when the caller is to
+ * make the object (then release, or abort if making it threw), 0 when it is made */
+s32 PS4_SYSV_ABI internal___cxa_guard_acquire(u64* guard);
+void PS4_SYSV_ABI internal___cxa_guard_release(u64* guard);
+void PS4_SYSV_ABI internal___cxa_guard_abort(u64* guard);
+
 RETRO_END_DECLS
 
 #endif
