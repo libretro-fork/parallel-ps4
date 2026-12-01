@@ -650,8 +650,11 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
             }
         }
 
-        // Perform early GPU unmap to avoid potential deadlocks
-        if (IsValidGpuMapping(virtual_addr, size)) {
+        // Perform early GPU unmap to avoid potential deadlocks. Not over address space that
+        // holds no memory (free, or reserved and not mapped): whatever the GPU had of what was
+        // there went when it was unmapped. Unreal Engine's allocator maps 16 KiB pages into
+        // reserved space by the thousand while a level streams in
+        if (IsValidGpuMapping(virtual_addr, size) && !HoldsNoMemory(virtual_addr, size)) {
             rasterizer->UnmapMemory(virtual_addr, size);
         }
 
@@ -847,8 +850,11 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
             }
         }
 
-        // Perform early GPU unmap to avoid potential deadlocks
-        if (IsValidGpuMapping(virtual_addr, size)) {
+        // Perform early GPU unmap to avoid potential deadlocks. Not over address space that
+        // holds no memory (free, or reserved and not mapped): whatever the GPU had of what was
+        // there went when it was unmapped. Unreal Engine's allocator maps 16 KiB pages into
+        // reserved space by the thousand while a level streams in
+        if (IsValidGpuMapping(virtual_addr, size) && !HoldsNoMemory(virtual_addr, size)) {
             rasterizer->UnmapMemory(virtual_addr, size);
         }
 

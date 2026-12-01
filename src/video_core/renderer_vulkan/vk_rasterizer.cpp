@@ -2436,13 +2436,6 @@ void Rasterizer::RegisterMemory(VAddr addr, u64 size) {
 }
 
 void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
-    // Memory the GPU never had (a map into free address space, the memory manager's early
-    // unmap before each map): no buffer, image or read back can be in it. Unreal Engine's
-    // allocator maps 16 KiB pages by the thousand while a level streams in, each first
-    // unmapped here; each went through all of it
-    if (!TouchesMapped(addr, size)) {
-        return;
-    }
     // Nothing read back lands in it once it is gone (its pages may be the game's elsewhere)
     buffer_cache.WaitWritebacks(addr, size,
                                 sthread_get_current_thread_id() == GetGpuCommandProcessorThread());

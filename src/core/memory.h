@@ -346,6 +346,19 @@ public:
     bool TouchesGpuMemory(VAddr addr, u64 size) const;
 
 private:
+    /// Whether nothing in [addr, addr + size) is memory: free or reserved address space only
+    bool HoldsNoMemory(VAddr addr, u64 size) {
+        const VAddr end = addr + size;
+        for (auto it = FindVMA(addr); it != vma_map.end() && it->second.base < end; ++it) {
+            const VirtualMemoryArea& vma = it->second;
+            if (!vma.IsFree() && vma.type != VMAType::Reserved &&
+                vma.type != VMAType::PoolReserved) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     VMAHandle FindVMA(VAddr target) {
         return std::prev(vma_map.upper_bound(target));
     }
