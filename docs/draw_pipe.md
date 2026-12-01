@@ -40,7 +40,10 @@ does not wait for stage B, save when the ring between them is full.
    (no change in behaviour). Done.
 2. Liverpool marks the register blocks it writes (a bitmap of 32-word blocks), and a C89
    module copies the marked blocks into a packet and applies them to a register file, with a
-   test.
+   test (`common`: `video_core/amdgpu/reg_blocks.h`, `libretro/tests/reg_blocks_test.c`).
+   Done; the marks are taken only while the pipe runs (`Liverpool::track_reg_writes`).
+   Still to mark when the pipe runs: `sceGnmSetGsRingSizes`, which the game's thread writes
+   into the registers itself.
 3. Shader user data through a snapshot the rasterizer installs per draw.
 4. The ring (C89, `retro_spsc`-like, with the full-ring event) and stage B's thread
    (`rthreads`), behind the core option: draws and dispatches go through it, everything else

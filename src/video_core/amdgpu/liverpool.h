@@ -20,6 +20,7 @@
 #include "common/unique_function.h"
 #include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/cmd_copy_ring.h"
+#include "video_core/amdgpu/reg_blocks.h"
 #include "video_core/amdgpu/regs.h"
 
 namespace Vulkan {
@@ -65,6 +66,30 @@ struct Liverpool {
     u32 index_buffer_num_indices{};
     CbDbExtent last_cb_extent[NUM_COLOR_BUFFERS]{};
     CbDbExtent last_db_extent{};
+    // The register blocks written since the draw pipe last took them (docs/draw_pipe.md);
+    // marked only while it runs (track_reg_writes)
+    reg_blocks_t reg_writes{};
+    bool track_reg_writes{};
+    static_assert(Regs::NumRegs == REG_BLOCKS_NUM_REGS);
+
+    /// The @words registers from @first on were written
+    void MarkRegs(u32 first, u32 words) {
+        if (track_reg_writes) {
+            reg_blocks_mark(&reg_writes, first, words);
+        }
+    }
+    /// The register (field of Regs) @field was written
+    template <typename T>
+    void MarkField(const T& field) {
+        MarkRegs(static_cast<u32>(reinterpret_cast<const u32*>(&field) - regs.reg_array),
+                 static_cast<u32>((sizeof(T) + sizeof(u32) - 1) / sizeof(u32)));
+    }
+    /// The whole register file was written (a clear state)
+    void MarkAllRegs() {
+        if (track_reg_writes) {
+            reg_blocks_mark_all(&reg_writes);
+        }
+    }
 
 public:
     explicit Liverpool();

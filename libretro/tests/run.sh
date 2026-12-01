@@ -521,6 +521,10 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"
 "$OUT/info_memo_test"
+# The register blocks the draw pipe hands to its second thread
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/reg_blocks_test.c src/video_core/amdgpu/reg_blocks.c -o "$OUT/reg_blocks_test"
+"$OUT/reg_blocks_test"
 # The frames' ten-bit format on a device, and a readback's narrowing of it to XRGB8888
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
     libretro/tests/frame_narrow_device_test.c -o "$OUT/frame_narrow_device_test" -ldl

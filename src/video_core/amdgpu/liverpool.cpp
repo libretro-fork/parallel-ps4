@@ -284,6 +284,7 @@ void Liverpool::WriteType0(const PM4Header* header, const u32* body, size_t avai
     for (u32 i = 0; i < count && base + i < Regs::NumRegs; ++i) {
         regs.reg_array[base + i] = body[i];
     }
+    MarkRegs(base, count);
 }
 
 Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
@@ -363,6 +364,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             }
             case PM4ItOpcode::ClearState: {
                 regs.SetDefaults();
+                MarkAllRegs();
                 break;
             }
             case PM4ItOpcode::SetConfigReg: {
@@ -371,6 +373,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const unsigned int reg_addr = Regs::ConfigRegWordOffset + set_data->reg_offset;
                 const u32* payload = reinterpret_cast<const u32*>(header + 2);
                 memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+                MarkRegs(reg_addr, count - 1);
                 break;
             }
             case PM4ItOpcode::SetContextReg: {
@@ -380,6 +383,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const u32* payload = reinterpret_cast<const u32*>(header + 2);
 
                 memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+                MarkRegs(reg_addr, count - 1);
 
                 // In the case of HW, render target memory has alignment as color block operates on
                 // tiles. There is no information of actual resource extents stored in CB context
@@ -462,6 +466,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 } else {
                     memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
                            header + 2, set_size);
+                    MarkRegs(Regs::ShRegWordOffset + set_data->reg_offset,
+                             static_cast<u32>(set_size / sizeof(u32)));
                 }
                 break;
             }
@@ -470,6 +476,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdSetData*>(header);
                 memcpy(&regs.reg_array[Regs::UconfigRegWordOffset + set_data->reg_offset],
                        header + 2, (count - 1) * sizeof(u32));
+                MarkRegs(Regs::UconfigRegWordOffset + set_data->reg_offset, count - 1);
                 break;
             }
             case PM4ItOpcode::SetPredication: {
@@ -484,16 +491,22 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawIndexType* index_type =
                     reinterpret_cast<const PM4CmdDrawIndexType*>(header);
                 regs.index_buffer_type.raw = index_type->raw;
+                MarkField(regs.index_buffer_type);
                 break;
             }
             case PM4ItOpcode::DrawIndex2: {
                 const AmdGpu::PM4CmdDrawIndex2* draw_index =
                     reinterpret_cast<const PM4CmdDrawIndex2*>(header);
                 regs.max_index_size = draw_index->max_size;
+                MarkField(regs.max_index_size);
                 regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
+                MarkField(regs.index_base_address);
                 regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
+                MarkField(regs.index_base_address);
                 regs.num_indices = draw_index->index_count;
+                MarkField(regs.num_indices);
                 regs.draw_initiator = draw_index->draw_initiator;
+                MarkField(regs.draw_initiator);
                 if (!rasterizer) {
                     break;
                 }
@@ -506,8 +519,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawIndexOffset2* draw_index_off =
                     reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
                 regs.max_index_size = draw_index_off->max_size;
+                MarkField(regs.max_index_size);
                 regs.num_indices = draw_index_off->index_count;
+                MarkField(regs.num_indices);
                 regs.draw_initiator = draw_index_off->draw_initiator;
+                MarkField(regs.draw_initiator);
                 if (!rasterizer) {
                     break;
                 }
@@ -521,7 +537,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawIndexAuto* draw_index =
                     reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
                 regs.num_indices = draw_index->index_count;
+                MarkField(regs.num_indices);
                 regs.draw_initiator = draw_index->draw_initiator;
+                MarkField(regs.draw_initiator);
                 if (!rasterizer) {
                     break;
                 }
@@ -588,6 +606,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const u32 offset = draw_index_indirect->data_offset;
                 const size_t stride = sizeof(DrawIndexedIndirectArgs);
                 regs.max_index_size = index_buffer_num_indices;
+                MarkField(regs.max_index_size);
                 if (!rasterizer) {
                     break;
                 }
@@ -605,6 +624,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdDrawIndexIndirectMulti*>(header);
                 const u32 offset = draw_index_indirect->data_offset;
                 regs.max_index_size = index_buffer_num_indices;
+                MarkField(regs.max_index_size);
                 if (!rasterizer) {
                     break;
                 }
@@ -623,6 +643,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdDrawIndexIndirectCountMulti*>(header);
                 const u32 offset = draw_index_indirect->data_offset;
                 regs.max_index_size = index_buffer_num_indices;
+                MarkField(regs.max_index_size);
                 if (!rasterizer) {
                     break;
                 }
@@ -674,13 +695,16 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawNumInstances* num_instances =
                     reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
                 regs.num_instances.num_instances = num_instances->num_instances;
+                MarkField(regs.num_instances);
                 break;
             }
             case PM4ItOpcode::IndexBase: {
                 const AmdGpu::PM4CmdDrawIndexBase* index_base =
                     reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
                 regs.index_base_address.base_addr_lo = index_base->addr_lo;
+                MarkField(regs.index_base_address);
                 regs.index_base_address.base_addr_hi = index_base->addr_hi;
+                MarkField(regs.index_base_address);
                 break;
             }
             case PM4ItOpcode::IndexBufferSize: {
@@ -708,6 +732,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     // TODO: handle proper synchronization, for now signal that update is done
                     // immediately
                     regs.cp_strmout_cntl.offset_update_done = 1;
+                    MarkField(regs.cp_strmout_cntl);
                 } else if (event->event_index.Value() == EventIndex::ZpassDone) {
                     if (event->event_type.Value() == EventType::PixelPipeStatDump) {
                         static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
@@ -1130,6 +1155,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             } else {
                 memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset], header + 2,
                        set_size);
+                MarkRegs(Regs::ShRegWordOffset + set_data->reg_offset,
+                         static_cast<u32>(set_size / sizeof(u32)));
             }
             break;
         }
