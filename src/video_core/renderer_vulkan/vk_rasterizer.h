@@ -205,6 +205,8 @@ private:
     /// Before and after a draw: counted in a slot if a window is open
     bool OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot);
     void OcclusionEnd(VkCommandBuffer cmdbuf, bool counted, u32 slot);
+    /// A draw left out while a query is open: the query's pixels are not known
+    void OcclusionMissed();
     void OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, u32 bound, bool overflow);
     void OcclusionStart();
     void OcclusionStop();

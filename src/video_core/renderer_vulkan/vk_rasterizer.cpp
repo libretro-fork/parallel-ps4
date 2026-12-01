@@ -154,6 +154,12 @@ bool Rasterizer::OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot) {
     return true;
 }
 
+void Rasterizer::OcclusionMissed() {
+    if (occlusion_book) {
+        occ_book_missed(occlusion_book);
+    }
+}
+
 void Rasterizer::OcclusionEnd(VkCommandBuffer cmdbuf, bool counted, u32 slot) {
     if (counted) {
         vkCmdEndQuery(cmdbuf, occlusion_pool, slot);
@@ -620,12 +626,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     const AmdGpu::Regs& regs = Regs();
     const GraphicsPipeline* pipeline = DrawPipeline();
     if (!pipeline) {
+        OcclusionMissed();
         return;
     }
 
     PrepareRenderState(pipeline);
     if (!BindResources(pipeline)) {
         instance.Note("draw left out: reason (3 resources not bound)", 3);
+        OcclusionMissed();
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);
@@ -700,12 +708,14 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     };
     const GraphicsPipeline* pipeline = DrawPipeline(params);
     if (!pipeline) {
+        OcclusionMissed();
         return;
     }
 
     PrepareRenderState(pipeline);
     if (!BindResources(pipeline)) {
         instance.Note("draw left out: reason (3 resources not bound)", 3);
+        OcclusionMissed();
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);

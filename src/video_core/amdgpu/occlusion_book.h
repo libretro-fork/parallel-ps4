@@ -48,6 +48,11 @@ int occ_book_open(const occ_book_t* b);
  * open, or no slot free: then the open windows overflow) */
 int occ_book_draw(occ_book_t* b, uint32_t* slot);
 
+/* A draw while a window is open that is left out (its pipeline not made yet, its resources
+ * not bound): the open windows overflow, as their pixels are not known; a window that read
+ * no pixels for a draw left out would say what the draw would have covered is hidden */
+void occ_book_missed(occ_book_t* b);
+
 /* The game dumped its counters at @addr. 1: a window begins there. 0: the window begun 8
  * bytes before ends: its slots' counts [*@first, *@end), the count *@bound before which no
  * window needs the slots once these are read, and whether it overflowed (*@overflow). */

@@ -37,6 +37,12 @@ int occ_book_draw(occ_book_t* b, uint32_t* slot) {
     return 1;
 }
 
+void occ_book_missed(occ_book_t* b) {
+    uint32_t i;
+    for (i = 0; i < b->num_open; i++)
+        b->overflow[i] = 1;
+}
+
 int occ_book_dump(occ_book_t* b, uint64_t addr, uint32_t* first, uint32_t* end, uint32_t* bound,
                   int* overflow) {
     uint32_t i, k;

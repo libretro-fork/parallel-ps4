@@ -58,6 +58,22 @@ int main(void) {
     occ_book_set_freed(&book, bound);
     occ_book_dump(&book, 0x5000, &first, &end, &bound, &overflow);
     CHECK(occ_book_draw(&book, &slot), "room again once read");
+    occ_book_dump(&book, 0x5008, &first, &end, &bound, &overflow);
+    CHECK(!overflow, "a window with every draw counted");
+    occ_book_set_freed(&book, bound);
+
+    /* A draw left out: the windows open then are not known, a later one is */
+    occ_book_dump(&book, 0x6000, &first, &end, &bound, &overflow);
+    occ_book_draw(&book, &slot);
+    occ_book_missed(&book);
+    occ_book_dump(&book, 0x6008, &first, &end, &bound, &overflow);
+    CHECK(overflow, "the window with a draw left out is not known");
+    occ_book_set_freed(&book, bound);
+    occ_book_missed(&book);
+    occ_book_dump(&book, 0x7000, &first, &end, &bound, &overflow);
+    occ_book_draw(&book, &slot);
+    occ_book_dump(&book, 0x7008, &first, &end, &bound, &overflow);
+    CHECK(!overflow, "a draw left out with no window open marks none");
 
     if (failures) {
         printf("occlusion_book: %d failed\n", failures);

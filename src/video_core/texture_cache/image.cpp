@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <retro_atomic.h>
+
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -248,14 +250,30 @@ void Image::GetBarriers(Barriers& barriers, VkImageLayout dst_layout, VkAccessFl
         // In case of partial transition, we need to change the specified subresources only.
         // Otherwise all subresources need to be set to the same state so we can use a full
         // resource transition for the next time.
+        // A range running past the image's levels or layers is cut to them: what lies past
+        // them is not there to transition
+        const u32 levels = info.resources.levels;
+        const u32 layers = info.resources.layers;
         const u32 start_mip = needs_partial_transition ? subres_range->base.level : u16{0};
-        const u32 end_mip = needs_partial_transition
-                                ? subres_range->base.level + subres_range->extent.levels
-                                : info.resources.levels;
+        u32 end_mip = needs_partial_transition
+                          ? subres_range->base.level + subres_range->extent.levels
+                          : levels;
         const u32 start_layer = needs_partial_transition ? subres_range->base.layer : u16{0};
-        const u32 end_layer = needs_partial_transition
-                                  ? subres_range->base.layer + subres_range->extent.layers
-                                  : info.resources.layers;
+        u32 end_layer = needs_partial_transition
+                            ? subres_range->base.layer + subres_range->extent.layers
+                            : layers;
+        if (end_mip > levels || end_layer > layers) {
+            static retro_atomic_int_t said{0};
+            if (retro_atomic_exchange_int(&said, 1) == 0) {
+                LOG_WARNING(Render_Vulkan,
+                            "Image 0x%" PRIx64 " (%u levels, %u layers): a transition of levels "
+                            "%u to %u, layers %u to %u cut to it (said once)",
+                            info.guest_address, levels, layers, start_mip, end_mip, start_layer,
+                            end_layer);
+            }
+            end_mip = end_mip > levels ? levels : end_mip;
+            end_layer = end_layer > layers ? layers : end_layer;
+        }
         for (u32 mip = start_mip; mip < end_mip; ++mip) {
             for (u32 layer = start_layer; layer < end_layer; ++layer) {
                 // NOTE: these loops may produce a lot of small barriers.

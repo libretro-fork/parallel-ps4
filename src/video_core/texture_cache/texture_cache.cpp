@@ -440,10 +440,15 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
 
     if (recreate) {
         ImageInfo new_info = requested_info;
-        // The larger of the two, as Common::Max took it: the requested one when they are equal
-        new_info.resources = requested_info.resources < cache_image.info.resources
-                                 ? cache_image.info.resources
-                                 : requested_info.resources;
+        // Each of the two counts the larger: an image made with the levels of one and the
+        // layers of the other lost the layers or levels of the one it did not take, and the
+        // views asking for them ran past it
+        new_info.resources.levels = requested_info.resources.levels < cache_image.info.resources.levels
+                                        ? cache_image.info.resources.levels
+                                        : requested_info.resources.levels;
+        new_info.resources.layers = requested_info.resources.layers < cache_image.info.resources.layers
+                                        ? cache_image.info.resources.layers
+                                        : requested_info.resources.layers;
         new_info.UpdateSize();
         const ImageId new_image_id =
             slot_images.Insert(instance, runtime, slot_image_views, new_info);
