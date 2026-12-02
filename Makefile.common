@@ -217,7 +217,7 @@ CORE_SOURCES_C += src/common/combine.c src/input/controller.c
 CORE_SOURCES_C += $(addprefix src/core/libraries/avplayer/,avplayer.c avplayer_clock.c avplayer_common.c \
 	avplayer_data_streamer.c avplayer_fsm.c avplayer_impl.c avplayer_source.c avplayer_state.c)
 CORE_SOURCES_C += $(addprefix src/core/file_format/,psf.c)
-CORE_SOURCES_C += $(addprefix src/core/libraries/gnmdriver/,gnmdriver.c)
+CORE_SOURCES_C += $(addprefix src/core/libraries/gnmdriver/,gnmdriver.c gnm_pacing.c)
 CORE_SOURCES_C += $(addprefix src/core/libraries/system/,msgdialog.c systemservice.c userservice.c)
 CORE_SOURCES_C += $(addprefix src/core/libraries/np/,np_partner.c np_party.c np_sns_facebook_dialog.c)
 CORE_SOURCES_C += $(addprefix src/core/libraries/np/np_profile_dialog/,np_profile_dialog.c)

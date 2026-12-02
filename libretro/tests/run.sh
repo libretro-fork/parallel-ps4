@@ -539,6 +539,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
     libretro/tests/pending_labels_test.c src/video_core/amdgpu/pending_labels.c \
     -o "$OUT/pending_labels_test"
 "$OUT/pending_labels_test"
+# How far the game's submissions may run ahead of its GPU work
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/gnm_pacing_test.c src/core/libraries/gnmdriver/gnm_pacing.c \
+    -o "$OUT/gnm_pacing_test"
+"$OUT/gnm_pacing_test"
 # The game's occlusion queries kept as windows of host query slots
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/occlusion_book_test.c src/video_core/amdgpu/occlusion_book.c \

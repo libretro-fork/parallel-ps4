@@ -1658,6 +1658,10 @@ extern "C" bool gnm_gpu_caught_up(u32 stamp) {
     return !liverpool || liverpool->CaughtUp(stamp);
 }
 
+extern "C" retro_eventcount_t* gnm_gpu_progress_ec(void) {
+    return liverpool ? &liverpool->progress_ec : nullptr;
+}
+
 extern "C" bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop) {
     if (!liverpool) {
         return true;

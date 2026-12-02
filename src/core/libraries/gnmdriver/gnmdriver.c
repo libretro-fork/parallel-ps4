@@ -17,6 +17,7 @@
 #include "core/libraries/error_codes.h"
 #include "core/libraries/gnmdriver/gnm_error.h"
 #include "core/libraries/gnmdriver/gnm_gpu_c.h"
+#include "core/libraries/gnmdriver/gnm_pacing.h"
 #include "core/libraries/gnmdriver/gnmdriver.h"
 #include "core/libraries/gnmdriver/gnmdriver_init.h"
 #include "core/libraries/kernel/kernel_c.h"
@@ -93,10 +94,8 @@ static const u32 indirect_sgpr_offsets[GNM_STAGE_MAX] = {0u, 0u, 0x4cu, 0u, 0xcc
  * this flag in case we need it in the future. */
 #define USE_NEO_COMPAT_SEQUENCES 0
 
-/* In case if `submitDone` is issued we need to block submissions until GPU idle. Set by the
- * submitter, cleared by it or by the GPU idle interrupt; wait_gpu_idle parks on idle_ec. */
-static retro_atomic_int_t submission_lock;
-static retro_eventcount_t idle_ec;
+/* How far the game's submissions may run ahead of its GPU work (gnm_pacing.h) */
+static gnm_pacing_t pacing;
 /* The submissions run one at a time, in order, and so does all the state below */
 static combiner_t submit_combiner;
 static bool submit_combiner_made;
@@ -109,42 +108,34 @@ static u32 asc_next_offs_dw[GNM_GPU_NUM_COMPUTE_RINGS];
 static uintptr_t tessellation_factors_ring_addr = (uintptr_t)-1;
 #define TESSELLATION_OFFCHIP_BUFFER_SIZE 0x800000u
 
-static void release_submission_lock(void) {
-    (void)retro_atomic_exchange_int(&submission_lock, 0);
-    retro_eventcount_notify(&idle_ec);
+static int prev_frame_done(void* ctx) {
+    (void)ctx;
+    return gnm_gpu_caught_up(gnm_pacing_stamp(&pacing));
 }
 
-/* The GPU idle interrupt */
-static void reset_submission_lock(void) {
-    /* The GPU thread signals idle after it has seen its queues empty, and the game can submit
-     * in between: the signal for the init sequence then released the lock while the frame's
-     * command buffer was still waiting, the game went on to its next frame and wrote over that
-     * buffer ("Out of order flip IRQ"). With something submitted the GPU thread is not idle; it
-     * signals again once that is done. */
-    if (!gnm_gpu_is_idle()) {
+/* Until the GPU has done the submissions made before the previous frame ended, or one of its
+ * queues waits on the game's memory. Not counted running meanwhile (kernel_game_wait). */
+static void wait_prev_frame(void) {
+    if (prev_frame_done(NULL)) {
         return;
     }
-    release_submission_lock();
+    kernel_game_wait(gnm_gpu_progress_ec(), 0, prev_frame_done, NULL);
 }
 
-/* After the submit, before the submit done: blocks submissions until the GPU is idle. The lock
- * is taken first and the GPU looked at after, and the interrupt looks at the GPU before it
- * releases, so whichever sees the GPU idle last releases it: none is left held. */
-static void take_submission_lock(void) {
-    (void)retro_atomic_exchange_int(&submission_lock, 1);
-    if (gnm_gpu_is_idle()) {
-        release_submission_lock();
+/* Before a submission (@flip: the one with the frame's flip) */
+static void pace_submit(int flip) {
+    if (gnm_pacing_submit(&pacing, flip)) {
+        wait_prev_frame();
     }
 }
 
-static int submission_unlocked(void* ctx) {
-    (void)ctx;
-    return (u32)retro_atomic_load_seq_cst_int(&submission_lock) == 0;
-}
-
-static void wait_gpu_idle(void) {
-    /* Not counted running meanwhile (kernel_game_wait) */
-    kernel_game_wait(&idle_ec, 0, submission_unlocked, NULL);
+/* sceGnmSubmitDone: the frame ends */
+static void pace_submit_done(void) {
+    if (gnm_pacing_done_waits(&pacing)) {
+        wait_prev_frame();
+    }
+    gnm_gpu_submit_done();
+    gnm_pacing_frame_end(&pacing, gnm_gpu_submitted());
 }
 
 /* The words of a packet, one after the other; the word after them */
@@ -210,7 +201,8 @@ s32 PS4_SYSV_ABI sceGnmAddEqEvent(s64 eq, u64 id, void* udata) {
 }
 
 int PS4_SYSV_ABI sceGnmAreSubmitsAllowed(void) {
-    return (u32)(retro_atomic_load_seq_cst_int(&submission_lock)) == 0;
+    /* Never held back by the system here (gnm_pacing.h paces them instead) */
+    return 1;
 }
 
 int PS4_SYSV_ABI sceGnmBeginWorkload(u32 workload_stream, u64* workload) {
@@ -336,12 +328,12 @@ static void ding_dong_run(void* ctx) {
     const u32* map_addr;
     u32 ring_size_dw;
     u32* offs_dw;
-    wait_gpu_idle();
     gnm_gpu_asc_queue(vqid, &map_addr, &ring_size_dw);
     offs_dw = &asc_next_offs_dw[vqid];
     if (next_offs_dw == *offs_dw) {
         return;
     }
+    pace_submit(0);
     if (next_offs_dw < *offs_dw && next_offs_dw != 0) {
         /* For cases if a submission is split at the end of the ring buffer, we need to submit
          * it in two parts to handle the wrap */
@@ -1255,7 +1247,8 @@ typedef struct flip_done_args {
 
 static void flip_done_run(void* ctx) {
     flip_done_args* a = (flip_done_args*)ctx;
-    wait_gpu_idle();
+    /* The flip's submission waits as one (gnm_pacing.h), before its buffer is written */
+    pace_submit(1);
     /* Write a PrepareFlip, then patch the flip request */
     a->gpu_addr[0] = PM4_HDR_N(PM4_IT_NOP, 0x3e, PM4_GFX, 0);
     a->gpu_addr[1] = PM4_NOP_PREPARE_FLIP;
@@ -1264,10 +1257,9 @@ static void flip_done_run(void* ctx) {
     if (a->result != ORBIS_OK) {
         return;
     }
-    /* Submit */
+    /* Submit, then the frame's end */
     gnm_gpu_submit_gfx(a->gpu_addr, 0x40, NULL, 0);
-    take_submission_lock();
-    gnm_gpu_submit_done();
+    pace_submit_done();
     send_init_packet = true;
 }
 
@@ -2146,7 +2138,7 @@ typedef struct submit_args {
 
 static void submit_run(void* ctx) {
     submit_args* a = (submit_args*)ctx;
-    wait_gpu_idle();
+    pace_submit(a->flip);
     if (a->flip) {
         a->result = patch_flip_request((u32*)a->dcb_gpu_addrs[a->count - 1],
                                        a->dcb_sizes_in_bytes[a->count - 1] / 4, a->vo_handle,
@@ -2277,9 +2269,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[
 
 static void submit_done_run(void* ctx) {
     (void)ctx;
-    wait_gpu_idle();
-    take_submission_lock();
-    gnm_gpu_submit_done();
+    pace_submit_done();
     send_init_packet = true;
 }
 
@@ -2822,6 +2812,5 @@ void gnm_driver_init(void) {
     if (emu_settings_get_copy_gpu_buffers()) {
         gnm_gpu_reserve_copy_buffer_space();
     }
-    retro_eventcount_init(&idle_ec);
-    gnm_gpu_on_idle(reset_submission_lock);
+    gnm_pacing_init(&pacing);
 }
