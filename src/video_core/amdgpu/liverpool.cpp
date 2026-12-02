@@ -22,6 +22,41 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
+namespace {
+
+/// A GPU queue's wait that goes on for long in the game's time: said once in the log with what
+/// it waits on, to find what a game that stops getting its frames' end events is stuck on
+struct StallWatch {
+    u64 since = Libraries::Kernel::GameNow();
+    bool told = false;
+    bool Long() {
+        if (told || Libraries::Kernel::GameNow() - since < 5'000'000'000ULL) {
+            return false;
+        }
+        told = true;
+        return true;
+    }
+};
+
+void TellWaitRegMem(const char* queue, u32 id, const AmdGpu::PM4CmdWaitRegMem* w,
+                    const u32* regs) {
+    const bool memory = w->mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory;
+    const u32 value = memory ? *w->Address<u32*>() : regs[w->Reg()];
+    LOG_WARNING(Render, "%s %u waits 5 s of the game's time and on: WAIT_REG_MEM %s 0x%" PRIx64
+                        ", function %u, reference 0x%x, mask 0x%x, now 0x%x (said once a wait)",
+                queue, id, memory ? "at" : "on register",
+                memory ? static_cast<u64>(w->Address<VAddr>()) : static_cast<u64>(w->Reg()),
+                static_cast<u32>(w->function.Value()), w->ref, w->mask, value);
+}
+
+void TellSemaphore(const char* queue, u32 id, const AmdGpu::PM4CmdMemSemaphore* m) {
+    LOG_WARNING(Render, "%s %u waits 5 s of the game's time and on: MEM_SEMAPHORE at 0x%" PRIx64
+                        " (said once a wait)",
+                queue, id, static_cast<u64>(m->Address<VAddr>()));
+}
+
+} // namespace
+
 namespace AmdGpu {
 
 #define YIELD_CE()                                                                                 \
@@ -311,10 +346,20 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
         case PM4ItOpcode::WaitOnDeCounterDiff: {
             const u32 diff = it_body[0];
             // By the draws recorded: what it dumps over may still be read by one to come
+            StallWatch watch;
             while (cblock.ce_count >= static_cast<u32>(retro_atomic_load_acquire_int(
                                           &cblock.de_count_recorded)) &&
                    (cblock.ce_count - static_cast<u32>(retro_atomic_load_acquire_int(
                                           &cblock.de_count_recorded))) >= diff) {
+                if (watch.Long()) {
+                    LOG_WARNING(Render,
+                                "CE waits 5 s of the game's time on WAIT_ON_DE_COUNTER_DIFF: ce "
+                                "%u, de recorded %u, diff %u (said once a wait)",
+                                cblock.ce_count,
+                                static_cast<u32>(retro_atomic_load_acquire_int(
+                                    &cblock.de_count_recorded)),
+                                diff);
+                }
                 YIELD_CE();
             }
             break;
@@ -902,7 +947,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 } else {
                     if (!mem_semaphore->Signaled()) {
                         GameWaitBegin();
+                        StallWatch watch;
                         while (!mem_semaphore->Signaled()) {
+                            if (watch.Long()) {
+                                TellSemaphore("GFX", 0, mem_semaphore);
+                            }
                             YIELD_GFX();
                         }
                         GameWaitEnd();
@@ -962,7 +1011,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 }
                 if (!wait_reg_mem->Test(regs.reg_array)) {
                     GameWaitBegin();
+                    StallWatch watch;
                     while (!wait_reg_mem->Test(regs.reg_array)) {
+                        if (watch.Long()) {
+                            TellWaitRegMem("GFX", 0, wait_reg_mem, regs.reg_array);
+                        }
                         YIELD_GFX();
                     }
                     GameWaitEnd();
@@ -991,7 +1044,14 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::WaitOnCeCounter: {
+                StallWatch watch;
                 while (cblock.ce_count <= cblock.de_count) {
+                    if (watch.Long()) {
+                        LOG_WARNING(Render,
+                                    "GFX waits 5 s of the game's time on WAIT_ON_CE_COUNTER: ce "
+                                    "%u, de %u (said once a wait)",
+                                    cblock.ce_count, cblock.de_count);
+                    }
                     YIELD_GFX();
                 }
                 break;
@@ -1285,7 +1345,11 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             } else {
                 if (!mem_semaphore->Signaled()) {
                     GameWaitBegin();
+                    StallWatch watch;
                     while (!mem_semaphore->Signaled()) {
+                        if (watch.Long()) {
+                            TellSemaphore("ASC", vqid, mem_semaphore);
+                        }
                         YIELD_ASC(vqid);
                     }
                     GameWaitEnd();
@@ -1300,7 +1364,11 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             if (!wait_reg_mem->Test(regs.reg_array)) {
                 GameWaitBegin();
+                StallWatch watch;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    if (watch.Long()) {
+                        TellWaitRegMem("ASC", vqid, wait_reg_mem, regs.reg_array);
+                    }
                     YIELD_ASC(vqid);
                 }
                 GameWaitEnd();
