@@ -645,6 +645,36 @@ static void LogStackCodeAddresses(u64 rsp, int game, int own) {
     }
 }
 
+// The calls a thread is in, from its registers, by the unwind tables of the modules that have
+// them (the emulator's, Windows' own): exact where a stack scan only guesses, which a stall
+// report needs for a thread waiting deep inside the emulator. Stops at code with no table (the
+// game's) or after @max frames.
+static void LogUnwoundStack(const CONTEXT& start, int max) {
+    CONTEXT ctx = start;
+    for (int depth = 0; depth < max; ++depth) {
+        DWORD64 image_base = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image_base, nullptr);
+        LOG_CRITICAL(Debug, "    #%d %s", depth, (DescribeAddress(ctx.Rip)).c_str());
+        if (!fn) {
+            // A leaf, or code with no table: its return address is at the top of the stack
+            u64 ret = 0;
+            if (depth != 0 || !ReadMemory(ctx.Rsp, &ret, sizeof(ret))) {
+                return;
+            }
+            ctx.Rip = ret;
+            ctx.Rsp += 8;
+            continue;
+        }
+        void* handler_data = nullptr;
+        DWORD64 establisher = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, ctx.Rip, fn, &ctx, &handler_data,
+                         &establisher, nullptr);
+        if (ctx.Rip == 0) {
+            return;
+        }
+    }
+}
+
 // Where each of the emulator's own threads is (thread_name_emulator): the GPU's, the draw
 // pipe's, the present thread, which a stall report needs as much as the game's
 static void LogEmulatorThreads() {
@@ -661,7 +691,7 @@ static void LogEmulatorThreads() {
             continue;
         }
         CONTEXT ctx{};
-        ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        ctx.ContextFlags = CONTEXT_FULL;
         bool got = false;
         if (SuspendThread(handle) != static_cast<DWORD>(-1)) {
             got = GetThreadContext(handle, &ctx) != 0;
@@ -676,7 +706,7 @@ static void LogEmulatorThreads() {
                      static_cast<unsigned long long>(ctx.Rcx),
                      static_cast<unsigned long long>(ctx.Rdx),
                      static_cast<unsigned long long>(ctx.R8));
-        LogStackCodeAddresses(ctx.Rsp, 2, 12);
+        LogUnwoundStack(ctx, 24);
     }
 }
 
@@ -700,7 +730,7 @@ static void LogOtherGameThreads() {
         }
         const HANDLE handle = reinterpret_cast<HANDLE>(thread->native_thr->GetHandle());
         CONTEXT ctx{};
-        ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        ctx.ContextFlags = CONTEXT_FULL;
         if (!handle || SuspendThread(handle) == static_cast<DWORD>(-1)) {
             continue;
         }
@@ -723,7 +753,8 @@ static void LogOtherGameThreads() {
         // In the emulator's code, which keeps no frame pointer: the game's code addresses on
         // its stack instead, its callers among them, and the emulator's own (what it was
         // doing there)
-        LogStackCodeAddresses(ctx.Rsp, 4, 8);
+        LogUnwoundStack(ctx, 16);
+        LogStackCodeAddresses(ctx.Rsp, 4, 0);
     }
 }
 #endif
