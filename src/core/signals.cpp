@@ -648,7 +648,10 @@ static void LogStackCodeAddresses(u64 rsp, int game, int own) {
 // The calls a thread is in, from its registers, by the unwind tables of the modules that have
 // them (the emulator's, Windows' own): exact where a stack scan only guesses, which a stall
 // report needs for a thread waiting deep inside the emulator. Stops at code with no table (the
-// game's) or after @max frames.
+// game's) or after @max frames. Where it stops at code with no table, the game's callers above
+// it follow by its frame pointers (LogGameCallers): the unwinding has put the game's own frame
+// pointer back, so a game thread waiting inside the emulator shows who in the game is waiting,
+// and for what, not only that it waits.
 static void LogUnwoundStack(const CONTEXT& start, int max) {
     CONTEXT ctx = start;
     for (int depth = 0; depth < max; ++depth) {
@@ -659,6 +662,7 @@ static void LogUnwoundStack(const CONTEXT& start, int max) {
             // A leaf, or code with no table: its return address is at the top of the stack
             u64 ret = 0;
             if (depth != 0 || !ReadMemory(ctx.Rsp, &ret, sizeof(ret))) {
+                LogGameCallers(ctx.Rbp, "    ", depth + 1, 16);
                 return;
             }
             ctx.Rip = ret;
@@ -747,7 +751,7 @@ static void LogOtherGameThreads() {
             static_cast<unsigned long long>(ctx.Rdi), static_cast<unsigned long long>(ctx.Rsi),
             static_cast<unsigned long long>(ctx.Rdx), static_cast<unsigned long long>(ctx.Rcx),
             static_cast<unsigned long long>(ctx.R8));
-        if (LogGameCallers(ctx.Rbp, "    ", 1, 6) != 0) {
+        if (LogGameCallers(ctx.Rbp, "    ", 1, 16) != 0) {
             continue;
         }
         // In the emulator's code, which keeps no frame pointer: the game's code addresses on
