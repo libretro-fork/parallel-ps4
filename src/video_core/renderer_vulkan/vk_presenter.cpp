@@ -757,8 +757,8 @@ Frame* Presenter::PrepareFrame(const BufferAttributeGroup& attribute, VAddr cpu_
     VertexCapture::OnFlip();
     rasterizer->OnFlip();
     // With Dump Shaders on, what is recorded for the GPU during a frame is written out
-    // every so many frames, next to the shaders
-    if (emu_settings_get_dump_shaders()) {
+    // every so many frames, next to the shaders; and when Write Frame Notes asked for it
+    if (emu_settings_get_dump_shaders() || frame_notes_was_asked()) {
         frame_notes_flip(FrameNotesDir());
     }
 

@@ -56,6 +56,7 @@
 #include "shared_state.h"
 #include "touch_track.h"
 #include "video_core/amdgpu/occlusion_book.h"
+#include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_vertex_capture.h"
 #include "video_core/texture_cache/texture_cache.h"
 
@@ -130,6 +131,13 @@ void ApplyLiveOptions() {
         Vulkan::VertexCapture::Request();
     }
     capturing = capture;
+    // The same for a frame's notes: switched on, three frames of them are written now
+    static bool noting = false;
+    const bool notes = retro_atomic_load_seq_cst_int(&live.frame_notes) != 0;
+    if (notes && !noting) {
+        frame_notes_again();
+    }
+    noting = notes;
     occ_book_set_all_visible(retro_atomic_load_seq_cst_int(&live.occlusion_visible));
     emu_settings_set_volume_slider(static_cast<std::int32_t>(retro_atomic_load_seq_cst_int(&live.volume)), false);
     emu_settings_set_show_fps_counter(

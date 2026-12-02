@@ -298,6 +298,9 @@ private:
 
     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data);
+    /// A frame's notes (frame_notes.h): the first words of a buffer a shader is given
+    void NoteBufferWords(const Shader::Info& stage, u32 index, VAddr address, u64 size,
+                         const u8* words, bool from_pipe);
     void BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding);
 
     /// The textures a stage bound at its last draw, for the next: most draws bind the same

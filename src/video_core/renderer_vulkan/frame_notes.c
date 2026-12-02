@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <retro_atomic.h>
 #include <streams/file_stream.h>
 
 #include "common/io_stats.h"
@@ -21,6 +22,8 @@ static unsigned long flips;
 static unsigned written, runs;
 static unsigned long draws, last_written, quiet;
 static const char* frame_dir;
+/* A run asked for (frame_notes_again), from any thread; and whether one ever was */
+static retro_atomic_int_t asked, ever_asked;
 
 static void note(const char* what, const uint64_t* v) {
     filestream_printf(file, "%s | %lx%08lx %lx%08lx %lx%08lx %lx%08lx\n", what,
@@ -53,6 +56,10 @@ void frame_notes_flip(const char* dir) {
             ++runs;
             written = 0;
         }
+        /* A run asked for: begun at this frame, whatever was written before */
+        if (retro_atomic_load_acquire_int(&asked) && retro_atomic_exchange_int(&asked, 0)) {
+            written = 0;
+        }
         quiet = 0;
         /* The frame after a busy one, so not a logo or a loading screen */
         if (dir && written < PER_RUN && (!written || flips - last_written >= APART) &&
@@ -70,6 +77,15 @@ void frame_notes_flip(const char* dir) {
         }
     }
     draws = 0;
+}
+
+void frame_notes_again(void) {
+    retro_atomic_store_release_int(&ever_asked, 1);
+    retro_atomic_store_release_int(&asked, 1);
+}
+
+int frame_notes_was_asked(void) {
+    return retro_atomic_load_relaxed_int(&ever_asked);
 }
 
 void frame_notes_draw(void) {

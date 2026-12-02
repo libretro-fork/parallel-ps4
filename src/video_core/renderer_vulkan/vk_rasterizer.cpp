@@ -1451,6 +1451,56 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     return true;
 }
 
+void Rasterizer::NoteBufferWords(const Shader::Info& stage, u32 index, VAddr address, u64 size,
+                                 const u8* words, bool from_pipe) {
+    // A frame's notes: what a shader's small buffers hold as it is given them, the first
+    // NoteWords words; one already noted in the frame with the same words is only named
+    static constexpr u32 NoteWords = 96;
+    static constexpr u32 MaxSeen = 256;
+    struct Seen {
+        VAddr address;
+        u64 sum;
+    };
+    static Seen seen[MaxSeen];
+    static u32 num_seen;
+    static unsigned long frame;
+    const unsigned long now = frame_notes_frame();
+    if (now == 0) {
+        return;
+    }
+    if (now != frame) {
+        frame = now;
+        num_seen = 0;
+    }
+    const u32 num_words =
+        static_cast<u32>(size / 4 < NoteWords ? size / 4 : static_cast<u64>(NoteWords));
+    u32 w[NoteWords]{};
+    memcpy(w, words, num_words * sizeof(u32));
+    u64 sum = size;
+    for (u32 i = 0; i < num_words; ++i) {
+        sum = (sum ^ w[i]) * 0x100000001b3ull;
+    }
+    bool known = false;
+    for (u32 i = 0; i < num_seen; ++i) {
+        known |= seen[i].address == address && seen[i].sum == sum;
+    }
+    instance.Note("buffer: stage|shader<<32, index|from the pipe's copy<<32|words noted<<40, "
+                  "address, size|same words as noted before<<32",
+                  static_cast<u64>(stage.sw_stage) | (stage.pgm_hash & 0xffffffffu) << 32,
+                  u64(index) | u64(from_pipe) << 32 | u64(known ? 0 : num_words) << 40, address,
+                  size | u64(known) << 32);
+    if (known) {
+        return;
+    }
+    seen[num_seen % MaxSeen] = Seen{address, sum};
+    num_seen = num_seen < MaxSeen ? num_seen + 1 : MaxSeen;
+    for (u32 i = 0; i < num_words; i += 8) {
+        instance.Note("buffer words: eight, the first in the low half of the first",
+                      u64(w[i]) | u64(w[i + 1]) << 32, u64(w[i + 2]) | u64(w[i + 3]) << 32,
+                      u64(w[i + 4]) | u64(w[i + 5]) << 32, u64(w[i + 6]) | u64(w[i + 7]) << 32);
+    }
+}
+
 void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
                              Shader::PushData& push_data) {
     const u64 alignment = instance.StorageMinAlignment();
@@ -1517,6 +1567,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 push_data.AddOffset(binding.buffer, 0);
                 buffer_infos.emplace_back(pipe_consts_buffer->Handle(), const_offset, size);
+                if (vk_device_fault_sinking()) {
+                    NoteBufferWords(stage, buffer_index - 1, vsharp.base_address, size,
+                                    pipe_consts_buffer->mapped_data + const_offset, true);
+                }
             } else {
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 if (size != vsharp.GetSize()) {
@@ -1540,6 +1594,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 u64 offset = 0;
                 const VideoCore::Buffer* buffer =
                     buffer_cache.ObtainBuffer(vsharp.base_address, size, &offset, flags);
+                if (vk_device_fault_sinking() && !desc.is_written && size <= 16_KB) {
+                    // What the game's memory holds now; the GPU's copy is this unless the
+                    // GPU wrote the buffer itself
+                    u8 now[96 * sizeof(u32)]{};
+                    memory->CopySparseMemory(vsharp.base_address, now,
+                                             size < sizeof(now) ? size : sizeof(now));
+                    NoteBufferWords(stage, buffer_index - 1, vsharp.base_address, size, now, false);
+                }
                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
                 const u64 adjust = offset - offset_aligned;
                 if (adjust % 4 != 0) {

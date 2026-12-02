@@ -496,6 +496,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          {NULL, NULL},
      },
      "disabled"},
+    {"shadps4_frame_notes",
+     "Write Frame Notes (diagnostics)",
+     NULL,
+     "Switching this on writes what three frames give the GPU (each draw with "
+     "its shaders, targets and textures, and the pictures the shaders read), "
+     "five seconds apart, to shadPS4/shader/frames under the frontend's system "
+     "directory: do it where the picture is wrong, then switch it off again. "
+     "Switching it on again writes anew.",
+     NULL,
+     "video",
+     {
+         {"disabled", NULL},
+         {"enabled", NULL},
+         {NULL, NULL},
+     },
+     "disabled"},
     {"shadps4_occlusion_queries",
      "Occlusion Queries (diagnostics)",
      NULL,

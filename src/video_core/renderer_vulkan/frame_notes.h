@@ -18,9 +18,18 @@ RETRO_BEGIN_DECLS
  * loading screen), and two more, five seconds apart. A run is made when the
  * game is first shown, and again after each of the next two loading screens
  * (a warp, a death), so that the same place before and after a load can be
- * set side by side. Called when the game shows a frame, on the thread that
+ * set side by side. A run can also be asked for at any time
+ * (frame_notes_again). Called when the game shows a frame, on the thread that
  * records; a null @dir ends it. */
 void frame_notes_flip(const char* dir);
+
+/* Asks for a run now: its three frames begin at the next frame with many
+ * draws, however many runs were written before. From any thread. */
+void frame_notes_again(void);
+
+/* Whether a run was ever asked for: frame_notes_flip is then to be called
+ * each frame, as with the frames written on their own */
+int frame_notes_was_asked(void);
 
 /* A draw was asked for: counted, to tell a frame of the game proper */
 void frame_notes_draw(void);

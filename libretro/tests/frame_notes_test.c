@@ -92,6 +92,26 @@ int main(int argc, char** argv) {
     frames(1000, 500);
     frames(100, 10);
     frames(1000, 500);
+    /* No fourth run on its own; one asked for is written at once, with its two more, and
+     * one asked for in a loading screen at the first frame of the game after it */
+    frames(100, 10);
+    frames(100, 500);
+    if (num_written != 9 || frame_notes_was_asked()) {
+        printf("FAIL: %u frames written before a run was asked for\n", num_written);
+        return 1;
+    }
+    frame_notes_again();
+    frames(700, 500);
+    frame_notes_again();
+    frames(50, 10);
+    frames(10, 500);
+    if (num_written != 13 || written[9] != 4501 || written[10] != 4801 || written[11] != 5101 ||
+        written[12] != 5251 || !frame_notes_was_asked()) {
+        printf("FAIL: asked-for runs wrote %u frames (%lu %lu %lu %lu)\n", num_written,
+               written[9], written[10], written[11], written[12]);
+        return 1;
+    }
+    num_written = 9;
     frame_notes_flip(NULL);
     if (num_written != 9) {
         printf("FAIL: %u frames written, 9 wanted\n", num_written);

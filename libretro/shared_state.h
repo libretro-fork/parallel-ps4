@@ -110,6 +110,8 @@ struct SharedOptions {
     std::uint32_t red_zone;
     std::uint32_t show_fps;
     std::uint32_t vertex_capture;
+    /// Diagnostics: switched on, three frames' notes and pictures are written
+    std::uint32_t frame_notes;
     /// Diagnostics: the game's occlusion queries all read as visible
     std::uint32_t occlusion_visible;
     std::int32_t volume;
@@ -216,6 +218,8 @@ struct SharedState {
         retro_atomic_int_t trophy_seconds;
         /// Diagnostics: switched on, the emulator captures a frame's vertex inputs
         retro_atomic_int_t vertex_capture;
+        /// Diagnostics: switched on, the emulator writes three frames' notes
+        retro_atomic_int_t frame_notes;
         /// Diagnostics: switched on, every occlusion query reads as visible
         retro_atomic_int_t occlusion_visible;
     } live;
