@@ -169,9 +169,13 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
     if (shared_memory_size == 0) {
         return;
     }
-    // The compiler can only omit barriers when the local workgroup size is the same as the HW
-    // subgroup.
-    if (threadgroup_size != GcnSubgroupSize || !profile.needs_lds_barriers) {
+    // The compiler omits the barriers the shader's source asked for when the whole workgroup
+    // is in one wave, which it is at any size up to the wave's 64: its threads then run in
+    // lockstep, and what one wrote to shared memory is there when another reads it. (A group
+    // of 8x4 threads that fills shared memory per thread and then sums over all of them, as
+    // UE4's exposure histogram does, has no S_BARRIER in its code at all.) Only a workgroup
+    // of more than one wave has to carry its own.
+    if (threadgroup_size > GcnSubgroupSize || !profile.needs_lds_barriers) {
         // GCN waves can use shared memory between invocations without explicit barriers because
         // they run in lockstep. Host compilers can reorder these accesses, so keep their order
         // with subgroup memory barriers.
