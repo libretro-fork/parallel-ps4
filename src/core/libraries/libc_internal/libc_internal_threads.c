@@ -7,6 +7,9 @@
 #include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
 
+#include <rthreads/rthreads.h>
+
+#include "common/c_bridge.h"
 #include "common/run_once.h"
 #include "core/libraries/libc_internal/libc_internal_threads.h"
 
@@ -69,11 +72,20 @@ s32 PS4_SYSV_ABI internal__Mtxdst(kernel_pthread_mutex_t* mtx) {
 /* The C++ ABI's guards for function-local statics (__cxa_guard_acquire and the rest), which
  * the game's prx files call through libSceLibcInternal. The guard's first word: byte 0 is set
  * once the object is made (the game's own inline check reads that byte before calling here),
- * byte 1 while a thread makes it. A thread that finds another making it waits on an
- * eventcount all guards share, touched only when two threads meet at a first use. */
+ * byte 1 while a thread makes it; the second word, which thread that is.
+ *
+ * A thread that finds another making it waits as the game's clock counts waits (idle, on an
+ * eventcount all guards share), for 5 seconds of the game's time at most: a maker that never
+ * ends (one that waits on a service the emulator does not give) would otherwise hold every
+ * other thread that reaches that object for ever, and a thread blocked where the clock does
+ * not see it held the game's time with it (Code Vein crawled at a frame a second after a
+ * scripted scene, its levels pending for ever, once its NpToolkit statics were made). Past
+ * that, and for a thread that comes back to an object it is making itself, it is told the
+ * object is made, as the stubs before this told every caller. */
 
 #define GUARD_DONE 0x1
 #define GUARD_BUSY 0x100
+#define GUARD_WAIT_NS 5000000000ull
 
 static retro_eventcount_t guard_ec;
 static int guard_ec_ok;
@@ -85,34 +97,68 @@ static void guard_setup(void* arg) {
     guard_ec_ok = retro_eventcount_init_lock_free(&guard_ec) || retro_eventcount_init(&guard_ec);
 }
 
+typedef struct {
+    retro_atomic_int_t* word;
+    int seen;
+} guard_wait_t;
+
+static int guard_moved(void* ctx) {
+    const guard_wait_t* const w = (const guard_wait_t*)ctx;
+    return retro_atomic_load_acquire_int(w->word) != w->seen;
+}
+
+static int guard_self(void) {
+    /* Never 0, which is no thread */
+    return (int)(sthread_get_current_thread_id() | 1u);
+}
+
 s32 PS4_SYSV_ABI internal___cxa_guard_acquire(u64* guard) {
     retro_atomic_int_t* const word = (retro_atomic_int_t*)guard;
+    retro_atomic_int_t* const owner = (retro_atomic_int_t*)guard + 1;
+    const int self = guard_self();
+    u64 deadline = 0;
     run_once(&guard_once, guard_setup, NULL);
     for (;;) {
         const int v = retro_atomic_load_acquire_int(word);
-        int key;
+        guard_wait_t w;
         if (v & GUARD_DONE) {
             return 0;
         }
         if (!(v & GUARD_BUSY)) {
             if (retro_atomic_cas_int(word, v, v | GUARD_BUSY)) {
+                retro_atomic_store_release_int(owner, self);
                 return 1;
             }
             continue;
         }
-        /* Another thread is making it: until it is made, or given up */
-        key = retro_eventcount_prepare_wait(&guard_ec);
-        if (retro_atomic_load_acquire_int(word) != v) {
-            retro_eventcount_cancel_wait(&guard_ec);
-            continue;
+        if (retro_atomic_load_acquire_int(owner) == self) {
+            c_log(C_LOG_LIB_LIBC_INTERNAL, C_LOG_LEVEL_WARNING, "__cxa_guard_acquire",
+                  "the static at %p is reached again by the thread making it: told it is made",
+                  (void*)guard);
+            return 0;
         }
-        retro_eventcount_commit_wait(&guard_ec, key);
+        if (!guard_ec_ok) {
+            return 0;
+        }
+        if (deadline == 0) {
+            deadline = kernel_game_deadline_in(GUARD_WAIT_NS);
+        }
+        w.word = word;
+        w.seen = v;
+        if (!kernel_game_wait(&guard_ec, deadline, guard_moved, &w)) {
+            c_log(C_LOG_LIB_LIBC_INTERNAL, C_LOG_LEVEL_WARNING, "__cxa_guard_acquire",
+                  "the static at %p has been made by another thread for 5 s of the game's "
+                  "time: told it is made",
+                  (void*)guard);
+            return 0;
+        }
     }
 }
 
 void PS4_SYSV_ABI internal___cxa_guard_release(u64* guard) {
     retro_atomic_int_t* const word = (retro_atomic_int_t*)guard;
     const int v = retro_atomic_load_acquire_int(word);
+    retro_atomic_store_release_int((retro_atomic_int_t*)guard + 1, 0);
     retro_atomic_store_release_int(word, (v & ~GUARD_BUSY) | GUARD_DONE);
     if (guard_ec_ok) {
         retro_eventcount_notify(&guard_ec);
@@ -122,6 +168,7 @@ void PS4_SYSV_ABI internal___cxa_guard_release(u64* guard) {
 void PS4_SYSV_ABI internal___cxa_guard_abort(u64* guard) {
     retro_atomic_int_t* const word = (retro_atomic_int_t*)guard;
     const int v = retro_atomic_load_acquire_int(word);
+    retro_atomic_store_release_int((retro_atomic_int_t*)guard + 1, 0);
     retro_atomic_store_release_int(word, v & ~GUARD_BUSY);
     if (guard_ec_ok) {
         retro_eventcount_notify(&guard_ec);
