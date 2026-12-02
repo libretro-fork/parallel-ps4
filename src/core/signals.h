@@ -20,8 +20,9 @@ namespace Core {
 /// before anything else is set up, and again.
 void InstallCrashReport();
 
-/// Once in the process: why the game looks stuck, what the GPU is at, and (Windows) where the
-/// game's threads are, as the crash report gives them, the game left running
+/// Up to three times in the process: why the game looks stuck, what the GPU is at, and
+/// (Windows) where the game's threads and the emulator's own are, as the crash report gives
+/// them, the game left running
 void StallReport(const char* why);
 
 using AccessViolationHandler = bool (*)(void* context, void* fault_address);

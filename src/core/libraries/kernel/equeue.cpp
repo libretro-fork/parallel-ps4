@@ -708,16 +708,16 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
 
     if (*out == 0) {
         // A game waiting on the same queue in vain, wait after wait (Code Vein's end-of-frame
-        // queue when its GPU work stopped coming back): once, where everything is
-        if (retro_atomic_fetch_add_int(&equeue->timeouts_in_a_row, 1) + 1 == 120) {
-            char why[96];
-            snprintf(why, sizeof(why), "120 waits in a row on the event queue %.*s timed out",
+        // queue when its GPU work came back ever later): each 120th, where everything is
+        const int timeouts = retro_atomic_fetch_add_int(&equeue->timeouts, 1) + 1;
+        if (timeouts % 120 == 0) {
+            char why[112];
+            snprintf(why, sizeof(why), "%d waits on the event queue %.*s timed out", timeouts,
                      static_cast<int>(equeue->GetName().size()), equeue->GetName().data());
             Core::StallReport(why);
         }
         return ORBIS_KERNEL_ERROR_ETIMEDOUT;
     }
-    retro_atomic_store_relaxed_int(&equeue->timeouts_in_a_row, 0);
 
     return ORBIS_OK;
 }

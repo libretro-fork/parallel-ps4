@@ -171,8 +171,8 @@ public:
         return m_name;
     }
 
-    /// Waits on it with a timeout that ended with nothing, in a row (a stall report at 120)
-    retro_atomic_int_t timeouts_in_a_row{};
+    /// Waits on it with a timeout that ended with nothing (a stall report each 120th)
+    retro_atomic_int_t timeouts{};
 
     bool AddEvent(EqueueEvent& event);
     bool ScheduleEvent(u64 id, s16 filter,

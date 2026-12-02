@@ -13,6 +13,7 @@
 #include "common/quick_exit.h"
 #include "common/signal_context.h"
 #include "common/string_util.h"
+#include "common/thread_name.h"
 #include "common/x64_decode.h"
 #include "core/cpu_patches.h" // Windows static guest red-zone protection
 #include "core/libraries/gnmdriver/gnm_gpu_c.h"
@@ -610,6 +611,75 @@ static void LogPackedRun(const char* name, u64 address) {
     LogMemory(end - 0x80, 0x180);
 }
 
+// The code addresses on a stack from @rsp: up to @game of the game's modules and up to @own of
+// the emulator's, for a thread in the emulator's code, which keeps no frame pointer
+static void LogStackCodeAddresses(u64 rsp, int game, int own) {
+    auto* linker = Common::Singleton<Core::Linker>::Instance();
+    u64 self_base = 0;
+    u64 self_end = 0;
+    HMODULE self = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&DescribeAddress), &self) &&
+        self) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(self);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+            reinterpret_cast<const u8*>(self) + dos->e_lfanew);
+        self_base = reinterpret_cast<u64>(self);
+        self_end = self_base + nt->OptionalHeader.SizeOfImage;
+    }
+    int found = 0;
+    int mine = 0;
+    for (u64 at = rsp & ~u64{7}; at < rsp + 0x800 && (found < game || mine < own); at += 8) {
+        u64 value = 0;
+        if (!ReadMemory(at, &value, sizeof(value))) {
+            break;
+        }
+        if (found < game && linker->FindByAddress(value)) {
+            LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
+            ++found;
+        } else if (mine < own && value >= self_base && value < self_end) {
+            LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
+            ++mine;
+        }
+    }
+}
+
+// Where each of the emulator's own threads is (thread_name_emulator): the GPU's, the draw
+// pipe's, the present thread, which a stall report needs as much as the game's
+static void LogEmulatorThreads() {
+    const DWORD self_id = GetCurrentThreadId();
+    char name[64];
+    unsigned long id = 0;
+    for (unsigned i = 0; thread_name_emulator(i, name, sizeof(name), &id); ++i) {
+        if (id == 0 || id == self_id) {
+            continue;
+        }
+        const HANDLE handle =
+            OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, static_cast<DWORD>(id));
+        if (!handle) {
+            continue;
+        }
+        CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        bool got = false;
+        if (SuspendThread(handle) != static_cast<DWORD>(-1)) {
+            got = GetThreadContext(handle, &ctx) != 0;
+            ResumeThread(handle);
+        }
+        CloseHandle(handle);
+        if (!got) {
+            continue;
+        }
+        LOG_CRITICAL(Debug, "  thread '%s' at %s: rcx=0x%llx rdx=0x%llx r8=0x%llx", name,
+                     (DescribeAddress(ctx.Rip)).c_str(),
+                     static_cast<unsigned long long>(ctx.Rcx),
+                     static_cast<unsigned long long>(ctx.Rdx),
+                     static_cast<unsigned long long>(ctx.R8));
+        LogStackCodeAddresses(ctx.Rsp, 2, 12);
+    }
+}
+
 // Where each of the game's other threads was: one of them may be the one that wrote what the
 // crashed thread tripped over. Each is stopped only for as long as reading its registers takes,
 // so that none is left holding a lock the report itself needs.
@@ -619,7 +689,6 @@ static void LogOtherGameThreads() {
     if (!state) {
         return;
     }
-    auto* linker = Common::Singleton<Core::Linker>::Instance();
     int count = 0;
     for (Pthread* thread = state->threads; thread != nullptr && count < 256;
          thread = thread->thread_next, ++count) {
@@ -654,37 +723,7 @@ static void LogOtherGameThreads() {
         // In the emulator's code, which keeps no frame pointer: the game's code addresses on
         // its stack instead, its callers among them, and the emulator's own (what it was
         // doing there)
-        u64 self_base = 0;
-        u64 self_end = 0;
-        {
-            HMODULE self = nullptr;
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCSTR>(&DescribeAddress), &self) &&
-                self) {
-                const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(self);
-                const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
-                    reinterpret_cast<const u8*>(self) + dos->e_lfanew);
-                self_base = reinterpret_cast<u64>(self);
-                self_end = self_base + nt->OptionalHeader.SizeOfImage;
-            }
-        }
-        int found = 0;
-        int own = 0;
-        for (u64 at = ctx.Rsp & ~u64{7}; at < ctx.Rsp + 0x600 && (found < 4 || own < 8);
-             at += 8) {
-            u64 value = 0;
-            if (!ReadMemory(at, &value, sizeof(value))) {
-                break;
-            }
-            if (found < 4 && linker->FindByAddress(value)) {
-                LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
-                ++found;
-            } else if (own < 8 && value >= self_base && value < self_end) {
-                LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
-                ++own;
-            }
-        }
+        LogStackCodeAddresses(ctx.Rsp, 4, 8);
     }
 }
 #endif
@@ -795,8 +834,10 @@ void InstallCrashReport() {
 }
 
 void StallReport(const char* why) {
+    // Three at most, a while apart: a GPU that is slow rather than stuck is somewhere else
+    // each time
     static retro_atomic_int_t told{0};
-    if (retro_atomic_exchange_int(&told, 1) != 0) {
+    if (retro_atomic_fetch_add_int(&told, 1) >= 3) {
         return;
     }
     char gpu[512];
@@ -805,6 +846,8 @@ void StallReport(const char* why) {
 #if defined(_WIN32)
     LOG_CRITICAL(Debug, "Where the game's threads are:");
     LogOtherGameThreads();
+    LOG_CRITICAL(Debug, "Where the emulator's threads are:");
+    LogEmulatorThreads();
 #endif
     Common::Log::Flush();
 }

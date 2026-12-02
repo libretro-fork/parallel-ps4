@@ -4,6 +4,8 @@
 #ifndef SHADPS4_COMMON_THREAD_NAME_H
 #define SHADPS4_COMMON_THREAD_NAME_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +21,11 @@ void thread_name_set(const char* name);
 /* The calling thread's name, as last set, or "" if it was never set. The string lives
  * as long as the thread, until its next thread_name_set. */
 const char* thread_name_get(void);
+
+/* The emulator's own threads (those named "shadPS4:..."), kept as they are named, for a stall
+ * report to look at threads that are not the game's: the @i-th one's name into @name and its
+ * system id into *@id; 0 past the last. At most 64 are kept, the first named. */
+int thread_name_emulator(unsigned i, char* name, size_t size, unsigned long* id);
 
 #ifdef __cplusplus
 }
