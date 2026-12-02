@@ -111,8 +111,32 @@ static void test_frame(void) {
     CHECK(kept_holds < 0.0, "left out of an image that held nothing: spoiled for good");
 }
 
+static void test_rare(void) {
+    target_frames_t result = {0, 0};
+    target_frames_t pair = {0, 0};
+    uint32_t frame;
+    CHECK(target_frames_rare(&result, 1, 60), "never drawn into: rare");
+    target_frames_draw(&result, 1);
+    CHECK(target_frames_rare(&result, 1, 60), "and for the rest of that frame");
+    target_frames_draw(&result, 1);
+    CHECK(target_frames_rare(&result, 1, 60), "however many draws it gets in it");
+    CHECK(!target_frames_rare(&result, 2, 60), "the frame after: not rare");
+    CHECK(!target_frames_rare(&result, 61, 60), "60 frames after: not yet");
+    CHECK(target_frames_rare(&result, 62, 60), "61 frames after: rare again");
+    target_frames_draw(&result, 62);
+    CHECK(target_frames_rare(&result, 62, 60), "and for the rest of that frame");
+    /* One of a pair the game takes turns drawing into: every other frame */
+    target_frames_draw(&pair, 1);
+    for (frame = 3; frame < 200; frame += 2) {
+        CHECK(!target_frames_rare(&pair, frame, 60), "drawn every other frame: not rare");
+        target_frames_draw(&pair, frame);
+        CHECK(!target_frames_rare(&pair, frame, 60), "nor after its draw");
+    }
+}
+
 int main(void) {
     test_recurring();
+    test_rare();
     test_frame();
     if (failures) {
         printf("target_frames_test: %d failure(s)\n", failures);

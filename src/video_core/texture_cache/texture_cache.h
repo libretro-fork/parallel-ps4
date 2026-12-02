@@ -480,6 +480,10 @@ private:
     Common::LRUCache<Image> image_lru_cache;
     Common::LRUCache<Sampler> sampler_lru_cache;
     const bool readback_linear_images;
+    /// A target of at most this many texels, last drawn into more than this many frames ago
+    /// or never, is read back to the game's memory whatever the option says (FindRenderTarget)
+    static constexpr u64 SMALL_RESULT_TEXELS = 64;
+    static constexpr u32 SMALL_RESULT_FRAMES = 60;
     // download_images changes one at a time here
     Common::Combiner download_images_combiner;
     u64_map_t surface_metas{}; // VAddr -> MetaDataInfo

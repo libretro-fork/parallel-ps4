@@ -56,4 +56,12 @@ static INLINE int target_frames_recurring(const target_frames_t* t, uint32_t fra
     return last != 0 && last + 1 == frame;
 }
 
+/* Whether the game last drew into the image, before @frame, more than @gap
+ * frames earlier, or never: an image it draws into now and then (a result it
+ * computes once), not one that is part of every frame or every few. */
+static INLINE int target_frames_rare(const target_frames_t* t, uint32_t frame, uint32_t gap) {
+    const uint32_t last = t->drawn == frame ? t->before : t->drawn;
+    return last == 0 || frame - last > gap;
+}
+
 #endif

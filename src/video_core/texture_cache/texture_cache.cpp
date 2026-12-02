@@ -1040,8 +1040,19 @@ bool TextureCache::DrawnLastFrame(VAddr address) {
 ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
+    // A few texels the game draws now and then are a result it reads with the CPU (Unreal
+    // Engine's sky light: nine texels of light it computes on the GPU when a level starts
+    // and reads from the target's memory, then lights everything that moves by them). Read
+    // back whatever the option says: left where it was drawn, the game reads what the
+    // memory held before. One it draws every frame or every few is left to the option.
+    const bool result =
+        image.info.guest_address != 0 && image.info.num_samples == 1 &&
+        image.info.size.depth == 1 &&
+        u64(image.info.size.width) * image.info.size.height <= SMALL_RESULT_TEXELS &&
+        target_frames_rare(&image.drawn_frames, draw_frame, SMALL_RESULT_FRAMES) != 0;
     target_frames_draw(&image.drawn_frames, draw_frame);
-    if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8)) {
+    if (result ||
+        (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8))) {
         download_images_combiner.Run(
             [&] { u64_map_insert(&download_images, image_id.index, nullptr); });
     }
