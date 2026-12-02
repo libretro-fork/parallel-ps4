@@ -144,6 +144,17 @@ int PthreadCond::Wait(PthreadMutexT* mutex, const OrbisKernelTimespec* abstime, 
         curthread->ClearWake();
         const bool cancel_pending = curthread->ShouldCancel();
         SleepqUnlock(this);
+        // About to sleep, on every path: the wakes this thread deferred while it held a
+        // mutex (a signal made under it, Signal and Broadcast) go now, and its mutex unlocks
+        // hand on their own again. Only Sleep did this, which a relative wait
+        // (scePthreadCondTimedwait) does not go through: will_sleep stayed set from then on,
+        // and every later signal this thread made under a mutex was held back until it next
+        // slept another way or its list of deferred wakes filled, the waiters running on
+        // their timeouts meanwhile.
+        curthread->will_sleep = false;
+        if (curthread->nwaiter_defer > 0) {
+            curthread->WakeAll();
+        }
 
         if (cancel_pending) {
             error = 0;
