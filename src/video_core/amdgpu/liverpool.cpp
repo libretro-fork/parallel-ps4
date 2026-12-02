@@ -49,6 +49,46 @@ void TellWaitRegMem(const char* queue, u32 id, const AmdGpu::PM4CmdWaitRegMem* w
                 static_cast<u32>(w->function.Value()), w->ref, w->mask, value);
 }
 
+/// A WAIT_REG_MEM on memory met by a label the draw pipe's stage B has yet to write
+/// (Rasterizer::PipeLabel): what follows the wait runs there after the write, in stream order
+bool PendingLabelMeets(const Vulkan::Rasterizer* rasterizer, const AmdGpu::PM4CmdWaitRegMem* w) {
+    if (!rasterizer ||
+        w->mem_space.Value() != AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory) {
+        return false;
+    }
+    u32 value;
+    return rasterizer->PipeLabel(w->Address<VAddr>(), &value) && w->TestValue(value);
+}
+
+/// Stage A's note of a WRITE_DATA sent to stage B: its words, any of which may be a label
+/// (the first 16; one beyond is not kept, as an older note there would be stale only if a
+/// wait looked at it before stage B wrote it)
+void NoteWriteDataLabels(Vulkan::Rasterizer* rasterizer, const AmdGpu::PM4CmdWriteData* w) {
+    if (!rasterizer) {
+        return;
+    }
+    const u32 words = w->header.count.Value() - 2;
+    const VAddr addr = w->Address<VAddr>();
+    for (u32 i = 0; i < words && i < 16; ++i) {
+        rasterizer->PipeNoteLabel(addr + i * 4, w->data[i], sizeof(u32));
+    }
+}
+
+/// Stage A's note of a fence's label sent to stage B: its value where it is known now
+void NoteFenceLabel(Vulkan::Rasterizer* rasterizer, VAddr addr, AmdGpu::DataSelect sel, u32 lo,
+                    u64 qword) {
+    if (!rasterizer) {
+        return;
+    }
+    if (sel == AmdGpu::DataSelect::Data32Low) {
+        rasterizer->PipeNoteLabel(addr, lo, sizeof(u32));
+    } else if (sel == AmdGpu::DataSelect::Data64) {
+        rasterizer->PipeNoteLabel(addr, qword, sizeof(u64));
+    } else if (sel != AmdGpu::DataSelect::None) {
+        rasterizer->PipeNoteLabel(addr, 0, 0);
+    }
+}
+
 void TellSemaphore(const char* queue, u32 id, const AmdGpu::PM4CmdMemSemaphore* m) {
     LOG_WARNING(Render, "%s %u waits 5 s of the game's time and on: MEM_SEMAPHORE at 0x%" PRIx64
                         " (said once a wait)",
@@ -867,17 +907,25 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::EventWriteEos: {
-                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32),
-                        reinterpret_cast<VAddr>(
-                            reinterpret_cast<const PM4CmdEventWriteEos*>(header)->Address()),
+                const auto* eos = reinterpret_cast<const PM4CmdEventWriteEos*>(header);
+                const VAddr addr = reinterpret_cast<VAddr>(eos->Address());
+                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32), addr,
                         sizeof(u64));
+                if (rasterizer) {
+                    const bool fence =
+                        eos->command.Value() == PM4CmdEventWriteEos::Command::SignalFence;
+                    rasterizer->PipeNoteLabel(addr, fence ? eos->DataDWord() : 0,
+                                              fence ? sizeof(u32) : 0);
+                }
                 break;
             }
             case PM4ItOpcode::EventWriteEop: {
-                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32),
-                        reinterpret_cast<VAddr>(
-                            reinterpret_cast<const PM4CmdEventWriteEop*>(header)->Address<u32>()),
+                const auto* eop = reinterpret_cast<const PM4CmdEventWriteEop*>(header);
+                const VAddr addr = reinterpret_cast<VAddr>(eop->Address<u32>());
+                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32), addr,
                         sizeof(u64));
+                NoteFenceLabel(rasterizer, addr, eop->data_sel.Value(), eop->DataDWord(),
+                               eop->DataQWord());
                 break;
             }
             case PM4ItOpcode::DmaData: {
@@ -926,6 +974,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 }
                 InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
                         write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
+                NoteWriteDataLabels(rasterizer, write_data);
                 break;
             }
             case PM4ItOpcode::CopyData: {
@@ -1011,7 +1060,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     GameWaitEnd();
                     break;
                 }
-                if (!wait_reg_mem->Test(regs.reg_array)) {
+                if (!wait_reg_mem->Test(regs.reg_array) &&
+                    !PendingLabelMeets(rasterizer, wait_reg_mem)) {
                     GameWaitBegin();
                     StallWatch watch;
                     while (!wait_reg_mem->Test(regs.reg_array)) {
@@ -1338,6 +1388,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             }
             InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
                     write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
+            NoteWriteDataLabels(rasterizer, write_data);
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
@@ -1366,7 +1417,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             const AmdGpu::PM4CmdWaitRegMem* wait_reg_mem =
                 reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
-            if (!wait_reg_mem->Test(regs.reg_array)) {
+            if (!wait_reg_mem->Test(regs.reg_array) &&
+                !PendingLabelMeets(rasterizer, wait_reg_mem)) {
                 GameWaitBegin();
                 StallWatch watch;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
@@ -1385,8 +1437,11 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             release[0] = queue.pipe_id;
             memcpy(release + 1, header, sizeof(PM4CmdReleaseMem));
             // The fence, or as much as a GDS copy can write
+            const auto* rel = reinterpret_cast<const PM4CmdReleaseMem*>(header);
             InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32),
-                    reinterpret_cast<const PM4CmdReleaseMem*>(header)->Address<VAddr>(), 256_KB);
+                    rel->Address<VAddr>(), 256_KB);
+            NoteFenceLabel(rasterizer, rel->Address<VAddr>(), rel->data_sel.Value(),
+                           rel->DataDWord(), rel->DataQWord());
             break;
         }
         case PM4ItOpcode::EventWrite: {

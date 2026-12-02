@@ -698,7 +698,11 @@ struct PM4CmdWaitRegMem {
     }
 
     bool Test(const u32* regs) const {
-        u32 value = mem_space.Value() == MemSpace::Memory ? *Address() : regs[Reg()];
+        return TestValue(mem_space.Value() == MemSpace::Memory ? *Address() : regs[Reg()]);
+    }
+
+    /// Whether @value, read where the packet polls, meets it
+    bool TestValue(u32 value) const {
         switch (function.Value()) {
         case Function::Always: {
             return true;

@@ -534,6 +534,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
     libretro/tests/const_ring_test.c src/video_core/buffer_cache/const_ring.c \
     src/video_core/amdgpu/pending_writes.c -o "$OUT/const_ring_test"
 "$OUT/const_ring_test"
+# The labels the draw pipe's second thread has yet to write, with their values
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/pending_labels_test.c src/video_core/amdgpu/pending_labels.c \
+    -o "$OUT/pending_labels_test"
+"$OUT/pending_labels_test"
 # The game's occlusion queries kept as windows of host query slots
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/occlusion_book_test.c src/video_core/amdgpu/occlusion_book.c \

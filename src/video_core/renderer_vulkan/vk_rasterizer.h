@@ -15,6 +15,7 @@
 #include "common/target_addrs.h"
 #include "video_core/amdgpu/draw_ring.h"
 #include "video_core/amdgpu/occlusion_book.h"
+#include "video_core/amdgpu/pending_labels.h"
 #include "video_core/amdgpu/pending_writes.h"
 #include "video_core/buffer_cache/const_ring.h"
 #include "common/published.h"
@@ -150,6 +151,12 @@ public:
         return pipe != nullptr;
     }
     /// Whether this thread is the draw pipe's first (the GPU thread, with the pipe on)
+    /// Stage A, the draw pipe on: the label (a fence's value) the packet just sent writes;
+    /// @bytes 0: a write there whose value is not known now
+    void PipeNoteLabel(VAddr addr, u64 value, u32 bytes);
+    /// Stage A: the value a label stage B has yet to write puts in the word at @addr, if known
+    /// (pending_labels.h); false with the draw pipe off, as everything is written at once then
+    [[nodiscard]] bool PipeLabel(VAddr addr, u32* value) const;
     [[nodiscard]] bool PipeOnStageA() const {
         return OnStageA();
     }
@@ -412,6 +419,8 @@ private:
     /// Stage A's writes into the game's memory still to be done by stage B, by range; the
     /// room it copies a draw's small read-only buffers into (step 5), the buffer that is it
     pending_writes_t* pipe_writes{};
+    /// Stage A's labels still to be written by stage B, with their values (PipeLabel)
+    pending_labels_t* pipe_labels{};
     const_ring_t* pipe_consts{};
     VideoCore::Buffer* pipe_consts_buffer{};
     u32 pipe_consts_retire{};

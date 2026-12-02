@@ -3008,6 +3008,8 @@ void Rasterizer::PipeStart() {
     target_addrs_init(pipe_targets);
     pipe_writes = new pending_writes_t;
     pending_writes_init(pipe_writes);
+    pipe_labels = new pending_labels_t;
+    pending_labels_init(pipe_labels);
     // The room for constants: mapped, else the draws bind their buffers as before
     pipe_consts_buffer = new VideoCore::Buffer(instance, 0, PipeConstBytes,
                                                VideoCore::MemoryType::Stream, "DrawPipeConstants");
@@ -3067,6 +3069,8 @@ void Rasterizer::PipeStop() {
     pipe_targets = nullptr;
     delete pipe_writes;
     pipe_writes = nullptr;
+    delete pipe_labels;
+    pipe_labels = nullptr;
     const_ring_free(pipe_consts);
     pipe_consts = nullptr;
     // Stage B is done; what the GPU still reads of the room it finishes first
@@ -3175,6 +3179,28 @@ void Rasterizer::InOrder(InOrderFn fn, void* ctx, const void* data, u32 words, V
     if (write_size) {
         PipeNoteWrite(write_addr, write_size);
     }
+}
+
+void Rasterizer::PipeNoteLabel(VAddr addr, u64 value, u32 bytes) {
+    if (!pipe_labels || !OnStageA()) {
+        return;
+    }
+    if (bytes == 0) {
+        // Its value is not known now: the two words a 64-bit label has
+        pending_labels_unknown(pipe_labels, addr, pipe_sent);
+        pending_labels_unknown(pipe_labels, addr + 4, pipe_sent);
+        return;
+    }
+    pending_labels_note(pipe_labels, addr, value, bytes, pipe_sent);
+}
+
+bool Rasterizer::PipeLabel(VAddr addr, u32* value) const {
+    if (!pipe_labels || !OnStageA()) {
+        return false;
+    }
+    return pending_labels_value(pipe_labels, addr,
+                                static_cast<u32>(retro_atomic_load_acquire_int(&pipe_done)),
+                                value) != 0;
 }
 
 void Rasterizer::PipeNoteWrite(VAddr addr, u64 size) {
