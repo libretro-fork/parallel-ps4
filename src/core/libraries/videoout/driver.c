@@ -12,6 +12,7 @@
 #include "common/stop_thread.h"
 #include "common/thread_name.h"
 #include "common/vblank_clock.h"
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/kernel_c.h"
@@ -457,14 +458,19 @@ static void videoout_submit_flip_internal(VideoOutPort* port, s32 index, s64 fli
     request.eop = is_eop;
 
     /* The GPU thread is the only one to write; with the ring full it waits for the present
-     * thread to take one */
-    while (retro_spsc_write(&requests, &request, sizeof(request)) != sizeof(request)) {
-        const int key = retro_eventcount_prepare_wait(&request_taken_ec);
-        if (retro_spsc_write_avail(&requests) >= sizeof(request)) {
-            retro_eventcount_cancel_wait(&request_taken_ec);
-            continue;
+     * thread to take one, at a vblank: a wait on the display, which the game's time must not
+     * be held over (gnm_gpu_display_wait) */
+    if (retro_spsc_write(&requests, &request, sizeof(request)) != sizeof(request)) {
+        gnm_gpu_display_wait(1);
+        while (retro_spsc_write(&requests, &request, sizeof(request)) != sizeof(request)) {
+            const int key = retro_eventcount_prepare_wait(&request_taken_ec);
+            if (retro_spsc_write_avail(&requests) >= sizeof(request)) {
+                retro_eventcount_cancel_wait(&request_taken_ec);
+                continue;
+            }
+            retro_eventcount_commit_wait(&request_taken_ec, key);
         }
-        retro_eventcount_commit_wait(&request_taken_ec, key);
+        gnm_gpu_display_wait(0);
     }
 }
 

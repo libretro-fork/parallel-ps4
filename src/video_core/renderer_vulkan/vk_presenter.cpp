@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_memory.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_vertex_capture.h"
@@ -1048,8 +1049,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 }
 
 Frame* Presenter::GetRenderFrame() {
-    // Wait for free presentation frames
-    Frame* frame = free_queue.PopWait();
+    // Wait for free presentation frames. They are freed as frames are shown, at the vblanks,
+    // and the vblanks follow the game's time, which is held while the GPU is behind: a wait
+    // here, on the GPU thread or the draw pipe's, held the time that would free a frame (Code
+    // Vein after a scripted scene, flipping faster than its frames were shown: a frame a
+    // second, its loading screen never done). Counted as a wait on the game, as a wait on the
+    // flip label is, so the time and the vblanks go on.
+    Frame* frame = nullptr;
+    if (!free_queue.TryPop(frame)) {
+        gnm_gpu_display_wait(1);
+        frame = free_queue.PopWait();
+        gnm_gpu_display_wait(0);
+    }
 
     // Wait for the presentation to be finished so all frame resources are free
     WaitPresentDone(instance, *frame);

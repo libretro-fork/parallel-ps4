@@ -38,6 +38,9 @@ u32 gnm_gpu_submitted(void);
 bool gnm_gpu_caught_up(u32 stamp);
 bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop);
 void gnm_gpu_wake_progress_waits(void);
+/* The GPU's work waits on the display, which the vblanks free (1: begins, 0: ends): counted
+ * as a wait on the game, so the game's time and its vblanks go on (Liverpool::DisplayWaitBegin) */
+void gnm_gpu_display_wait(int begin);
 /* What the GPU is at, as text for the log (Core::StallReport) */
 void gnm_gpu_describe(char* buf, size_t size);
 /* Liverpool::SubmitGfx of @dcb_dw words at @dcb and @ccb_dw at @ccb, borrowed as there */

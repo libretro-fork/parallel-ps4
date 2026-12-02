@@ -1639,6 +1639,17 @@ void AmdGpu::Liverpool::Describe(char* buf, size_t size) const {
              raster);
 }
 
+extern "C" void gnm_gpu_display_wait(int begin) {
+    if (!liverpool) {
+        return;
+    }
+    if (begin) {
+        liverpool->DisplayWaitBegin();
+    } else {
+        liverpool->DisplayWaitEnd();
+    }
+}
+
 extern "C" void gnm_gpu_describe(char* buf, size_t size) {
     if (!liverpool) {
         snprintf(buf, size, "not made");

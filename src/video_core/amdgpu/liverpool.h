@@ -129,6 +129,16 @@ public:
         vo_port = port;
     }
 
+    /// The GPU's work waits on the display (a free presentation frame, room in the flip ring),
+    /// which the vblanks free: counted as a wait on the game (CaughtUp), so the game's time,
+    /// and the vblanks that follow it, go on meanwhile
+    void DisplayWaitBegin() {
+        GameWaitBegin();
+    }
+    void DisplayWaitEnd() {
+        GameWaitEnd();
+    }
+
     /// What the GPU is at, as text for a stall report (gnm_gpu_describe)
     void Describe(char* buf, size_t size) const;
 
