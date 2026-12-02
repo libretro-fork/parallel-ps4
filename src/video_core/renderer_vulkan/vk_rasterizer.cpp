@@ -248,6 +248,14 @@ void Rasterizer::OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, 
     retro_eventcount_notify(&occlusion_ec);
 }
 
+void Rasterizer::DescribeProgress(char* buf, size_t size) const {
+    snprintf(buf, size,
+             "draw pipe sent %u, done %u; read backs landing %d; occlusion results pending %d",
+             pipe_sent, static_cast<u32>(retro_atomic_load_relaxed_int(&pipe_done)),
+             buffer_cache.WritebacksLive(),
+             retro_atomic_load_relaxed_int(&occlusion_pending));
+}
+
 void Rasterizer::OnFlip() {
     texture_cache.NextDrawFrame();
 }

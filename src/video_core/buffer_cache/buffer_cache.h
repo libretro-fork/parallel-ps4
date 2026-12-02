@@ -132,6 +132,10 @@ public:
     void WaitWritebacks(VAddr addr, u64 size, bool on_gpu_thread);
     /// Whether an asynchronous read back still to land overlaps [@addr, @addr + @size)
     bool WritebackLanding(VAddr addr, u64 size);
+    /// How many read backs are landing now
+    int WritebacksLive() const {
+        return retro_atomic_load_relaxed_int(const_cast<retro_atomic_int_t*>(&writebacks_live));
+    }
 
     /// Finds a buffer for the specified region; *@out_offset gets where in it the region is.
     [[nodiscard]] const Buffer* ObtainBuffer(VAddr device_addr, u32 size, u64* out_offset,

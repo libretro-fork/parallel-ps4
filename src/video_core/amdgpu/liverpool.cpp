@@ -431,6 +431,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
         case 3:
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
+            // For a stall report: the packet the graphics queue is at
+            retro_atomic_store_relaxed_int(&gfx_at, static_cast<int>(opcode));
             switch (opcode) {
             case PM4ItOpcode::Nop: {
                 const AmdGpu::PM4CmdNop* nop = reinterpret_cast<const PM4CmdNop*>(header);
@@ -1172,6 +1174,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
 
         const PM4ItOpcode opcode = header->type3.opcode;
+        // For a stall report: the packet this compute queue is at
+        retro_atomic_store_relaxed_int(&asc_at, static_cast<int>(vqid << 8 | u32(opcode)));
 
         const u32* it_body = reinterpret_cast<const u32*>(header) + 1;
         switch (opcode) {
@@ -1615,6 +1619,32 @@ extern "C" bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop) {
         }
         retro_eventcount_commit_wait(&liverpool->progress_ec, key);
     }
+}
+
+void AmdGpu::Liverpool::Describe(char* buf, size_t size) const {
+    char raster[256] = "";
+    if (rasterizer) {
+        rasterizer->DescribeProgress(raster, sizeof(raster));
+    }
+    const u32 asc = static_cast<u32>(retro_atomic_load_relaxed_int(&asc_at));
+    snprintf(buf, size,
+             "submitted %u, retired %u, queues waiting on the game %d, submits queued %d, on the "
+             "pipe %d; graphics at packet 0x%x, compute queue %u at packet 0x%x; %s",
+             static_cast<u32>(retro_atomic_load_relaxed_int(&submit_seq)),
+             static_cast<u32>(retro_atomic_load_relaxed_int(&retire_seq)),
+             retro_atomic_load_relaxed_int(&game_waits),
+             retro_atomic_load_relaxed_int(&num_submits),
+             retro_atomic_load_relaxed_int(&pipe_submits),
+             static_cast<u32>(retro_atomic_load_relaxed_int(&gfx_at)), asc >> 8, asc & 0xff,
+             raster);
+}
+
+extern "C" void gnm_gpu_describe(char* buf, size_t size) {
+    if (!liverpool) {
+        snprintf(buf, size, "not made");
+        return;
+    }
+    liverpool->Describe(buf, size);
 }
 
 extern "C" void gnm_gpu_wake_progress_waits(void) {

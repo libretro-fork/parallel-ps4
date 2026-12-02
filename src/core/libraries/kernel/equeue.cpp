@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <span>
 #include <rthreads/retro_eventcount.h>
@@ -22,6 +23,7 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 #include "core/net/guest_net.h"
+#include "core/signals.h"
 
 namespace Libraries::Kernel {
 
@@ -705,8 +707,17 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
     *out = equeue->WaitForEvents(ev, num, timo);
 
     if (*out == 0) {
+        // A game waiting on the same queue in vain, wait after wait (Code Vein's end-of-frame
+        // queue when its GPU work stopped coming back): once, where everything is
+        if (retro_atomic_fetch_add_int(&equeue->timeouts_in_a_row, 1) + 1 == 120) {
+            char why[96];
+            snprintf(why, sizeof(why), "120 waits in a row on the event queue %.*s timed out",
+                     static_cast<int>(equeue->GetName().size()), equeue->GetName().data());
+            Core::StallReport(why);
+        }
         return ORBIS_KERNEL_ERROR_ETIMEDOUT;
     }
+    retro_atomic_store_relaxed_int(&equeue->timeouts_in_a_row, 0);
 
     return ORBIS_OK;
 }

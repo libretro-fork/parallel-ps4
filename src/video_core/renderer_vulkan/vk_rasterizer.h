@@ -42,6 +42,10 @@ class Runtime;
 
 class Rasterizer {
 public:
+    /// The draw pipe's, the read backs' and the occlusion queries' progress, as text for a
+    /// stall report (Liverpool::Describe). Any thread; the numbers may be a moment apart.
+    void DescribeProgress(char* buf, size_t size) const;
+
     explicit Rasterizer(const Instance& instance, Scheduler& scheduler, Runtime& runtime,
                         AmdGpu::Liverpool* liverpool);
     ~Rasterizer();

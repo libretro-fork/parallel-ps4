@@ -8,6 +8,8 @@
  * in video_core/amdgpu/liverpool.cpp, and the event queues a game has the GPU's interrupts told
  * to. */
 
+#include <stddef.h>
+
 #include <boolean.h>
 #include <retro_atomic.h>
 #include <retro_common_api.h>
@@ -36,6 +38,8 @@ u32 gnm_gpu_submitted(void);
 bool gnm_gpu_caught_up(u32 stamp);
 bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop);
 void gnm_gpu_wake_progress_waits(void);
+/* What the GPU is at, as text for the log (Core::StallReport) */
+void gnm_gpu_describe(char* buf, size_t size);
 /* Liverpool::SubmitGfx of @dcb_dw words at @dcb and @ccb_dw at @ccb, borrowed as there */
 void gnm_gpu_submit_gfx(const u32* dcb, u32 dcb_dw, const u32* ccb, u32 ccb_dw);
 /* Liverpool::SubmitAsc to the queue the game knows as @gnm_vqid */

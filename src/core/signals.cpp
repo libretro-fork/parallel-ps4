@@ -15,6 +15,7 @@
 #include "common/string_util.h"
 #include "common/x64_decode.h"
 #include "core/cpu_patches.h" // Windows static guest red-zone protection
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -651,16 +652,37 @@ static void LogOtherGameThreads() {
             continue;
         }
         // In the emulator's code, which keeps no frame pointer: the game's code addresses on
-        // its stack instead, its callers among them
+        // its stack instead, its callers among them, and the emulator's own (what it was
+        // doing there)
+        u64 self_base = 0;
+        u64 self_end = 0;
+        {
+            HMODULE self = nullptr;
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCSTR>(&DescribeAddress), &self) &&
+                self) {
+                const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(self);
+                const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+                    reinterpret_cast<const u8*>(self) + dos->e_lfanew);
+                self_base = reinterpret_cast<u64>(self);
+                self_end = self_base + nt->OptionalHeader.SizeOfImage;
+            }
+        }
         int found = 0;
-        for (u64 at = ctx.Rsp & ~u64{7}; at < ctx.Rsp + 0x600 && found < 4; at += 8) {
+        int own = 0;
+        for (u64 at = ctx.Rsp & ~u64{7}; at < ctx.Rsp + 0x600 && (found < 4 || own < 8);
+             at += 8) {
             u64 value = 0;
             if (!ReadMemory(at, &value, sizeof(value))) {
                 break;
             }
-            if (linker->FindByAddress(value)) {
+            if (found < 4 && linker->FindByAddress(value)) {
                 LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
                 ++found;
+            } else if (own < 8 && value >= self_base && value < self_end) {
+                LOG_CRITICAL(Debug, "    on its stack: %s", (DescribeAddress(value)).c_str());
+                ++own;
             }
         }
     }
@@ -770,6 +792,21 @@ void InstallCrashReport() {
 #if defined(_WIN32)
     SetUnhandledExceptionFilter(CrashReport);
 #endif
+}
+
+void StallReport(const char* why) {
+    static retro_atomic_int_t told{0};
+    if (retro_atomic_exchange_int(&told, 1) != 0) {
+        return;
+    }
+    char gpu[512];
+    gnm_gpu_describe(gpu, sizeof(gpu));
+    LOG_CRITICAL(Debug, "The game looks stuck (%s). GPU: %s", why, gpu);
+#if defined(_WIN32)
+    LOG_CRITICAL(Debug, "Where the game's threads are:");
+    LogOtherGameThreads();
+#endif
+    Common::Log::Flush();
 }
 
 SignalDispatch::SignalDispatch() {

@@ -171,6 +171,9 @@ public:
         return m_name;
     }
 
+    /// Waits on it with a timeout that ended with nothing, in a row (a stall report at 120)
+    retro_atomic_int_t timeouts_in_a_row{};
+
     bool AddEvent(EqueueEvent& event);
     bool ScheduleEvent(u64 id, s16 filter,
                        void (*callback)(OrbisKernelEqueue, const OrbisKernelEvent&));

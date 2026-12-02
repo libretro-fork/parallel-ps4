@@ -129,6 +129,9 @@ public:
         vo_port = port;
     }
 
+    /// What the GPU is at, as text for a stall report (gnm_gpu_describe)
+    void Describe(char* buf, size_t size) const;
+
     void BindRasterizer(Vulkan::Rasterizer* rasterizer_) {
         rasterizer = rasterizer_;
     }
@@ -397,6 +400,10 @@ public:
     retro_atomic_int_t submit_seq{};
     retro_atomic_int_t retire_seq{};
     retro_atomic_int_t game_waits{};
+    /// The packet the graphics queue is at, and the last compute queue's (queue << 8 | packet),
+    /// for a stall report (gnm_gpu_describe)
+    retro_atomic_int_t gfx_at{};
+    retro_atomic_int_t asc_at{};
     retro_eventcount_t progress_ec{};
     /// Whether the submissions up to @stamp (submit_seq then) are done, or a queue waits on
     /// the game
