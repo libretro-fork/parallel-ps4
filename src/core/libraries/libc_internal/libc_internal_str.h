@@ -39,6 +39,56 @@ s64 PS4_SYSV_ABI internal__Stoll(const char* str, char** endptr, int base);
  * -1 (EOF) to 255: the "C" locale's, in the bits the callers test */
 const s16* PS4_SYSV_ABI internal__Getpctype(void);
 
+char* PS4_SYSV_ABI internal_strcpy(char* dest, const char* src);
+char* PS4_SYSV_ABI internal_strrchr(const char* str, int c);
+void* PS4_SYSV_ABI internal_memchr(const void* s, int c, size_t n);
+void* PS4_SYSV_ABI internal_memrchr(const void* s, int c, size_t n);
+size_t PS4_SYSV_ABI internal_strnlen(const char* s, size_t max);
+/* 0 for a NULL @s */
+size_t PS4_SYSV_ABI internal_strnlen_s(const char* s, size_t max);
+size_t PS4_SYSV_ABI internal_strspn(const char* s, const char* accept);
+size_t PS4_SYSV_ABI internal_strcspn(const char* s, const char* reject);
+char* PS4_SYSV_ABI internal_strpbrk(const char* s, const char* accept);
+/* strtok keeps where it was in one place for all threads, as the C standard has it */
+char* PS4_SYSV_ABI internal_strtok(char* s, const char* delim);
+char* PS4_SYSV_ABI internal_strtok_r(char* s, const char* delim, char** save);
+/* On the library's heap (libc_internal_stdlib.c) */
+char* PS4_SYSV_ABI internal_strdup(const char* s);
+/* strcmp: the "C" locale */
+s32 PS4_SYSV_ABI internal_strcoll(const char* a, const char* b);
+size_t PS4_SYSV_ABI internal_strlcpy(char* dest, const char* src, size_t size);
+size_t PS4_SYSV_ABI internal_strlcat(char* dest, const char* src, size_t size);
+s32 PS4_SYSV_ABI internal_bcmp(const void* a, const void* b, size_t n);
+void PS4_SYSV_ABI internal_bzero(void* s, size_t n);
+void PS4_SYSV_ABI internal_bcopy(const void* src, void* dest, size_t n);
+
+/* isalpha and the rest, tolower and toupper: by _Getpctype's table, so the "C" locale's
+ * whatever the host's is; nonzero or 0 */
+s32 PS4_SYSV_ABI internal_isalnum(s32 c);
+s32 PS4_SYSV_ABI internal_isalpha(s32 c);
+s32 PS4_SYSV_ABI internal_isblank(s32 c);
+s32 PS4_SYSV_ABI internal_iscntrl(s32 c);
+s32 PS4_SYSV_ABI internal_isdigit(s32 c);
+s32 PS4_SYSV_ABI internal_isgraph(s32 c);
+s32 PS4_SYSV_ABI internal_islower(s32 c);
+s32 PS4_SYSV_ABI internal_isprint(s32 c);
+s32 PS4_SYSV_ABI internal_ispunct(s32 c);
+s32 PS4_SYSV_ABI internal_isspace(s32 c);
+s32 PS4_SYSV_ABI internal_isupper(s32 c);
+s32 PS4_SYSV_ABI internal_isxdigit(s32 c);
+s32 PS4_SYSV_ABI internal_tolower(s32 c);
+s32 PS4_SYSV_ABI internal_toupper(s32 c);
+s32 PS4_SYSV_ABI internal_strcasecmp(const char* a, const char* b);
+s32 PS4_SYSV_ABI internal_strncasecmp(const char* a, const char* b, size_t n);
+
+/* strtol, strtoll, strtoul and strtoull are _Stoll and _Stoul (the caller's long is 64
+ * bits); atoi, atol and atoll read base 10. strtod, strtof and atof are the host's. */
+s32 PS4_SYSV_ABI internal_atoi(const char* s);
+s64 PS4_SYSV_ABI internal_atoll(const char* s);
+double PS4_SYSV_ABI internal_strtod(const char* s, char** end);
+float PS4_SYSV_ABI internal_strtof(const char* s, char** end);
+double PS4_SYSV_ABI internal_atof(const char* s);
+
 RETRO_END_DECLS
 
 #endif

@@ -5,10 +5,13 @@
  * _Stoll (the library's strtoul and strtoll) against numbers with their answers and where
  * they end, the character table of _Getpctype against the C standard's "C" locale, and __isnan, __isinf and __isfinite. */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "core/libraries/libc_internal/libc_internal_math.h"
+#include "core/libraries/libc_internal/libc_internal_sort.h"
+#include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
 
 #define CHECK(cond)                                                                            \
@@ -56,6 +59,19 @@ static int bits_of(int c) {
         }
     }
     return bits;
+}
+
+/* strdup's heap, a stand-in: one block */
+static char one_block[64];
+void* PS4_SYSV_ABI internal_malloc(size_t size) {
+    return size <= sizeof(one_block) ? one_block : NULL;
+}
+
+static int compares;
+static s32 PS4_SYSV_ABI by_int(const void* a, const void* b) {
+    const int x = *(const int*)a, y = *(const int*)b;
+    compares++;
+    return (x > y) - (x < y);
 }
 
 static int stoul_is(const char* s, int base, u64 value, int used) {
@@ -116,6 +132,84 @@ int main(void) {
     CHECK(!internal___isinf(zero / zero) && !internal___isinf(0.0));
     CHECK(internal___isfinite(-2.5) && !internal___isfinite(1.0 / zero));
     CHECK(!internal___isfinite(zero / zero));
+
+    /* The character functions against the host's in its "C" locale, EOF to 255 */
+    for (c = -1; c < 256; c++) {
+        const int ascii = c >= 0 && c < 128;
+        CHECK(!internal_isalnum(c) == !(ascii && isalnum(c)));
+        CHECK(!internal_isalpha(c) == !(ascii && isalpha(c)));
+        CHECK(!internal_isblank(c) == !(c == ' ' || c == '\t'));
+        CHECK(!internal_iscntrl(c) == !(ascii && iscntrl(c)));
+        CHECK(!internal_isdigit(c) == !(ascii && isdigit(c)));
+        CHECK(!internal_isgraph(c) == !(ascii && isgraph(c)));
+        CHECK(!internal_islower(c) == !(ascii && islower(c)));
+        CHECK(!internal_isprint(c) == !(ascii && isprint(c)));
+        CHECK(!internal_ispunct(c) == !(ascii && ispunct(c)));
+        CHECK(!internal_isspace(c) == !(ascii && isspace(c)));
+        CHECK(!internal_isupper(c) == !(ascii && isupper(c)));
+        CHECK(!internal_isxdigit(c) == !(ascii && isxdigit(c)));
+        CHECK(internal_tolower(c) == (ascii ? tolower(c) : c));
+        CHECK(internal_toupper(c) == (ascii ? toupper(c) : c));
+    }
+    CHECK(!internal_isalpha(1000) && !internal_isalpha(-5) && internal_tolower(1000) == 1000);
+
+    {
+        char line[32];
+        char* save = NULL;
+        strcpy(line, ",,a,bc;;d");
+        CHECK(strcmp(internal_strtok_r(line, ",;", &save), "a") == 0);
+        CHECK(strcmp(internal_strtok_r(NULL, ",;", &save), "bc") == 0);
+        CHECK(strcmp(internal_strtok_r(NULL, ",;", &save), "d") == 0);
+        CHECK(internal_strtok_r(NULL, ",;", &save) == NULL);
+        CHECK(internal_strtok_r(NULL, ",;", &save) == NULL);
+        strcpy(line, "x y");
+        CHECK(strcmp(internal_strtok(line, " "), "x") == 0);
+        CHECK(strcmp(internal_strtok(NULL, " "), "y") == 0 && internal_strtok(NULL, " ") == NULL);
+        CHECK(internal_strlcpy(line, "abcdef", 4) == 6 && strcmp(line, "abc") == 0);
+        CHECK(internal_strlcat(line, "xyz", 6) == 6 && strcmp(line, "abcxy") == 0);
+        CHECK(internal_strdup("copy") == one_block && strcmp(one_block, "copy") == 0);
+    }
+    CHECK(internal_strnlen("abc", 2) == 2 && internal_strnlen("abc", 9) == 3);
+    CHECK(internal_strnlen_s(NULL, 9) == 0);
+    CHECK(internal_memrchr(text, 'b', 4) == (void*)(text + 1));
+    CHECK(internal_memrchr("xyz", 'q', 3) == NULL);
+    CHECK(internal_strcasecmp("HeLLo", "hello") == 0 && internal_strcasecmp("a", "B") < 0);
+    CHECK(internal_strncasecmp("ABCx", "abcy", 3) == 0 && internal_strncasecmp("ab", "abc", 3) < 0);
+    CHECK(internal_bcmp("ab", "ab", 2) == 0 && internal_bcmp("ab", "ac", 2) != 0);
+    CHECK(internal_atoi(" -42z") == -42 && internal_atoll("9000000000") == 9000000000ll);
+    CHECK(internal_atof("2.5") == 2.5 && internal_strtof("0.25", NULL) == 0.25f);
+
+    /* qsort and bsearch: 2000 numbers of a fixed sequence, in order after and all found;
+     * never more comparisons than a heap's 2 n log2 n */
+    {
+        static int v[2000], seen[2000];
+        u32 state = 12345;
+        int key;
+        for (c = 0; c < 2000; c++) {
+            v[c] = internal_rand_r(&state) % 2000;
+            seen[v[c]]++;
+        }
+        internal_qsort(v, 2000, sizeof(v[0]), by_int);
+        CHECK(compares < 2 * 2000 * 11);
+        for (c = 1; c < 2000; c++) {
+            CHECK(v[c - 1] <= v[c]);
+        }
+        for (key = 0; key < 2000; key++) {
+            const int* const hit = (const int*)internal_bsearch(&key, v, 2000, sizeof(v[0]), by_int);
+            CHECK((hit != NULL) == (seen[key] != 0) && (hit == NULL || *hit == key));
+            seen[key] -= hit != NULL ? seen[key] : 0;
+        }
+        internal_qsort(v, 0, sizeof(v[0]), by_int);
+        internal_qsort(v, 1, sizeof(v[0]), by_int);
+        CHECK(internal_bsearch(&key, v, 0, sizeof(v[0]), by_int) == NULL);
+    }
+    internal_srand(1);
+    c = internal_rand();
+    internal_srand(1);
+    CHECK(internal_rand() == c && c >= 0 && c <= 32767);
+    CHECK(internal_abs(-7) == 7 && internal_llabs(-((s64)1 << 40)) == (s64)1 << 40);
+    CHECK(internal_div(-7, 2).quot == -3 && internal_div(-7, 2).rem == -1);
+    CHECK(internal_lldiv(((s64)1 << 40) + 3, 4).rem == 3);
     printf("libc_internal_str_test: ok\n");
     return 0;
 }

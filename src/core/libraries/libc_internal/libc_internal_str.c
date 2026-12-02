@@ -1,8 +1,12 @@
 /* SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <stdlib.h>
 #include <string.h>
 
+#include <compat/strl.h>
+
+#include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
 
 s32 PS4_SYSV_ABI internal_strcpy_s(char* dest, size_t dest_size, const char* src) {
@@ -186,4 +190,195 @@ static const s16 ctype_table[257] = {
 
 const s16* PS4_SYSV_ABI internal__Getpctype(void) {
     return ctype_table + 1;
+}
+
+char* PS4_SYSV_ABI internal_strcpy(char* dest, const char* src) {
+    return strcpy(dest, src);
+}
+
+char* PS4_SYSV_ABI internal_strrchr(const char* str, int c) {
+    return (char*)strrchr(str, c);
+}
+
+void* PS4_SYSV_ABI internal_memchr(const void* s, int c, size_t n) {
+    return (void*)memchr(s, c, n);
+}
+
+void* PS4_SYSV_ABI internal_memrchr(const void* s, int c, size_t n) {
+    const u8* const p = (const u8*)s;
+    while (n-- > 0) {
+        if (p[n] == (u8)c) {
+            return (void*)(p + n);
+        }
+    }
+    return NULL;
+}
+
+size_t PS4_SYSV_ABI internal_strnlen(const char* s, size_t max) {
+    size_t n = 0;
+    while (n < max && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+size_t PS4_SYSV_ABI internal_strnlen_s(const char* s, size_t max) {
+    return s != NULL ? internal_strnlen(s, max) : 0;
+}
+
+size_t PS4_SYSV_ABI internal_strspn(const char* s, const char* accept) {
+    return strspn(s, accept);
+}
+
+size_t PS4_SYSV_ABI internal_strcspn(const char* s, const char* reject) {
+    return strcspn(s, reject);
+}
+
+char* PS4_SYSV_ABI internal_strpbrk(const char* s, const char* accept) {
+    return (char*)strpbrk(s, accept);
+}
+
+char* PS4_SYSV_ABI internal_strtok_r(char* s, const char* delim, char** save) {
+    char* end;
+    if (s == NULL) {
+        s = *save;
+    }
+    if (s == NULL) {
+        return NULL;
+    }
+    s += strspn(s, delim);
+    if (*s == '\0') {
+        *save = NULL;
+        return NULL;
+    }
+    end = s + strcspn(s, delim);
+    if (*end != '\0') {
+        *end++ = '\0';
+        *save = end;
+    } else {
+        *save = NULL;
+    }
+    return s;
+}
+
+char* PS4_SYSV_ABI internal_strtok(char* s, const char* delim) {
+    static char* save;
+    return internal_strtok_r(s, delim, &save);
+}
+
+char* PS4_SYSV_ABI internal_strdup(const char* s) {
+    const size_t n = strlen(s) + 1;
+    char* const copy = (char*)internal_malloc(n);
+    if (copy != NULL) {
+        memcpy(copy, s, n);
+    }
+    return copy;
+}
+
+s32 PS4_SYSV_ABI internal_strcoll(const char* a, const char* b) {
+    return strcmp(a, b);
+}
+
+size_t PS4_SYSV_ABI internal_strlcpy(char* dest, const char* src, size_t size) {
+    return strlcpy(dest, src, size);
+}
+
+size_t PS4_SYSV_ABI internal_strlcat(char* dest, const char* src, size_t size) {
+    return strlcat(dest, src, size);
+}
+
+s32 PS4_SYSV_ABI internal_bcmp(const void* a, const void* b, size_t n) {
+    return memcmp(a, b, n) != 0;
+}
+
+void PS4_SYSV_ABI internal_bzero(void* s, size_t n) {
+    memset(s, 0, n);
+}
+
+void PS4_SYSV_ABI internal_bcopy(const void* src, void* dest, size_t n) {
+    memmove(dest, src, n);
+}
+
+/* The character functions, from the table: the "C" locale whatever the host's is. A
+ * character outside EOF to 255 is nothing. */
+static int ct(int c, int bits) {
+    return c >= -1 && c <= 255 ? ctype_table[c + 1] & bits : 0;
+}
+
+s32 PS4_SYSV_ABI internal_isalnum(s32 c) {
+    return ct(c, CT_DI | CT_LO | CT_UP);
+}
+s32 PS4_SYSV_ABI internal_isalpha(s32 c) {
+    return ct(c, CT_LO | CT_UP);
+}
+s32 PS4_SYSV_ABI internal_isblank(s32 c) {
+    return ct(c, CT_SP | CT_XB);
+}
+s32 PS4_SYSV_ABI internal_iscntrl(s32 c) {
+    return ct(c, CT_BB);
+}
+s32 PS4_SYSV_ABI internal_isdigit(s32 c) {
+    return ct(c, CT_DI);
+}
+s32 PS4_SYSV_ABI internal_isgraph(s32 c) {
+    return ct(c, CT_DI | CT_LO | CT_PU | CT_UP);
+}
+s32 PS4_SYSV_ABI internal_islower(s32 c) {
+    return ct(c, CT_LO);
+}
+s32 PS4_SYSV_ABI internal_isprint(s32 c) {
+    return ct(c, CT_DI | CT_LO | CT_PU | CT_SP | CT_UP);
+}
+s32 PS4_SYSV_ABI internal_ispunct(s32 c) {
+    return ct(c, CT_PU);
+}
+s32 PS4_SYSV_ABI internal_isspace(s32 c) {
+    return ct(c, CT_CN | CT_SP);
+}
+s32 PS4_SYSV_ABI internal_isupper(s32 c) {
+    return ct(c, CT_UP);
+}
+s32 PS4_SYSV_ABI internal_isxdigit(s32 c) {
+    return ct(c, CT_XD);
+}
+s32 PS4_SYSV_ABI internal_tolower(s32 c) {
+    return ct(c, CT_UP) ? c + ('a' - 'A') : c;
+}
+s32 PS4_SYSV_ABI internal_toupper(s32 c) {
+    return ct(c, CT_LO) ? c - ('a' - 'A') : c;
+}
+
+s32 PS4_SYSV_ABI internal_strncasecmp(const char* a, const char* b, size_t n) {
+    for (; n > 0; a++, b++, n--) {
+        const int ca = internal_tolower((u8)*a);
+        const int cb = internal_tolower((u8)*b);
+        if (ca != cb || ca == 0) {
+            return ca - cb;
+        }
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_strcasecmp(const char* a, const char* b) {
+    return internal_strncasecmp(a, b, (size_t)-1);
+}
+
+s32 PS4_SYSV_ABI internal_atoi(const char* s) {
+    return (s32)internal__Stoll(s, NULL, 10);
+}
+
+s64 PS4_SYSV_ABI internal_atoll(const char* s) {
+    return internal__Stoll(s, NULL, 10);
+}
+
+double PS4_SYSV_ABI internal_strtod(const char* s, char** end) {
+    return strtod(s, end);
+}
+
+float PS4_SYSV_ABI internal_strtof(const char* s, char** end) {
+    return (float)strtod(s, end);
+}
+
+double PS4_SYSV_ABI internal_atof(const char* s) {
+    return strtod(s, NULL);
 }

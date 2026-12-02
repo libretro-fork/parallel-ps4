@@ -230,10 +230,12 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     -o "$OUT/mspace_heap_test"
 "$OUT/mspace_heap_test"
 # The core's own libSceLibcInternal: _Stoul and _Stoll against numbers with their answers, the
-# character table against the "C" locale, strstr, strncat and the isnan family
+# character table and functions against the "C" locale, the string functions, qsort and bsearch
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_str_test.c src/core/libraries/libc_internal/libc_internal_str.c \
-    src/core/libraries/libc_internal/libc_internal_math.c -o "$OUT/libc_internal_str_test" -lm
+    src/core/libraries/libc_internal/libc_internal_math.c \
+    src/core/libraries/libc_internal/libc_internal_sort.c $L/compat/compat_strl.c \
+    -o "$OUT/libc_internal_str_test" -lm
 "$OUT/libc_internal_str_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \

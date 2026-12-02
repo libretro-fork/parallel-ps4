@@ -134,3 +134,237 @@ s32 PS4_SYSV_ABI internal___isinf(double x) {
 s32 PS4_SYSV_ABI internal___isfinite(double x) {
     return (double_bits(x) & DOUBLE_EXPONENT) != DOUBLE_EXPONENT;
 }
+
+double PS4_SYSV_ABI internal_sqrt(double x) {
+    return sqrt(x);
+}
+
+float PS4_SYSV_ABI internal_sqrtf(float x) {
+    return sqrtf(x);
+}
+
+double PS4_SYSV_ABI internal_floor(double x) {
+    return floor(x);
+}
+
+float PS4_SYSV_ABI internal_floorf(float x) {
+    return floorf(x);
+}
+
+double PS4_SYSV_ABI internal_ceil(double x) {
+    return ceil(x);
+}
+
+float PS4_SYSV_ABI internal_ceilf(float x) {
+    return ceilf(x);
+}
+
+double PS4_SYSV_ABI internal_fabs(double x) {
+    return fabs(x);
+}
+
+float PS4_SYSV_ABI internal_fabsf(float x) {
+    return fabsf(x);
+}
+
+double PS4_SYSV_ABI internal_round(double x) {
+    return round(x);
+}
+
+float PS4_SYSV_ABI internal_roundf(float x) {
+    return roundf(x);
+}
+
+double PS4_SYSV_ABI internal_trunc(double x) {
+    return trunc(x);
+}
+
+float PS4_SYSV_ABI internal_truncf(float x) {
+    return truncf(x);
+}
+
+double PS4_SYSV_ABI internal_log2(double x) {
+    return log2(x);
+}
+
+float PS4_SYSV_ABI internal_log2f(float x) {
+    return log2f(x);
+}
+
+double PS4_SYSV_ABI internal_sinh(double x) {
+    return sinh(x);
+}
+
+float PS4_SYSV_ABI internal_sinhf(float x) {
+    return sinhf(x);
+}
+
+double PS4_SYSV_ABI internal_cosh(double x) {
+    return cosh(x);
+}
+
+float PS4_SYSV_ABI internal_coshf(float x) {
+    return coshf(x);
+}
+
+double PS4_SYSV_ABI internal_tanh(double x) {
+    return tanh(x);
+}
+
+float PS4_SYSV_ABI internal_tanhf(float x) {
+    return tanhf(x);
+}
+
+double PS4_SYSV_ABI internal_cbrt(double x) {
+    return cbrt(x);
+}
+
+float PS4_SYSV_ABI internal_cbrtf(float x) {
+    return cbrtf(x);
+}
+
+double PS4_SYSV_ABI internal_nearbyint(double x) {
+    return nearbyint(x);
+}
+
+float PS4_SYSV_ABI internal_nearbyintf(float x) {
+    return nearbyintf(x);
+}
+
+double PS4_SYSV_ABI internal_rint(double x) {
+    return rint(x);
+}
+
+float PS4_SYSV_ABI internal_rintf(float x) {
+    return rintf(x);
+}
+
+double PS4_SYSV_ABI internal_log1p(double x) {
+    return log1p(x);
+}
+
+float PS4_SYSV_ABI internal_log1pf(float x) {
+    return log1pf(x);
+}
+
+double PS4_SYSV_ABI internal_expm1(double x) {
+    return expm1(x);
+}
+
+float PS4_SYSV_ABI internal_expm1f(float x) {
+    return expm1f(x);
+}
+
+double PS4_SYSV_ABI internal_asinh(double x) {
+    return asinh(x);
+}
+
+double PS4_SYSV_ABI internal_acosh(double x) {
+    return acosh(x);
+}
+
+double PS4_SYSV_ABI internal_atanh(double x) {
+    return atanh(x);
+}
+
+double PS4_SYSV_ABI internal_fmod(double x, double y) {
+    return fmod(x, y);
+}
+
+float PS4_SYSV_ABI internal_fmodf(float x, float y) {
+    return fmodf(x, y);
+}
+
+double PS4_SYSV_ABI internal_hypot(double x, double y) {
+    return hypot(x, y);
+}
+
+float PS4_SYSV_ABI internal_hypotf(float x, float y) {
+    return hypotf(x, y);
+}
+
+double PS4_SYSV_ABI internal_fmin(double x, double y) {
+    return fmin(x, y);
+}
+
+float PS4_SYSV_ABI internal_fminf(float x, float y) {
+    return fminf(x, y);
+}
+
+double PS4_SYSV_ABI internal_fmax(double x, double y) {
+    return fmax(x, y);
+}
+
+float PS4_SYSV_ABI internal_fmaxf(float x, float y) {
+    return fmaxf(x, y);
+}
+
+double PS4_SYSV_ABI internal_copysign(double x, double y) {
+    return copysign(x, y);
+}
+
+float PS4_SYSV_ABI internal_copysignf(float x, float y) {
+    return copysignf(x, y);
+}
+
+double PS4_SYSV_ABI internal_remainder(double x, double y) {
+    return remainder(x, y);
+}
+
+float PS4_SYSV_ABI internal_remainderf(float x, float y) {
+    return remainderf(x, y);
+}
+
+double PS4_SYSV_ABI internal_ldexp(double x, s32 exp) {
+    return ldexp(x, exp);
+}
+
+double PS4_SYSV_ABI internal_frexp(double x, s32* exp) {
+    int e = 0;
+    const double r = frexp(x, &e);
+    *exp = e;
+    return r;
+}
+
+double PS4_SYSV_ABI internal_modf(double x, double* whole) {
+    return modf(x, whole);
+}
+
+double PS4_SYSV_ABI internal_fma(double x, double y, double z) {
+    return fma(x, y, z);
+}
+
+s64 PS4_SYSV_ABI internal_llround(double x) {
+    return (s64)llround(x);
+}
+
+s64 PS4_SYSV_ABI internal_llrint(double x) {
+    return (s64)llrint(x);
+}
+
+float PS4_SYSV_ABI internal_ldexpf(float x, s32 exp) {
+    return ldexpf(x, exp);
+}
+
+float PS4_SYSV_ABI internal_frexpf(float x, s32* exp) {
+    int e = 0;
+    const float r = frexpf(x, &e);
+    *exp = e;
+    return r;
+}
+
+float PS4_SYSV_ABI internal_modff(float x, float* whole) {
+    return modff(x, whole);
+}
+
+float PS4_SYSV_ABI internal_fmaf(float x, float y, float z) {
+    return fmaf(x, y, z);
+}
+
+s64 PS4_SYSV_ABI internal_llroundf(float x) {
+    return (s64)llroundf(x);
+}
+
+s64 PS4_SYSV_ABI internal_llrintf(float x) {
+    return (s64)llrintf(x);
+}

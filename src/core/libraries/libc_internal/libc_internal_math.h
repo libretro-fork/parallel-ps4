@@ -47,6 +47,67 @@ s32 PS4_SYSV_ABI internal___isnan(double x);
 s32 PS4_SYSV_ABI internal___isinf(double x);
 s32 PS4_SYSV_ABI internal___isfinite(double x);
 
+/* The host's, as the functions above */
+double PS4_SYSV_ABI internal_sqrt(double x);
+float PS4_SYSV_ABI internal_sqrtf(float x);
+double PS4_SYSV_ABI internal_floor(double x);
+float PS4_SYSV_ABI internal_floorf(float x);
+double PS4_SYSV_ABI internal_ceil(double x);
+float PS4_SYSV_ABI internal_ceilf(float x);
+double PS4_SYSV_ABI internal_fabs(double x);
+float PS4_SYSV_ABI internal_fabsf(float x);
+double PS4_SYSV_ABI internal_round(double x);
+float PS4_SYSV_ABI internal_roundf(float x);
+double PS4_SYSV_ABI internal_trunc(double x);
+float PS4_SYSV_ABI internal_truncf(float x);
+double PS4_SYSV_ABI internal_log2(double x);
+float PS4_SYSV_ABI internal_log2f(float x);
+double PS4_SYSV_ABI internal_sinh(double x);
+float PS4_SYSV_ABI internal_sinhf(float x);
+double PS4_SYSV_ABI internal_cosh(double x);
+float PS4_SYSV_ABI internal_coshf(float x);
+double PS4_SYSV_ABI internal_tanh(double x);
+float PS4_SYSV_ABI internal_tanhf(float x);
+double PS4_SYSV_ABI internal_cbrt(double x);
+float PS4_SYSV_ABI internal_cbrtf(float x);
+double PS4_SYSV_ABI internal_nearbyint(double x);
+float PS4_SYSV_ABI internal_nearbyintf(float x);
+double PS4_SYSV_ABI internal_rint(double x);
+float PS4_SYSV_ABI internal_rintf(float x);
+double PS4_SYSV_ABI internal_log1p(double x);
+float PS4_SYSV_ABI internal_log1pf(float x);
+double PS4_SYSV_ABI internal_expm1(double x);
+float PS4_SYSV_ABI internal_expm1f(float x);
+double PS4_SYSV_ABI internal_asinh(double x);
+double PS4_SYSV_ABI internal_acosh(double x);
+double PS4_SYSV_ABI internal_atanh(double x);
+double PS4_SYSV_ABI internal_fmod(double x, double y);
+float PS4_SYSV_ABI internal_fmodf(float x, float y);
+double PS4_SYSV_ABI internal_hypot(double x, double y);
+float PS4_SYSV_ABI internal_hypotf(float x, float y);
+double PS4_SYSV_ABI internal_fmin(double x, double y);
+float PS4_SYSV_ABI internal_fminf(float x, float y);
+double PS4_SYSV_ABI internal_fmax(double x, double y);
+float PS4_SYSV_ABI internal_fmaxf(float x, float y);
+double PS4_SYSV_ABI internal_copysign(double x, double y);
+float PS4_SYSV_ABI internal_copysignf(float x, float y);
+double PS4_SYSV_ABI internal_remainder(double x, double y);
+float PS4_SYSV_ABI internal_remainderf(float x, float y);
+double PS4_SYSV_ABI internal_ldexp(double x, s32 exp);
+double PS4_SYSV_ABI internal_frexp(double x, s32* exp);
+double PS4_SYSV_ABI internal_modf(double x, double* whole);
+double PS4_SYSV_ABI internal_fma(double x, double y, double z);
+/* lround and lrint too: the caller's long is 64 bits */
+s64 PS4_SYSV_ABI internal_llround(double x);
+s64 PS4_SYSV_ABI internal_llrint(double x);
+float PS4_SYSV_ABI internal_ldexpf(float x, s32 exp);
+float PS4_SYSV_ABI internal_frexpf(float x, s32* exp);
+float PS4_SYSV_ABI internal_modff(float x, float* whole);
+float PS4_SYSV_ABI internal_fmaf(float x, float y, float z);
+/* lroundf and lrintf too: the caller's long is 64 bits */
+s64 PS4_SYSV_ABI internal_llroundf(float x);
+s64 PS4_SYSV_ABI internal_llrintf(float x);
+
 RETRO_END_DECLS
 
 #endif

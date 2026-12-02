@@ -27,6 +27,17 @@ s32 PS4_SYSV_ABI internal_vsnprintf(char* s, u64 n, const char* format,
     return libc_vsnprintf_list(s, (size_t)n, format, list);
 }
 
+s32 PS4_SYSV_ABI internal_sprintf(VA_ARGS) {
+    char* s;
+    VA_CTX(ctx);
+    s = (char*)va_arg_ptr(&ctx.list);
+    return libc_snprintf_ctx(s, (size_t)0x7fffffff, &ctx);
+}
+
+s32 PS4_SYSV_ABI internal_vsprintf(char* s, const char* format, const va_ctx_list_t* list) {
+    return libc_vsnprintf_list(s, (size_t)0x7fffffff, format, list);
+}
+
 /* What the library prints goes to the log, a line of at most LIBC_PRINT_MAX characters (the
  * rest is cut; the length returned is the whole's), without the line's own end */
 #define LIBC_PRINT_MAX 1024
