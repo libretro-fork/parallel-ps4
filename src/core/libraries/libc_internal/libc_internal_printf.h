@@ -20,6 +20,10 @@ RETRO_BEGIN_DECLS
  * have, without its terminator, is returned. */
 int libc_snprintf_ctx(char* s, size_t n, va_ctx_t* ctx);
 
+/* vsnprintf: the same with the format given and the arguments a va_list of the caller's
+ * (@list, which is read from a copy and left as it was) */
+int libc_vsnprintf_list(char* s, size_t n, const char* format, const va_ctx_list_t* list);
+
 RETRO_END_DECLS
 
 #endif

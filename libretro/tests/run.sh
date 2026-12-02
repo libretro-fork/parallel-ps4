@@ -235,6 +235,19 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     libretro/tests/libc_internal_str_test.c src/core/libraries/libc_internal/libc_internal_str.c \
     src/core/libraries/libc_internal/libc_internal_math.c -o "$OUT/libc_internal_str_test" -lm
 "$OUT/libc_internal_str_test"
+# Its calendar: every day of 800 years both ways, and mktime bringing fields into range
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_time_test.c src/core/libraries/libc_internal/libc_internal_time.c \
+    -o "$OUT/libc_internal_time_test"
+"$OUT/libc_internal_time_test"
+# Its heap and what __cxa_atexit registers: allocations, and each registered function called
+# once, newest first, by its module
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_stdlib_test.c src/core/libraries/libc_internal/libc_internal_stdlib.c \
+    src/core/libraries/libc_internal/mspace_heap.c src/common/run_once.c $L/rthreads/rthreads.c \
+    $L/rthreads/retro_eventcount.c $L/features/features_cpu.c -o "$OUT/libc_internal_stdlib_test" \
+    -lpthread
+"$OUT/libc_internal_stdlib_test"
 # What is done once, where the core had std::call_once: four threads at 2000 of them
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \

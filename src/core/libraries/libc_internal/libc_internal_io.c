@@ -22,6 +22,46 @@ s32 PS4_SYSV_ABI internal_snprintf(char* s, u64 n, VA_ARGS) {
     return libc_snprintf_ctx(s, (size_t)n, &ctx);
 }
 
+s32 PS4_SYSV_ABI internal_vsnprintf(char* s, u64 n, const char* format,
+                                    const va_ctx_list_t* list) {
+    return libc_vsnprintf_list(s, (size_t)n, format, list);
+}
+
+/* What the library prints goes to the log, a line of at most LIBC_PRINT_MAX characters (the
+ * rest is cut; the length returned is the whole's), without the line's own end */
+#define LIBC_PRINT_MAX 1024
+
+static void print_line(const char* func, char* text, int len) {
+    if (len >= LIBC_PRINT_MAX) {
+        len = LIBC_PRINT_MAX - 1;
+    }
+    while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r')) {
+        text[--len] = '\0';
+    }
+    c_log(C_LOG_LIB_LIBC_INTERNAL, C_LOG_LEVEL_INFO, func, "%s", text);
+}
+
+s32 PS4_SYSV_ABI internal_printf(VA_ARGS) {
+    char text[LIBC_PRINT_MAX];
+    int len;
+    VA_CTX(ctx);
+    len = libc_snprintf_ctx(text, sizeof(text), &ctx);
+    print_line("printf", text, len);
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_vprintf(const char* format, const va_ctx_list_t* list) {
+    char text[LIBC_PRINT_MAX];
+    const int len = libc_vsnprintf_list(text, sizeof(text), format, list);
+    print_line("vprintf", text, len);
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_puts(const char* s) {
+    c_log(C_LOG_LIB_LIBC_INTERNAL, C_LOG_LEVEL_INFO, "puts", "%s", s != NULL ? s : "(null)");
+    return 0;
+}
+
 /* Constants for tracking accurate file indexes.
  * Since the file struct is exposed to the application, accuracy is important. */
 #define LIBC_INITIAL_FILES 5

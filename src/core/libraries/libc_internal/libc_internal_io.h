@@ -79,6 +79,13 @@ typedef struct OrbisFILE {
 } OrbisFILE;
 
 s32 PS4_SYSV_ABI internal_snprintf(char* s, u64 n, VA_ARGS);
+/* @list is the caller's va_list */
+s32 PS4_SYSV_ABI internal_vsnprintf(char* s, u64 n, const char* format,
+                                    const va_ctx_list_t* list);
+/* printf, vprintf and puts write a line to the log: there is no standard output */
+s32 PS4_SYSV_ABI internal_printf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vprintf(const char* format, const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_puts(const char* s);
 void PS4_SYSV_ABI internal__Lockfilelock(OrbisFILE* file);
 void PS4_SYSV_ABI internal__Unlockfilelock(OrbisFILE* file);
 OrbisFILE* PS4_SYSV_ABI internal__Fofind(void);

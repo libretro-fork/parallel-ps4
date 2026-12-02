@@ -699,6 +699,11 @@ static int _vsnprintf(out_fct_type out, char* buffer, size_t maxlen, const char*
     return (int)idx;
 }
 
+int libc_vsnprintf_list(char* s, size_t n, const char* format, const va_ctx_list_t* list) {
+    va_ctx_list_t copy = *list;
+    return _vsnprintf(_out_buffer, s, n, format, &copy);
+}
+
 int libc_snprintf_ctx(char* s, size_t n, va_ctx_t* ctx) {
     const char* format = (const char*)va_arg_ptr(&ctx->list);
     return _vsnprintf(_out_buffer, s, n, format, &ctx->list);

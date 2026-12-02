@@ -253,7 +253,8 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	app_content/app_content.c invitation_dialog/invitation_dialog.c libc_internal/libc_internal_io.c \
 	libc_internal/libc_internal_math.c libc_internal/libc_internal_printf.c \
 	libc_internal/libc_internal_memory.c libc_internal/libc_internal_str.c \
-	libc_internal/mspace_heap.c \
+	libc_internal/mspace_heap.c libc_internal/libc_internal_stdlib.c \
+	libc_internal/libc_internal_time.c \
 	libc_internal/libc_internal_threads.c pad/pad.c playgo/playgo.c sysmodule/sysmodule.c \
 	sysmodule/sysmodule_internal.c playgo/playgo_dialog.c system/commondialog.c \
 	web_browser_dialog/webbrowserdialog.c zlib/zlib.c music/music_player_service.c \
