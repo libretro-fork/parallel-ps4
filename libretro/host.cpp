@@ -249,23 +249,47 @@ static void FrameThread(void*) {
 // A stall report (Core::StallReport) once the game's time has been held for the GPU for 600 of
 // the frontend's frames (10 seconds at 60): the GPU never caught up, and with the game's time
 // stopped no wait of the game's ever times out to say so. Woken by the frontend's frames,
-// as FrameThread is; does nothing else.
+// as FrameThread is; does nothing else. Three more reports follow the first, 10 seconds on.
 static void StallWatch(void*) {
     thread_name_set("shadPS4:StallWatch");
+    int more = 0;
+    std::uint32_t next = 0;
     for (;;) {
         const int key = wakes.vblank.Prepare();
         if (retro_atomic_load_acquire_int(&shared->quit) != 0) {
             wakes.vblank.Cancel();
             return;
         }
-        const int since = retro_atomic_load_acquire_int(&held_since);
-        if (since != 0) {
-            const std::uint32_t now =
-                static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&shared->vblank_ticks));
+        const std::uint32_t now =
+            static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&shared->vblank_ticks));
+        if (more != 0) {
+            // The reports after the first: three, 13 of the frontend's frames apart, 600
+            // frames (10 seconds at 60) after it. By then a game that went on is in whatever
+            // state it stays in, and one whose own frames take longer than 13 of the
+            // frontend's (Code Vein's 30 to 50 after a scripted scene) is caught at another
+            // point of its frame each time, where one report shows its threads at one
+            // instant only.
+            if (static_cast<std::int32_t>(now - next) >= 0) {
+                wakes.vblank.Cancel();
+                Core::StallReport("after the report before this one, for where the game's "
+                                  "threads are at another moment");
+                if (--more == 0) {
+                    return;
+                }
+                next = static_cast<std::uint32_t>(
+                           retro_atomic_load_acquire_int(&shared->vblank_ticks)) +
+                       13;
+                continue;
+            }
+        } else if (const int since = retro_atomic_load_acquire_int(&held_since); since != 0) {
             if (now - static_cast<std::uint32_t>(since - 1) >= 600) {
                 wakes.vblank.Cancel();
                 Core::StallReport("the game's time held 600 frames for its GPU to catch up");
-                return;
+                more = 3;
+                next = static_cast<std::uint32_t>(
+                           retro_atomic_load_acquire_int(&shared->vblank_ticks)) +
+                       600;
+                continue;
             }
         }
         wakes.vblank.Wait(key);

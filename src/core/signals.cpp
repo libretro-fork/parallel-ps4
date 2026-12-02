@@ -46,6 +46,14 @@ namespace Core {
 
 static LONG WINAPI CrashReport(EXCEPTION_POINTERS* info) noexcept;
 
+// The access faults handled so far (a page the GPU side watches, written or read by the game),
+// and the last one's address and code address: for a stall report, where a game thread found
+// at the same instruction each time may be taking a fault there every time round
+static retro_atomic_int_t fault_reads{0};
+static retro_atomic_int_t fault_writes{0};
+static retro_atomic_64_t fault_last_addr{0};
+static retro_atomic_64_t fault_last_rip{0};
+
 static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     using namespace Libraries::Kernel;
     const auto* signals = Signals::Instance();
@@ -77,6 +85,16 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
         static_protection_exception = true; // Windows static guest red-zone protection
         handled = signals->DispatchAccessViolation(
             pExp, reinterpret_cast<void*>(pExp->ExceptionRecord->ExceptionInformation[1]));
+        if (handled) {
+            retro_atomic_fetch_add_int(
+                pExp->ExceptionRecord->ExceptionInformation[0] == 0 ? &fault_reads : &fault_writes,
+                1);
+            retro_atomic_store_relaxed_64(
+                &fault_last_addr,
+                static_cast<int64_t>(pExp->ExceptionRecord->ExceptionInformation[1]));
+            retro_atomic_store_relaxed_64(&fault_last_rip, static_cast<int64_t>(
+                                                               reinterpret_cast<u64>(address)));
+        }
         break;
     case EXCEPTION_ILLEGAL_INSTRUCTION:
         guest_info._si_signo = POSIX_SIGILL;
@@ -869,16 +887,23 @@ void InstallCrashReport() {
 }
 
 void StallReport(const char* why) {
-    // Three at most, a while apart: a GPU that is slow rather than stuck is somewhere else
-    // each time
+    // Six at most: a GPU that is slow rather than stuck is somewhere else each time (four
+    // from the watch of the game's time, and two of a wait's that times out)
     static retro_atomic_int_t told{0};
-    if (retro_atomic_fetch_add_int(&told, 1) >= 3) {
+    if (retro_atomic_fetch_add_int(&told, 1) >= 6) {
         return;
     }
     char gpu[512];
     gnm_gpu_describe(gpu, sizeof(gpu));
     LOG_CRITICAL(Debug, "The game looks stuck (%s). GPU: %s", why, gpu);
 #if defined(_WIN32)
+    LOG_CRITICAL(Debug,
+                 "Access faults handled so far: %d reads, %d writes; the last at 0x%llx from %s",
+                 retro_atomic_load_relaxed_int(&fault_reads),
+                 retro_atomic_load_relaxed_int(&fault_writes),
+                 static_cast<unsigned long long>(retro_atomic_load_relaxed_64(&fault_last_addr)),
+                 (DescribeAddress(static_cast<u64>(retro_atomic_load_relaxed_64(&fault_last_rip))))
+                     .c_str());
     LOG_CRITICAL(Debug, "Where the game's threads are:");
     LogOtherGameThreads();
     LOG_CRITICAL(Debug, "Where the emulator's threads are:");
