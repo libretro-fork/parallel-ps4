@@ -183,6 +183,9 @@ void WatchQuit() {
 // (admitted_ticks), not the frontend's.
 static constexpr std::uint32_t FrameGpuSlack = 4;
 static retro_atomic_int_t admitted_ticks;
+/// The frontend's frame count when FrameThread began holding the game's time for the GPU, plus
+/// one; 0 while it holds nothing (StallWatch)
+static retro_atomic_int_t held_since;
 
 static void FrameThread(void*) {
     thread_name_set("shadPS4:Frames");
@@ -213,7 +216,10 @@ static void FrameThread(void*) {
           if (started >= FrameGpuSlack) {
             const std::uint32_t owed = issued[started % FrameGpuSlack];
             if (!gnm_gpu_caught_up(owed)) {
-              if (!gnm_gpu_wait_caught_up(owed, &shared->quit)) {
+              retro_atomic_store_release_int(&held_since, static_cast<int>(now + 1));
+              const bool caught_up = gnm_gpu_wait_caught_up(owed, &shared->quit);
+              retro_atomic_store_release_int(&held_since, 0);
+              if (!caught_up) {
                 return;
               }
               // The frontend's frames that came meanwhile are dropped: this one starts,
@@ -237,6 +243,32 @@ static void FrameThread(void*) {
         // The vblanks of the frames started (WaitVblankTicks)
         wakes.vblank.Notify();
         audio_mix_notify_room();
+    }
+}
+
+// A stall report (Core::StallReport) once the game's time has been held for the GPU for 600 of
+// the frontend's frames (10 seconds at 60): the GPU never caught up, and with the game's time
+// stopped no wait of the game's ever times out to say so. Woken by the frontend's frames,
+// as FrameThread is; does nothing else.
+static void StallWatch(void*) {
+    thread_name_set("shadPS4:StallWatch");
+    for (;;) {
+        const int key = wakes.vblank.Prepare();
+        if (retro_atomic_load_acquire_int(&shared->quit) != 0) {
+            wakes.vblank.Cancel();
+            return;
+        }
+        const int since = retro_atomic_load_acquire_int(&held_since);
+        if (since != 0) {
+            const std::uint32_t now =
+                static_cast<std::uint32_t>(retro_atomic_load_acquire_int(&shared->vblank_ticks));
+            if (now - static_cast<std::uint32_t>(since - 1) >= 600) {
+                wakes.vblank.Cancel();
+                Core::StallReport("the game's time held 600 frames for its GPU to catch up");
+                return;
+            }
+        }
+        wakes.vblank.Wait(key);
     }
 }
 
@@ -414,6 +446,7 @@ int RunEmulator(const char* argument) {
 
     sthread_detach(sthread_create([](void *) { PumpInput(); }, nullptr));
     sthread_detach(sthread_create(FrameThread, nullptr));
+    sthread_detach(sthread_create(StallWatch, nullptr));
 
     Common::Log::Setup("shadps4.log");
     Core::InstallCrashReport();
