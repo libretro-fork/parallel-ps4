@@ -222,6 +222,13 @@ for san in address,undefined thread; do
         $L/features/features_cpu.c -o "$OUT/node_pool_test" -lpthread
     "$OUT/node_pool_test"
 done
+# The heap sceLibcMspaceCreate makes in a caller's memory: 200000 allocations, aligned
+# allocations, resizes and frees, every block's bytes kept and the heap whole at the end. It has
+# no threads of its own (its caller holds the game's mutex), so the address sanitizer only.
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/mspace_heap_test.c src/core/libraries/libc_internal/mspace_heap.c \
+    -o "$OUT/mspace_heap_test"
+"$OUT/mspace_heap_test"
 # What is done once, where the core had std::call_once: four threads at 2000 of them
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \
