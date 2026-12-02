@@ -107,12 +107,13 @@ int main(void) {
     CHECK(calls == 2 && order[0] == 3 && order[1] == 1);
     internal___cxa_finalize(&dso_a);
     CHECK(calls == 2);
+    CHECK(internal_atexit(note) == 0);
     internal___cxa_finalize(NULL);
-    CHECK(calls == 4 && order[2] == 4 && order[3] == 2);
+    CHECK(calls == 5 && order[2] == 0 && order[3] == 4 && order[4] == 2);
     internal___cxa_finalize(NULL);
-    CHECK(calls == 4);
+    CHECK(calls == 5);
 
-    for (i = 4; i < LIBC_ATEXIT_MAX; i++) {
+    for (i = 5; i < LIBC_ATEXIT_MAX; i++) {
         CHECK(internal___cxa_atexit(note, NULL, &dso_b) == 0);
     }
     CHECK(internal___cxa_atexit(note, NULL, &dso_b) == -1 && logged == 3);

@@ -140,3 +140,7 @@ s64 PS4_SYSV_ABI internal_mktime(libc_tm_t* tm) {
     local = libc_tm_to_time(tm);
     return local == -1 && tm->tm_year != 69 ? -1 : local - local_offset();
 }
+
+double PS4_SYSV_ABI internal_difftime(s64 end, s64 start) {
+    return (double)(end - start);
+}

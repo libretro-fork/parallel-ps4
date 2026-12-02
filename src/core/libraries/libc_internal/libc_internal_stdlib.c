@@ -167,3 +167,7 @@ void PS4_SYSV_ABI internal___cxa_pure_virtual(void) {
     c_unreachable(__FILE__, __LINE__, "__cxa_pure_virtual",
                   "a library of the game called a pure virtual function");
 }
+
+s32 PS4_SYSV_ABI internal_atexit(libc_atexit_fn fn) {
+    return internal___cxa_atexit(fn, NULL, NULL);
+}

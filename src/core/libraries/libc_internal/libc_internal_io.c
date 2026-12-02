@@ -73,6 +73,73 @@ s32 PS4_SYSV_ABI internal_puts(const char* s) {
     return 0;
 }
 
+/* The library's stdin, stdout and stderr: FILEs of their own with the handles 0, 1 and 2,
+ * which a caller gets by the library's objects _Stdin, _Stdout and _Stderr. What is written
+ * to stdout or stderr is a line in the log; any other FILE here was opened for reading. */
+static OrbisFILE std_streams[3];
+
+OrbisFILE* libc_internal_std_stream(int which) {
+    OrbisFILE* const f = &std_streams[which];
+    f->_Idx = (u8)which;
+    f->_Handle = which;
+    f->_file = (s16)which;
+    return f;
+}
+
+static int is_std_out(const OrbisFILE* file) {
+    return file == &std_streams[1] || file == &std_streams[2];
+}
+
+s32 PS4_SYSV_ABI internal_fprintf(VA_ARGS) {
+    char text[LIBC_PRINT_MAX];
+    OrbisFILE* file;
+    int len;
+    VA_CTX(ctx);
+    file = (OrbisFILE*)va_arg_ptr(&ctx.list);
+    len = libc_snprintf_ctx(text, sizeof(text), &ctx);
+    if (!is_std_out(file)) {
+        return -1;
+    }
+    print_line("fprintf", text, len);
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_vfprintf(OrbisFILE* file, const char* format,
+                                   const va_ctx_list_t* list) {
+    char text[LIBC_PRINT_MAX];
+    int len;
+    if (!is_std_out(file)) {
+        return -1;
+    }
+    len = libc_vsnprintf_list(text, sizeof(text), format, list);
+    print_line("vfprintf", text, len);
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_fputs(const char* s, OrbisFILE* file) {
+    if (!is_std_out(file)) {
+        return -1;
+    }
+    c_log(C_LOG_LIB_LIBC_INTERNAL, C_LOG_LEVEL_INFO, "fputs", "%s", s);
+    return 0;
+}
+
+u64 PS4_SYSV_ABI internal_fwrite(const char* ptr, u64 size, u64 count, OrbisFILE* file) {
+    char text[LIBC_PRINT_MAX];
+    u64 len;
+    if (!is_std_out(file) || size == 0 || count == 0 || count > (u64)-1 / size) {
+        return 0;
+    }
+    len = size * count;
+    if (len >= sizeof(text)) {
+        len = sizeof(text) - 1;
+    }
+    memcpy(text, ptr, (size_t)len);
+    text[len] = '\0';
+    print_line("fwrite", text, (int)len);
+    return count;
+}
+
 /* Constants for tracking accurate file indexes.
  * Since the file struct is exposed to the application, accuracy is important. */
 #define LIBC_INITIAL_FILES 5

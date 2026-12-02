@@ -89,6 +89,15 @@ s32 PS4_SYSV_ABI internal_vsprintf(char* s, const char* format, const va_ctx_lis
 s32 PS4_SYSV_ABI internal_printf(VA_ARGS);
 s32 PS4_SYSV_ABI internal_vprintf(const char* format, const va_ctx_list_t* list);
 s32 PS4_SYSV_ABI internal_puts(const char* s);
+/* stdin, stdout, stderr by 0, 1, 2: what the library's objects _Stdin, _Stdout and _Stderr
+ * are. To stdout and stderr these write a line to the log; to any other FILE they fail
+ * (-1, or 0 items), files being opened here for reading. */
+OrbisFILE* libc_internal_std_stream(int which);
+s32 PS4_SYSV_ABI internal_fprintf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vfprintf(OrbisFILE* file, const char* format,
+                                   const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_fputs(const char* s, OrbisFILE* file);
+u64 PS4_SYSV_ABI internal_fwrite(const char* ptr, u64 size, u64 count, OrbisFILE* file);
 void PS4_SYSV_ABI internal__Lockfilelock(OrbisFILE* file);
 void PS4_SYSV_ABI internal__Unlockfilelock(OrbisFILE* file);
 OrbisFILE* PS4_SYSV_ABI internal__Fofind(void);

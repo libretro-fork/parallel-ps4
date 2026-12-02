@@ -89,6 +89,14 @@ double PS4_SYSV_ABI internal_strtod(const char* s, char** end);
 float PS4_SYSV_ABI internal_strtof(const char* s, char** end);
 double PS4_SYSV_ABI internal_atof(const char* s);
 
+/* The tables tolower and toupper read in the caller's own code, as _Getpctype's */
+const s16* PS4_SYSV_ABI internal__Getptolower(void);
+const s16* PS4_SYSV_ABI internal__Getptoupper(void);
+/* The "C" locale's: the string itself; the length it has is returned */
+size_t PS4_SYSV_ABI internal_strxfrm(char* dest, const char* src, size_t n);
+/* Sets @n bytes, or the @smax there are and an error (EINVAL) when @n is more */
+s32 PS4_SYSV_ABI internal_memset_s(void* s, size_t smax, s32 c, size_t n);
+
 RETRO_END_DECLS
 
 #endif

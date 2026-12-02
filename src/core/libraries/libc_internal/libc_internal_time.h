@@ -44,6 +44,7 @@ libc_tm_t* PS4_SYSV_ABI internal_gmtime_s(const s64* timer, libc_tm_t* out);
 libc_tm_t* PS4_SYSV_ABI internal_localtime(const s64* timer);
 libc_tm_t* PS4_SYSV_ABI internal_localtime_s(const s64* timer, libc_tm_t* out);
 s64 PS4_SYSV_ABI internal_mktime(libc_tm_t* tm);
+double PS4_SYSV_ABI internal_difftime(s64 end, s64 start);
 
 RETRO_END_DECLS
 

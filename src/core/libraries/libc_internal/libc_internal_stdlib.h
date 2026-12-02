@@ -43,6 +43,9 @@ size_t PS4_SYSV_ABI internal_malloc_usable_size(void* ptr);
 s32 PS4_SYSV_ABI internal___cxa_atexit(libc_atexit_fn fn, void* arg, void* dso);
 /* Calls what was registered for @dso (for anything, when NULL), newest first, each once */
 void PS4_SYSV_ABI internal___cxa_finalize(void* dso);
+/* atexit: registered for no module, so called at __cxa_finalize(NULL); the function takes no
+ * argument and is given a NULL one, which it does not see */
+s32 PS4_SYSV_ABI internal_atexit(libc_atexit_fn fn);
 
 /* Both stop the emulator with a line in the log saying which it was */
 void PS4_SYSV_ABI internal_abort(void);

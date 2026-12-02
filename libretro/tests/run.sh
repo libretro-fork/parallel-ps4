@@ -234,7 +234,8 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_str_test.c src/core/libraries/libc_internal/libc_internal_str.c \
     src/core/libraries/libc_internal/libc_internal_math.c \
-    src/core/libraries/libc_internal/libc_internal_sort.c $L/compat/compat_strl.c \
+    src/core/libraries/libc_internal/libc_internal_sort.c \
+    src/core/libraries/libc_internal/libc_internal_wchar.c $L/compat/compat_strl.c \
     -o "$OUT/libc_internal_str_test" -lm
 "$OUT/libc_internal_str_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range

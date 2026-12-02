@@ -12,6 +12,7 @@
 #include "core/libraries/libc_internal/libc_internal_math.h"
 #include "core/libraries/libc_internal/libc_internal_sort.h"
 #include "core/libraries/libc_internal/libc_internal_stdlib.h"
+#include "core/libraries/libc_internal/libc_internal_wchar.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
 
 #define CHECK(cond)                                                                            \
@@ -202,6 +203,38 @@ int main(void) {
         internal_qsort(v, 0, sizeof(v[0]), by_int);
         internal_qsort(v, 1, sizeof(v[0]), by_int);
         CHECK(internal_bsearch(&key, v, 0, sizeof(v[0]), by_int) == NULL);
+    }
+    /* The tables of tolower and toupper, and the wide strings (32-bit characters) */
+    CHECK(internal__Getptolower()[-1] == -1 && internal__Getptoupper()[-1] == -1);
+    for (c = 0; c < 256; c++) {
+        CHECK(internal__Getptolower()[c] == internal_tolower(c));
+        CHECK(internal__Getptoupper()[c] == internal_toupper(c));
+    }
+    {
+        static const libc_wchar_t abc[] = {'a', 'b', 0x1f600, 'b', 0};
+        static const libc_wchar_t b[] = {'b', 0};
+        static const libc_wchar_t tail[] = {0x1f600, 'b', 0};
+        libc_wchar_t w[12];
+        char x[8];
+        CHECK(internal_wcslen(abc) == 4 && internal_wcscpy(w, abc) == w);
+        CHECK(internal_wcscmp(w, abc) == 0 && internal_wcscmp(b, abc) > 0);
+        CHECK(internal_wcsncmp(abc, b, 0) == 0 && internal_wcsncmp(abc + 1, b, 1) == 0);
+        CHECK(internal_wcschr(abc, 'b') == abc + 1 && internal_wcsrchr(abc, 'b') == abc + 3);
+        CHECK(internal_wcschr(abc, 'z') == NULL && internal_wcschr(abc, 0) == abc + 4);
+        CHECK(internal_wcsstr(abc, tail) == abc + 2 && internal_wcsstr(b, abc) == NULL);
+        CHECK(internal_wcscat(w, b) == w && internal_wcslen(w) == 5 && w[4] == 'b');
+        CHECK(internal_wcsncat(w, abc, 2) == w && internal_wcslen(w) == 7 && w[6] == 'b');
+        CHECK(internal_wcsncpy(w, b, 4) == w && w[1] == 0 && w[3] == 0 && w[4] == 'b');
+        CHECK(internal_wcsspn(abc, b) == 0 && internal_wcscspn(abc, tail) == 1);
+        CHECK(internal_wcspbrk(abc, tail) == abc + 1 && internal_wcspbrk(b, tail + 2) == NULL);
+        CHECK(internal_wmemset(w, 7, 3) == w && w[2] == 7 && internal_wmemchr(w, 7, 3) == w);
+        CHECK(internal_wmemcpy(w, abc, 5) == w && internal_wmemcmp(w, abc, 5) == 0);
+        CHECK(internal_wmemmove(w + 1, w, 5) == w + 1 && w[1] == 'a' && w[5] == 0);
+        CHECK(internal_iswalpha('q') && !internal_iswalpha(0x1f600) && internal_iswdigit('7'));
+        CHECK(internal_towupper('q') == 'Q' && internal_towlower(0x400) == 0x400);
+        CHECK(internal_strxfrm(x, "abcdefghij", sizeof(x)) == 10 && strcmp(x, "abcdefg") == 0);
+        CHECK(internal_memset_s(x, sizeof(x), 1, 4) == 0 && x[3] == 1 && x[4] == 'e');
+        CHECK(internal_memset_s(x, sizeof(x), 2, 99) == 22 && x[7] == 2);
     }
     internal_srand(1);
     c = internal_rand();
