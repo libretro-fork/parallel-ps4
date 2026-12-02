@@ -42,6 +42,11 @@ float PS4_SYSV_ABI internal_logf(float x);
 double PS4_SYSV_ABI internal_log10(double x);
 float PS4_SYSV_ABI internal_log10f(float x);
 
+/* What the library's isnan, isinf and isfinite call for a double: read from its bits */
+s32 PS4_SYSV_ABI internal___isnan(double x);
+s32 PS4_SYSV_ABI internal___isinf(double x);
+s32 PS4_SYSV_ABI internal___isfinite(double x);
+
 RETRO_END_DECLS
 
 #endif

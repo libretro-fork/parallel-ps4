@@ -229,6 +229,12 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     libretro/tests/mspace_heap_test.c src/core/libraries/libc_internal/mspace_heap.c \
     -o "$OUT/mspace_heap_test"
 "$OUT/mspace_heap_test"
+# The core's own libSceLibcInternal: _Stoul and _Stoll against numbers with their answers, the
+# character table against the "C" locale, strstr, strncat and the isnan family
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_str_test.c src/core/libraries/libc_internal/libc_internal_str.c \
+    src/core/libraries/libc_internal/libc_internal_math.c -o "$OUT/libc_internal_str_test" -lm
+"$OUT/libc_internal_str_test"
 # What is done once, where the core had std::call_once: four threads at 2000 of them
 for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \

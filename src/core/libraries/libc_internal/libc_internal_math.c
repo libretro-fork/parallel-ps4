@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include <math.h>
+#include <string.h>
 
 #include "core/libraries/libc_internal/libc_internal_math.h"
 
@@ -109,4 +110,27 @@ double PS4_SYSV_ABI internal_log10(double x) {
 
 float PS4_SYSV_ABI internal_log10f(float x) {
     return log10f(x);
+}
+
+#define DOUBLE_EXPONENT 0x7ff0000000000000ull
+#define DOUBLE_FRACTION 0x000fffffffffffffull
+
+static u64 double_bits(double x) {
+    u64 bits;
+    memcpy(&bits, &x, sizeof(bits));
+    return bits;
+}
+
+s32 PS4_SYSV_ABI internal___isnan(double x) {
+    const u64 bits = double_bits(x);
+    return (bits & DOUBLE_EXPONENT) == DOUBLE_EXPONENT && (bits & DOUBLE_FRACTION) != 0;
+}
+
+s32 PS4_SYSV_ABI internal___isinf(double x) {
+    const u64 bits = double_bits(x);
+    return (bits & DOUBLE_EXPONENT) == DOUBLE_EXPONENT && (bits & DOUBLE_FRACTION) == 0;
+}
+
+s32 PS4_SYSV_ABI internal___isfinite(double x) {
+    return (double_bits(x) & DOUBLE_EXPONENT) != DOUBLE_EXPONENT;
 }
