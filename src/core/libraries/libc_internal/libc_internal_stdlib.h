@@ -74,6 +74,11 @@ void PS4_SYSV_ABI internal_xbad_function_call(void);
 void PS4_SYSV_ABI internal_terminate(void);
 void PS4_SYSV_ABI internal_stack_chk_fail(void);
 
+/* exit calls what atexit and __cxa_atexit registered, then stops the emulator with a line
+ * in the log, as abort does; _Exit and quick_exit stop it at once */
+void PS4_SYSV_ABI internal_exit(s32 status);
+void PS4_SYSV_ABI internal__Exit(s32 status);
+
 RETRO_END_DECLS
 
 #endif

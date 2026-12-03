@@ -62,6 +62,15 @@ char* PS4_SYSV_ABI internal_asctime_r(const libc_tm_t* tm, char* buf);
 char* PS4_SYSV_ABI internal_ctime(const s64* timer);
 char* PS4_SYSV_ABI internal_ctime_r(const s64* timer, char* buf);
 
+/* strftime's text as a wide string (32-bit characters); a format of 511 characters at most */
+size_t PS4_SYSV_ABI internal_wcsftime(s32* s, size_t max, const s32* format,
+                                      const libc_tm_t* tm);
+/* strftime's other way round, for the "C" locale: reads @s by @format into the fields of
+ * @tm the format names (the others are left as they were; the day of the week and of the
+ * year are not worked out from the date). Where the reading ended, or NULL when @s does
+ * not match. Names in any case, whole or their first three letters. */
+const char* PS4_SYSV_ABI internal_strptime(const char* s, const char* format, libc_tm_t* tm);
+
 RETRO_END_DECLS
 
 #endif

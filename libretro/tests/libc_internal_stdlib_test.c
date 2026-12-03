@@ -138,6 +138,12 @@ int main(void) {
     internal_terminate();
     internal_stack_chk_fail();
     CHECK(stops == 6 && strcmp(stop_func, "__stack_chk_fail") == 0);
+    /* exit: what is registered is called (all of it has been here), then the stop */
+    calls = 0;
+    internal_exit(0);
+    CHECK(calls == 0 && stops == 7 && strcmp(stop_func, "exit") == 0);
+    internal__Exit(1);
+    CHECK(stops == 8 && strcmp(stop_func, "_Exit") == 0);
     printf("libc_internal_stdlib_test: ok\n");
     return 0;
 }

@@ -49,6 +49,14 @@ libc_lldiv_t PS4_SYSV_ABI internal_lldiv(s64 num, s64 den);
 s64 PS4_SYSV_ABI internal_random(void);
 void PS4_SYSV_ABI internal_srandom(u32 seed);
 
+/* The bounds-checked forms (Annex K): the comparison gets @context as its third argument.
+ * qsort_s gives 22 for a NULL array or comparison with something to sort. */
+typedef s32(PS4_SYSV_ABI* libc_compare_s_fn)(const void* a, const void* b, void* context);
+s32 PS4_SYSV_ABI internal_qsort_s(void* base, size_t count, size_t size,
+                                  libc_compare_s_fn compare, void* context);
+void* PS4_SYSV_ABI internal_bsearch_s(const void* key, const void* base, size_t count,
+                                      size_t size, libc_compare_s_fn compare, void* context);
+
 RETRO_END_DECLS
 
 #endif

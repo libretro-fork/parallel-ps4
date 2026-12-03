@@ -115,3 +115,65 @@ s64 PS4_SYSV_ABI internal_random(void) {
 void PS4_SYSV_ABI internal_srandom(u32 seed) {
     random_state = seed;
 }
+
+/* qsort_s and bsearch_s (Annex K): the comparison is handed @context as its third argument */
+static void sift_down_s(u8* base, size_t root, size_t count, size_t size,
+                        libc_compare_s_fn compare, void* context) {
+    for (;;) {
+        size_t child = root * 2 + 1;
+        if (child >= count) {
+            return;
+        }
+        if (child + 1 < count &&
+            compare(base + child * size, base + (child + 1) * size, context) < 0) {
+            child++;
+        }
+        if (compare(base + root * size, base + child * size, context) >= 0) {
+            return;
+        }
+        swap_bytes(base + root * size, base + child * size, size);
+        root = child;
+    }
+}
+
+s32 PS4_SYSV_ABI internal_qsort_s(void* base, size_t count, size_t size,
+                                  libc_compare_s_fn compare, void* context) {
+    u8* const b = (u8*)base;
+    size_t i;
+    if (count != 0 && (base == NULL || compare == NULL)) {
+        return 22;
+    }
+    if (count < 2 || size == 0) {
+        return 0;
+    }
+    for (i = count / 2; i-- > 0;) {
+        sift_down_s(b, i, count, size, compare, context);
+    }
+    for (i = count - 1; i > 0; i--) {
+        swap_bytes(b, b + i * size, size);
+        sift_down_s(b, 0, i, size, compare, context);
+    }
+    return 0;
+}
+
+void* PS4_SYSV_ABI internal_bsearch_s(const void* key, const void* base, size_t count,
+                                      size_t size, libc_compare_s_fn compare, void* context) {
+    const u8* b = (const u8*)base;
+    if (count != 0 && (key == NULL || base == NULL || compare == NULL)) {
+        return NULL;
+    }
+    while (count > 0) {
+        const u8* const mid = b + (count / 2) * size;
+        const s32 order = compare(key, mid, context);
+        if (order == 0) {
+            return (void*)mid;
+        }
+        if (order > 0) {
+            b = mid + size;
+            count -= count / 2 + 1;
+        } else {
+            count /= 2;
+        }
+    }
+    return NULL;
+}

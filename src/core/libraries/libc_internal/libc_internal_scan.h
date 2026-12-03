@@ -27,6 +27,14 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list);
 /* The same from a file (one opened by the library's fopen; the standard input has nothing
  * to read). What was looked at and not taken is put back. */
 int libc_vfscanf_list(OrbisFILE* file, const char* format, va_ctx_list_t* list);
+/* The same from a wide string by a wide format (512 characters of format at most; its
+ * characters above 255 match nothing). %s stores a narrow string, a character above 255 as
+ * a '?', and %ls a wide one. */
+int libc_vswscanf_list(const s32* s, const s32* format, va_ctx_list_t* list);
+/* The bounds-checked form (Annex K): after the pointer of each %s, %c and %[ comes the
+ * number of characters it holds; a string that does not fit there with its end is not
+ * stored (an empty one is) and the reading ends */
+int libc_vsscanf_s_list(const char* s, const char* format, va_ctx_list_t* list);
 /* @value as the x87's 80-bit number, in @out's first 10 bytes, the other 6 zeroed */
 void libc_double_to_x87(double value, u8 out[16]);
 
@@ -36,6 +44,11 @@ s32 PS4_SYSV_ABI internal_vsscanf(const char* s, const char* format,
 s32 PS4_SYSV_ABI internal_fscanf(VA_ARGS);
 s32 PS4_SYSV_ABI internal_vfscanf(OrbisFILE* file, const char* format,
                                   const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_swscanf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vswscanf(const s32* s, const s32* format, const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_sscanf_s(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vsscanf_s(const char* s, const char* format,
+                                    const va_ctx_list_t* list);
 /* No standard input: the end of the file at once (-1) */
 s32 PS4_SYSV_ABI internal_scanf(VA_ARGS);
 s32 PS4_SYSV_ABI internal_vscanf(const char* format, const va_ctx_list_t* list);

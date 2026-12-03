@@ -92,12 +92,17 @@ s64 kernel_write(s32 fd, const void* buf, u64 nbytes) {
     return (s64)nbytes;
 }
 
+/* The log, a stand-in: the last line is kept */
+static char last_log[256];
 void c_log(enum c_log_class log_class, enum c_log_level level, const char* func, const char* fmt,
            ...) {
+    va_list ap;
     (void)log_class;
     (void)level;
     (void)func;
-    (void)fmt;
+    va_start(ap, fmt);
+    vsnprintf(last_log, sizeof(last_log), fmt, ap);
+    va_end(ap);
 }
 
 s32 PS4_SYSV_ABI internal__Mtxinit(kernel_pthread_mutex_t* mtx, const char* name) {
@@ -306,6 +311,36 @@ static void test_scanning(void) {
     CHECK(internal_fseek(f, 65536 - 8, 0) == 0);
     CHECK(fsc(f, "%3d%4d %7c", &a, &b, want) == 3 && a == 0 && b == 8191 &&
           memcmp(want, "0008192", 7) == 0);
+    /* The wide forms: a file's byte is a character */
+    {
+        s32 wline[16];
+        static const s32 hello[] = {'h', 'i', 0x3042, 0};
+        CHECK(internal_fseek(f, 64, 0) == 0);
+        CHECK(internal_fgetwc(f) == '0' && internal_ungetwc('9', f) == '9' &&
+              internal_ungetwc(0x3042, f) == -1);
+        CHECK(internal_fgetws(wline, 16, f) == wline && wline[0] == '9' && wline[6] == '8' &&
+              wline[7] == '\n' && wline[8] == 0);
+        CHECK(internal_fputwc('a', f) == -1 && internal_fputws(hello, f) == -1);
+        CHECK(internal_fputwc(0x3042, libc_internal_std_stream(1)) == 0x3042);
+        CHECK(internal_fputws(hello, libc_internal_std_stream(2)) == 0);
+        CHECK(internal_getwchar() == -1 && internal_putwchar('q') == 'q');
+        CHECK(internal_fwide(f, 1) == 1 && internal_fwide(f, -5) == -1 && internal_fwide(f, 0) == 0);
+    }
+    {
+        static const s32 wf[] = {'%', 'd', '-', '%', 'l', 's', 0};
+        static const s32 ws[] = {0x3042, 'z', 0};
+        u64 stack[2];
+        va_ctx_list_t list;
+        stack[0] = 42;
+        stack[1] = (u64)(size_t)ws;
+        memset(&list, 0, sizeof(list));
+        list.gp_offset = 48;
+        list.fp_offset = 304;
+        list.overflow_arg_area = stack;
+        CHECK(internal_vwprintf(wf, &list) == 5);
+        CHECK(strcmp(last_log, "42-?z") == 0);
+        CHECK(internal_vfwprintf(f, wf, &list) == -1);
+    }
     CHECK(internal_fclose(f) == 0);
     CHECK(fsc(libc_internal_std_stream(0), "%d", &a, NULL, NULL) == -1);
 }

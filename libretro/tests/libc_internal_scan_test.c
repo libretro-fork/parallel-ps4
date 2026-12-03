@@ -213,7 +213,58 @@ static void test_wide(void) {
     CHECK(internal_wcstof(fraction, NULL) == 25.0f);
 }
 
+/* The same hand-over for the wide and the bounds-checked forms: 8 bytes an argument */
+static int scan_list(int which, const void* s, const void* format, u64 a, u64 b, u64 c, u64 d) {
+    u64 stack[4];
+    va_ctx_list_t list;
+    stack[0] = a;
+    stack[1] = b;
+    stack[2] = c;
+    stack[3] = d;
+    memset(&list, 0, sizeof(list));
+    list.gp_offset = 48;
+    list.fp_offset = 304;
+    list.overflow_arg_area = stack;
+    return which ? libc_vsscanf_s_list((const char*)s, (const char*)format, &list)
+                 : libc_vswscanf_list((const s32*)s, (const s32*)format, &list);
+}
+#define P(x) ((u64)(size_t)(x))
+
+static void test_wide_and_checked(void) {
+    static const s32 text[] = {'1', '2', ' ', 'a', 0x3042, 'b', ' ', '-', '3', '.', '5', ' ', 0x3042, 'x', 0};
+    static const s32 format[] = {'%', 'd', ' ', '%', 's', ' ', '%', 'l', 'f', ' ', '%', 'l', 's', 0};
+    static const s32 set_format[] = {'%', '*', 'd', ' ', '%', '[', '^', ' ', ']', 0};
+    static const s32 lit_format[] = {'1', '2', ' ', 'a', 0x3042, 0};
+    s32 i = 0;
+    double d = 0;
+    char word[8];
+    s32 wide[8];
+    char small[4];
+    /* A wide string by a wide format: %s narrow (the character above 255 a '?'), %ls wide */
+    CHECK(scan_list(0, text, format, P(&i), P(word), P(&d), P(wide)) == 4 && i == 12 &&
+          strcmp(word, "a?b") == 0 && d == -3.5 && wide[0] == 0x3042 && wide[1] == 'x' &&
+          wide[2] == 0);
+    /* A character above 255 is in a negated set */
+    CHECK(scan_list(0, text, set_format, P(word), 0, 0, 0) == 1 && strcmp(word, "a?b") == 0);
+    /* and in a format matches nothing */
+    CHECK(scan_list(0, text, lit_format, 0, 0, 0, 0) == 0);
+    /* The bounds-checked form: a size after each string's pointer */
+    CHECK(scan_list(1, "abc 42", "%s %d", P(small), 4, P(&i), 0) == 2 &&
+          strcmp(small, "abc") == 0 && i == 42);
+    small[0] = 'z';
+    i = 7;
+    CHECK(scan_list(1, "abcd 42", "%s %d", P(small), 4, P(&i), 0) == 0 && small[0] == 0 &&
+          i == 7);
+    CHECK(scan_list(1, "xy", "%2c", P(small), 2, 0, 0) == 1 && small[0] == 'x' &&
+          small[1] == 'y');
+    small[0] = 'z';
+    CHECK(scan_list(1, "xy", "%2c", P(small), 1, 0, 0) == 0 && small[0] == 0);
+    CHECK(scan_list(1, "7 ab", "%d %[a-z]", P(&i), P(small), 3, 0) == 2 && i == 7 &&
+          strcmp(small, "ab") == 0);
+}
+
 int main(void) {
+    test_wide_and_checked();
     test_integers();
     test_floats();
     test_strings();

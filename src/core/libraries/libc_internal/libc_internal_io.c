@@ -908,3 +908,112 @@ s32 PS4_SYSV_ABI internal_swprintf(VA_ARGS) {
     format = (const s32*)va_arg_ptr(&ctx.list);
     return internal_vswprintf(s, n, format, &ctx.list);
 }
+
+/* The wide forms of the file functions, by the "C" locale: a file's byte is a character
+ * and a character above 255 has no byte (the end-of-file value, -1, is given for it). To
+ * stdout and stderr a wide text is a line in the log, a character above 255 as a '?'. */
+s32 PS4_SYSV_ABI internal_fgetwc(OrbisFILE* file) {
+    return internal_fgetc(file);
+}
+
+s32 PS4_SYSV_ABI internal_getwchar(void) {
+    return -1;
+}
+
+s32 PS4_SYSV_ABI internal_ungetwc(s32 c, OrbisFILE* file) {
+    return c < 0 || c > 255 ? -1 : internal_ungetc(c, file);
+}
+
+s32* PS4_SYSV_ABI internal_fgetws(s32* s, s32 n, OrbisFILE* file) {
+    s32 len = 0;
+    if (n <= 0 || file == NULL || is_std_stream(file)) {
+        return NULL;
+    }
+    while (len < n - 1) {
+        const s32 c = internal_fgetc(file);
+        if (c < 0) {
+            break;
+        }
+        s[len++] = c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    if (len == 0) {
+        return NULL;
+    }
+    s[len] = 0;
+    return s;
+}
+
+s32 PS4_SYSV_ABI internal_fputwc(s32 c, OrbisFILE* file) {
+    return is_std_out(file) ? c : -1;
+}
+
+s32 PS4_SYSV_ABI internal_putwchar(s32 c) {
+    return c;
+}
+
+/* A wide text as a line of the log */
+static void print_wide_line(const char* func, const s32* text, int len) {
+    char narrow[LIBC_PRINT_MAX];
+    int i;
+    if (len >= LIBC_PRINT_MAX) {
+        len = LIBC_PRINT_MAX - 1;
+    }
+    for (i = 0; i < len; i++) {
+        narrow[i] = (char)(text[i] > 0 && text[i] < 256 ? text[i] : '?');
+    }
+    narrow[len] = 0;
+    print_line(func, narrow, len);
+}
+
+s32 PS4_SYSV_ABI internal_fputws(const s32* s, OrbisFILE* file) {
+    int len = 0;
+    if (!is_std_out(file) || s == NULL) {
+        return -1;
+    }
+    while (s[len] != 0 && len < LIBC_PRINT_MAX) {
+        len++;
+    }
+    print_wide_line("fputws", s, len);
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_vfwprintf(OrbisFILE* file, const s32* format,
+                                    const va_ctx_list_t* list) {
+    s32 text[LIBC_PRINT_MAX];
+    int len;
+    if (!is_std_out(file)) {
+        return -1;
+    }
+    len = libc_vswprintf_list(text, LIBC_PRINT_MAX, format, list);
+    print_wide_line("vfwprintf", text, len);
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_vwprintf(const s32* format, const va_ctx_list_t* list) {
+    return internal_vfwprintf(libc_internal_std_stream(1), format, list);
+}
+
+s32 PS4_SYSV_ABI internal_fwprintf(VA_ARGS) {
+    OrbisFILE* file;
+    const s32* format;
+    VA_CTX(ctx);
+    file = (OrbisFILE*)va_arg_ptr(&ctx.list);
+    format = (const s32*)va_arg_ptr(&ctx.list);
+    return internal_vfwprintf(file, format, &ctx.list);
+}
+
+s32 PS4_SYSV_ABI internal_wprintf(VA_ARGS) {
+    const s32* format;
+    VA_CTX(ctx);
+    format = (const s32*)va_arg_ptr(&ctx.list);
+    return internal_vfwprintf(libc_internal_std_stream(1), format, &ctx.list);
+}
+
+/* A file is not kept as narrow or wide: what is asked for is what is answered */
+s32 PS4_SYSV_ABI internal_fwide(OrbisFILE* file, s32 mode) {
+    (void)file;
+    return mode > 0 ? 1 : mode < 0 ? -1 : 0;
+}

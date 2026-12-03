@@ -92,7 +92,9 @@ void libc_double_to_x87(double value, u8 out[16]) {
 
 typedef struct scan_src {
     const char* s;  /* a string: where the reading is */
+    const s32* ws;   /* or a wide string */
     OrbisFILE* file; /* or a file */
+    int secure;      /* the bounds-checked forms: a size follows each string's pointer */
     unsigned char win[SCAN_WINDOW];
     size_t have;     /* characters of the file in the window */
     int ended;       /* the file's end was read */
@@ -100,6 +102,10 @@ typedef struct scan_src {
 } scan_src_t;
 
 static int src_peek(scan_src_t* src, size_t k) {
+    if (src->ws != NULL) {
+        const s32 c = src->ws[k];
+        return c == 0 ? -1 : (int)(c < 0 ? 0x7fffffff : c);
+    }
     if (src->file == NULL) {
         const unsigned char c = (unsigned char)src->s[k];
         return c == 0 ? -1 : (int)c;
@@ -121,6 +127,10 @@ static int src_peek(scan_src_t* src, size_t k) {
 
 static void src_skip(scan_src_t* src, size_t n) {
     src->taken += n;
+    if (src->ws != NULL) {
+        src->ws += n;
+        return;
+    }
     if (src->file == NULL) {
         src->s += n;
         return;
@@ -438,8 +448,9 @@ static int scan_from(scan_src_t* src, const char* format, va_ctx_list_t* list) {
             u8 in_set[256];
             u8* to = NULL;
             size_t count = 0;
+            size_t room = (size_t)-1; /* characters @to holds, when the caller says */
+            int negate = 0;
             if (conv == '[') {
-                int negate = 0;
                 int first = 1;
                 f++;
                 if (*f == '^') {
@@ -472,18 +483,35 @@ static int scan_from(scan_src_t* src, const char* format, va_ctx_list_t* list) {
             }
             if (!suppress) {
                 to = (u8*)va_arg_ptr(list);
+                if (src->secure) {
+                    room = (size_t)va_arg_gp_u64(list);
+                }
             }
             while (left != 0 && PEEK(0) >= 0) {
-                const unsigned char c = (unsigned char)PEEK(0);
-                if (conv == 's' ? scan_space(c) : conv == '[' ? !in_set[c] : 0) {
+                /* A wide string's character above 255 is in no set but a negated one, and
+                 * is a '?' in a narrow string */
+                const u32 c = (u32)PEEK(0);
+                if (conv == 's' ? scan_space((int)c)
+                                : conv == '[' ? !(c < 256 ? in_set[c] : negate) : 0) {
                     break;
+                }
+                if (to != NULL && count + (conv != 'c') >= room) {
+                    /* It does not fit in what the caller said @to holds: nothing is stored */
+                    if (room != 0) {
+                        if (wide) {
+                            const u32 w = 0;
+                            memcpy(to, &w, sizeof(w));
+                        } else {
+                            to[0] = 0;
+                        }
+                    }
+                    return stored;
                 }
                 if (to != NULL) {
                     if (wide) {
-                        const u32 w = c;
-                        memcpy(to + count * 4, &w, sizeof(w));
+                        memcpy(to + count * 4, &c, sizeof(c));
                     } else {
-                        to[count] = c;
+                        to[count] = (u8)(c > 255 ? '?' : c);
                     }
                 }
                 count++;
@@ -528,6 +556,8 @@ input_end:
 int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
     scan_src_t src;
     src.s = s;
+    src.ws = NULL;
+    src.secure = 0;
     src.file = NULL;
     src.have = 0;
     src.ended = 0;
@@ -539,6 +569,8 @@ int libc_vfscanf_list(OrbisFILE* file, const char* format, va_ctx_list_t* list) 
     scan_src_t src;
     int result;
     src.s = NULL;
+    src.ws = NULL;
+    src.secure = 0;
     src.file = file;
     src.have = 0;
     src.ended = 0;
@@ -546,6 +578,79 @@ int libc_vfscanf_list(OrbisFILE* file, const char* format, va_ctx_list_t* list) 
     result = scan_from(&src, format, list);
     src_end(&src);
     return result;
+}
+
+/* A wide format as a narrow one for the engine: its characters above 255 become one that
+ * no input matches. 0 when it is longer than the engine takes. */
+#define SCAN_WIDE_FORMAT_MAX 512
+
+static int narrow_format(const s32* format, char* out) {
+    size_t i;
+    for (i = 0; format[i] != 0; i++) {
+        if (i + 1 >= SCAN_WIDE_FORMAT_MAX) {
+            return 0;
+        }
+        out[i] = (char)(format[i] > 0 && format[i] < 256 ? format[i] : 0x1a);
+    }
+    out[i] = 0;
+    return 1;
+}
+
+int libc_vswscanf_list(const s32* s, const s32* format, va_ctx_list_t* list) {
+    char narrow[SCAN_WIDE_FORMAT_MAX];
+    scan_src_t src;
+    if (!narrow_format(format, narrow)) {
+        return -1;
+    }
+    src.s = NULL;
+    src.ws = s;
+    src.secure = 0;
+    src.file = NULL;
+    src.have = 0;
+    src.ended = 0;
+    src.taken = 0;
+    return scan_from(&src, narrow, list);
+}
+
+int libc_vsscanf_s_list(const char* s, const char* format, va_ctx_list_t* list) {
+    scan_src_t src;
+    src.s = s;
+    src.ws = NULL;
+    src.secure = 1;
+    src.file = NULL;
+    src.have = 0;
+    src.ended = 0;
+    src.taken = 0;
+    return scan_from(&src, format, list);
+}
+
+s32 PS4_SYSV_ABI internal_swscanf(VA_ARGS) {
+    const s32* s;
+    const s32* format;
+    VA_CTX(ctx);
+    s = (const s32*)va_arg_ptr(&ctx.list);
+    format = (const s32*)va_arg_ptr(&ctx.list);
+    return libc_vswscanf_list(s, format, &ctx.list);
+}
+
+s32 PS4_SYSV_ABI internal_vswscanf(const s32* s, const s32* format, const va_ctx_list_t* list) {
+    va_ctx_list_t copy = *list;
+    return libc_vswscanf_list(s, format, &copy);
+}
+
+s32 PS4_SYSV_ABI internal_sscanf_s(VA_ARGS) {
+    const char* s;
+    const char* format;
+    VA_CTX(ctx);
+    s = (const char*)va_arg_ptr(&ctx.list);
+    format = (const char*)va_arg_ptr(&ctx.list);
+    return libc_vsscanf_s_list(s, format, &ctx.list);
+}
+
+s32 PS4_SYSV_ABI internal_vsscanf_s(const char* s, const char* format,
+                                    const va_ctx_list_t* list) {
+    va_ctx_list_t copy = *list;
+    return libc_vsscanf_s_list(s, format, &copy);
 }
 
 s32 PS4_SYSV_ABI internal_fscanf(VA_ARGS) {

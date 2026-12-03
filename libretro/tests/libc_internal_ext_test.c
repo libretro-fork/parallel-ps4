@@ -194,7 +194,72 @@ static void test_numbers(void) {
     CHECK(internal_random() != last);
 }
 
+static s32 PS4_SYSV_ABI by_key(const void* a, const void* b, void* context) {
+    const int x = *(const int*)a / *(const int*)context;
+    const int y = *(const int*)b / *(const int*)context;
+    return (x > y) - (x < y);
+}
+
+static void test_more(void) {
+    static const s32 wformat[] = {'%', 'Y', '-', '%', 'm', '-', '%', 'd', ' ', '%', 'a', 0};
+    static const s32 wwant[] = {'1', '9', '7', '1', '-', '0', '1', '-', '0', '1', ' ', 'F', 'r', 'i', 0};
+    s32 wide[32];
+    libc_tm_t tm;
+    const char* end;
+    int numbers[500];
+    int i, divisor = 10, key = 1230;
+    int* found;
+    /* strptime: what strftime wrote, read back, over every day of 140 years */
+    s64 day;
+    for (day = -25567; day < 25567; day += 1) {
+        const s64 seconds = day * 86400 + ((day * 7919) % 86400 + 86400) % 86400;
+        char text[64];
+        libc_tm_t back;
+        CHECK(libc_time_to_tm(seconds, &tm));
+        internal_strftime(text, sizeof(text), "%a %d %B %Y %I:%M:%S %p", &tm);
+        memset(&back, 0, sizeof(back));
+        end = internal_strptime(text, "%a %d %B %Y %I:%M:%S %p", &back);
+        if (end == NULL || *end != 0 || back.tm_year != tm.tm_year || back.tm_mon != tm.tm_mon ||
+            back.tm_mday != tm.tm_mday || back.tm_hour != tm.tm_hour ||
+            back.tm_min != tm.tm_min || back.tm_sec != tm.tm_sec || back.tm_wday != tm.tm_wday) {
+            if (failures < 5) {
+                printf("strptime: %s\n", text);
+            }
+            failures++;
+        }
+    }
+    memset(&tm, 0, sizeof(tm));
+    end = internal_strptime("2026-12-03T09:30:05 rest", "%Y-%m-%dT%H:%M:%S", &tm);
+    CHECK(end != NULL && strcmp(end, " rest") == 0 && tm.tm_year == 126 && tm.tm_mon == 11 &&
+          tm.tm_mday == 3 && tm.tm_hour == 9 && tm.tm_min == 30 && tm.tm_sec == 5);
+    CHECK(internal_strptime("12/31/99", "%D", &tm) != NULL && tm.tm_year == 99 &&
+          tm.tm_mon == 11 && tm.tm_mday == 31);
+    CHECK(internal_strptime("68", "%y", &tm) != NULL && tm.tm_year == 168);
+    CHECK(internal_strptime("20 07", "%C %y", &tm) != NULL && tm.tm_year == 107);
+    CHECK(internal_strptime("dec", "%b", &tm) != NULL && tm.tm_mon == 11);
+    CHECK(internal_strptime("13", "%m", &tm) == NULL && internal_strptime("x", "%d", &tm) == NULL);
+    CHECK(internal_strptime("12 AM", "%I %p", &tm) != NULL && tm.tm_hour == 0);
+    CHECK(internal_strptime("12 pm", "%I %p", &tm) != NULL && tm.tm_hour == 12);
+    /* wcsftime */
+    CHECK(libc_time_to_tm(86400 * 365, &tm));
+    CHECK(internal_wcsftime(wide, 32, wformat, &tm) == 14 &&
+          memcmp(wide, wwant, sizeof(wwant)) == 0);
+    CHECK(internal_wcsftime(wide, 14, wformat, &tm) == 0);
+    /* qsort_s and bsearch_s: by tens, the context the divisor */
+    for (i = 0; i < 500; i++) {
+        numbers[i] = (i * 7919) % 5000;
+    }
+    CHECK(internal_qsort_s(numbers, 500, sizeof(int), by_key, &divisor) == 0);
+    for (i = 1; i < 500; i++) {
+        CHECK(numbers[i - 1] / 10 <= numbers[i] / 10);
+    }
+    found = (int*)internal_bsearch_s(&key, numbers, 500, sizeof(int), by_key, &divisor);
+    CHECK(found != NULL && *found / 10 == 123);
+    CHECK(internal_qsort_s(NULL, 3, sizeof(int), by_key, NULL) == 22);
+}
+
 int main(void) {
+    test_more();
     test_time();
     test_strings();
     test_wide();

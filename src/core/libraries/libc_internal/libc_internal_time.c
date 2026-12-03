@@ -404,3 +404,255 @@ char* PS4_SYSV_ABI internal_ctime_r(const s64* timer, char* buf) {
 char* PS4_SYSV_ABI internal_ctime(const s64* timer) {
     return internal_ctime_r(timer, shared_text);
 }
+
+/* wcsftime: strftime's text, widened. The format's characters are the "C" locale's (below
+ * 128; another is written as it is by strftime's rule for what is no conversion, as a '?'). */
+#define WIDE_TIME_MAX 512
+
+size_t PS4_SYSV_ABI internal_wcsftime(s32* s, size_t max, const s32* format,
+                                      const libc_tm_t* tm) {
+    char narrow_format[WIDE_TIME_MAX];
+    char text[WIDE_TIME_MAX];
+    size_t i;
+    size_t n;
+    for (i = 0; format[i] != 0; i++) {
+        if (i + 1 >= WIDE_TIME_MAX) {
+            return 0;
+        }
+        narrow_format[i] = (char)(format[i] > 0 && format[i] < 128 ? format[i] : '?');
+    }
+    narrow_format[i] = 0;
+    n = internal_strftime(text, sizeof(text), narrow_format, tm);
+    if (n == 0 || n >= max) {
+        return 0;
+    }
+    for (i = 0; i <= n; i++) {
+        s[i] = (s32)(unsigned char)text[i];
+    }
+    return n;
+}
+
+/* strptime: a number of @digits at most at *@s, within @low and @high */
+static int parse_number(const char** s, int digits, int low, int high, int* out) {
+    const char* p = *s;
+    int value = 0;
+    int n = 0;
+    while (n < digits && *p >= '0' && *p <= '9') {
+        value = value * 10 + (*p - '0');
+        p++;
+        n++;
+    }
+    if (n == 0 || value < low || value > high) {
+        return 0;
+    }
+    *s = p;
+    *out = value;
+    return 1;
+}
+
+static int lower_of(int c) {
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+/* One of @count names of 10 bytes each at *@s, whole or its first three letters, in any
+ * case; -1 when none */
+static int parse_name(const char** s, const char names[][10], int count) {
+    int i;
+    for (i = 0; i < count; i++) {
+        size_t n = 0;
+        while (names[i][n] != 0 && lower_of((unsigned char)(*s)[n]) == lower_of(names[i][n])) {
+            n++;
+        }
+        if (names[i][n] == 0 || n >= 3) {
+            /* The whole name when it is all there, else the three letters */
+            *s += names[i][n] == 0 ? n : 3;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int space_of(int c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+const char* PS4_SYSV_ABI internal_strptime(const char* s, const char* format, libc_tm_t* tm) {
+    int pm = -1; /* 0: AM, 1: PM */
+    int hour12 = -1;
+    int century = -1;
+    int year2 = -1;
+    for (; *format != 0; format++) {
+        int v;
+        if (space_of((unsigned char)*format)) {
+            while (space_of((unsigned char)*s)) {
+                s++;
+            }
+            continue;
+        }
+        if (*format != '%') {
+            if (*s != *format) {
+                return NULL;
+            }
+            s++;
+            continue;
+        }
+        format++;
+        if (*format == 'E' || *format == 'O') {
+            format++;
+        }
+        /* The conversions that read a number or a name skip white space before it */
+        if (*format != '%' && *format != 'n' && *format != 't' && *format != 0) {
+            while (space_of((unsigned char)*s)) {
+                s++;
+            }
+        }
+        switch (*format) {
+        case 'a':
+        case 'A':
+            if ((v = parse_name(&s, day_names, 7)) < 0) {
+                return NULL;
+            }
+            tm->tm_wday = v;
+            break;
+        case 'b':
+        case 'B':
+        case 'h':
+            if ((v = parse_name(&s, month_names, 12)) < 0) {
+                return NULL;
+            }
+            tm->tm_mon = v;
+            break;
+        case 'c':
+            if ((s = internal_strptime(s, "%a %b %e %H:%M:%S %Y", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'C':
+            if (!parse_number(&s, 2, 0, 99, &century)) {
+                return NULL;
+            }
+            break;
+        case 'd':
+        case 'e':
+            if (!parse_number(&s, 2, 1, 31, &tm->tm_mday)) {
+                return NULL;
+            }
+            break;
+        case 'D':
+        case 'x':
+            if ((s = internal_strptime(s, "%m/%d/%y", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'F':
+            if ((s = internal_strptime(s, "%Y-%m-%d", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'H':
+            if (!parse_number(&s, 2, 0, 23, &tm->tm_hour)) {
+                return NULL;
+            }
+            break;
+        case 'I':
+            if (!parse_number(&s, 2, 1, 12, &hour12)) {
+                return NULL;
+            }
+            break;
+        case 'j':
+            if (!parse_number(&s, 3, 1, 366, &v)) {
+                return NULL;
+            }
+            tm->tm_yday = v - 1;
+            break;
+        case 'm':
+            if (!parse_number(&s, 2, 1, 12, &v)) {
+                return NULL;
+            }
+            tm->tm_mon = v - 1;
+            break;
+        case 'M':
+            if (!parse_number(&s, 2, 0, 59, &tm->tm_min)) {
+                return NULL;
+            }
+            break;
+        case 'n':
+        case 't':
+            while (space_of((unsigned char)*s)) {
+                s++;
+            }
+            break;
+        case 'p':
+            if (lower_of((unsigned char)s[0]) == 'a' && lower_of((unsigned char)s[1]) == 'm') {
+                pm = 0;
+            } else if (lower_of((unsigned char)s[0]) == 'p' &&
+                       lower_of((unsigned char)s[1]) == 'm') {
+                pm = 1;
+            } else {
+                return NULL;
+            }
+            s += 2;
+            break;
+        case 'r':
+            if ((s = internal_strptime(s, "%I:%M:%S %p", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'R':
+            if ((s = internal_strptime(s, "%H:%M", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'S':
+            if (!parse_number(&s, 2, 0, 60, &tm->tm_sec)) {
+                return NULL;
+            }
+            break;
+        case 'T':
+        case 'X':
+            if ((s = internal_strptime(s, "%H:%M:%S", tm)) == NULL) {
+                return NULL;
+            }
+            break;
+        case 'w':
+            if (!parse_number(&s, 1, 0, 6, &tm->tm_wday)) {
+                return NULL;
+            }
+            break;
+        case 'y':
+            if (!parse_number(&s, 2, 0, 99, &year2)) {
+                return NULL;
+            }
+            break;
+        case 'Y':
+            if (!parse_number(&s, 4, 0, 9999, &v)) {
+                return NULL;
+            }
+            tm->tm_year = v - 1900;
+            century = -1;
+            year2 = -1;
+            break;
+        case '%':
+            if (*s != '%') {
+                return NULL;
+            }
+            s++;
+            break;
+        default:
+            return NULL;
+        }
+    }
+    if (hour12 >= 0) {
+        /* 12 AM is 0 and 12 PM is 12 */
+        tm->tm_hour = hour12 % 12 + (pm == 1 ? 12 : 0);
+    } else if (pm == 1 && tm->tm_hour < 12) {
+        tm->tm_hour += 12;
+    }
+    if (century >= 0) {
+        tm->tm_year = century * 100 + (year2 >= 0 ? year2 : 0) - 1900;
+    } else if (year2 >= 0) {
+        /* Two digits alone: 69 to 99 are 1969 to 1999, 0 to 68 are 2000 to 2068 */
+        tm->tm_year = year2 < 69 ? year2 + 100 : year2;
+    }
+    return s;
+}

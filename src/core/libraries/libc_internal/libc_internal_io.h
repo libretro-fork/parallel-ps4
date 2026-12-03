@@ -145,6 +145,23 @@ s32 PS4_SYSV_ABI internal_vsnprintf_s(char* s, u64 n, const char* format,
 s32 PS4_SYSV_ABI internal_swprintf(VA_ARGS);
 s32 PS4_SYSV_ABI internal_vswprintf(s32* s, u64 n, const s32* format, const va_ctx_list_t* list);
 
+/* The wide forms of the file functions, by the "C" locale (a file's byte is a character;
+ * -1 for a character above 255, which has no byte). To stdout and stderr a wide text is a
+ * line in the log. fwide answers what it is asked: a file is not kept as narrow or wide. */
+s32 PS4_SYSV_ABI internal_fgetwc(OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_getwchar(void);
+s32 PS4_SYSV_ABI internal_ungetwc(s32 c, OrbisFILE* file);
+s32* PS4_SYSV_ABI internal_fgetws(s32* s, s32 n, OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_fputwc(s32 c, OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_putwchar(s32 c);
+s32 PS4_SYSV_ABI internal_fputws(const s32* s, OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_fwprintf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_wprintf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vfwprintf(OrbisFILE* file, const s32* format,
+                                    const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_vwprintf(const s32* format, const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_fwide(OrbisFILE* file, s32 mode);
+
 RETRO_END_DECLS
 
 #endif

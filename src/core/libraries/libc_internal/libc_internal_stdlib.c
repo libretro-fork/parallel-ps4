@@ -242,3 +242,14 @@ void PS4_SYSV_ABI internal_stack_chk_fail(void) {
     c_unreachable(__FILE__, __LINE__, "__stack_chk_fail",
                   "a library of the game found its stack overwritten (__stack_chk_fail)");
 }
+
+void PS4_SYSV_ABI internal_exit(s32 status) {
+    (void)status;
+    internal___cxa_finalize(NULL);
+    c_unreachable(__FILE__, __LINE__, "exit", "a library of the game called exit");
+}
+
+void PS4_SYSV_ABI internal__Exit(s32 status) {
+    (void)status;
+    c_unreachable(__FILE__, __LINE__, "_Exit", "a library of the game called _Exit");
+}
