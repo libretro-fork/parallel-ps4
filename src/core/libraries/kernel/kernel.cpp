@@ -186,7 +186,18 @@ const char* PS4_SYSV_ABI sceKernelGetFsSandboxRandomWord() {
     return path;
 }
 
-s32 PS4_SYSV_ABI _sigprocmask() {
+// The system call under sigprocmask, which a game's own C library calls for its sigprocmask,
+// and for setjmp and longjmp to keep and put back the thread's mask. The thread's mask is
+// the one pthread_sigmask keeps; a failure is -1 with errno, as a system call's is. It was
+// a stub that changed nothing and left the caller's old mask as it found it.
+s32 PS4_SYSV_ABI posix_pthread_sigmask(s32 how, const Sigset* set, Sigset* oset);
+
+s32 PS4_SYSV_ABI _sigprocmask(s32 how, const Sigset* set, Sigset* oset) {
+    const s32 result = posix_pthread_sigmask(how, set, oset);
+    if (result != ORBIS_OK) {
+        *__Error() = result;
+        return -1;
+    }
     return ORBIS_OK;
 }
 
