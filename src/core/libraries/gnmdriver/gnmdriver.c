@@ -1038,10 +1038,22 @@ s32 PS4_SYSV_ABI sceGnmInsertPushMarker(u32* cmdbuf, u32 size, const char* marke
     return -1;
 }
 
-int PS4_SYSV_ABI sceGnmInsertSetColorMarker(void) {
-    c_log(C_LOG_LIB_GNM_DRIVER, C_LOG_LEVEL_ERROR, "sceGnmInsertSetColorMarker",
-          "(STUBBED) called");
-    return ORBIS_OK;
+/* A marker with a colour that opens no scope. The words the game sets aside for it are the
+ * same as for sceGnmInsertPushColorMarker (a game module's wrapper works them out the same
+ * way and hands over the same arguments), and they are written the same, as a marker that
+ * is set: the GPU side skips it, as it does sceGnmInsertSetMarker's. Until now nothing was
+ * written there, and the GPU read as commands whatever the buffer held before. */
+s32 PS4_SYSV_ABI sceGnmInsertSetColorMarker(u32* cmdbuf, u32 size, const char* marker, u32 color) {
+    if (cmdbuf && marker) {
+        const size_t len = strlen(marker);
+        const u32 packet_size = (u32)(((len + 0xc) >> 2) + ((len + 0x10) >> 3) * 2);
+        if (packet_size + 2 == size) {
+            marker_packet(cmdbuf, packet_size, PM4_NOP_DEBUG_SET_MARKER, marker, len, true,
+                          color);
+            return ORBIS_OK;
+        }
+    }
+    return -1;
 }
 
 s32 PS4_SYSV_ABI sceGnmInsertSetMarker(u32* cmdbuf, u32 size, const char* marker) {
