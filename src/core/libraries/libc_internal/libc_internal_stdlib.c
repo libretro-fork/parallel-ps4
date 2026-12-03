@@ -171,3 +171,11 @@ void PS4_SYSV_ABI internal___cxa_pure_virtual(void) {
 s32 PS4_SYSV_ABI internal_atexit(libc_atexit_fn fn) {
     return internal___cxa_atexit(fn, NULL, NULL);
 }
+
+void* PS4_SYSV_ABI internal_aligned_alloc(size_t boundary, size_t size) {
+    return internal_memalign(boundary, size);
+}
+
+void* PS4_SYSV_ABI internal_valloc(size_t size) {
+    return internal_memalign(LIBC_PAGE_BYTES, size);
+}

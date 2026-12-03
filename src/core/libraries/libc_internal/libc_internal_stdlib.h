@@ -37,6 +37,10 @@ void* PS4_SYSV_ABI internal_realloc(void* ptr, size_t size);
 void* PS4_SYSV_ABI internal_memalign(size_t boundary, size_t size);
 s32 PS4_SYSV_ABI internal_posix_memalign(void** ptr, size_t boundary, size_t size);
 size_t PS4_SYSV_ABI internal_malloc_usable_size(void* ptr);
+void* PS4_SYSV_ABI internal_aligned_alloc(size_t boundary, size_t size);
+/* Aligned to a page of the console's (16 KiB) */
+#define LIBC_PAGE_BYTES 16384
+void* PS4_SYSV_ABI internal_valloc(size_t size);
 
 /* @fn(@arg) to be called when the module @dso ends (or at __cxa_finalize(NULL)): 0, or -1
  * when the table is full */

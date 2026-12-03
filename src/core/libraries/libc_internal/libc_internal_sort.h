@@ -45,6 +45,10 @@ libc_div_t PS4_SYSV_ABI internal_div(s32 num, s32 den);
 /* ldiv too */
 libc_lldiv_t PS4_SYSV_ABI internal_lldiv(s64 num, s64 den);
 
+/* random's numbers are from 0 to 2^31 - 1, from a generator of its own */
+s64 PS4_SYSV_ABI internal_random(void);
+void PS4_SYSV_ABI internal_srandom(u32 seed);
+
 RETRO_END_DECLS
 
 #endif

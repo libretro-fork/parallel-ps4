@@ -368,3 +368,111 @@ s64 PS4_SYSV_ABI internal_llroundf(float x) {
 s64 PS4_SYSV_ABI internal_llrintf(float x) {
     return (s64)llrintf(x);
 }
+
+double PS4_SYSV_ABI internal_erf(double x) {
+    return erf(x);
+}
+
+float PS4_SYSV_ABI internal_erff(float x) {
+    return erff(x);
+}
+
+double PS4_SYSV_ABI internal_erfc(double x) {
+    return erfc(x);
+}
+
+float PS4_SYSV_ABI internal_erfcf(float x) {
+    return erfcf(x);
+}
+
+double PS4_SYSV_ABI internal_tgamma(double x) {
+    return tgamma(x);
+}
+
+float PS4_SYSV_ABI internal_tgammaf(float x) {
+    return tgammaf(x);
+}
+
+double PS4_SYSV_ABI internal_lgamma(double x) {
+    return lgamma(x);
+}
+
+float PS4_SYSV_ABI internal_lgammaf(float x) {
+    return lgammaf(x);
+}
+
+double PS4_SYSV_ABI internal_logb(double x) {
+    return logb(x);
+}
+
+float PS4_SYSV_ABI internal_logbf(float x) {
+    return logbf(x);
+}
+
+double PS4_SYSV_ABI internal_fdim(double x, double y) {
+    return fdim(x, y);
+}
+
+float PS4_SYSV_ABI internal_fdimf(float x, float y) {
+    return fdimf(x, y);
+}
+
+double PS4_SYSV_ABI internal_nextafter(double x, double y) {
+    return nextafter(x, y);
+}
+
+float PS4_SYSV_ABI internal_nextafterf(float x, float y) {
+    return nextafterf(x, y);
+}
+
+float PS4_SYSV_ABI internal_acoshf(float x) {
+    return acoshf(x);
+}
+
+float PS4_SYSV_ABI internal_asinhf(float x) {
+    return asinhf(x);
+}
+
+float PS4_SYSV_ABI internal_atanhf(float x) {
+    return atanhf(x);
+}
+
+double PS4_SYSV_ABI internal_remquo(double x, double y, s32* quo) {
+    int q = 0;
+    const double r = remquo(x, y, &q);
+    *quo = (s32)q;
+    return r;
+}
+
+float PS4_SYSV_ABI internal_remquof(float x, float y, s32* quo) {
+    int q = 0;
+    const float r = remquof(x, y, &q);
+    *quo = (s32)q;
+    return r;
+}
+
+s32 PS4_SYSV_ABI internal_ilogb(double x) {
+    return (s32)ilogb(x);
+}
+
+s32 PS4_SYSV_ABI internal_ilogbf(float x) {
+    return (s32)ilogbf(x);
+}
+
+double PS4_SYSV_ABI internal_scalbln(double x, s64 n) {
+    return scalbn(x, n > 0x7fffffff ? 0x7fffffff : n < -0x7fffffff ? -0x7fffffff : (int)n);
+}
+
+float PS4_SYSV_ABI internal_scalblnf(float x, s64 n) {
+    return scalbnf(x, n > 0x7fffffff ? 0x7fffffff : n < -0x7fffffff ? -0x7fffffff : (int)n);
+}
+
+double PS4_SYSV_ABI internal_nan(const char* tag) {
+    (void)tag;
+    return nan("");
+}
+
+float PS4_SYSV_ABI internal_nanf(const char* tag) {
+    (void)tag;
+    return nanf("");
+}

@@ -452,3 +452,226 @@ s32 PS4_SYSV_ABI internal_memset_s(void* s, size_t smax, s32 c, size_t n) {
     memset(s, c, n < smax ? n : smax);
     return n > smax ? POSIX_EINVAL_STR : 0;
 }
+
+char* PS4_SYSV_ABI internal_strndup(const char* s, size_t n) {
+    const size_t len = internal_strnlen(s, n);
+    char* const copy = (char*)internal_malloc(len + 1);
+    if (copy != NULL) {
+        memcpy(copy, s, len);
+        copy[len] = 0;
+    }
+    return copy;
+}
+
+char* PS4_SYSV_ABI internal_stpcpy(char* dest, const char* src) {
+    const size_t n = strlen(src);
+    memcpy(dest, src, n + 1);
+    return dest + n;
+}
+
+char* PS4_SYSV_ABI internal_stpncpy(char* dest, const char* src, size_t n) {
+    size_t i = 0;
+    char* end;
+    for (; i < n && src[i] != 0; i++) {
+        dest[i] = src[i];
+    }
+    end = dest + i;
+    for (; i < n; i++) {
+        dest[i] = 0;
+    }
+    return end;
+}
+
+void* PS4_SYSV_ABI internal_memccpy(void* dest, const void* src, s32 c, size_t n) {
+    u8* d = (u8*)dest;
+    const u8* s = (const u8*)src;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        d[i] = s[i];
+        if (s[i] == (u8)c) {
+            return d + i + 1;
+        }
+    }
+    return NULL;
+}
+
+void* PS4_SYSV_ABI internal_mempcpy(void* dest, const void* src, size_t n) {
+    memcpy(dest, src, n);
+    return (u8*)dest + n;
+}
+
+void* PS4_SYSV_ABI internal_memmem(const void* hay, size_t hay_len, const void* needle,
+                                   size_t needle_len) {
+    const u8* h = (const u8*)hay;
+    size_t i;
+    if (needle_len == 0) {
+        return (void*)hay;
+    }
+    if (needle_len > hay_len) {
+        return NULL;
+    }
+    for (i = 0; i + needle_len <= hay_len; i++) {
+        if (h[i] == *(const u8*)needle && memcmp(h + i, needle, needle_len) == 0) {
+            return (void*)(h + i);
+        }
+    }
+    return NULL;
+}
+
+char* PS4_SYSV_ABI internal_strsep(char** stringp, const char* delim) {
+    char* const start = *stringp;
+    char* p;
+    if (start == NULL) {
+        return NULL;
+    }
+    for (p = start; *p != 0; p++) {
+        const char* d;
+        for (d = delim; *d != 0; d++) {
+            if (*p == *d) {
+                *p = 0;
+                *stringp = p + 1;
+                return start;
+            }
+        }
+    }
+    *stringp = NULL;
+    return start;
+}
+
+char* PS4_SYSV_ABI internal_strcasestr(const char* s, const char* find) {
+    const size_t n = strlen(find);
+    if (n == 0) {
+        return (char*)s;
+    }
+    for (; *s != 0; s++) {
+        if (internal_strncasecmp(s, find, n) == 0) {
+            return (char*)s;
+        }
+    }
+    return NULL;
+}
+
+char* PS4_SYSV_ABI internal_strnstr(const char* s, const char* find, size_t len) {
+    const size_t n = strlen(find);
+    size_t i;
+    if (n == 0) {
+        return (char*)s;
+    }
+    for (i = 0; i < len && s[i] != 0; i++) {
+        if (i + n <= len && strncmp(s + i, find, n) == 0) {
+            return (char*)(s + i);
+        }
+    }
+    return NULL;
+}
+
+char* PS4_SYSV_ABI internal_index(const char* s, s32 c) {
+    return (char*)strchr(s, c);
+}
+
+char* PS4_SYSV_ABI internal_rindex(const char* s, s32 c) {
+    return (char*)strrchr(s, c);
+}
+
+/* The lowest bit set, counted from 1; 0 for 0 */
+s32 PS4_SYSV_ABI internal_ffsll(s64 value) {
+    u64 v = (u64)value;
+    s32 n = 1;
+    if (v == 0) {
+        return 0;
+    }
+    while ((v & 1) == 0) {
+        v >>= 1;
+        n++;
+    }
+    return n;
+}
+
+s32 PS4_SYSV_ABI internal_ffs(s32 value) {
+    return internal_ffsll((s64)(u64)(u32)value);
+}
+
+/* The highest bit set, counted from 1; 0 for 0 */
+s32 PS4_SYSV_ABI internal_flsll(s64 value) {
+    u64 v = (u64)value;
+    s32 n = 0;
+    while (v != 0) {
+        v >>= 1;
+        n++;
+    }
+    return n;
+}
+
+s32 PS4_SYSV_ABI internal_fls(s32 value) {
+    return internal_flsll((s64)(u64)(u32)value);
+}
+
+s32 PS4_SYSV_ABI internal_isascii(s32 c) {
+    return c >= 0 && c < 128;
+}
+
+s32 PS4_SYSV_ABI internal_toascii(s32 c) {
+    return c & 127;
+}
+
+/* What an error number says, in the words POSIX gives each name; the numbers are the
+ * console's kernel's (FreeBSD's) */
+const char* PS4_SYSV_ABI internal_strerror(s32 errnum) {
+    static const char* const text[] = {
+        "No error",
+        "Operation not permitted",
+        "No such file or directory",
+        "No such process",
+        "Interrupted system call",
+        "Input/output error",
+        "Device not configured",
+        "Argument list too long",
+        "Exec format error",
+        "Bad file descriptor",
+        "No child processes",
+        "Resource deadlock avoided",
+        "Cannot allocate memory",
+        "Permission denied",
+        "Bad address",
+        "Block device required",
+        "Device busy",
+        "File exists",
+        "Cross-device link",
+        "Operation not supported by device",
+        "Not a directory",
+        "Is a directory",
+        "Invalid argument",
+        "Too many open files in system",
+        "Too many open files",
+        "Inappropriate ioctl for device",
+        "Text file busy",
+        "File too large",
+        "No space left on device",
+        "Illegal seek",
+        "Read-only file system",
+        "Too many links",
+        "Broken pipe",
+        "Numerical argument out of domain",
+        "Result too large",
+        "Resource temporarily unavailable",
+    };
+    if (errnum < 0 || errnum >= (s32)(sizeof(text) / sizeof(text[0]))) {
+        return "Unknown error";
+    }
+    return text[errnum];
+}
+
+s32 PS4_SYSV_ABI internal_strerror_r(s32 errnum, char* buf, size_t len) {
+    const char* const text = internal_strerror(errnum);
+    const size_t n = strlen(text);
+    if (len == 0) {
+        return 34; /* ERANGE */
+    }
+    if (n >= len) {
+        memcpy(buf, text, len - 1);
+        buf[len - 1] = 0;
+        return 34;
+    }
+    memcpy(buf, text, n + 1);
+    return errnum < 0 || errnum > 35 ? 22 /* EINVAL */ : 0;
+}

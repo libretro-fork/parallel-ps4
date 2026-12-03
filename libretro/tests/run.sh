@@ -246,6 +246,16 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     src/core/libraries/libc_internal/libc_internal_str.c $L/compat/compat_strl.c \
     -o "$OUT/libc_internal_scan_test" -lm
 "$OUT/libc_internal_scan_test"
+# Its later additions: strftime over every day of 140 years against the host's, the strings
+# the console's kernel's C library adds, more of the wide strings and of the math
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_ext_test.c src/core/libraries/libc_internal/libc_internal_str.c \
+    src/core/libraries/libc_internal/libc_internal_wchar.c \
+    src/core/libraries/libc_internal/libc_internal_time.c \
+    src/core/libraries/libc_internal/libc_internal_math.c \
+    src/core/libraries/libc_internal/libc_internal_sort.c $L/compat/compat_strl.c \
+    -o "$OUT/libc_internal_ext_test" -lm
+"$OUT/libc_internal_ext_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_time_test.c src/core/libraries/libc_internal/libc_internal_time.c \

@@ -973,6 +973,158 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("pzUa7KEoydw", "libSceLibcInternal", 1, "libSceLibcInternal",
                  sceLibcMspaceIsHeapEmpty);
     LIB_FUNCTION("eLdDw6l0-bU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_snprintf);
+    LIB_FUNCTION("XGnuIBmEmyk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strndup); // strndup
+    LIB_FUNCTION("ZSnX-xZBGCg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_stpcpy); // stpcpy
+    LIB_FUNCTION("t8QFeTVl10Y", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_stpncpy); // stpncpy
+    LIB_FUNCTION("MEmOxq+imm4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_memccpy); // memccpy
+    LIB_FUNCTION("lLCUUyJel8g", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mempcpy); // mempcpy
+    LIB_FUNCTION("AyXlXD4Y3n8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_memmem); // memmem
+    LIB_FUNCTION("cJWGxiQPmDQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strsep); // strsep
+    LIB_FUNCTION("eDmbt0P120g", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strcasestr); // strcasestr
+    LIB_FUNCTION("Xnrfb2-WhVw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strnstr); // strnstr
+    LIB_FUNCTION("t3RFHn0bTPg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_index); // index
+    LIB_FUNCTION("CWiqHSTO5hk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_rindex); // rindex
+    LIB_FUNCTION("gh2qSfQvXuA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ffs); // ffs
+    LIB_FUNCTION("ujVhs7hp2-0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ffsll); // ffsll
+    LIB_FUNCTION("0wlj73BB4V8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_fls); // fls
+    LIB_FUNCTION("t4bvI0SKvKg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_flsll); // flsll
+    LIB_FUNCTION("v29nFZNtp8s", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_isascii); // isascii
+    LIB_FUNCTION("UAg7CJ8TXis", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_toascii); // toascii
+    LIB_FUNCTION("RIa6GnWp+iU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strerror); // strerror
+    LIB_FUNCTION("RBcs3uut1TA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strerror_r); // strerror_r
+    LIB_FUNCTION("IJ3uNKef29s", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_gmtime_r); // gmtime_r
+    LIB_FUNCTION("Vwp2xkMeMKA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_localtime_r); // localtime_r
+    LIB_FUNCTION("dyA2GIbM0VQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_timegm); // timegm
+    LIB_FUNCTION("Av3zjWi64Kw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_strftime); // strftime
+    LIB_FUNCTION("jT3xiGpA3B4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_asctime); // asctime
+    LIB_FUNCTION("488p6whx47U", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_asctime_r); // asctime_r
+    LIB_FUNCTION("0uAUs3hYuG4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ctime); // ctime
+    LIB_FUNCTION("FcmqdCckkBg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ctime_r); // ctime_r
+    LIB_FUNCTION("oXgaqGVnW5o", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_erf); // erf
+    LIB_FUNCTION("RePA3bDBJqo", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_erff); // erff
+    LIB_FUNCTION("arIKLlen2sg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_erfc); // erfc
+    LIB_FUNCTION("IvF98yl5u4s", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_erfcf); // erfcf
+    LIB_FUNCTION("b7J3q7-UABY", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_tgamma); // tgamma
+    LIB_FUNCTION("B2ZbqV9geCM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_tgammaf); // tgammaf
+    LIB_FUNCTION("o-kMHRBvkbQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_lgamma); // lgamma
+    LIB_FUNCTION("i-ifjh3SLBU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_lgammaf); // lgammaf
+    LIB_FUNCTION("owKuegZU4ew", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_logb); // logb
+    LIB_FUNCTION("RWqyr1OKuw4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_logbf); // logbf
+    LIB_FUNCTION("Zs4p6RemDxM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_fdim); // fdim
+    LIB_FUNCTION("yb9iUBPkSS0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_fdimf); // fdimf
+    LIB_FUNCTION("h+J60RRlfnk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_nextafter); // nextafter
+    LIB_FUNCTION("3m2ro+Di+Ck", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_nextafterf); // nextafterf
+    LIB_FUNCTION("XJp2C-b0tRU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_acoshf); // acoshf
+    LIB_FUNCTION("yPPtp1RMihw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_asinhf); // asinhf
+    LIB_FUNCTION("cPGyc5FGjy0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_atanhf); // atanhf
+    LIB_FUNCTION("XI0YDgH8x1c", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_remquo); // remquo
+    LIB_FUNCTION("AqpZU2Njrmk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_remquof); // remquof
+    LIB_FUNCTION("h6pVBKjcLiU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ilogb); // ilogb
+    LIB_FUNCTION("0dQrYWd7g94", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ilogbf); // ilogbf
+    LIB_FUNCTION("7Jp3g-qTgZw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_scalbln); // scalbln
+    LIB_FUNCTION("S6LHwvK4h8c", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_scalblnf); // scalblnf
+    LIB_FUNCTION("zck+6bVj5pA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_nan); // nan
+    LIB_FUNCTION("DZU+K1wozGI", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_nanf); // nanf
+    LIB_FUNCTION("C+crE9WCjwM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcsnlen); // wcsnlen
+    LIB_FUNCTION("2DPJF-QB9MA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcpcpy); // wcpcpy
+    LIB_FUNCTION("Zk0txlM1mhU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcpncpy); // wcpncpy
+    LIB_FUNCTION("vpgpGYFLyiw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcsdup); // wcsdup
+    LIB_FUNCTION("8EUSnHlcQiU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcscasecmp); // wcscasecmp
+    LIB_FUNCTION("q3IG5AQE2p4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcsncasecmp); // wcsncasecmp
+    LIB_FUNCTION("fV2xHER+bKE", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcscoll); // wcscoll
+    LIB_FUNCTION("VuMMb5CfpEw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcsxfrm); // wcsxfrm
+    LIB_FUNCTION("8ngzWNZzFJU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstok); // wcstok
+    LIB_FUNCTION("6A+1YZ79qFk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_iswcntrl); // iswcntrl
+    LIB_FUNCTION("wjG0GyCyaP0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_iswgraph); // iswgraph
+    LIB_FUNCTION("p6DbM0OAHNo", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_iswblank); // iswblank
+    LIB_FUNCTION("+3PtYiUxl-U", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wctype); // wctype
+    LIB_FUNCTION("45E7omS0vvc", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_iswctype); // iswctype
+    LIB_FUNCTION("seyrqIc4ovc", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wctrans); // wctrans
+    LIB_FUNCTION("BEKIcbCV-MU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_towctrans); // towctrans
+    LIB_FUNCTION("2Btkg8k24Zg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_aligned_alloc); // aligned_alloc
+    LIB_FUNCTION("vBfyqDwRiqM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_valloc); // valloc
+    LIB_FUNCTION("w1o05aHJT4c", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_random); // random
+    LIB_FUNCTION("sPC7XE6hfFY", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_srandom); // srandom
+    LIB_FUNCTION("fdAE-zlGcy8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_ffsll); // ffsl
+    LIB_FUNCTION("G3qjOUu7KnM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_flsll); // flsl
+    LIB_FUNCTION("ljFisaQPwYQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoll); // wcstoimax
+    LIB_FUNCTION("1e-q5iIukH8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoull); // wcstoumax
     LIB_FUNCTION("1Pk0qZQGeWo", "libSceLibcInternal", 1, "libSceLibcInternal",
                  internal_sscanf); // sscanf
     LIB_FUNCTION("UTrpOVLcoOA", "libSceLibcInternal", 1, "libSceLibcInternal",

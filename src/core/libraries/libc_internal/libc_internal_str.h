@@ -97,6 +97,32 @@ size_t PS4_SYSV_ABI internal_strxfrm(char* dest, const char* src, size_t n);
 /* Sets @n bytes, or the @smax there are and an error (EINVAL) when @n is more */
 s32 PS4_SYSV_ABI internal_memset_s(void* s, size_t smax, s32 c, size_t n);
 
+/* More of the strings: the C standard's and the ones the console's kernel's C library
+ * (FreeBSD's) adds. strndup's memory is the library's heap's. */
+char* PS4_SYSV_ABI internal_strndup(const char* s, size_t n);
+char* PS4_SYSV_ABI internal_stpcpy(char* dest, const char* src);
+char* PS4_SYSV_ABI internal_stpncpy(char* dest, const char* src, size_t n);
+void* PS4_SYSV_ABI internal_memccpy(void* dest, const void* src, s32 c, size_t n);
+void* PS4_SYSV_ABI internal_mempcpy(void* dest, const void* src, size_t n);
+void* PS4_SYSV_ABI internal_memmem(const void* hay, size_t hay_len, const void* needle,
+                                   size_t needle_len);
+char* PS4_SYSV_ABI internal_strsep(char** stringp, const char* delim);
+char* PS4_SYSV_ABI internal_strcasestr(const char* s, const char* find);
+/* @find within the first @len characters of @s */
+char* PS4_SYSV_ABI internal_strnstr(const char* s, const char* find, size_t len);
+char* PS4_SYSV_ABI internal_index(const char* s, s32 c);
+char* PS4_SYSV_ABI internal_rindex(const char* s, s32 c);
+s32 PS4_SYSV_ABI internal_ffs(s32 value);
+s32 PS4_SYSV_ABI internal_ffsll(s64 value);
+s32 PS4_SYSV_ABI internal_fls(s32 value);
+s32 PS4_SYSV_ABI internal_flsll(s64 value);
+s32 PS4_SYSV_ABI internal_isascii(s32 c);
+s32 PS4_SYSV_ABI internal_toascii(s32 c);
+/* A constant string; "Unknown error" past the numbers the C standard and POSIX's oldest
+ * have. strerror_r: 0, 22 for such a number, 34 when @buf is too small (it gets what fits) */
+const char* PS4_SYSV_ABI internal_strerror(s32 errnum);
+s32 PS4_SYSV_ABI internal_strerror_r(s32 errnum, char* buf, size_t len);
+
 RETRO_END_DECLS
 
 #endif

@@ -101,3 +101,17 @@ libc_lldiv_t PS4_SYSV_ABI internal_lldiv(s64 num, s64 den) {
     r.rem = num % den;
     return r;
 }
+
+/* random and srandom: a generator of their own beside rand's, 31 bits a call */
+static u64 random_state = 1;
+
+s64 PS4_SYSV_ABI internal_random(void) {
+    /* A 64-bit linear congruential step (the multiplier is Knuth's MMIX one), its top 31 bits */
+    random_state = random_state * (((u64)0x5851f42d << 32) | 0x4c957f2du) +
+                   (((u64)0x14057b7e << 32) | 0xf767814fu);
+    return (s64)(random_state >> 33);
+}
+
+void PS4_SYSV_ABI internal_srandom(u32 seed) {
+    random_state = seed;
+}

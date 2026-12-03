@@ -144,3 +144,263 @@ s64 PS4_SYSV_ABI internal_mktime(libc_tm_t* tm) {
 double PS4_SYSV_ABI internal_difftime(s64 end, s64 start) {
     return (double)(end - start);
 }
+
+libc_tm_t* PS4_SYSV_ABI internal_gmtime_r(const s64* timer, libc_tm_t* out) {
+    return internal_gmtime_s(timer, out);
+}
+
+libc_tm_t* PS4_SYSV_ABI internal_localtime_r(const s64* timer, libc_tm_t* out) {
+    return internal_localtime_s(timer, out);
+}
+
+s64 PS4_SYSV_ABI internal_timegm(libc_tm_t* tm) {
+    return tm == NULL ? -1 : libc_tm_to_time(tm);
+}
+
+static const char day_names[7][10] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
+                                      "Thursday", "Friday", "Saturday"};
+static const char month_names[12][10] = {"January",   "February", "March",    "April",
+                                         "May",       "June",     "July",     "August",
+                                         "September", "October",  "November", "December"};
+
+/* Where strftime writes: what does not fit is counted and not written */
+typedef struct time_out {
+    char* s;
+    size_t max;
+    size_t len;
+} time_out_t;
+
+static void out_char(time_out_t* o, char c) {
+    if (o->len < o->max) {
+        o->s[o->len] = c;
+    }
+    o->len++;
+}
+
+static void out_text(time_out_t* o, const char* text, size_t n) {
+    size_t i;
+    for (i = 0; i < n && text[i] != 0; i++) {
+        out_char(o, text[i]);
+    }
+}
+
+/* @value in at least @width digits, padded with @pad; a negative one with its sign first */
+static void out_number(time_out_t* o, s64 value, int width, char pad) {
+    char digits[24];
+    int n = 0;
+    u64 v = value < 0 ? (u64)0 - (u64)value : (u64)value;
+    if (value < 0) {
+        out_char(o, '-');
+        width--;
+    }
+    do {
+        digits[n++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    } while (v != 0);
+    for (; width > n; width--) {
+        out_char(o, pad);
+    }
+    while (n > 0) {
+        out_char(o, digits[--n]);
+    }
+}
+
+static int tm_in(int value, int low, int high) {
+    return value < low ? low : value > high ? high : value;
+}
+
+static int year_is_leap(s64 year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+/* ISO 8601's week of @tm (1 to 53), whose year (the one most of the week's days are in)
+ * goes to @iso_year */
+static int iso_week(const libc_tm_t* tm, s64* iso_year) {
+    const int wday = (tm->tm_wday + 6) % 7; /* 0: Monday */
+    s64 year = (s64)tm->tm_year + 1900;
+    int week = (tm->tm_yday - wday + 10) / 7;
+    if (week < 1) {
+        /* The last week of the year before: 53 when that year began on a Thursday, or on a
+         * Wednesday and was a leap year */
+        const int days_before = year_is_leap(year - 1) ? 366 : 365;
+        year--;
+        week = (tm->tm_yday + days_before - wday + 10) / 7;
+    } else if (week == 53) {
+        const int days = year_is_leap(year) ? 366 : 365;
+        /* The year's last days from Monday to Wednesday belong to the next year's week 1 */
+        if (tm->tm_yday - wday + 3 >= days) {
+            year++;
+            week = 1;
+        }
+    }
+    *iso_year = year;
+    return week;
+}
+
+static void format_time(time_out_t* o, const char* format, const libc_tm_t* tm) {
+    const s64 year = (s64)tm->tm_year + 1900;
+    const int hour12 = tm->tm_hour % 12 == 0 ? 12 : tm->tm_hour % 12;
+    for (; *format != 0; format++) {
+        s64 iso_year;
+        if (*format != '%') {
+            out_char(o, *format);
+            continue;
+        }
+        format++;
+        if (*format == 'E' || *format == 'O') {
+            format++; /* the "C" locale has no other forms */
+        }
+        switch (*format) {
+        case 0:
+            return;
+        case 'a':
+            out_text(o, day_names[tm_in(tm->tm_wday, 0, 6)], 3);
+            break;
+        case 'A':
+            out_text(o, day_names[tm_in(tm->tm_wday, 0, 6)], 10);
+            break;
+        case 'b':
+        case 'h':
+            out_text(o, month_names[tm_in(tm->tm_mon, 0, 11)], 3);
+            break;
+        case 'B':
+            out_text(o, month_names[tm_in(tm->tm_mon, 0, 11)], 10);
+            break;
+        case 'c':
+            format_time(o, "%a %b %e %H:%M:%S %Y", tm);
+            break;
+        case 'C':
+            out_number(o, (year - (year % 100 < 0 ? 100 + year % 100 : year % 100)) / 100, 2,
+                       '0');
+            break;
+        case 'd':
+            out_number(o, tm->tm_mday, 2, '0');
+            break;
+        case 'D':
+        case 'x':
+            format_time(o, "%m/%d/%y", tm);
+            break;
+        case 'e':
+            out_number(o, tm->tm_mday, 2, ' ');
+            break;
+        case 'F':
+            format_time(o, "%Y-%m-%d", tm);
+            break;
+        case 'g':
+            iso_week(tm, &iso_year);
+            out_number(o, ((iso_year % 100) + 100) % 100, 2, '0');
+            break;
+        case 'G':
+            iso_week(tm, &iso_year);
+            out_number(o, iso_year, 1, '0');
+            break;
+        case 'H':
+            out_number(o, tm->tm_hour, 2, '0');
+            break;
+        case 'I':
+            out_number(o, hour12, 2, '0');
+            break;
+        case 'j':
+            out_number(o, (s64)tm->tm_yday + 1, 3, '0');
+            break;
+        case 'm':
+            out_number(o, (s64)tm->tm_mon + 1, 2, '0');
+            break;
+        case 'M':
+            out_number(o, tm->tm_min, 2, '0');
+            break;
+        case 'n':
+            out_char(o, '\n');
+            break;
+        case 'p':
+            out_text(o, tm->tm_hour < 12 ? "AM" : "PM", 2);
+            break;
+        case 'r':
+            format_time(o, "%I:%M:%S %p", tm);
+            break;
+        case 'R':
+            format_time(o, "%H:%M", tm);
+            break;
+        case 'S':
+            out_number(o, tm->tm_sec, 2, '0');
+            break;
+        case 't':
+            out_char(o, '\t');
+            break;
+        case 'T':
+        case 'X':
+            format_time(o, "%H:%M:%S", tm);
+            break;
+        case 'u':
+            out_number(o, tm->tm_wday == 0 ? 7 : tm->tm_wday, 1, '0');
+            break;
+        case 'U':
+            out_number(o, (tm->tm_yday + 7 - tm->tm_wday) / 7, 2, '0');
+            break;
+        case 'V':
+            out_number(o, iso_week(tm, &iso_year), 2, '0');
+            break;
+        case 'w':
+            out_number(o, tm->tm_wday, 1, '0');
+            break;
+        case 'W':
+            out_number(o, (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7, 2, '0');
+            break;
+        case 'y':
+            out_number(o, ((year % 100) + 100) % 100, 2, '0');
+            break;
+        case 'Y':
+            out_number(o, year, 1, '0');
+            break;
+        case 'z':
+        case 'Z':
+            /* The fields say nothing of a time zone: no characters, as the standard has it */
+            break;
+        case '%':
+            out_char(o, '%');
+            break;
+        default:
+            out_char(o, '%');
+            out_char(o, *format);
+            break;
+        }
+    }
+}
+
+size_t PS4_SYSV_ABI internal_strftime(char* s, size_t max, const char* format,
+                                      const libc_tm_t* tm) {
+    time_out_t o;
+    o.s = s;
+    o.max = max;
+    o.len = 0;
+    format_time(&o, format, tm);
+    if (o.len >= max) {
+        return 0; /* it and its end do not fit: what @s holds is not to be used */
+    }
+    s[o.len] = 0;
+    return o.len;
+}
+
+char* PS4_SYSV_ABI internal_asctime_r(const libc_tm_t* tm, char* buf) {
+    const size_t n = internal_strftime(buf, 26, "%a %b %e %H:%M:%S %Y\n", tm);
+    return n == 0 ? NULL : buf;
+}
+
+/* The one result asctime and ctime share, as the C standard lets them */
+static char shared_text[26];
+
+char* PS4_SYSV_ABI internal_asctime(const libc_tm_t* tm) {
+    return internal_asctime_r(tm, shared_text);
+}
+
+char* PS4_SYSV_ABI internal_ctime_r(const s64* timer, char* buf) {
+    libc_tm_t tm;
+    if (internal_localtime_s(timer, &tm) == NULL) {
+        return NULL;
+    }
+    return internal_asctime_r(&tm, buf);
+}
+
+char* PS4_SYSV_ABI internal_ctime(const s64* timer) {
+    return internal_ctime_r(timer, shared_text);
+}

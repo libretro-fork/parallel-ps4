@@ -80,6 +80,27 @@ u64 PS4_SYSV_ABI internal_wcstoull(const libc_wchar_t* s, libc_wchar_t** end, s3
 double PS4_SYSV_ABI internal_wcstod(const libc_wchar_t* s, libc_wchar_t** end);
 float PS4_SYSV_ABI internal_wcstof(const libc_wchar_t* s, libc_wchar_t** end);
 
+/* More of the wide strings. wcsdup's memory is the library's heap's. wcscoll and wcsxfrm
+ * are the "C" locale's (the characters' own order). */
+size_t PS4_SYSV_ABI internal_wcsnlen(const libc_wchar_t* s, size_t max);
+libc_wchar_t* PS4_SYSV_ABI internal_wcpcpy(libc_wchar_t* dest, const libc_wchar_t* src);
+libc_wchar_t* PS4_SYSV_ABI internal_wcpncpy(libc_wchar_t* dest, const libc_wchar_t* src,
+                                            size_t n);
+libc_wchar_t* PS4_SYSV_ABI internal_wcsdup(const libc_wchar_t* s);
+s32 PS4_SYSV_ABI internal_wcscasecmp(const libc_wchar_t* a, const libc_wchar_t* b);
+s32 PS4_SYSV_ABI internal_wcsncasecmp(const libc_wchar_t* a, const libc_wchar_t* b, size_t n);
+s32 PS4_SYSV_ABI internal_wcscoll(const libc_wchar_t* a, const libc_wchar_t* b);
+size_t PS4_SYSV_ABI internal_wcsxfrm(libc_wchar_t* dest, const libc_wchar_t* src, size_t n);
+libc_wchar_t* PS4_SYSV_ABI internal_wcstok(libc_wchar_t* s, const libc_wchar_t* delim,
+                                           libc_wchar_t** save);
+s32 PS4_SYSV_ABI internal_iswcntrl(s32 c);
+s32 PS4_SYSV_ABI internal_iswgraph(s32 c);
+s32 PS4_SYSV_ABI internal_iswblank(s32 c);
+u64 PS4_SYSV_ABI internal_wctype(const char* name);
+s32 PS4_SYSV_ABI internal_iswctype(s32 c, u64 type);
+u64 PS4_SYSV_ABI internal_wctrans(const char* name);
+s32 PS4_SYSV_ABI internal_towctrans(s32 c, u64 trans);
+
 RETRO_END_DECLS
 
 #endif

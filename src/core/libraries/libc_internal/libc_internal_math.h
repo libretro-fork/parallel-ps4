@@ -108,6 +108,36 @@ float PS4_SYSV_ABI internal_fmaf(float x, float y, float z);
 s64 PS4_SYSV_ABI internal_llroundf(float x);
 s64 PS4_SYSV_ABI internal_llrintf(float x);
 
+/* More of the host's math, as the ones above */
+double PS4_SYSV_ABI internal_erf(double x);
+float PS4_SYSV_ABI internal_erff(float x);
+double PS4_SYSV_ABI internal_erfc(double x);
+float PS4_SYSV_ABI internal_erfcf(float x);
+double PS4_SYSV_ABI internal_tgamma(double x);
+float PS4_SYSV_ABI internal_tgammaf(float x);
+double PS4_SYSV_ABI internal_lgamma(double x);
+float PS4_SYSV_ABI internal_lgammaf(float x);
+double PS4_SYSV_ABI internal_logb(double x);
+float PS4_SYSV_ABI internal_logbf(float x);
+double PS4_SYSV_ABI internal_fdim(double x, double y);
+float PS4_SYSV_ABI internal_fdimf(float x, float y);
+double PS4_SYSV_ABI internal_nextafter(double x, double y);
+float PS4_SYSV_ABI internal_nextafterf(float x, float y);
+float PS4_SYSV_ABI internal_acoshf(float x);
+float PS4_SYSV_ABI internal_asinhf(float x);
+float PS4_SYSV_ABI internal_atanhf(float x);
+double PS4_SYSV_ABI internal_remquo(double x, double y, s32* quo);
+float PS4_SYSV_ABI internal_remquof(float x, float y, s32* quo);
+s32 PS4_SYSV_ABI internal_ilogb(double x);
+s32 PS4_SYSV_ABI internal_ilogbf(float x);
+/* The caller's long is 64 bits: an exponent past an int's is the int's largest, which is
+ * past any double's already */
+double PS4_SYSV_ABI internal_scalbln(double x, s64 n);
+float PS4_SYSV_ABI internal_scalblnf(float x, s64 n);
+/* A quiet not-a-number; what @tag says is not looked at */
+double PS4_SYSV_ABI internal_nan(const char* tag);
+float PS4_SYSV_ABI internal_nanf(const char* tag);
+
 RETRO_END_DECLS
 
 #endif

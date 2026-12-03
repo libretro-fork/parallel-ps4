@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
 #include "core/libraries/libc_internal/libc_internal_wchar.h"
 
@@ -399,4 +400,147 @@ double PS4_SYSV_ABI internal_wcstod(const libc_wchar_t* s, libc_wchar_t** end) {
 
 float PS4_SYSV_ABI internal_wcstof(const libc_wchar_t* s, libc_wchar_t** end) {
     return (float)internal_wcstod(s, end);
+}
+
+size_t PS4_SYSV_ABI internal_wcsnlen(const libc_wchar_t* s, size_t max) {
+    size_t n = 0;
+    while (n < max && s[n] != 0) {
+        n++;
+    }
+    return n;
+}
+
+libc_wchar_t* PS4_SYSV_ABI internal_wcpcpy(libc_wchar_t* dest, const libc_wchar_t* src) {
+    while ((*dest = *src++) != 0) {
+        dest++;
+    }
+    return dest;
+}
+
+libc_wchar_t* PS4_SYSV_ABI internal_wcpncpy(libc_wchar_t* dest, const libc_wchar_t* src,
+                                            size_t n) {
+    size_t i = 0;
+    libc_wchar_t* end;
+    for (; i < n && src[i] != 0; i++) {
+        dest[i] = src[i];
+    }
+    end = dest + i;
+    for (; i < n; i++) {
+        dest[i] = 0;
+    }
+    return end;
+}
+
+libc_wchar_t* PS4_SYSV_ABI internal_wcsdup(const libc_wchar_t* s) {
+    const size_t bytes = (internal_wcslen(s) + 1) * sizeof(libc_wchar_t);
+    libc_wchar_t* const copy = (libc_wchar_t*)internal_malloc(bytes);
+    if (copy != NULL) {
+        memcpy(copy, s, bytes);
+    }
+    return copy;
+}
+
+s32 PS4_SYSV_ABI internal_wcsncasecmp(const libc_wchar_t* a, const libc_wchar_t* b, size_t n) {
+    for (; n > 0; a++, b++, n--) {
+        const libc_wchar_t x = internal_towlower(*a);
+        const libc_wchar_t y = internal_towlower(*b);
+        if (x != y) {
+            return x < y ? -1 : 1;
+        }
+        if (x == 0) {
+            break;
+        }
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_wcscasecmp(const libc_wchar_t* a, const libc_wchar_t* b) {
+    return internal_wcsncasecmp(a, b, (size_t)-1);
+}
+
+s32 PS4_SYSV_ABI internal_wcscoll(const libc_wchar_t* a, const libc_wchar_t* b) {
+    return internal_wcscmp(a, b);
+}
+
+size_t PS4_SYSV_ABI internal_wcsxfrm(libc_wchar_t* dest, const libc_wchar_t* src, size_t n) {
+    const size_t len = internal_wcslen(src);
+    if (n != 0) {
+        const size_t kept = len < n ? len : n - 1;
+        memcpy(dest, src, kept * sizeof(libc_wchar_t));
+        dest[kept] = 0;
+    }
+    return len;
+}
+
+libc_wchar_t* PS4_SYSV_ABI internal_wcstok(libc_wchar_t* s, const libc_wchar_t* delim,
+                                           libc_wchar_t** save) {
+    libc_wchar_t* start;
+    if (s == NULL) {
+        s = *save;
+    }
+    if (s == NULL) {
+        return NULL;
+    }
+    s += internal_wcsspn(s, delim);
+    if (*s == 0) {
+        *save = NULL;
+        return NULL;
+    }
+    start = s;
+    s += internal_wcscspn(s, delim);
+    if (*s != 0) {
+        *s = 0;
+        *save = s + 1;
+    } else {
+        *save = NULL;
+    }
+    return start;
+}
+
+s32 PS4_SYSV_ABI internal_iswcntrl(s32 c) {
+    return c >= 0 && c < 128 ? internal_iscntrl(c) : 0;
+}
+
+s32 PS4_SYSV_ABI internal_iswgraph(s32 c) {
+    return c >= 0 && c < 128 ? internal_isgraph(c) : 0;
+}
+
+s32 PS4_SYSV_ABI internal_iswblank(s32 c) {
+    return c == ' ' || c == '\t';
+}
+
+/* The classes by name: wctype gives a number for iswctype, 0 for a name that is none */
+typedef s32(PS4_SYSV_ABI* wide_class_fn)(s32 c);
+static const struct {
+    const char* name;
+    wide_class_fn is;
+} wide_classes[] = {
+    {"alnum", internal_iswalnum}, {"alpha", internal_iswalpha}, {"blank", internal_iswblank},
+    {"cntrl", internal_iswcntrl}, {"digit", internal_iswdigit}, {"graph", internal_iswgraph},
+    {"lower", internal_iswlower}, {"print", internal_iswprint}, {"punct", internal_iswpunct},
+    {"space", internal_iswspace}, {"upper", internal_iswupper}, {"xdigit", internal_iswxdigit},
+};
+#define WIDE_CLASSES (sizeof(wide_classes) / sizeof(wide_classes[0]))
+
+u64 PS4_SYSV_ABI internal_wctype(const char* name) {
+    size_t i;
+    for (i = 0; i < WIDE_CLASSES; i++) {
+        if (strcmp(name, wide_classes[i].name) == 0) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_iswctype(s32 c, u64 type) {
+    return type >= 1 && type <= WIDE_CLASSES ? wide_classes[type - 1].is(c) : 0;
+}
+
+/* The two mappings by name: 1 "tolower", 2 "toupper" */
+u64 PS4_SYSV_ABI internal_wctrans(const char* name) {
+    return strcmp(name, "tolower") == 0 ? 1 : strcmp(name, "toupper") == 0 ? 2 : 0;
+}
+
+s32 PS4_SYSV_ABI internal_towctrans(s32 c, u64 trans) {
+    return trans == 1 ? internal_towlower(c) : trans == 2 ? internal_towupper(c) : c;
 }

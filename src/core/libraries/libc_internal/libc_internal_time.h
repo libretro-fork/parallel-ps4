@@ -46,6 +46,22 @@ libc_tm_t* PS4_SYSV_ABI internal_localtime_s(const s64* timer, libc_tm_t* out);
 s64 PS4_SYSV_ABI internal_mktime(libc_tm_t* tm);
 double PS4_SYSV_ABI internal_difftime(s64 end, s64 start);
 
+/* gmtime_r and localtime_r are the _s forms. timegm is mktime without the time zone. */
+libc_tm_t* PS4_SYSV_ABI internal_gmtime_r(const s64* timer, libc_tm_t* out);
+libc_tm_t* PS4_SYSV_ABI internal_localtime_r(const s64* timer, libc_tm_t* out);
+s64 PS4_SYSV_ABI internal_timegm(libc_tm_t* tm);
+/* The "C" locale's: English names, %c as "Thu Jan  1 00:00:00 1970", %x as %D, %X as %T.
+ * %z and %Z give nothing: the nine fields say nothing of a time zone. 0 when the result
+ * and its end do not fit in @max. */
+size_t PS4_SYSV_ABI internal_strftime(char* s, size_t max, const char* format,
+                                      const libc_tm_t* tm);
+/* "Thu Jan  1 00:00:00 1970\n": 26 bytes with its end; NULL for a year of more than four
+ * digits. asctime and ctime share one result. ctime is the local time. */
+char* PS4_SYSV_ABI internal_asctime(const libc_tm_t* tm);
+char* PS4_SYSV_ABI internal_asctime_r(const libc_tm_t* tm, char* buf);
+char* PS4_SYSV_ABI internal_ctime(const s64* timer);
+char* PS4_SYSV_ABI internal_ctime_r(const s64* timer, char* buf);
+
 RETRO_END_DECLS
 
 #endif
