@@ -1,710 +1,909 @@
-/* SPDX-FileCopyrightText: Copyright 2014-2018 Marco Paland (info@paland.com)
- SPDX-License-Identifier: MIT
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/////////////////////////////////////////////////////////////////////////
- \author (c) Marco Paland (info@paland.com)
-             2014-2018, PALANDesign Hannover, Germany
+/* libSceLibcInternal's formatted output, written from the C standard: one engine for the
+ * narrow and the wide functions, reading the caller's own variable arguments (common/
+ * va_ctx.h) with the caller's sizes (its long, size_t and pointers 8 bytes, its wchar_t 32
+ * bits, its long double the x87's 80 bits, handed on the stack).
+ *
+ * Numbers with a fraction are written exactly: a double is a whole number of at most 53
+ * bits times a power of two, so its decimal digits are all there to be worked out, in whole
+ * number arithmetic (the whole part by dividing a many-word number by 10^9, the fraction by
+ * multiplying one by 10^9), and the rounding to the precision asked for is of those digits,
+ * to the nearest with a tie to the even digit. Nothing is allocated; the digits are on the
+ * stack. */
 
- \license The MIT License (MIT)
-
- Permission is hereby granted, free of charge, to any person obtaining a copy
- of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights
- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
-
- The above copyright notice and this permission notice shall be included in
- all copies or substantial portions of the Software.
-
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- THE SOFTWARE.
-
- \brief Tiny printf, sprintf and snprintf implementation, optimized for speed on
-        embedded systems with a very limited resources.
-        Use this instead of bloated standard/newlib printf.
-        These routines are thread safe and reentrant!
-
-/////////////////////////////////////////////////////////////////////////
- Vita3K emulator project
- Copyright (C) 2023 Vita3K team
-
- This program is free software; you can redistribute it and/or modify
- it under the terms of the GNU General Public License as published by
- the Free Software Foundation; either version 2 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- GNU General Public License for more details.
-
- You should have received a copy of the GNU General Public License along
- with this program; if not, write to the Free Software Foundation, Inc.,
- 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
-
- copied from Vita3k project at 6/10/2023 (latest update 30/06/2023)
- modifications for adapting va_args parameters
- */
-
-#include <stddef.h>
-#include <stdint.h>
+#include <math.h>
 #include <string.h>
 
-#include <boolean.h>
-
-#include "common/va_ctx.h"
 #include "core/libraries/libc_internal/libc_internal_printf.h"
 
-/* ntoa conversion buffer size, this must be big enough to hold */
-/* one converted numeric number including padded zeros (dynamically created on stack) */
-/* 32 byte is a good default */
-#define PRINTF_NTOA_BUFFER_SIZE 32U
+/* Where the text goes: a narrow or a wide buffer, counted past its end */
+typedef struct fmt_out {
+    char* narrow;
+    s32* wide;
+    size_t max; /* characters the buffer holds, its end among them */
+    size_t len; /* characters the whole has so far */
+} fmt_out_t;
 
-/* ftoa conversion buffer size, this must be big enough to hold */
-/* one converted float number including padded zeros (dynamically created on stack) */
-/* 32 byte is a good default */
-#define PRINTF_FTOA_BUFFER_SIZE 32U
+static void put(fmt_out_t* o, u32 c) {
+    if (o->len + 1 < o->max) {
+        if (o->wide != NULL) {
+            o->wide[o->len] = (s32)c;
+        } else if (o->narrow != NULL) {
+            /* The "C" locale has no byte for a character above 255 */
+            o->narrow[o->len] = (char)(c > 255 ? '?' : c);
+        }
+    }
+    o->len++;
+}
 
-/* define this to support floating point (%f) */
-#define PRINTF_SUPPORT_FLOAT
-
-/* define this to support long long types (%llu or %p) */
-#define PRINTF_SUPPORT_LONG_LONG
-
-/* define this to support the ptrdiff_t type (%t) */
-/* ptrdiff_t is normally defined in <stddef.h> as long or long long type */
-#define PRINTF_SUPPORT_PTRDIFF_T
-
-/* ///////////////////////////////////////////////////////////////////////////// */
-
-/* internal flag definitions */
-#define FLAGS_ZEROPAD (1U << 0U)
-#define FLAGS_LEFT (1U << 1U)
-#define FLAGS_PLUS (1U << 2U)
-#define FLAGS_SPACE (1U << 3U)
-#define FLAGS_HASH (1U << 4U)
-#define FLAGS_UPPERCASE (1U << 5U)
-#define FLAGS_CHAR (1U << 6U)
-#define FLAGS_SHORT (1U << 7U)
-#define FLAGS_LONG (1U << 8U)
-#define FLAGS_LONG_LONG (1U << 9U)
-#define FLAGS_PRECISION (1U << 10U)
-#define FLAGS_WIDTH (1U << 11U)
-
-/* output function type */
-typedef void (*out_fct_type)(char character, void* buffer, size_t idx, size_t maxlen);
-
-/* wrapper (used as buffer) for output function type */
-typedef struct {
-    void (*fct)(char character, void* arg);
-    void* arg;
-} out_fct_wrap_type;
-
-/* internal buffer output */
-static void _out_buffer(char character, void* buffer, size_t idx, size_t maxlen) {
-    if (idx < maxlen) {
-        ((char*)buffer)[idx] = character;
+static void put_many(fmt_out_t* o, u32 c, size_t n) {
+    while (n-- > 0) {
+        put(o, c);
     }
 }
 
-/* internal null output */
-static void _out_null(char character, void* buffer, size_t idx, size_t maxlen) {
-    (void)character;
-    (void)buffer;
-    (void)idx;
-    (void)maxlen;
+/* The format: a narrow or a wide string */
+typedef struct fmt_in {
+    const char* narrow;
+    const s32* wide;
+} fmt_in_t;
+
+static u32 in_at(const fmt_in_t* in, size_t i) {
+    return in->wide != NULL ? (u32)in->wide[i] : (u32)(unsigned char)in->narrow[i];
 }
 
-/* internal output function wrapper */
-static void _out_fct(char character, void* buffer, size_t idx, size_t maxlen) {
-    (void)idx;
-    (void)maxlen;
-    /* buffer is the output fct pointer */
-    ((out_fct_wrap_type*)buffer)->fct(character, ((out_fct_wrap_type*)buffer)->arg);
-}
+#define F_LEFT 1
+#define F_PLUS 2
+#define F_SPACE 4
+#define F_HASH 8
+#define F_ZERO 16
+#define F_UPPER 32
 
-/* internal strlen */
-/* \return The length of the string (excluding the terminating 0) */
-static unsigned int _strlen(const char* str) {
-    const char* s;
-    for (s = str; *s; ++s)
-        ;
-    return (unsigned int)(s - str);
-}
+enum { L_NONE, L_HH, L_H, L_L, L_LL, L_BIG, L_LD };
 
-/* internal test if char is a digit (0-9) */
-/* \return true if char is a digit */
-static bool _is_digit(char ch) {
-    return (ch >= '0') && (ch <= '9');
-}
-
-/* internal ASCII string to unsigned int conversion */
-static unsigned int _atoi(const char** str) {
-    unsigned int i = 0U;
-    while (_is_digit(**str)) {
-        i = i * 10U + (unsigned int)(*((*str)++) - '0');
-    }
-    return i;
-}
-
-/* internal itoa format */
-static size_t _ntoa_format(out_fct_type out, char* buffer, size_t idx, size_t maxlen, char* buf,
-                           size_t len, bool negative, unsigned int base, unsigned int prec,
-                           unsigned int width, unsigned int flags) {
-    const size_t start_idx = idx;
-
-    /* pad leading zeros */
-    while (!(flags & FLAGS_LEFT) && (len < prec) && (len < PRINTF_NTOA_BUFFER_SIZE)) {
-        buf[len++] = '0';
-    }
-    while (!(flags & FLAGS_LEFT) && (flags & FLAGS_ZEROPAD) && (len < width) &&
-           (len < PRINTF_NTOA_BUFFER_SIZE)) {
-        buf[len++] = '0';
-    }
-
-    /* handle hash */
-    if (flags & FLAGS_HASH) {
-        if (((len == prec) || (len == width)) && (len > 0U)) {
-            len--;
-            if ((base == 16U) && (len > 0U)) {
-                len--;
-            }
-        }
-        if ((base == 16U) && !(flags & FLAGS_UPPERCASE) && (len < PRINTF_NTOA_BUFFER_SIZE)) {
-            buf[len++] = 'x';
-        }
-        if ((base == 16U) && (flags & FLAGS_UPPERCASE) && (len < PRINTF_NTOA_BUFFER_SIZE)) {
-            buf[len++] = 'X';
-        }
-        if (len < PRINTF_NTOA_BUFFER_SIZE) {
-            buf[len++] = '0';
-        }
-    }
-
-    /* handle sign */
-    if ((len > 0U) && (len == width) &&
-        (negative || (flags & FLAGS_PLUS) || (flags & FLAGS_SPACE))) {
-        len--;
-    }
-    if (len < PRINTF_NTOA_BUFFER_SIZE) {
-        if (negative) {
-            buf[len++] = '-';
-        } else if (flags & FLAGS_PLUS) {
-            buf[len++] = '+'; /* ignore the space if the '+' exists */
-        } else if (flags & FLAGS_SPACE) {
-            buf[len++] = ' ';
-        }
-    }
-
-    /* pad spaces up to given width */
-    if (!(flags & FLAGS_LEFT) && !(flags & FLAGS_ZEROPAD)) {
-        size_t i;
-        for (i = len; i < width; i++) {
-            out(' ', buffer, idx++, maxlen);
-        }
-    }
-
-    /* reverse string */
-    {
-        size_t i;
-        for (i = 0U; i < len; i++) {
-            out(buf[len - i - 1U], buffer, idx++, maxlen);
-        }
-    }
-
-    /* append pad spaces up to given width */
-    if (flags & FLAGS_LEFT) {
-        while (idx - start_idx < width) {
-            out(' ', buffer, idx++, maxlen);
-        }
-    }
-
-    return idx;
-}
-
-/* internal itoa for 'long long' type */
-#if defined(PRINTF_SUPPORT_LONG_LONG)
-static size_t _ntoa_long_long(out_fct_type out, char* buffer, size_t idx, size_t maxlen, u64 value,
-                              bool negative, u64 base, unsigned int prec, unsigned int width,
-                              unsigned int flags) {
-    char buf[PRINTF_NTOA_BUFFER_SIZE];
-    size_t len = 0U;
-
-    /* write if precision != 0 and value is != 0 */
-    if (!(flags & FLAGS_PRECISION) || value) {
-        do {
-            const char digit = (char)(value % base);
-            buf[len++] =
-                digit < 10 ? '0' + digit : (flags & FLAGS_UPPERCASE ? 'A' : 'a') + digit - 10;
-            value /= base;
-        } while (value && (len < PRINTF_NTOA_BUFFER_SIZE));
-    }
-
-    return _ntoa_format(out, buffer, idx, maxlen, buf, len, negative, (unsigned int)base, prec,
-                        width, flags);
-}
-#endif /* PRINTF_SUPPORT_LONG_LONG */
-
-#if defined(PRINTF_SUPPORT_FLOAT)
-static size_t _ftoa(out_fct_type out, char* buffer, size_t idx, size_t maxlen, double value,
-                    unsigned int prec, unsigned int width, unsigned int flags) {
-    char buf[PRINTF_FTOA_BUFFER_SIZE];
-    size_t len = 0U;
-    double diff = 0.0;
-
-    /* if input is larger than thres_max, revert to exponential */
-    const double thres_max = (double)0x7FFFFFFF;
-
-    /* powers of 10 */
-    static const double pow10[] = {1,      10,      100,      1000,      10000,
-                                   100000, 1000000, 10000000, 100000000, 1000000000};
-
-    bool negative = false;
-    int whole;
-    double tmp;
-    unsigned long frac;
-
-    /* test for negative */
-    if (value < 0) {
-        negative = true;
-        value = 0 - value;
-    }
-
-    /* set default precision to 6, if not set explicitly */
-    if (!(flags & FLAGS_PRECISION)) {
-        prec = 6U;
-    }
-    /* limit precision to 9, cause a prec >= 10 can lead to overflow errors */
-    while ((len < PRINTF_FTOA_BUFFER_SIZE) && (prec > 9U)) {
-        buf[len++] = '0';
-        prec--;
-    }
-
-    /* TBD: for very large numbers switch back to native sprintf for exponentials. Anyone want to
-     * write code to replace this? Normal printf behavior is to print EVERY whole number digit which
-     * can be 100s of characters overflowing your buffers == bad. Asked before the number is
-     * taken apart, which a number this large (or not a number) cannot be. */
-    if (value > thres_max || value != value) {
-        return 0U;
-    }
-
-    whole = (int)value;
-    tmp = (value - whole) * pow10[prec];
-    frac = (unsigned long)tmp;
-    diff = tmp - frac;
-
-    if (diff > 0.5) {
-        ++frac;
-        /* handle rollover, e.g. case 0.99 with prec 1 is 1.0 */
-        if (frac >= pow10[prec]) {
-            frac = 0;
-            ++whole;
-        }
-    } else if ((diff == 0.5) && ((frac == 0U) || (frac & 1U))) {
-        /* if halfway, round up if odd, OR if last digit is 0 */
-        ++frac;
-    }
-
-    if (prec == 0U) {
-        diff = value - (double)whole;
-        if (diff > 0.5) {
-            /* greater than 0.5, round up, e.g. 1.6 -> 2 */
-            ++whole;
-        } else if ((diff == 0.5) && (whole & 1)) {
-            /* exactly 0.5 and ODD, then round up */
-            /* 1.5 -> 2, but 2.5 -> 2 */
-            ++whole;
-        }
+/* A long double of the caller's: on the stack, at the next 16 bytes aligned to 16. As a
+ * double, rounded to the nearest (its 64 bits of number are more than a double's 53). */
+static double arg_long_double(va_ctx_list_t* l) {
+    u8* at = (u8*)(((uintptr_t)l->overflow_arg_area + 15) & ~(uintptr_t)15);
+    u64 mantissa;
+    u16 sign_exp;
+    int exponent;
+    double value;
+    memcpy(&mantissa, at, 8);
+    memcpy(&sign_exp, at + 8, 2);
+    l->overflow_arg_area = at + 16;
+    exponent = sign_exp & 0x7fff;
+    if (exponent == 0x7fff) {
+        value = (mantissa << 1) != 0 ? NAN : HUGE_VAL;
     } else {
-        unsigned int count = prec;
-        /* now do fractional part, as an unsigned number */
-        while (len < PRINTF_FTOA_BUFFER_SIZE) {
-            --count;
-            buf[len++] = (char)(48U + (frac % 10U));
-            if (!(frac /= 10U)) {
-                break;
-            }
-        }
-        /* add extra 0s */
-        while ((len < PRINTF_FTOA_BUFFER_SIZE) && (count-- > 0U)) {
-            buf[len++] = '0';
-        }
-        if (len < PRINTF_FTOA_BUFFER_SIZE) {
-            /* add decimal */
-            buf[len++] = '.';
-        }
+        /* The two halves are exact doubles; their sum is rounded once, and so is the scaling */
+        value = ldexp((double)(mantissa >> 32) * 4294967296.0 + (double)(mantissa & 0xffffffffu),
+                      exponent - 16383 - 63);
     }
-
-    /* do whole part, number is reversed */
-    while (len < PRINTF_FTOA_BUFFER_SIZE) {
-        buf[len++] = (char)(48 + (whole % 10));
-        if (!(whole /= 10)) {
-            break;
-        }
-    }
-
-    /* pad leading zeros */
-    while (!(flags & FLAGS_LEFT) && (flags & FLAGS_ZEROPAD) && (len < width) &&
-           (len < PRINTF_FTOA_BUFFER_SIZE)) {
-        buf[len++] = '0';
-    }
-
-    /* handle sign */
-    if ((len > 0U) && (len == width) &&
-        (negative || (flags & FLAGS_PLUS) || (flags & FLAGS_SPACE))) {
-        len--;
-    }
-    if (len < PRINTF_FTOA_BUFFER_SIZE) {
-        if (negative) {
-            buf[len++] = '-';
-        } else if (flags & FLAGS_PLUS) {
-            buf[len++] = '+'; /* ignore the space if the '+' exists */
-        } else if (flags & FLAGS_SPACE) {
-            buf[len++] = ' ';
-        }
-    }
-
-    /* pad spaces up to given width */
-    if (!(flags & FLAGS_LEFT) && !(flags & FLAGS_ZEROPAD)) {
-        size_t i;
-        for (i = len; i < width; i++) {
-            out(' ', buffer, idx++, maxlen);
-        }
-    }
-
-    /* reverse string */
-    {
-        size_t i;
-        for (i = 0U; i < len; i++) {
-            out(buf[len - i - 1U], buffer, idx++, maxlen);
-        }
-    }
-
-    /* append pad spaces up to given width */
-    if (flags & FLAGS_LEFT) {
-        while (idx < width) {
-            out(' ', buffer, idx++, maxlen);
-        }
-    }
-
-    return idx;
+    return (sign_exp & 0x8000) ? -value : value;
 }
-#endif /* PRINTF_SUPPORT_FLOAT */
 
-/* internal vsnprintf */
-static int _vsnprintf(out_fct_type out, char* buffer, size_t maxlen, const char* format,
-                      va_ctx_list_t* va_list) {
-    unsigned int flags, width, precision, n;
-    size_t idx = 0U;
-
-    if (!buffer) {
-        /* use null output function */
-        out = _out_null;
+/* A field: @sign (0 for none), a @prefix ("0x"), zeros, @body, zeros again (digits of a
+ * precision the number does not have), padded to @width */
+static void put_field(fmt_out_t* o, char sign, const char* prefix, size_t zeros,
+                      const char* body, size_t body_len, size_t zeros_after, size_t width,
+                      int flags) {
+    const size_t prefix_len = prefix != NULL ? strlen(prefix) : 0;
+    const size_t len = (sign != 0) + prefix_len + zeros + body_len + zeros_after;
+    const size_t pad = width > len ? width - len : 0;
+    size_t i;
+    if (!(flags & (F_LEFT | F_ZERO))) {
+        put_many(o, ' ', pad);
     }
+    if (sign != 0) {
+        put(o, (u32)sign);
+    }
+    for (i = 0; i < prefix_len; i++) {
+        put(o, (u32)prefix[i]);
+    }
+    if ((flags & F_ZERO) && !(flags & F_LEFT)) {
+        put_many(o, '0', pad);
+    }
+    put_many(o, '0', zeros);
+    for (i = 0; i < body_len; i++) {
+        put(o, (u32)(unsigned char)body[i]);
+    }
+    put_many(o, '0', zeros_after);
+    if (flags & F_LEFT) {
+        put_many(o, ' ', pad);
+    }
+}
 
-    while (*format) {
-        /* format specifier?  %[flags][width][.precision][length] */
-        if (*format != '%') {
-            /* no */
-            out(*format, buffer, idx++, maxlen);
-            format++;
-            continue;
+static char sign_of(int negative, int flags) {
+    return negative ? '-' : (flags & F_PLUS) ? '+' : (flags & F_SPACE) ? ' ' : 0;
+}
+
+static void put_integer(fmt_out_t* o, u64 value, int negative, unsigned base, int flags,
+                        size_t width, int precision) {
+    char digits[24];
+    size_t n = 0;
+    const char* const set = (flags & F_UPPER) ? "0123456789ABCDEF" : "0123456789abcdef";
+    const char* prefix = NULL;
+    size_t zeros = 0;
+    const int had_value = value != 0;
+    while (value != 0) {
+        digits[sizeof(digits) - 1 - n++] = set[value % base];
+        value /= base;
+    }
+    if (precision < 0) {
+        precision = 1;
+    } else {
+        flags &= ~F_ZERO; /* a precision is the number's own zeros */
+    }
+    if ((size_t)precision > n) {
+        zeros = (size_t)precision - n;
+    }
+    if (flags & F_HASH) {
+        if (base == 8 && zeros == 0) {
+            zeros = 1;
+        } else if (base == 16 && had_value) {
+            prefix = (flags & F_UPPER) ? "0X" : "0x";
+        }
+    }
+    put_field(o, sign_of(negative, flags), prefix, zeros, digits + sizeof(digits) - n, n, 0,
+              width, flags);
+}
+
+/* The decimal digits of a double: 309 before the point at most, and as many after it as are
+ * asked for, of the 1074 there can be */
+#define DEC_WHOLE_MAX 310
+#define DEC_FRAC_MAX 1100
+#define DEC_WORDS 36 /* 32-bit words of a number of 1074 + 53 bits */
+
+typedef struct decimal {
+    char digits[DEC_WHOLE_MAX + DEC_FRAC_MAX + 2]; /* one spare in front for a carry */
+    size_t first;                                  /* where they start (1, or 0 after a carry) */
+    size_t whole;                                  /* how many are before the point */
+    size_t count;                                  /* how many there are */
+    int rest;                                      /* more digits follow that are not all 0 */
+} decimal_t;
+
+/* @mantissa * 2^@exp2, with @frac_wanted digits after the point at most */
+static void decimal_of(decimal_t* d, u64 mantissa, int exp2, size_t frac_wanted) {
+    u32 words[DEC_WORDS];
+    size_t used = 0;
+    size_t i;
+    u64 whole_low = 0;
+    d->first = 1;
+    d->whole = 0;
+    d->count = 0;
+    d->rest = 0;
+    memset(words, 0, sizeof(words));
+
+    if (exp2 >= 0) {
+        /* A whole number: the mantissa shifted up */
+        const size_t word = (size_t)exp2 / 32;
+        const unsigned bit = (unsigned)exp2 % 32;
+        words[word] = (u32)(mantissa << bit);
+        words[word + 1] = (u32)(mantissa >> (32 - bit));
+        if (bit != 0) {
+            words[word + 2] = (u32)(mantissa >> (64 - bit));
+        }
+        used = word + 3;
+    } else if (exp2 > -64) {
+        whole_low = mantissa >> -exp2;
+        words[0] = (u32)whole_low;
+        words[1] = (u32)(whole_low >> 32);
+        used = 2;
+    }
+    /* The whole part's digits, nine at a time from its low end */
+    {
+        char rev[DEC_WHOLE_MAX + 9];
+        size_t n = 0;
+        while (used > 0 && words[used - 1] == 0) {
+            used--;
+        }
+        while (used > 0) {
+            u64 rem = 0;
+            int k;
+            for (i = used; i-- > 0;) {
+                const u64 cur = (rem << 32) | words[i];
+                words[i] = (u32)(cur / 1000000000u);
+                rem = cur % 1000000000u;
+            }
+            while (used > 0 && words[used - 1] == 0) {
+                used--;
+            }
+            for (k = 0; k < 9; k++) {
+                rev[n++] = (char)('0' + (int)(rem % 10));
+                rem /= 10;
+            }
+        }
+        while (n > 0 && rev[n - 1] == '0') {
+            n--;
+        }
+        for (i = 0; i < n; i++) {
+            d->digits[d->first + i] = rev[n - 1 - i];
+        }
+        d->whole = n;
+        d->count = n;
+    }
+    if (exp2 >= 0) {
+        return;
+    }
+    /* The fraction: the mantissa's bits below the point, as a number of -exp2 bits whose top
+     * is the point; times 10^9 it carries nine digits out past it */
+    {
+        const size_t bits = (size_t)-exp2;
+        const size_t top = (bits + 31) / 32; /* words of the fraction */
+        const unsigned shift = (unsigned)(top * 32 - bits);
+        u64 frac = exp2 > -64 ? mantissa & ((((u64)1) << -exp2) - 1) : mantissa;
+        size_t low = 0;
+        memset(words, 0, sizeof(words));
+        /* frac << shift, in the low words of @top (it is below 2^bits) */
+        words[0] = (u32)(frac << shift);
+        words[1] = (u32)(shift != 0 ? frac >> (32 - shift) : frac >> 32);
+        if (top > 2) {
+            words[2] = (u32)(shift != 0 ? (frac >> 32) >> (32 - shift) : 0);
+        }
+        used = top;
+        while (frac_wanted > 0) {
+            u64 carry = 0;
+            u32 nine;
+            int k;
+            char group[9];
+            while (low < used && words[low] == 0) {
+                low++;
+            }
+            if (low == used) {
+                break; /* no more digits that are not 0 */
+            }
+            for (i = low; i < used; i++) {
+                const u64 cur = (u64)words[i] * 1000000000u + carry;
+                words[i] = (u32)cur;
+                carry = cur >> 32;
+            }
+            nine = (u32)carry;
+            for (k = 8; k >= 0; k--) {
+                group[k] = (char)('0' + (int)(nine % 10));
+                nine /= 10;
+            }
+            for (k = 0; k < 9 && frac_wanted > 0; k++, frac_wanted--) {
+                d->digits[d->first + d->count++] = group[k];
+            }
+            for (; k < 9; k++) {
+                d->rest |= group[k] != '0';
+            }
+        }
+        for (i = low; i < used && !d->rest; i++) {
+            d->rest |= words[i] != 0;
+        }
+    }
+}
+
+/* Cuts the digits to @keep of them, rounding to the nearest, a tie to the even digit.
+ * Whether the number gained a digit in front (9.99 to 10.0). */
+static int decimal_round(decimal_t* d, size_t keep) {
+    char* const at = d->digits + d->first;
+    int up;
+    size_t i;
+    if (keep >= d->count) {
+        return 0;
+    }
+    up = at[keep] > '5';
+    if (at[keep] == '5') {
+        int more = d->rest;
+        for (i = keep + 1; i < d->count && !more; i++) {
+            more = at[i] != '0';
+        }
+        up = more || (keep > 0 ? (at[keep - 1] - '0') & 1 : 0);
+    }
+    d->count = keep;
+    d->rest = 0;
+    if (!up) {
+        return 0;
+    }
+    for (i = keep; i-- > 0;) {
+        if (at[i] != '9') {
+            at[i]++;
+            return 0;
+        }
+        at[i] = '0';
+    }
+    d->first--;
+    d->digits[d->first] = '1';
+    d->count++;
+    d->whole++;
+    return 1;
+}
+
+static void put_special(fmt_out_t* o, double value, int negative, int flags, size_t width) {
+    const char* const text =
+        value != value ? ((flags & F_UPPER) ? "NAN" : "nan") : ((flags & F_UPPER) ? "INF" : "inf");
+    put_field(o, sign_of(negative, flags), NULL, 0, text, 3, 0, width, flags & ~F_ZERO);
+}
+
+/* The sign bit and, for a number, its whole mantissa and power of two */
+static int double_parts(double value, u64* mantissa, int* exp2) {
+    u64 bits;
+    int exponent;
+    memcpy(&bits, &value, sizeof(bits));
+    exponent = (int)((bits >> 52) & 0x7ff);
+    *mantissa = bits & ((((u64)1) << 52) - 1);
+    if (exponent != 0) {
+        *mantissa |= ((u64)1) << 52;
+        *exp2 = exponent - 1075;
+    } else {
+        *exp2 = -1074;
+    }
+    return (int)(bits >> 63);
+}
+
+/* %f: all the whole part's digits and @precision of the fraction's */
+static void put_fixed(fmt_out_t* o, decimal_t* d, int negative, int flags, size_t width,
+                      size_t precision) {
+    const char* at;
+    size_t frac;
+    size_t len;
+    size_t pad;
+    const char sign = sign_of(negative, flags);
+    const int point = precision != 0 || (flags & F_HASH);
+    decimal_round(d, d->whole + precision);
+    at = d->digits + d->first;
+    frac = d->count - d->whole;
+    len = (sign != 0) + (d->whole != 0 ? d->whole : 1) + (size_t)point + precision;
+    pad = width > len ? width - len : 0;
+    if (!(flags & (F_LEFT | F_ZERO))) {
+        put_many(o, ' ', pad);
+    }
+    if (sign != 0) {
+        put(o, (u32)sign);
+    }
+    if ((flags & F_ZERO) && !(flags & F_LEFT)) {
+        put_many(o, '0', pad);
+    }
+    if (d->whole == 0) {
+        put(o, '0');
+    } else {
+        size_t i;
+        for (i = 0; i < d->whole; i++) {
+            put(o, (u32)at[i]);
+        }
+    }
+    if (point) {
+        size_t i;
+        put(o, '.');
+        for (i = 0; i < frac; i++) {
+            put(o, (u32)at[d->whole + i]);
+        }
+        put_many(o, '0', precision - frac);
+    }
+    if (flags & F_LEFT) {
+        put_many(o, ' ', pad);
+    }
+}
+
+/* Where the first digit that is not 0 is, and the power of ten it stands for; 0 for 0 */
+static size_t decimal_lead(const decimal_t* d, int* exp10) {
+    const char* const at = d->digits + d->first;
+    size_t z = 0;
+    while (z < d->count && at[z] == '0') {
+        z++;
+    }
+    if (z == d->count) {
+        *exp10 = 0;
+        return d->count;
+    }
+    *exp10 = (int)d->whole - 1 - (int)z;
+    return z;
+}
+
+/* %e: one digit, @precision more, and the power of ten. @strip leaves out the fraction's
+ * last zeros (%g). */
+static void put_exponent(fmt_out_t* o, decimal_t* d, int negative, int flags, size_t width,
+                         size_t precision, int strip) {
+    char text[16];
+    size_t text_len = 0;
+    const char* at;
+    int exp10;
+    size_t lead = decimal_lead(d, &exp10);
+    size_t have;
+    size_t frac;
+    size_t zeros_after;
+    size_t len;
+    size_t pad;
+    size_t i;
+    unsigned e;
+    const char sign = sign_of(negative, flags);
+    if (lead < d->count) {
+        const size_t whole_before = d->whole;
+        decimal_round(d, lead + precision + 1);
+        if (d->whole != whole_before && lead == 0) {
+            exp10++; /* 9.99 became 10.0: the digit in front is the first now */
+        } else if (d->digits[d->first + lead] == '0') {
+            /* The digits before the first rounded up into one (0.0999 to 0.100) */
+            lead--;
+            exp10++;
+        }
+    }
+    at = d->digits + d->first + (lead < d->count ? lead : 0);
+    have = lead < d->count ? d->count - lead : 0; /* digits there are, the first among them */
+    if (have > precision + 1) {
+        have = precision + 1;
+    }
+    frac = have > 0 ? have - 1 : 0;
+    zeros_after = precision - frac;
+    if (strip) {
+        zeros_after = 0;
+        while (frac > 0 && at[frac] == '0') {
+            frac--;
+        }
+    }
+    text[text_len++] = (flags & F_UPPER) ? 'E' : 'e';
+    text[text_len++] = exp10 < 0 ? '-' : '+';
+    e = (unsigned)(exp10 < 0 ? -exp10 : exp10);
+    if (e >= 100) {
+        text[text_len++] = (char)('0' + e / 100);
+    }
+    text[text_len++] = (char)('0' + e / 10 % 10);
+    text[text_len++] = (char)('0' + e % 10);
+    {
+        const int point = frac + zeros_after != 0 || (flags & F_HASH);
+        len = (sign != 0) + 1 + (size_t)point + frac + zeros_after + text_len;
+        pad = width > len ? width - len : 0;
+        if (!(flags & (F_LEFT | F_ZERO))) {
+            put_many(o, ' ', pad);
+        }
+        if (sign != 0) {
+            put(o, (u32)sign);
+        }
+        if ((flags & F_ZERO) && !(flags & F_LEFT)) {
+            put_many(o, '0', pad);
+        }
+        put(o, have > 0 ? (u32)at[0] : '0');
+        if (point) {
+            put(o, '.');
+        }
+        for (i = 0; i < frac; i++) {
+            put(o, (u32)at[1 + i]);
+        }
+        put_many(o, '0', zeros_after);
+        for (i = 0; i < text_len; i++) {
+            put(o, (u32)text[i]);
+        }
+        if (flags & F_LEFT) {
+            put_many(o, ' ', pad);
+        }
+    }
+}
+
+/* %a: the number in hexadecimal, 1.h...p+e (0.h...p-1022 for the smallest) */
+static void put_hex_float(fmt_out_t* o, double value, int negative, int flags, size_t width,
+                          int precision) {
+    char body[40];
+    size_t n = 0;
+    u64 mantissa;
+    int exp2;
+    u64 frac;
+    unsigned lead;
+    int exponent;
+    int digits = 13;
+    unsigned e;
+    const char* const set = (flags & F_UPPER) ? "0123456789ABCDEF" : "0123456789abcdef";
+    double_parts(value, &mantissa, &exp2);
+    lead = (unsigned)(mantissa >> 52);
+    frac = mantissa & ((((u64)1) << 52) - 1);
+    exponent = mantissa == 0 ? 0 : exp2 + 52;
+    if (precision >= 0 && precision < 13) {
+        /* Rounded to @precision hexadecimal digits, a tie to the even */
+        const unsigned drop = (unsigned)(13 - precision) * 4;
+        const u64 half = ((u64)1) << (drop - 1);
+        const u64 rest = frac & ((((u64)1) << drop) - 1);
+        u64 kept = (((u64)lead << 52) | frac) >> drop;
+        if (rest > half || (rest == half && (kept & 1))) {
+            kept++;
+        }
+        kept <<= drop;
+        lead = (unsigned)(kept >> 52);
+        frac = kept & ((((u64)1) << 52) - 1);
+        digits = precision;
+    }
+    if (precision < 0) {
+        /* As many as the number has */
+        while (digits > 0 && (frac & 0xf) == 0) {
+            frac >>= 4;
+            digits--;
+        }
+        frac <<= (13 - digits) * 4;
+    }
+    body[n++] = (char)('0' + lead);
+    if (digits > 0 || precision > 0 || (flags & F_HASH)) {
+        int k;
+        body[n++] = '.';
+        for (k = 0; k < digits; k++) {
+            body[n++] = set[(frac >> (48 - 4 * k)) & 0xf];
+        }
+    }
+    {
+        char tail[8];
+        size_t t = 0;
+        size_t zeros_after = precision > 13 ? (size_t)precision - 13 : 0;
+        char text[48];
+        tail[t++] = (flags & F_UPPER) ? 'P' : 'p';
+        tail[t++] = exponent < 0 ? '-' : '+';
+        e = (unsigned)(exponent < 0 ? -exponent : exponent);
+        if (e >= 1000) {
+            tail[t++] = (char)('0' + e / 1000);
+        }
+        if (e >= 100) {
+            tail[t++] = (char)('0' + e / 100 % 10);
+        }
+        if (e >= 10) {
+            tail[t++] = (char)('0' + e / 10 % 10);
+        }
+        tail[t++] = (char)('0' + e % 10);
+        if (zeros_after == 0) {
+            memcpy(text, body, n);
+            memcpy(text + n, tail, t);
+            put_field(o, sign_of(negative, flags), (flags & F_UPPER) ? "0X" : "0x", 0, text,
+                      n + t, 0, width, flags);
         } else {
-            /* yes, evaluate it */
-            format++;
-        }
-
-        /* evaluate flags */
-        flags = 0U;
-        do {
-            switch (*format) {
-            case '0':
-                flags |= FLAGS_ZEROPAD;
-                format++;
-                n = 1U;
-                break;
-            case '-':
-                flags |= FLAGS_LEFT;
-                format++;
-                n = 1U;
-                break;
-            case '+':
-                flags |= FLAGS_PLUS;
-                format++;
-                n = 1U;
-                break;
-            case ' ':
-                flags |= FLAGS_SPACE;
-                format++;
-                n = 1U;
-                break;
-            case '#':
-                flags |= FLAGS_HASH;
-                format++;
-                n = 1U;
-                break;
-            default:
-                n = 0U;
-                break;
+            /* A precision past the number's 13 digits: zeros between them and the exponent */
+            const char sign = sign_of(negative, flags);
+            const size_t len = (sign != 0) + 2 + n + zeros_after + t;
+            const size_t pad = width > len ? width - len : 0;
+            size_t i;
+            if (!(flags & (F_LEFT | F_ZERO))) {
+                put_many(o, ' ', pad);
             }
-        } while (n);
+            if (sign != 0) {
+                put(o, (u32)sign);
+            }
+            put(o, '0');
+            put(o, (flags & F_UPPER) ? 'X' : 'x');
+            if ((flags & F_ZERO) && !(flags & F_LEFT)) {
+                put_many(o, '0', pad);
+            }
+            for (i = 0; i < n; i++) {
+                put(o, (u32)body[i]);
+            }
+            put_many(o, '0', zeros_after);
+            for (i = 0; i < t; i++) {
+                put(o, (u32)tail[i]);
+            }
+            if (flags & F_LEFT) {
+                put_many(o, ' ', pad);
+            }
+        }
+    }
+}
 
-        /* evaluate width field */
-        width = 0U;
-        if (_is_digit(*format)) {
-            width = _atoi(&format);
-        } else if (*format == '*') {
-            const int w = va_arg_int(va_list); /* const int w = va.next<int>(cpu, mem); */
-
-            if (w < 0) {
-                flags |= FLAGS_LEFT; /* reverse padding */
-                width = (unsigned int)-w;
+static void put_double(fmt_out_t* o, double value, u32 conv, int flags, size_t width,
+                       int precision) {
+    decimal_t d;
+    u64 mantissa;
+    int exp2;
+    const int negative = double_parts(value, &mantissa, &exp2);
+    const u32 lower = conv | 0x20;
+    if (value != value || (value != 0.0 && value == value * 0.5)) {
+        put_special(o, value, negative, flags, width);
+        return;
+    }
+    if (lower == 'a') {
+        put_hex_float(o, value, negative, flags, width, precision);
+        return;
+    }
+    if (precision < 0) {
+        precision = 6;
+    }
+    if (lower == 'f') {
+        /* Digits of the fraction past the 1100 there can be are zeros, which put_fixed adds */
+        decimal_of(&d, mantissa, exp2, (size_t)precision + 1);
+        put_fixed(o, &d, negative, flags, width, (size_t)precision);
+        return;
+    }
+    /* %e and %g count digits from the first that is not 0, which for a small number is far
+     * into the fraction: all of them, the precision's and one more to round by */
+    {
+        size_t wanted = (size_t)precision + 2 + 330;
+        int exp10;
+        if (wanted > DEC_FRAC_MAX) {
+            wanted = DEC_FRAC_MAX;
+        }
+        decimal_of(&d, mantissa, exp2, wanted);
+        if (lower == 'e') {
+            put_exponent(o, &d, negative, flags, width, (size_t)precision, 0);
+            return;
+        }
+        /* %g: @precision digits in all; by the power of ten the rounded number has, written
+         * as %f or as %e */
+        {
+            decimal_t probe = d;
+            const size_t p = precision == 0 ? 1 : (size_t)precision;
+            size_t lead = decimal_lead(&probe, &exp10);
+            if (lead < probe.count) {
+                const size_t whole_before = probe.whole;
+                decimal_round(&probe, lead + p);
+                if (probe.whole != whole_before && lead == 0) {
+                    exp10++;
+                } else if (probe.digits[probe.first + lead] == '0') {
+                    exp10++;
+                }
+            }
+            if (exp10 >= -4 && exp10 < (int)p) {
+                size_t frac = (size_t)((int)p - 1 - exp10);
+                if (!(flags & F_HASH)) {
+                    /* Without the fraction's last zeros: as many digits as are not */
+                    decimal_round(&d, d.whole + frac);
+                    while (frac > 0 && (d.whole + frac > d.count ||
+                                        d.digits[d.first + d.whole + frac - 1] == '0')) {
+                        frac--;
+                    }
+                }
+                put_fixed(o, &d, negative, flags, width, frac);
             } else {
-                width = (unsigned int)w;
-            }
-            format++;
-        }
-
-        /* evaluate precision field */
-        precision = 0U;
-        if (*format == '.') {
-            flags |= FLAGS_PRECISION;
-            format++;
-            if (_is_digit(*format)) {
-                precision = _atoi(&format);
-            } else if (*format == '*') {
-                precision =
-                    va_arg_int(va_list); /* precision = (unsigned int)va.next<int>(cpu, mem); */
-                format++;
+                put_exponent(o, &d, negative, flags, width, p - 1, !(flags & F_HASH));
             }
         }
+    }
+}
 
-        /* evaluate length field */
-        switch (*format) {
-        case 'l':
-            flags |= FLAGS_LONG;
-            format++;
-            if (*format == 'l') {
-                flags |= FLAGS_LONG_LONG;
-                format++;
-            }
+static int format_to(fmt_out_t* o, const fmt_in_t* in, va_ctx_list_t* list) {
+    size_t i = 0;
+    for (;;) {
+        u32 c = in_at(in, i);
+        int flags = 0;
+        size_t width = 0;
+        int precision = -1;
+        int length = L_NONE;
+        if (c == 0) {
             break;
+        }
+        if (c != '%') {
+            put(o, c);
+            i++;
+            continue;
+        }
+        i++;
+        for (;; i++) {
+            c = in_at(in, i);
+            if (c == '-') {
+                flags |= F_LEFT;
+            } else if (c == '+') {
+                flags |= F_PLUS;
+            } else if (c == ' ') {
+                flags |= F_SPACE;
+            } else if (c == '#') {
+                flags |= F_HASH;
+            } else if (c == '0') {
+                flags |= F_ZERO;
+            } else {
+                break;
+            }
+        }
+        if (c == '*') {
+            const int w = va_arg_int(list);
+            if (w < 0) {
+                flags |= F_LEFT;
+                width = (size_t)0 - (size_t)w;
+            } else {
+                width = (size_t)w;
+            }
+            c = in_at(in, ++i);
+        } else {
+            while (c >= '0' && c <= '9') {
+                if (width < 0x0fffffff) {
+                    width = width * 10 + (c - '0');
+                }
+                c = in_at(in, ++i);
+            }
+        }
+        if (c == '.') {
+            c = in_at(in, ++i);
+            precision = 0;
+            if (c == '*') {
+                precision = va_arg_int(list);
+                if (precision < 0) {
+                    precision = -1;
+                }
+                c = in_at(in, ++i);
+            } else {
+                while (c >= '0' && c <= '9') {
+                    if (precision < 0x0fffffff) {
+                        precision = precision * 10 + (int)(c - '0');
+                    }
+                    c = in_at(in, ++i);
+                }
+            }
+        }
+        switch (c) {
         case 'h':
-            flags |= FLAGS_SHORT;
-            format++;
-            if (*format == 'h') {
-                flags |= FLAGS_CHAR;
-                format++;
+            length = L_H;
+            c = in_at(in, ++i);
+            if (c == 'h') {
+                length = L_HH;
+                c = in_at(in, ++i);
             }
             break;
-#if defined(PRINTF_SUPPORT_PTRDIFF_T)
-        case 't':
-            flags |= FLAGS_LONG; /* the game's ptrdiff_t: 8 bytes, as its long */
-            format++;
+        case 'l':
+            length = L_L;
+            c = in_at(in, ++i);
+            if (c == 'l') {
+                length = L_LL;
+                c = in_at(in, ++i);
+            }
             break;
-#endif
         case 'j':
-            flags |= FLAGS_LONG; /* the game's intmax_t: 8 bytes, as its long */
-            format++;
-            break;
         case 'z':
-            flags |= FLAGS_LONG; /* the game's size_t: 8 bytes, as its long */
-            format++;
+        case 't':
+        case 'q':
+            length = L_BIG;
+            c = in_at(in, ++i);
+            break;
+        case 'L':
+            length = L_LD;
+            c = in_at(in, ++i);
             break;
         default:
             break;
         }
-
-        /* evaluate specifier */
-        switch (*format) {
-        case 'd':
-        case 'i':
-        case 'u':
-        case 'x':
-        case 'X':
-        case 'o':
-        case 'b': {
-            /* set the base */
-            unsigned int base;
-            if (*format == 'x' || *format == 'X') {
-                base = 16U;
-            } else if (*format == 'o') {
-                base = 8U;
-            } else if (*format == 'b') {
-                base = 2U;
-                flags &= ~FLAGS_HASH; /* no hash for bin format */
-            } else {
-                base = 10U;
-                flags &= ~FLAGS_HASH; /* no hash for dec format */
-            }
-            /* uppercase */
-            if (*format == 'X') {
-                flags |= FLAGS_UPPERCASE;
-            }
-
-            /* no plus or space flag for u, x, X, o, b */
-            if ((*format != 'i') && (*format != 'd')) {
-                flags &= ~(FLAGS_PLUS | FLAGS_SPACE);
-            }
-
-            /* convert the integer */
-            if ((*format == 'i') || (*format == 'd')) {
-                /* signed */
-                if (flags & FLAGS_LONG_LONG) {
-#if defined(PRINTF_SUPPORT_LONG_LONG)
-                    const s64 value = va_arg_s64(va_list);
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen,
-                                          (u64)(value > 0 ? value : 0 - value), value < 0, base,
-                                          precision, width, flags);
-#endif
-                } else if (flags & FLAGS_LONG) {
-                    /* The game's long is 8 bytes */
-                    const s64 value = va_arg_s64(va_list);
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen,
-                                          (u64)(value > 0 ? value : 0 - value), value < 0, base,
-                                          precision, width, flags);
-                } else {
-                    /* const int value = (flags & FLAGS_CHAR) ? (char)va.next<int>(cpu, mem) : */
-                    /* (flags & FLAGS_SHORT) ? (short int)va.next<int>(cpu, mem): va.next<int>(cpu,
-                     */
-                    /* mem); */
-                    const int value = (flags & FLAGS_CHAR)    ? (char)va_arg_int(va_list)
-                                      : (flags & FLAGS_SHORT) ? (int16_t)va_arg_int(va_list)
-                                                              : va_arg_int(va_list);
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen,
-                                          (unsigned int)(value > 0 ? value : 0 - value), value < 0,
-                                          base, precision, width, flags);
-                }
-            } else {
-                /* unsigned */
-                if (flags & FLAGS_LONG_LONG) {
-#if defined(PRINTF_SUPPORT_LONG_LONG)
-                    /* idx = _ntoa_long_long(out, buffer, idx, maxlen, va.next<unsigned long */
-                    /* long>(cpu, mem), false, base, precision, width, flags); */
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen, (u64)va_arg_s64(va_list), false,
-                                          base, precision, width, flags);
-#endif
-                } else if (flags & FLAGS_LONG) {
-                    /* idx = _ntoa_long(out, buffer, idx, maxlen, va.next<unsigned long>(cpu, mem),
-                     */
-                    /* false, base, precision, width, flags); */
-                    /* The game's unsigned long is 8 bytes: all of it */
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen, (u64)va_arg_s64(va_list), false,
-                                          base, precision, width, flags);
-                } else {
-                    /* const unsigned int value = (flags & FLAGS_CHAR) ? (unsigned */
-                    /* char)va.next<unsigned int>(cpu, mem) : (flags & FLAGS_SHORT) ? */
-                    /*     (unsigned short int)va.next<unsigned int>(cpu, mem) : va.next<unsigned */
-                    /*     int>(cpu, mem); */
-                    const unsigned int value = (flags & FLAGS_CHAR)    ? (u8)va_arg_int(va_list)
-                                               : (flags & FLAGS_SHORT) ? (u16)va_arg_int(va_list)
-                                                                       : (u32)va_arg_int(va_list);
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen, value, false, base, precision,
-                                          width, flags);
-                }
-            }
-            format++;
+        if (c == 0) {
             break;
         }
-#if defined(PRINTF_SUPPORT_FLOAT)
+        i++;
+        switch (c) {
+        case 'd':
+        case 'i': {
+            const s64 raw = va_arg_s64(list);
+            const s64 v = length == L_HH  ? (s64)(s8)raw
+                          : length == L_H ? (s64)(s16)raw
+                          : length == L_NONE ? (s64)(s32)raw
+                                             : raw;
+            put_integer(o, v < 0 ? (u64)0 - (u64)v : (u64)v, v < 0, 10, flags, width, precision);
+            break;
+        }
+        case 'u':
+        case 'o':
+        case 'x':
+        case 'X': {
+            const u64 raw = va_arg_gp_u64(list);
+            const u64 v = length == L_HH  ? (u64)(u8)raw
+                          : length == L_H ? (u64)(u16)raw
+                          : length == L_NONE ? (u64)(u32)raw
+                                             : raw;
+            put_integer(o, v, 0, c == 'u' ? 10 : c == 'o' ? 8 : 16,
+                        (flags & ~(F_PLUS | F_SPACE)) | (c == 'X' ? F_UPPER : 0), width,
+                        precision);
+            break;
+        }
+        case 'p':
+            /* 16 hexadecimal digits, as the engine before this one wrote a pointer */
+            put_integer(o, va_arg_gp_u64(list), 0, 16, (flags & F_LEFT) | F_UPPER,
+                        width, 16);
+            break;
+        case 'c': {
+            const u32 ch = length == L_L ? (u32)va_arg_int(list) : (u32)(u8)va_arg_int(list);
+            const size_t pad = width > 1 ? width - 1 : 0;
+            if (!(flags & F_LEFT)) {
+                put_many(o, ' ', pad);
+            }
+            put(o, ch);
+            if (flags & F_LEFT) {
+                put_many(o, ' ', pad);
+            }
+            break;
+        }
+        case 's': {
+            const void* const p = va_arg_ptr(list);
+            const char* const narrow = length == L_L ? NULL : p != NULL ? (const char*)p : "(null)";
+            const s32* wide = length == L_L ? (const s32*)p : NULL;
+            static const s32 wide_null[] = {'(', 'n', 'u', 'l', 'l', ')', 0};
+            size_t n = 0;
+            size_t k;
+            size_t pad;
+            if (length == L_L && wide == NULL) {
+                wide = wide_null;
+            }
+            while ((precision < 0 || n < (size_t)precision) &&
+                   (wide != NULL ? wide[n] != 0 : narrow[n] != 0)) {
+                n++;
+            }
+            pad = width > n ? width - n : 0;
+            if (!(flags & F_LEFT)) {
+                put_many(o, ' ', pad);
+            }
+            for (k = 0; k < n; k++) {
+                put(o, wide != NULL ? (u32)wide[k] : (u32)(unsigned char)narrow[k]);
+            }
+            if (flags & F_LEFT) {
+                put_many(o, ' ', pad);
+            }
+            break;
+        }
+        case 'n': {
+            void* const to = va_arg_ptr(list);
+            if (to != NULL) {
+                const u64 count = o->len;
+                if (length == L_HH) {
+                    const u8 v = (u8)count;
+                    memcpy(to, &v, sizeof(v));
+                } else if (length == L_H) {
+                    const u16 v = (u16)count;
+                    memcpy(to, &v, sizeof(v));
+                } else if (length == L_NONE) {
+                    const u32 v = (u32)count;
+                    memcpy(to, &v, sizeof(v));
+                } else {
+                    memcpy(to, &count, sizeof(count));
+                }
+            }
+            break;
+        }
         case 'f':
         case 'F':
-            /* idx = _ftoa(out, buffer, idx, maxlen, va.next<double>(cpu, mem), precision, width, */
-            /* flags); */
-            idx = _ftoa(out, buffer, idx, maxlen, va_arg_double(va_list), precision, width, flags);
-            format++;
-            break;
-#endif /* PRINTF_SUPPORT_FLOAT */
-        case 'c': {
-            unsigned int l = 1U;
-            /* pre padding */
-            if (!(flags & FLAGS_LEFT)) {
-                while (l++ < width) {
-                    out(' ', buffer, idx++, maxlen);
-                }
-            }
-            /* char output */
-            /* out((char)va.next<int>(cpu, mem), buffer, idx++, maxlen); */
-            out((char)va_arg_int(va_list), buffer, idx++, maxlen);
-            /* post padding */
-            if (flags & FLAGS_LEFT) {
-                while (l++ < width) {
-                    out(' ', buffer, idx++, maxlen);
-                }
-            }
-            format++;
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G':
+        case 'a':
+        case 'A': {
+            const double v = length == L_LD ? arg_long_double(list) : va_arg_double(list);
+            put_double(o, v, c, flags | (c < 'a' ? F_UPPER : 0), width, precision);
             break;
         }
-
-        case 's': {
-            const char* p = (const char*)va_arg_ptr(va_list);
-            unsigned int l;
-            p = p != NULL ? p : "(null)";
-            l = _strlen(p);
-            /* pre padding */
-            if (flags & FLAGS_PRECISION) {
-                l = (l < precision ? l : precision);
-            }
-            if (!(flags & FLAGS_LEFT)) {
-                while (l++ < width) {
-                    out(' ', buffer, idx++, maxlen);
-                }
-            }
-            /* string output */
-            while ((*p != 0) && (!(flags & FLAGS_PRECISION) || precision--)) {
-                out(*(p++), buffer, idx++, maxlen);
-            }
-            /* post padding */
-            if (flags & FLAGS_LEFT) {
-                while (l++ < width) {
-                    out(' ', buffer, idx++, maxlen);
-                }
-            }
-            format++;
-            break;
-        }
-
-        case 'p': {
-            /* The game's pointers are 8 bytes */
-            width = 8U * 2U;
-            flags |= FLAGS_ZEROPAD | FLAGS_UPPERCASE;
-            idx = _ntoa_long_long(out, buffer, idx, maxlen, va_arg_gp_u64(va_list), false, 16U,
-                                  precision, width, flags);
-            format++;
-            break;
-        }
-
         case '%':
-            out('%', buffer, idx++, maxlen);
-            format++;
+            put(o, '%');
             break;
-
         default:
-            out(*format, buffer, idx++, maxlen);
-            format++;
+            /* Not a conversion: as it is written */
+            put(o, '%');
+            put(o, c);
             break;
         }
     }
-
-    /* termination */
-    out((char)0, buffer, idx < maxlen ? idx : maxlen - 1U, maxlen);
-
-    /* return written chars without terminating \0 */
-    return (int)idx;
+    /* The end, within the buffer */
+    if (o->max != 0) {
+        const size_t at = o->len < o->max ? o->len : o->max - 1;
+        if (o->wide != NULL) {
+            o->wide[at] = 0;
+        } else if (o->narrow != NULL) {
+            o->narrow[at] = 0;
+        }
+    }
+    return (int)o->len;
 }
 
 int libc_vsnprintf_list(char* s, size_t n, const char* format, const va_ctx_list_t* list) {
     va_ctx_list_t copy = *list;
-    return _vsnprintf(_out_buffer, s, n, format, &copy);
+    fmt_out_t o;
+    fmt_in_t in;
+    o.narrow = s;
+    o.wide = NULL;
+    o.max = s != NULL ? n : 0;
+    o.len = 0;
+    in.narrow = format;
+    in.wide = NULL;
+    return format_to(&o, &in, &copy);
 }
 
 int libc_snprintf_ctx(char* s, size_t n, va_ctx_t* ctx) {
-    const char* format = (const char*)va_arg_ptr(&ctx->list);
-    return _vsnprintf(_out_buffer, s, n, format, &ctx->list);
+    fmt_out_t o;
+    fmt_in_t in;
+    o.narrow = s;
+    o.wide = NULL;
+    o.max = s != NULL ? n : 0;
+    o.len = 0;
+    in.narrow = (const char*)va_arg_ptr(&ctx->list);
+    in.wide = NULL;
+    return format_to(&o, &in, &ctx->list);
+}
+
+int libc_vswprintf_list(s32* s, size_t n, const s32* format, const va_ctx_list_t* list) {
+    va_ctx_list_t copy = *list;
+    fmt_out_t o;
+    fmt_in_t in;
+    o.narrow = NULL;
+    o.wide = s;
+    o.max = s != NULL ? n : 0;
+    o.len = 0;
+    in.narrow = NULL;
+    in.wide = format;
+    return format_to(&o, &in, &copy);
 }

@@ -268,6 +268,11 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-unused-func
     src/common/run_once.c $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
     $L/features/features_cpu.c $L/compat/compat_strl.c -o "$OUT/libc_internal_io_test" -lm -lpthread
 "$OUT/libc_internal_io_test"
+# Its formatted output against the host's printf: numbers with a fraction, integers, strings
+build $CC -std=gnu99 -O1 -g -Wall -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_printf_test.c \
+    src/core/libraries/libc_internal/libc_internal_printf.c -o "$OUT/libc_internal_printf_test" -lm
+"$OUT/libc_internal_printf_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_time_test.c src/core/libraries/libc_internal/libc_internal_time.c \

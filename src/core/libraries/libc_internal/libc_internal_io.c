@@ -891,3 +891,20 @@ s32 PS4_SYSV_ABI internal_sprintf_s(VA_ARGS) {
     format = (const char*)va_arg_ptr(&ctx.list);
     return internal_vsprintf_s(s, n, format, &ctx.list);
 }
+
+/* The wide forms: -1 when the text and its end do not fit in @n */
+s32 PS4_SYSV_ABI internal_vswprintf(s32* s, u64 n, const s32* format, const va_ctx_list_t* list) {
+    const int len = libc_vswprintf_list(s, (size_t)n, format, list);
+    return len < 0 || (u64)len >= n ? -1 : len;
+}
+
+s32 PS4_SYSV_ABI internal_swprintf(VA_ARGS) {
+    s32* s;
+    u64 n;
+    const s32* format;
+    VA_CTX(ctx);
+    s = (s32*)va_arg_ptr(&ctx.list);
+    n = va_arg_gp_u64(&ctx.list);
+    format = (const s32*)va_arg_ptr(&ctx.list);
+    return internal_vswprintf(s, n, format, &ctx.list);
+}

@@ -140,6 +140,11 @@ s32 PS4_SYSV_ABI internal_vsprintf_s(char* s, u64 n, const char* format,
 s32 PS4_SYSV_ABI internal_vsnprintf_s(char* s, u64 n, const char* format,
                                       const va_ctx_list_t* list);
 
+/* swprintf and vswprintf: wide text from a wide format (32-bit characters); -1 when it and
+ * its end do not fit */
+s32 PS4_SYSV_ABI internal_swprintf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vswprintf(s32* s, u64 n, const s32* format, const va_ctx_list_t* list);
+
 RETRO_END_DECLS
 
 #endif
