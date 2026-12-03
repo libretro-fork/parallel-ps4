@@ -48,11 +48,16 @@ void c_log(enum c_log_class log_class, enum c_log_level level, const char* func,
     (void)fmt;
     logged++;
 }
+/* The stop, a stand-in: what it was called with is kept */
+static const char* stop_func;
+static const char* stop_msg;
+static int stops;
 void c_unreachable(const char* file, int line, const char* func, const char* msg) {
     (void)file;
     (void)line;
-    (void)func;
-    (void)msg;
+    stop_func = func;
+    stop_msg = msg;
+    stops++;
 }
 
 static int order[8];
@@ -120,6 +125,19 @@ int main(void) {
     CHECK(internal___cxa_atexit(note, NULL, &dso_b) == -1 && logged == 3);
     internal___cxa_finalize(&dso_b);
     CHECK(calls == LIBC_ATEXIT_MAX);
+    /* The C++ library's throwers stop with which it was and its message */
+    internal_xout_of_range("invalid string position");
+    CHECK(stops == 1 && strcmp(stop_func, "std::out_of_range") == 0 &&
+          strcmp(stop_msg, "invalid string position") == 0);
+    internal_xlength_error(NULL);
+    CHECK(stops == 2 && strcmp(stop_func, "std::length_error") == 0 &&
+          strcmp(stop_msg, "(no message)") == 0);
+    internal_xbad_alloc();
+    CHECK(stops == 3 && strstr(stop_msg, "std::bad_alloc") != NULL);
+    internal_xbad_function_call();
+    internal_terminate();
+    internal_stack_chk_fail();
+    CHECK(stops == 6 && strcmp(stop_func, "__stack_chk_fail") == 0);
     printf("libc_internal_stdlib_test: ok\n");
     return 0;
 }

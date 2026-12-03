@@ -59,6 +59,21 @@ s32 PS4_SYSV_ABI internal_atexit(libc_atexit_fn fn);
 void PS4_SYSV_ABI internal_abort(void);
 void PS4_SYSV_ABI internal___cxa_pure_virtual(void);
 
+/* The C++ library's throwers (std::_Xout_of_range and the rest), std::terminate and
+ * __stack_chk_fail: each stops the emulator with a line in the log saying which it was,
+ * with the message it was given */
+void PS4_SYSV_ABI internal_xout_of_range(const char* message);
+void PS4_SYSV_ABI internal_xlength_error(const char* message);
+void PS4_SYSV_ABI internal_xinvalid_argument(const char* message);
+void PS4_SYSV_ABI internal_xruntime_error(const char* message);
+void PS4_SYSV_ABI internal_xoverflow_error(const char* message);
+void PS4_SYSV_ABI internal_xlogic_error(const char* message);
+void PS4_SYSV_ABI internal_xrange_error(const char* message);
+void PS4_SYSV_ABI internal_xbad_alloc(void);
+void PS4_SYSV_ABI internal_xbad_function_call(void);
+void PS4_SYSV_ABI internal_terminate(void);
+void PS4_SYSV_ABI internal_stack_chk_fail(void);
+
 RETRO_END_DECLS
 
 #endif

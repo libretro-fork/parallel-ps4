@@ -183,3 +183,62 @@ void* PS4_SYSV_ABI internal_valloc(size_t size) {
 void* PS4_SYSV_ABI internal_new_aligned(size_t size, size_t boundary) {
     return internal_memalign(boundary, size);
 }
+
+/* The C++ library's throwers: a library of the game calls one where it would throw (a
+ * string too long, an index out of range, no memory). An exception of the game's cannot be
+ * raised from here, and returning goes on into code written for the throw never to return:
+ * the emulator stops, the log saying which it was and with what message. */
+void PS4_SYSV_ABI internal_xout_of_range(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::out_of_range",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xlength_error(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::length_error",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xinvalid_argument(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::invalid_argument",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xruntime_error(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::runtime_error",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xoverflow_error(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::overflow_error",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xlogic_error(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::logic_error",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xrange_error(const char* message) {
+    c_unreachable(__FILE__, __LINE__, "std::range_error",
+                  message != NULL ? message : "(no message)");
+}
+
+void PS4_SYSV_ABI internal_xbad_alloc(void) {
+    c_unreachable(__FILE__, __LINE__, "xbad_alloc",
+                  "std::bad_alloc: an allocation of a library of the game failed");
+}
+
+void PS4_SYSV_ABI internal_xbad_function_call(void) {
+    c_unreachable(__FILE__, __LINE__, "xbad_function_call",
+                  "std::bad_function_call: a library of the game called an empty std::function");
+}
+
+void PS4_SYSV_ABI internal_terminate(void) {
+    c_unreachable(__FILE__, __LINE__, "terminate",
+                  "a library of the game called std::terminate");
+}
+
+void PS4_SYSV_ABI internal_stack_chk_fail(void) {
+    c_unreachable(__FILE__, __LINE__, "__stack_chk_fail",
+                  "a library of the game found its stack overwritten (__stack_chk_fail)");
+}

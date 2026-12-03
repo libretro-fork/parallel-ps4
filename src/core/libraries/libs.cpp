@@ -973,6 +973,28 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("pzUa7KEoydw", "libSceLibcInternal", 1, "libSceLibcInternal",
                  sceLibcMspaceIsHeapEmpty);
     LIB_FUNCTION("eLdDw6l0-bU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_snprintf);
+    LIB_FUNCTION("ozMAr28BwSY", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xout_of_range); // _ZSt14_Xout_of_rangePKc
+    LIB_FUNCTION("tQIo+GIPklo", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xlength_error); // _ZSt14_Xlength_errorPKc
+    LIB_FUNCTION("NU-T4QowTNA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xinvalid_argument); // _ZSt18_Xinvalid_argumentPKc
+    LIB_FUNCTION("jENeQ9X6EJQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xruntime_error); // _ZSt14_Xruntime_errorPKc
+    LIB_FUNCTION("movVZqr9RFI", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xoverflow_error); // _ZSt15_Xoverflow_errorPKc
+    LIB_FUNCTION("ReEj7CKLbwQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xlogic_error); // _ZSt13_Xlogic_errorPKc
+    LIB_FUNCTION("Pu0Ecyk-7FU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xrange_error); // _ZSt13_Xrange_errorPKc
+    LIB_FUNCTION("eT2UsmTewbU", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xbad_alloc); // _ZSt11_Xbad_allocv
+    LIB_FUNCTION("MELi-cKqWq0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_xbad_function_call); // _ZSt19_Xbad_function_callv
+    LIB_FUNCTION("qYhnoevd9bI", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_terminate); // _ZSt9terminatev
+    LIB_FUNCTION("Ou3iL1abvng", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_stack_chk_fail); // __stack_chk_fail
     LIB_FUNCTION("nJz16JE1txM", "libSceLibcInternal", 1, "libSceLibcInternal",
                  internal_swprintf); // swprintf
     LIB_FUNCTION("u0XOsuOmOzc", "libSceLibcInternal", 1, "libSceLibcInternal",
