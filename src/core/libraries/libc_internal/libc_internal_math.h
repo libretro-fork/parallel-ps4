@@ -138,6 +138,11 @@ float PS4_SYSV_ABI internal_scalblnf(float x, s64 n);
 double PS4_SYSV_ABI internal_nan(const char* tag);
 float PS4_SYSV_ABI internal_nanf(const char* tag);
 
+/* The library's own sine (the callers' sin and cos call it): the sine of @x a quarter turn
+ * on for each of @quadrant, so 0 is sin and 1 is cos */
+double PS4_SYSV_ABI internal__Sin(double x, u32 quadrant);
+float PS4_SYSV_ABI internal__FSin(float x, u32 quadrant);
+
 RETRO_END_DECLS
 
 #endif

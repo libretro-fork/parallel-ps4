@@ -476,3 +476,31 @@ float PS4_SYSV_ABI internal_nanf(const char* tag) {
     (void)tag;
     return nanf("");
 }
+
+/* The library's own sine, which the callers' sin and cos are made of: the sine of @x a
+ * quarter turn on for each of @quadrant (0: sin, 1: cos, 2: -sin, 3: -cos) */
+double PS4_SYSV_ABI internal__Sin(double x, u32 quadrant) {
+    switch (quadrant & 3) {
+    case 0:
+        return sin(x);
+    case 1:
+        return cos(x);
+    case 2:
+        return -sin(x);
+    default:
+        return -cos(x);
+    }
+}
+
+float PS4_SYSV_ABI internal__FSin(float x, u32 quadrant) {
+    switch (quadrant & 3) {
+    case 0:
+        return sinf(x);
+    case 1:
+        return cosf(x);
+    case 2:
+        return -sinf(x);
+    default:
+        return -cosf(x);
+    }
+}

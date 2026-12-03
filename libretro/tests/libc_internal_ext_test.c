@@ -182,6 +182,9 @@ static void test_numbers(void) {
     CHECK(internal_remquo(10.0, 3.0, &quo) == 1.0 && (quo & 7) == 3);
     CHECK(internal_scalbln(1.0, 10) == 1024.0 && internal_scalbln(1.0, (s64)1 << 40) > 1e300);
     CHECK(internal_nan("") != internal_nan("") && internal_acoshf(1.0f) == 0.0f);
+    CHECK(internal__Sin(0.5, 0) == sin(0.5) && internal__Sin(0.5, 1) == cos(0.5) &&
+          internal__Sin(0.5, 2) == -sin(0.5) && internal__Sin(0.5, 7) == -cos(0.5));
+    CHECK(internal__FSin(0.5f, 0) == sinf(0.5f) && internal__FSin(0.5f, 1) == cosf(0.5f));
     internal_srandom(7);
     for (i = 0; i < 1000; i++) {
         const s64 r = internal_random();
