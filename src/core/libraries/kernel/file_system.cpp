@@ -202,6 +202,7 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     const std::string& path = *sanitized_path;
     u32 handle = h->CreateHandle();
     auto* file = h->GetFile(handle);
+    retro_atomic_store_release_int(&file->open_flags, flags);
 
     if (path.starts_with("/dev/")) {
         for (const auto& [prefix, factory] : available_device) {
@@ -344,6 +345,67 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
 
     (void)retro_atomic_exchange_int(&file->is_opened, 1);
     return handle;
+}
+
+// fcntl, the commands a C library and a socket user make (the numbers are the console's
+// kernel's, FreeBSD's). It was a stub returning 0 for a module that imports it (Code Vein's
+// do): F_GETFL said every file was opened read-only with no flags, and F_SETFL with
+// O_NONBLOCK left a socket blocking.
+s32 PS4_SYSV_ABI posix_fcntl(s32 fd, s32 cmd, u64 arg) {
+    static constexpr s32 F_GETFD_ = 1, F_SETFD_ = 2, F_GETFL_ = 3, F_SETFL_ = 4, F_GETOWN_ = 5,
+                         F_SETOWN_ = 6, F_GETLK_ = 11, F_SETLK_ = 12, F_SETLKW_ = 13;
+    static constexpr s32 O_NONBLOCK_ = 0x4, O_APPEND_ = 0x8;
+    auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
+    auto* file = h->GetFile(fd);
+    if (file == nullptr) {
+        *__Error() = POSIX_EBADF;
+        return -1;
+    }
+    switch (cmd) {
+    case F_GETFD_:
+        // Close-on-exec: there is no exec
+        return 0;
+    case F_SETFD_:
+    case F_GETOWN_:
+    case F_SETOWN_:
+        return 0;
+    case F_GETFL_: {
+        s32 flags = retro_atomic_load_acquire_int(&file->open_flags);
+        if (static_cast<Core::FileSys::FileType>(retro_atomic_load_seq_cst_int(&file->type)) ==
+            Core::FileSys::FileType::Socket) {
+            flags |= 2; // a socket is read and written
+        }
+        return flags;
+    }
+    case F_SETFL_: {
+        // Only these two can be changed after the open
+        const s32 changeable = O_NONBLOCK_ | O_APPEND_;
+        const s32 before = retro_atomic_load_acquire_int(&file->open_flags);
+        const s32 flags = (before & ~changeable) | (static_cast<s32>(arg) & changeable);
+        retro_atomic_store_release_int(&file->open_flags, flags);
+        if (static_cast<Core::FileSys::FileType>(retro_atomic_load_seq_cst_int(&file->type)) ==
+            Core::FileSys::FileType::Socket) {
+            const s32 on = (flags & O_NONBLOCK_) != 0;
+            return Libraries::Net::sys_setsockopt(fd, 0xffff /* the socket's own options */,
+                                                  0x1200 /* non-blocking */, &on, sizeof(on));
+        }
+        return 0;
+    }
+    case F_GETLK_:
+    case F_SETLK_:
+    case F_SETLKW_:
+        // One process: no other holds a lock on a part of a file
+        return 0;
+    default: {
+        static retro_atomic_int_t said{};
+        if (retro_atomic_exchange_int(&said, 1) == 0) {
+            LOG_ERROR(Kernel_Fs, "fcntl(%d, %d): a command that is not there (said once)", fd,
+                      cmd);
+        }
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    }
 }
 
 s32 PS4_SYSV_ABI posix_open(const char* filename, s32 flags, u16 mode) {
@@ -2253,6 +2315,8 @@ s32 PS4_SYSV_ABI posix_select(s32 nfds, GuestFdSet* readfds, GuestFdSet* writefd
 void RegisterFileSystem(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("6c3rCVE-fTU", "libkernel", 1, "libkernel", open);
     LIB_FUNCTION("wuCroIGjt2g", "libScePosix", 1, "libkernel", posix_open);
+    LIB_FUNCTION("8nY19bKoiZk", "libScePosix", 1, "libkernel", posix_fcntl);
+    LIB_FUNCTION("8nY19bKoiZk", "libkernel", 1, "libkernel", posix_fcntl);
     LIB_FUNCTION("wuCroIGjt2g", "libkernel", 1, "libkernel", posix_open);
     LIB_FUNCTION("1G3lF1Gg1k8", "libkernel", 1, "libkernel", sceKernelOpen);
     LIB_FUNCTION("NNtFaKJbPt0", "libkernel", 1, "libkernel", close);

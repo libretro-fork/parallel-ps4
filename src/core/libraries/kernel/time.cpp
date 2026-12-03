@@ -151,6 +151,34 @@ u64 PS4_SYSV_ABI sceKernelGetProcessTime() {
     return game_clock_read(&game_clock) / 1000;
 }
 
+// getrusage: the time the process has used is the game's process time (the game's clock,
+// not the host's), all of it as user time; the other counts (memory, page faults, switches)
+// are not kept and read 0. It was a stub returning 0 that left the caller's struct as it
+// was, which a C library's clock() then reads (Code Vein's and Gravity Rush 2's import it).
+struct OrbisRusage {
+    s64 utime_sec, utime_usec;
+    s64 stime_sec, stime_usec;
+    s64 counts[14];
+};
+
+s32 PS4_SYSV_ABI posix_getrusage(s32 who, OrbisRusage* usage) {
+    if (who < -1 || who > 1) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+    if (usage == nullptr) {
+        *__Error() = POSIX_EFAULT;
+        return -1;
+    }
+    memset(usage, 0, sizeof(*usage));
+    if (who != -1) { // not the children's: there are none
+        const u64 used = sceKernelGetProcessTime();
+        usage->utime_sec = static_cast<s64>(used / 1000000);
+        usage->utime_usec = static_cast<s64>(used % 1000000);
+    }
+    return 0;
+}
+
 u64 PS4_SYSV_ABI sceKernelGetProcessTimeCounter() {
     return GameTicks(clock->GetTscFrequency());
 }
@@ -743,6 +771,8 @@ void RegisterTime(Core::Loader::SymbolsResolver* sym) {
 
     // Orbis
     LIB_FUNCTION("4J2sUJmuHZQ", "libkernel", 1, "libkernel", sceKernelGetProcessTime);
+    LIB_FUNCTION("hHlZQUnlxSM", "libkernel", 1, "libkernel", posix_getrusage);
+    LIB_FUNCTION("hHlZQUnlxSM", "libScePosix", 1, "libkernel", posix_getrusage);
     LIB_FUNCTION("fgxnMeTNUtY", "libkernel", 1, "libkernel", sceKernelGetProcessTimeCounter);
     LIB_FUNCTION("BNowx2l588E", "libkernel", 1, "libkernel",
                  sceKernelGetProcessTimeCounterFrequency);

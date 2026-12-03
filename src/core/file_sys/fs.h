@@ -164,6 +164,9 @@ enum class FileType {
 struct File {
     retro_atomic_int_t is_opened{};
     retro_atomic_int_t type{static_cast<int>(FileType::Regular)};
+    /// The flags it was opened with, as fcntl(F_GETFL) gives them back; F_SETFL changes the
+    /// two it can (O_NONBLOCK, O_APPEND)
+    retro_atomic_int_t open_flags{};
     std::filesystem::path m_host_name;
     std::string m_guest_name;
     std::unique_ptr<IFile> handle;
