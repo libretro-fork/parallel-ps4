@@ -256,6 +256,17 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     src/core/libraries/libc_internal/libc_internal_sort.c $L/compat/compat_strl.c \
     -o "$OUT/libc_internal_ext_test" -lm
 "$OUT/libc_internal_ext_test"
+# Its files read by the character and the line over a file that is memory, asprintf and the
+# bounds-checked forms
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-unused-function -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_io_test.c src/core/libraries/libc_internal/libc_internal_io.c \
+    src/core/libraries/libc_internal/libc_internal_printf.c \
+    src/core/libraries/libc_internal/libc_internal_str.c \
+    src/core/libraries/libc_internal/libc_internal_memory.c \
+    src/core/libraries/libc_internal/mspace_heap.c src/common/slot_table.c src/common/pin_gate.c \
+    src/common/run_once.c $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
+    $L/features/features_cpu.c $L/compat/compat_strl.c -o "$OUT/libc_internal_io_test" -lm -lpthread
+"$OUT/libc_internal_io_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_time_test.c src/core/libraries/libc_internal/libc_internal_time.c \

@@ -114,6 +114,32 @@ u64 PS4_SYSV_ABI internal_fread(char* ptr, u64 size, u64 nmemb, OrbisFILE* file)
 void PS4_SYSV_ABI internal__Fofree(OrbisFILE* file);
 s32 PS4_SYSV_ABI internal_fclose(OrbisFILE* file);
 
+/* Reading a file by the character and the line, and where the reading is. On the standard
+ * streams these fail (no standard input), but for fileno, which gives 0, 1 and 2. */
+s32 PS4_SYSV_ABI internal_fgetc(OrbisFILE* file);
+char* PS4_SYSV_ABI internal_fgets(char* s, s32 n, OrbisFILE* file);
+/* Up to 6 characters can be put back */
+s32 PS4_SYSV_ABI internal_ungetc(s32 c, OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_feof(OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_ferror(OrbisFILE* file);
+void PS4_SYSV_ABI internal_clearerr(OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_fileno(OrbisFILE* file);
+s64 PS4_SYSV_ABI internal_ftell(OrbisFILE* file);
+void PS4_SYSV_ABI internal_rewind(OrbisFILE* file);
+s32 PS4_SYSV_ABI internal_fgetpos(OrbisFILE* file, Orbisfpos_t* pos);
+s32 PS4_SYSV_ABI internal_fsetpos(OrbisFILE* file, const Orbisfpos_t* pos);
+/* The text in memory of the library's heap, which the caller frees; -1 and a NULL when
+ * there is none */
+s32 PS4_SYSV_ABI internal_asprintf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vasprintf(char** out, const char* format, const va_ctx_list_t* list);
+/* The bounds-checked forms (the C standard's Annex K) */
+s32 PS4_SYSV_ABI internal_sprintf_s(VA_ARGS);
+s32 PS4_SYSV_ABI internal_snprintf_s(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vsprintf_s(char* s, u64 n, const char* format,
+                                     const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_vsnprintf_s(char* s, u64 n, const char* format,
+                                      const va_ctx_list_t* list);
+
 RETRO_END_DECLS
 
 #endif

@@ -16,14 +16,18 @@ void* PS4_SYSV_ABI internal_memcpy(void* dest, const void* src, size_t n) {
     return memcpy(dest, src, n);
 }
 
+/* Annex K's, the same on every host: a copy that does not fit is not made, the destination
+ * zeroed, and 22 (a NULL) or 34 (too long) given */
 s32 PS4_SYSV_ABI internal_memcpy_s(void* dest, size_t destsz, const void* src, size_t count) {
-#ifdef _WIN64
-    return memcpy_s(dest, destsz, src, count);
-#else
-    (void)destsz;
+    if (dest == NULL) {
+        return 22;
+    }
+    if (src == NULL || count > destsz) {
+        memset(dest, 0, destsz);
+        return src == NULL ? 22 : 34;
+    }
     memcpy(dest, src, count);
-    return 0; /* ALL OK */
-#endif
+    return 0;
 }
 
 s32 PS4_SYSV_ABI internal_memcmp(const void* s1, const void* s2, size_t n) {

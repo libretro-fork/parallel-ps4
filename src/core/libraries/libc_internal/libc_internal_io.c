@@ -15,6 +15,7 @@
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/libc_internal/libc_internal_io.h"
 #include "core/libraries/libc_internal/libc_internal_printf.h"
+#include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_threads.h"
 
 s32 PS4_SYSV_ABI internal_snprintf(char* s, u64 n, VA_ARGS) {
@@ -679,4 +680,214 @@ s32 PS4_SYSV_ABI internal_fclose(OrbisFILE* file) {
         return ~-(close_result == 0) | fflush_result;
     }
     return 0;
+}
+
+/* The file's marks in _Mode that the reading above sets: the end of the file met, a read
+ * that failed, something to read before the buffer (what ungetc put back) */
+#define LIBC_FILE_EOF 0x100
+#define LIBC_FILE_ERROR 0x200
+#define LIBC_FILE_BACK 0x4000
+
+static int is_std_stream(const OrbisFILE* file) {
+    return file == libc_internal_std_stream(0) || file == libc_internal_std_stream(1) ||
+           file == libc_internal_std_stream(2);
+}
+
+s32 PS4_SYSV_ABI internal_fgetc(OrbisFILE* file) {
+    char c;
+    if (file == NULL || is_std_stream(file)) {
+        return -1; /* no standard input */
+    }
+    return internal_fread(&c, 1, 1, file) == 1 ? (s32)(u8)c : -1;
+}
+
+char* PS4_SYSV_ABI internal_fgets(char* s, s32 n, OrbisFILE* file) {
+    s32 len = 0;
+    if (n <= 0 || file == NULL || is_std_stream(file)) {
+        return NULL;
+    }
+    while (len < n - 1) {
+        char c;
+        if (internal_fread(&c, 1, 1, file) != 1) {
+            break;
+        }
+        s[len++] = c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    if (len == 0) {
+        return NULL;
+    }
+    s[len] = 0;
+    return s;
+}
+
+s32 PS4_SYSV_ABI internal_ungetc(s32 c, OrbisFILE* file) {
+    if (c == -1 || file == NULL || is_std_stream(file)) {
+        return -1;
+    }
+    internal__Lockfilelock(file);
+    if ((file->_Mode & 1) == 0 || file->_Rback <= file->_Back ||
+        file->_Rback > &file->_Cbuf) {
+        internal__Unlockfilelock(file);
+        return -1;
+    }
+    file->_Rback--;
+    *file->_Rback = (u8)c;
+    file->_Mode = (u16)((file->_Mode & ~LIBC_FILE_EOF) | LIBC_FILE_BACK);
+    internal__Unlockfilelock(file);
+    return (s32)(u8)c;
+}
+
+s32 PS4_SYSV_ABI internal_feof(OrbisFILE* file) {
+    return file != NULL && (file->_Mode & LIBC_FILE_EOF) != 0;
+}
+
+s32 PS4_SYSV_ABI internal_ferror(OrbisFILE* file) {
+    return file != NULL && (file->_Mode & LIBC_FILE_ERROR) != 0;
+}
+
+void PS4_SYSV_ABI internal_clearerr(OrbisFILE* file) {
+    if (file != NULL) {
+        internal__Lockfilelock(file);
+        file->_Mode = (u16)(file->_Mode & ~(LIBC_FILE_EOF | LIBC_FILE_ERROR));
+        internal__Unlockfilelock(file);
+    }
+}
+
+s32 PS4_SYSV_ABI internal_fileno(OrbisFILE* file) {
+    if (file == NULL) {
+        return -1;
+    }
+    if (is_std_stream(file)) {
+        return file == libc_internal_std_stream(0) ? 0 : file == libc_internal_std_stream(1) ? 1 : 2;
+    }
+    return file->_Handle;
+}
+
+s64 PS4_SYSV_ABI internal_ftell(OrbisFILE* file) {
+    s64 at;
+    if (file == NULL || is_std_stream(file) || (file->_Mode & 3) == 0 || file->_Handle < 0) {
+        return -1;
+    }
+    internal__Lockfilelock(file);
+    at = kernel_posix_lseek(file->_Handle, 0, 1 /* from where it is */);
+    if (at >= 0) {
+        /* Less what was read from the file and not yet handed out, and what was put back */
+        const u8* const end = file->_Rsave != NULL ? file->_Rsave : file->_Rend;
+        if (end > file->_Next) {
+            at -= end - file->_Next;
+        }
+        if (file->_Rback >= file->_Back && file->_Rback < &file->_Cbuf) {
+            at -= &file->_Cbuf - file->_Rback;
+        }
+        if (at < 0) {
+            at = 0;
+        }
+    }
+    internal__Unlockfilelock(file);
+    return at;
+}
+
+void PS4_SYSV_ABI internal_rewind(OrbisFILE* file) {
+    if (file != NULL && !is_std_stream(file)) {
+        internal_fseek(file, 0, 0);
+        internal_clearerr(file);
+    }
+}
+
+s32 PS4_SYSV_ABI internal_fgetpos(OrbisFILE* file, Orbisfpos_t* pos) {
+    const s64 at = internal_ftell(file);
+    if (at < 0 || pos == NULL) {
+        return -1;
+    }
+    memset(pos, 0, sizeof(*pos));
+    pos->_Off = at;
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_fsetpos(OrbisFILE* file, const Orbisfpos_t* pos) {
+    if (file == NULL || pos == NULL || is_std_stream(file)) {
+        return -1;
+    }
+    return internal_fseek(file, pos->_Off, 0);
+}
+
+/* asprintf: the text measured, then written into memory of the library's heap */
+s32 PS4_SYSV_ABI internal_vasprintf(char** out, const char* format, const va_ctx_list_t* list) {
+    const int len = libc_vsnprintf_list(NULL, 0, format, list);
+    char* text;
+    if (out == NULL) {
+        return -1;
+    }
+    *out = NULL;
+    if (len < 0) {
+        return -1;
+    }
+    text = (char*)internal_malloc((size_t)len + 1);
+    if (text == NULL) {
+        return -1;
+    }
+    libc_vsnprintf_list(text, (size_t)len + 1, format, list);
+    *out = text;
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_asprintf(VA_ARGS) {
+    char** out;
+    const char* format;
+    VA_CTX(ctx);
+    out = (char**)va_arg_ptr(&ctx.list);
+    format = (const char*)va_arg_ptr(&ctx.list);
+    return internal_vasprintf(out, format, &ctx.list);
+}
+
+/* The bounds-checked forms: sprintf_s gives 0 and an empty string when the text and its end
+ * do not fit, snprintf_s cuts the text and gives the length the whole has; both give a
+ * negative number for no buffer, no format or no size */
+s32 PS4_SYSV_ABI internal_vsnprintf_s(char* s, u64 n, const char* format,
+                                      const va_ctx_list_t* list) {
+    if (s == NULL || n == 0 || n > 0x7fffffff || format == NULL) {
+        if (s != NULL && n != 0 && n <= 0x7fffffff) {
+            s[0] = 0;
+        }
+        return -1;
+    }
+    return libc_vsnprintf_list(s, (size_t)n, format, list);
+}
+
+s32 PS4_SYSV_ABI internal_vsprintf_s(char* s, u64 n, const char* format,
+                                     const va_ctx_list_t* list) {
+    const s32 len = internal_vsnprintf_s(s, n, format, list);
+    if (len < 0) {
+        return len;
+    }
+    if ((u64)len >= n) {
+        s[0] = 0;
+        return 0;
+    }
+    return len;
+}
+
+s32 PS4_SYSV_ABI internal_snprintf_s(VA_ARGS) {
+    char* s;
+    u64 n;
+    const char* format;
+    VA_CTX(ctx);
+    s = (char*)va_arg_ptr(&ctx.list);
+    n = va_arg_gp_u64(&ctx.list);
+    format = (const char*)va_arg_ptr(&ctx.list);
+    return internal_vsnprintf_s(s, n, format, &ctx.list);
+}
+
+s32 PS4_SYSV_ABI internal_sprintf_s(VA_ARGS) {
+    char* s;
+    u64 n;
+    const char* format;
+    VA_CTX(ctx);
+    s = (char*)va_arg_ptr(&ctx.list);
+    n = va_arg_gp_u64(&ctx.list);
+    format = (const char*)va_arg_ptr(&ctx.list);
+    return internal_vsprintf_s(s, n, format, &ctx.list);
 }

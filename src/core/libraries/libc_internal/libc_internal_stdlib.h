@@ -41,6 +41,10 @@ void* PS4_SYSV_ABI internal_aligned_alloc(size_t boundary, size_t size);
 /* Aligned to a page of the console's (16 KiB) */
 #define LIBC_PAGE_BYTES 16384
 void* PS4_SYSV_ABI internal_valloc(size_t size);
+/* operator new with an alignment (its arguments the other way round from memalign's). The
+ * other forms of operator new and delete (nothrow, sized, aligned) are malloc and free: the
+ * arguments after the first are not looked at. */
+void* PS4_SYSV_ABI internal_new_aligned(size_t size, size_t boundary);
 
 /* @fn(@arg) to be called when the module @dso ends (or at __cxa_finalize(NULL)): 0, or -1
  * when the table is full */

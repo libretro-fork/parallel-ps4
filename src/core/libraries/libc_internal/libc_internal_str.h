@@ -123,6 +123,12 @@ s32 PS4_SYSV_ABI internal_toascii(s32 c);
 const char* PS4_SYSV_ABI internal_strerror(s32 errnum);
 s32 PS4_SYSV_ABI internal_strerror_r(s32 errnum, char* buf, size_t len);
 
+s32 PS4_SYSV_ABI internal_memmove_s(void* dest, size_t destsz, const void* src, size_t count);
+s32 PS4_SYSV_ABI internal_strncat_s(char* dest, size_t destsz, const char* src, size_t count);
+/* No environment (NULL), and the one locale, "C" (NULL for any other) */
+char* PS4_SYSV_ABI internal_getenv(const char* name);
+const char* PS4_SYSV_ABI internal_setlocale(s32 category, const char* locale);
+
 RETRO_END_DECLS
 
 #endif

@@ -179,3 +179,7 @@ void* PS4_SYSV_ABI internal_aligned_alloc(size_t boundary, size_t size) {
 void* PS4_SYSV_ABI internal_valloc(size_t size) {
     return internal_memalign(LIBC_PAGE_BYTES, size);
 }
+
+void* PS4_SYSV_ABI internal_new_aligned(size_t size, size_t boundary) {
+    return internal_memalign(boundary, size);
+}

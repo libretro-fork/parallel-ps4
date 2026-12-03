@@ -10,25 +10,32 @@
 #include "core/libraries/libc_internal/libc_internal_str.h"
 
 #define POSIX_EINVAL_STR 22
+#define POSIX_ERANGE_STR 34
 
+/* The bounds-checked forms (the C standard's Annex K), the same on every host: what does
+ * not fit is not copied, the destination made an empty string, and 22 (a NULL, a size of
+ * 0, no end within the size) or 34 (too long) given. The host's own on Windows stopped the
+ * whole process on such a call, and elsewhere the size was not looked at. */
 s32 PS4_SYSV_ABI internal_strcpy_s(char* dest, size_t dest_size, const char* src) {
-#ifdef _WIN64
-    return strcpy_s(dest, dest_size, src);
-#else
-    (void)dest_size;
-    strcpy(dest, src);
-    return 0; /* ALL OK */
-#endif
+    size_t n;
+    if (dest == NULL || dest_size == 0) {
+        return POSIX_EINVAL_STR;
+    }
+    if (src == NULL) {
+        dest[0] = 0;
+        return POSIX_EINVAL_STR;
+    }
+    n = internal_strnlen(src, dest_size);
+    if (n >= dest_size) {
+        dest[0] = 0;
+        return POSIX_ERANGE_STR;
+    }
+    memmove(dest, src, n + 1);
+    return 0;
 }
 
 s32 PS4_SYSV_ABI internal_strcat_s(char* dest, size_t dest_size, const char* src) {
-#ifdef _WIN64
-    return strcat_s(dest, dest_size, src);
-#else
-    (void)dest_size;
-    strcat(dest, src);
-    return 0; /* ALL OK */
-#endif
+    return internal_strncat_s(dest, dest_size, src, (size_t)-1);
 }
 
 s32 PS4_SYSV_ABI internal_strcmp(const char* str1, const char* str2) {
@@ -48,15 +55,22 @@ char* PS4_SYSV_ABI internal_strncpy(char* dest, const char* src, size_t count) {
 }
 
 s32 PS4_SYSV_ABI internal_strncpy_s(char* dest, size_t destsz, const char* src, size_t count) {
-#ifdef _WIN64
-    return strncpy_s(dest, destsz, src, count);
-#else
-    /* As the C++ did: the whole of @src, whatever @count says */
-    (void)destsz;
-    (void)count;
-    strcpy(dest, src);
+    size_t n;
+    if (dest == NULL || destsz == 0) {
+        return POSIX_EINVAL_STR;
+    }
+    if (src == NULL) {
+        dest[0] = 0;
+        return POSIX_EINVAL_STR;
+    }
+    n = internal_strnlen(src, count);
+    if (n >= destsz) {
+        dest[0] = 0;
+        return POSIX_ERANGE_STR;
+    }
+    memmove(dest, src, n);
+    dest[n] = 0;
     return 0;
-#endif
 }
 
 char* PS4_SYSV_ABI internal_strcat(char* dest, const char* src) {
@@ -674,4 +688,60 @@ s32 PS4_SYSV_ABI internal_strerror_r(s32 errnum, char* buf, size_t len) {
     }
     memcpy(buf, text, n + 1);
     return errnum < 0 || errnum > 35 ? 22 /* EINVAL */ : 0;
+}
+
+/* memmove with the sizes checked (Annex K): what does not fit is not copied, the
+ * destination zeroed, and 22 or 34 given */
+s32 PS4_SYSV_ABI internal_memmove_s(void* dest, size_t destsz, const void* src, size_t count) {
+    if (dest == NULL || destsz > (size_t)0x7fffffffffffffff) {
+        return 22;
+    }
+    if (src == NULL || count > destsz) {
+        memset(dest, 0, destsz);
+        return src == NULL ? 22 : 34;
+    }
+    memmove(dest, src, count);
+    return 0;
+}
+
+s32 PS4_SYSV_ABI internal_strncat_s(char* dest, size_t destsz, const char* src, size_t count) {
+    size_t used;
+    size_t n;
+    if (dest == NULL || destsz == 0 || destsz > (size_t)0x7fffffffffffffff) {
+        return 22;
+    }
+    if (src == NULL) {
+        dest[0] = 0;
+        return 22;
+    }
+    used = internal_strnlen(dest, destsz);
+    if (used == destsz) {
+        dest[0] = 0;
+        return 22; /* no end within the size */
+    }
+    n = internal_strnlen(src, count);
+    if (n >= destsz - used) {
+        dest[0] = 0;
+        return 34;
+    }
+    memcpy(dest + used, src, n);
+    dest[used + n] = 0;
+    return 0;
+}
+
+/* No environment: no variable has a value */
+char* PS4_SYSV_ABI internal_getenv(const char* name) {
+    (void)name;
+    return NULL;
+}
+
+/* The one locale: "C". Asked what it is (NULL) or to set it ("", "C", "POSIX"), its name;
+ * any other is not there */
+const char* PS4_SYSV_ABI internal_setlocale(s32 category, const char* locale) {
+    (void)category;
+    if (locale == NULL || locale[0] == 0 || strcmp(locale, "C") == 0 ||
+        strcmp(locale, "POSIX") == 0) {
+        return "C";
+    }
+    return NULL;
 }
