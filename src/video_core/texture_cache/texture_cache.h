@@ -202,6 +202,12 @@ public:
     [[nodiscard]] ImageId ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
                                               ImageId cache_img_id);
 
+    /// Whether a target of layers asked for where @cached, a volume of one level, is can be
+    /// drawn into the volume itself: the layers are its slices (a view of a volume as an
+    /// array, which a volume is always made to allow)
+    static bool VolumeAsLayers(const ImageInfo& cached, const ImageInfo& requested,
+                               BindingType binding);
+
     /// Creates a new image with provided image info and copies subresources from image_id
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 

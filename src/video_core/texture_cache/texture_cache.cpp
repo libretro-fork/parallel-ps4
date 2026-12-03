@@ -515,6 +515,14 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
         if (image_info.guest_size == cache_image.info.guest_size &&
             (image_info.type == AmdGpu::ImageType::Color3D ||
              cache_image.info.type == AmdGpu::ImageType::Color3D)) {
+            // A volume the game draws into as layers (a colour table or a volume of light it
+            // fills slice by slice, then samples as a volume): drawn into as it is, through
+            // a view of its slices as layers. Made anew as an array here and as a volume
+            // again at the next sample, it cost two images, two uploads of the game's
+            // memory and two copies of the whole volume every frame.
+            if (VolumeAsLayers(cache_image.info, image_info, binding)) {
+                return {cache_image_id, -1, -1};
+            }
             return {ExpandImage(image_info, cache_image_id), -1, -1};
         }
 
@@ -769,6 +777,19 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
     return {merged_image_id, -1, -1};
 }
 
+bool TextureCache::VolumeAsLayers(const ImageInfo& cached, const ImageInfo& requested,
+                                  BindingType binding) {
+    return binding == BindingType::RenderTarget && cached.props.is_volume &&
+           requested.type != AmdGpu::ImageType::Color3D &&
+           cached.guest_address == requested.guest_address &&
+           cached.guest_size == requested.guest_size && cached.resources.levels == 1 &&
+           requested.resources.levels == 1 && requested.num_samples == 1 &&
+           cached.num_samples == 1 && cached.size.width == requested.size.width &&
+           cached.size.height == requested.size.height &&
+           requested.resources.layers <= cached.size.depth &&
+           IsVulkanFormatCompatible(cached.pixel_format, requested.pixel_format);
+}
+
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     const ImageId new_image_id = slot_images.Insert(instance, runtime, slot_image_views, info);
     RegisterImage(new_image_id);
@@ -875,7 +896,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
             // Cannot reuse this image as we need the exact requested format.
             image_id = {};
-        } else if (image_resolved.info.resources < info.resources) {
+        } else if (image_resolved.info.resources < info.resources &&
+                   !VolumeAsLayers(image_resolved.info, info, desc.type)) {
             // The image was clearly picked up wrong.
             FreeImage(image_id);
             image_id = {};
