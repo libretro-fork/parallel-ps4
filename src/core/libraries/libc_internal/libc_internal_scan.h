@@ -24,11 +24,17 @@ RETRO_BEGIN_DECLS
  * so the caller hands a copy of a va_list it does not own). The number of conversions
  * stored, or -1 when @s ends before the first. */
 int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list);
+/* The same from a file (one opened by the library's fopen; the standard input has nothing
+ * to read). What was looked at and not taken is put back. */
+int libc_vfscanf_list(OrbisFILE* file, const char* format, va_ctx_list_t* list);
 /* @value as the x87's 80-bit number, in @out's first 10 bytes, the other 6 zeroed */
 void libc_double_to_x87(double value, u8 out[16]);
 
 s32 PS4_SYSV_ABI internal_sscanf(VA_ARGS);
 s32 PS4_SYSV_ABI internal_vsscanf(const char* s, const char* format,
+                                  const va_ctx_list_t* list);
+s32 PS4_SYSV_ABI internal_fscanf(VA_ARGS);
+s32 PS4_SYSV_ABI internal_vfscanf(OrbisFILE* file, const char* format,
                                   const va_ctx_list_t* list);
 /* No standard input: the end of the file at once (-1) */
 s32 PS4_SYSV_ABI internal_scanf(VA_ARGS);

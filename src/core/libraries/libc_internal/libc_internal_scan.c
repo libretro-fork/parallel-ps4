@@ -83,20 +83,81 @@ void libc_double_to_x87(double value, u8 out[16]) {
     out[9] = (u8)(exponent >> 8);
 }
 
-/* How many characters at @s, @width at most, are the start of a number with a fraction as
+/* What is read: a string, or a file by the character. PEEK looks @k characters ahead of
+ * where the reading is (-1 at the end; never asked past an end already seen) and SKIP moves
+ * on. A file's characters looked at and not taken are put back when the reading ends: 5 at
+ * most (a number with a fraction that turns out not to go on, "infinit" and a character
+ * that is not its y), within the 6 a file takes back. */
+#define SCAN_WINDOW 192
+
+typedef struct scan_src {
+    const char* s;  /* a string: where the reading is */
+    OrbisFILE* file; /* or a file */
+    unsigned char win[SCAN_WINDOW];
+    size_t have;     /* characters of the file in the window */
+    int ended;       /* the file's end was read */
+    u64 taken;       /* characters taken so far, for %n */
+} scan_src_t;
+
+static int src_peek(scan_src_t* src, size_t k) {
+    if (src->file == NULL) {
+        const unsigned char c = (unsigned char)src->s[k];
+        return c == 0 ? -1 : (int)c;
+    }
+    while (src->have <= k) {
+        int c;
+        if (src->ended || src->have >= SCAN_WINDOW) {
+            return -1;
+        }
+        c = internal_fgetc(src->file);
+        if (c < 0) {
+            src->ended = 1;
+            return -1;
+        }
+        src->win[src->have++] = (unsigned char)c;
+    }
+    return src->win[k];
+}
+
+static void src_skip(scan_src_t* src, size_t n) {
+    src->taken += n;
+    if (src->file == NULL) {
+        src->s += n;
+        return;
+    }
+    if (n >= src->have) {
+        src->have = 0;
+    } else {
+        memmove(src->win, src->win + n, src->have - n);
+        src->have -= n;
+    }
+}
+
+/* The file's characters looked at and not taken go back to it, the last first */
+static void src_end(scan_src_t* src) {
+    if (src->file != NULL) {
+        while (src->have > 0) {
+            internal_ungetc(src->win[--src->have], src->file);
+        }
+    }
+}
+
+#define PEEK(k) src_peek(src, (k))
+
+/* How many characters ahead, @width at most, are the start of a number with a fraction as
  * strtod reads one; 0 when there is none */
-static size_t float_span(const char* s, size_t width) {
+static size_t float_span(scan_src_t* src, size_t width) {
     size_t i = 0;
     size_t digits = 0;
     int hex = 0;
     static const char inf[] = "infinity";
     static const char nan[] = "nan";
-    if (i < width && (s[i] == '+' || s[i] == '-')) {
+    if (i < width && (PEEK(i) == '+' || PEEK(i) == '-')) {
         i++;
     }
     {
         size_t k = 0;
-        while (k < 8 && i + k < width && scan_lower((unsigned char)s[i + k]) == inf[k]) {
+        while (k < 8 && i + k < width && scan_lower(PEEK(i + k)) == inf[k]) {
             k++;
         }
         if (k == 8) {
@@ -106,28 +167,28 @@ static size_t float_span(const char* s, size_t width) {
             return i + 3;
         }
         k = 0;
-        while (k < 3 && i + k < width && scan_lower((unsigned char)s[i + k]) == nan[k]) {
+        while (k < 3 && i + k < width && scan_lower(PEEK(i + k)) == nan[k]) {
             k++;
         }
         if (k == 3) {
             return i + 3;
         }
     }
-    if (i + 1 < width && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') &&
+    if (i + 1 < width && PEEK(i) == '0' && (PEEK(i + 1) == 'x' || PEEK(i + 1) == 'X') &&
         i + 2 < width &&
-        (scan_digit((unsigned char)s[i + 2], 16) >= 0 ||
-         (s[i + 2] == '.' && i + 3 < width && scan_digit((unsigned char)s[i + 3], 16) >= 0))) {
+        (scan_digit(PEEK(i + 2), 16) >= 0 ||
+         (PEEK(i + 2) == '.' && i + 3 < width && scan_digit(PEEK(i + 3), 16) >= 0))) {
         hex = 1;
         i += 2;
     }
-    while (i < width && scan_digit((unsigned char)s[i], hex ? 16 : 10) >= 0) {
+    while (i < width && scan_digit(PEEK(i), hex ? 16 : 10) >= 0) {
         i++;
         digits++;
     }
-    if (i < width && s[i] == '.') {
+    if (i < width && PEEK(i) == '.') {
         size_t j = i + 1;
         size_t more = 0;
-        while (j < width && scan_digit((unsigned char)s[j], hex ? 16 : 10) >= 0) {
+        while (j < width && scan_digit(PEEK(j), hex ? 16 : 10) >= 0) {
             j++;
             more++;
         }
@@ -139,13 +200,13 @@ static size_t float_span(const char* s, size_t width) {
     if (digits == 0) {
         return 0;
     }
-    if (i < width && scan_lower((unsigned char)s[i]) == (hex ? 'p' : 'e')) {
+    if (i < width && scan_lower(PEEK(i)) == (hex ? 'p' : 'e')) {
         size_t j = i + 1;
-        if (j < width && (s[j] == '+' || s[j] == '-')) {
+        if (j < width && (PEEK(j) == '+' || PEEK(j) == '-')) {
             j++;
         }
-        if (j < width && s[j] >= '0' && s[j] <= '9') {
-            while (j < width && s[j] >= '0' && s[j] <= '9') {
+        if (j < width && PEEK(j) >= '0' && PEEK(j) <= '9') {
+            while (j < width && PEEK(j) >= '0' && PEEK(j) <= '9') {
                 j++;
             }
             i = j;
@@ -158,8 +219,7 @@ static size_t float_span(const char* s, size_t width) {
  * moves only digits no double holds */
 #define SCAN_FLOAT_MAX 127
 
-int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
-    const char* const start = s;
+static int scan_from(scan_src_t* src, const char* format, va_ctx_list_t* list) {
     const unsigned char* f = (const unsigned char*)format;
     int stored = 0;
     int converted = 0; /* conversions done, the unstored too: an end of @s after one is not -1 */
@@ -173,33 +233,33 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
         int conv;
 
         if (scan_space(*f)) {
-            while (scan_space((unsigned char)*s)) {
-                s++;
+            while (scan_space(PEEK(0))) {
+                src_skip(src, 1);
             }
             continue;
         }
         if (*f != '%') {
-            if (*s == 0) {
+            if (PEEK(0) < 0) {
                 goto input_end;
             }
-            if ((unsigned char)*s != *f) {
+            if (PEEK(0) != (int)*f) {
                 return stored;
             }
-            s++;
+            src_skip(src, 1);
             continue;
         }
         f++;
         if (*f == '%') {
-            while (scan_space((unsigned char)*s)) {
-                s++;
+            while (scan_space(PEEK(0))) {
+                src_skip(src, 1);
             }
-            if (*s == 0) {
+            if (PEEK(0) < 0) {
                 goto input_end;
             }
-            if (*s != '%') {
+            if (PEEK(0) != '%') {
                 return stored;
             }
-            s++;
+            src_skip(src, 1);
             continue;
         }
         if (*f == '*') {
@@ -252,16 +312,16 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
 
         if (conv == 'n') {
             if (!suppress) {
-                store_int(va_arg_ptr(list), (u64)(s - start), length);
+                store_int(va_arg_ptr(list), src->taken, length);
             }
             continue;
         }
         if (conv != 'c' && conv != '[') {
-            while (scan_space((unsigned char)*s)) {
-                s++;
+            while (scan_space(PEEK(0))) {
+                src_skip(src, 1);
             }
         }
-        if (*s == 0) {
+        if (PEEK(0) < 0) {
             goto input_end;
         }
 
@@ -274,46 +334,51 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
         case 'X':
         case 'p': {
             size_t left = have_width && width != 0 ? width : (size_t)-1;
-            const char* p = s;
+            size_t p = 0; /* characters ahead that are the number's */
             int negative = 0;
             int base = conv == 'o' ? 8 : conv == 'd' || conv == 'u' ? 10 : 16;
             u64 value = 0;
             size_t digits = 0;
-            if (left != 0 && (*p == '+' || *p == '-')) {
-                negative = *p == '-';
+            if (left != 0 && (PEEK(p) == '+' || PEEK(p) == '-')) {
+                negative = PEEK(p) == '-';
                 p++;
                 left--;
             }
             if (conv == 'i') {
                 base = 10;
-                if (left != 0 && *p == '0') {
+                if (left != 0 && PEEK(p) == '0') {
                     base = 8;
-                    if (left > 1 && (p[1] == 'x' || p[1] == 'X')) {
+                    if (left > 1 && (PEEK(p + 1) == 'x' || PEEK(p + 1) == 'X')) {
                         base = 16;
                     }
                 }
             }
-            if (base == 16 && left > 1 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            if (base == 16 && left > 1 && PEEK(p) == '0' &&
+                (PEEK(p + 1) == 'x' || PEEK(p + 1) == 'X')) {
                 /* "0x" with no digit after it is the 0 alone */
-                if (left > 2 && scan_digit((unsigned char)p[2], 16) >= 0) {
+                if (left > 2 && scan_digit(PEEK(p + 2), 16) >= 0) {
                     p += 2;
                     left -= 2;
                 }
             }
+            /* The sign and the "0x" are taken only with a digit after them */
+            if (scan_digit(PEEK(p), base) < 0 || left == 0) {
+                return stored;
+            }
+            src_skip(src, p);
             while (left != 0) {
-                const int d = scan_digit((unsigned char)*p, base);
+                const int d = scan_digit(PEEK(0), base);
                 if (d < 0) {
                     break;
                 }
                 value = value * (u64)base + (u64)d;
-                p++;
+                src_skip(src, 1);
                 left--;
                 digits++;
             }
             if (digits == 0) {
                 return stored;
             }
-            s = p;
             converted++;
             if (!suppress) {
                 if (negative) {
@@ -333,16 +398,21 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
         case 'g':
         case 'G': {
             char text[SCAN_FLOAT_MAX + 1];
-            const size_t span = float_span(s, have_width && width != 0 ? width : (size_t)-1);
+            const size_t span = float_span(src, have_width && width != 0 ? width : (size_t)-1);
             const size_t kept = span < SCAN_FLOAT_MAX ? span : SCAN_FLOAT_MAX;
             double value;
             if (span == 0) {
                 return stored;
             }
-            memcpy(text, s, kept);
+            {
+                size_t k;
+                for (k = 0; k < kept; k++) {
+                    text[k] = (char)PEEK(k);
+                }
+            }
             text[kept] = 0;
             value = strtod(text, NULL);
-            s += span;
+            src_skip(src, span);
             converted++;
             if (!suppress) {
                 void* const to = va_arg_ptr(list);
@@ -403,8 +473,8 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
             if (!suppress) {
                 to = (u8*)va_arg_ptr(list);
             }
-            while (left != 0 && *s != 0) {
-                const unsigned char c = (unsigned char)*s;
+            while (left != 0 && PEEK(0) >= 0) {
+                const unsigned char c = (unsigned char)PEEK(0);
                 if (conv == 's' ? scan_space(c) : conv == '[' ? !in_set[c] : 0) {
                     break;
                 }
@@ -417,7 +487,7 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
                     }
                 }
                 count++;
-                s++;
+                src_skip(src, 1);
                 left--;
             }
             if (count == 0) {
@@ -452,6 +522,45 @@ int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
 
 input_end:
     return converted == 0 ? -1 : stored;
+}
+
+
+int libc_vsscanf_list(const char* s, const char* format, va_ctx_list_t* list) {
+    scan_src_t src;
+    src.s = s;
+    src.file = NULL;
+    src.have = 0;
+    src.ended = 0;
+    src.taken = 0;
+    return scan_from(&src, format, list);
+}
+
+int libc_vfscanf_list(OrbisFILE* file, const char* format, va_ctx_list_t* list) {
+    scan_src_t src;
+    int result;
+    src.s = NULL;
+    src.file = file;
+    src.have = 0;
+    src.ended = 0;
+    src.taken = 0;
+    result = scan_from(&src, format, list);
+    src_end(&src);
+    return result;
+}
+
+s32 PS4_SYSV_ABI internal_fscanf(VA_ARGS) {
+    OrbisFILE* file;
+    const char* format;
+    VA_CTX(ctx);
+    file = (OrbisFILE*)va_arg_ptr(&ctx.list);
+    format = (const char*)va_arg_ptr(&ctx.list);
+    return libc_vfscanf_list(file, format, &ctx.list);
+}
+
+s32 PS4_SYSV_ABI internal_vfscanf(OrbisFILE* file, const char* format,
+                                  const va_ctx_list_t* list) {
+    va_ctx_list_t copy = *list;
+    return libc_vfscanf_list(file, format, &copy);
 }
 
 s32 PS4_SYSV_ABI internal_sscanf(VA_ARGS) {

@@ -5,7 +5,8 @@
  * fgets, ungetc, ftell, rewind, fgetpos, fsetpos, feof, ferror, clearerr, fileno), over a
  * file that is memory here: the kernel's open, read, lseek and close stand in. With
  * asprintf, the bounds-checked forms of sprintf and of the string copies, getenv and
- * setlocale. */
+ * setlocale. And fscanf from that file: numbers, words, a number that does not go on
+ * where it looked, and what is left to read after each. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include "core/libraries/kernel/kernel_c.h"
 #include "core/libraries/libc_internal/libc_internal_io.h"
 #include "core/libraries/libc_internal/libc_internal_memory.h"
+#include "core/libraries/libc_internal/libc_internal_scan.h"
 #include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
 #include "core/libraries/libc_internal/libc_internal_threads.h"
@@ -249,8 +251,68 @@ static void test_text(void) {
           strcmp(internal_setlocale(0, ""), "C") == 0 && internal_setlocale(0, "ja_JP") == NULL);
 }
 
+/* fscanf's arguments, as vas's */
+static s32 fsc(OrbisFILE* f, const char* format, void* a, void* b, void* c) {
+    void* stack[3];
+    va_ctx_list_t list;
+    stack[0] = a;
+    stack[1] = b;
+    stack[2] = c;
+    memset(&list, 0, sizeof(list));
+    list.gp_offset = 48;
+    list.fp_offset = 304;
+    list.overflow_arg_area = stack;
+    return internal_vfscanf(f, format, &list);
+}
+
+static void test_scanning(void) {
+    static const char text[] = "12 -7 0x1f word 1.5e+x infinitq 99";
+    OrbisFILE* f;
+    s32 a = 0, b = 0, c = 0, n = 0;
+    long i;
+    double d = 0;
+    char word[16], want[9];
+    /* The file's lines again after a first line of its own */
+    memset(file_data, '\n', 64);
+    memcpy(file_data, text, sizeof(text) - 1);
+    f = internal_fopen("/data/lines.txt", "r");
+    CHECK(f != NULL);
+    if (f == NULL) {
+        return;
+    }
+    CHECK(fsc(f, "%d %d %i", &a, &b, &c) == 3 && a == 12 && b == -7 && c == 31);
+    CHECK(internal_ftell(f) == 10);
+    CHECK(fsc(f, "%s%n", word, &n, NULL) == 1 && strcmp(word, "word") == 0 && n == 5);
+    /* A number that does not go on where it looked: "1.5", and "e+x" is still to read */
+    CHECK(fsc(f, "%lf", &d, NULL, NULL) == 1 && d == 1.5);
+    CHECK(internal_ftell(f) == 19 && internal_fgetc(f) == 'e' && internal_fgetc(f) == '+');
+    CHECK(fsc(f, "x %lf", &d, NULL, NULL) == 1 && d > 1e300);
+    CHECK(fsc(f, "%4s", word, NULL, NULL) == 1 && strcmp(word, "init") == 0);
+    CHECK(fsc(f, "q%d", &a, NULL, NULL) == 1 && a == 99);
+    /* A mismatch leaves the character there */
+    CHECK(internal_fseek(f, 64, 0) == 0);
+    CHECK(fsc(f, "x%d", &a, NULL, NULL) == 0 && internal_ftell(f) == 64);
+    /* The lines: a number each, the line's end skipped as white space */
+    for (i = 8; i < FILE_BYTES / 8; i++) {
+        if (fsc(f, "%d", &a, NULL, NULL) != 1 || a != i) {
+            printf("number %ld: got %d\n", i, a);
+            failures++;
+            break;
+        }
+    }
+    CHECK(internal_ftell(f) == FILE_BYTES - 1 && internal_fgetc(f) == '\n');
+    CHECK(fsc(f, "%d", &a, NULL, NULL) == -1 && internal_feof(f));
+    /* Fields by their widths, across what the library reads at once */
+    CHECK(internal_fseek(f, 65536 - 8, 0) == 0);
+    CHECK(fsc(f, "%3d%4d %7c", &a, &b, want) == 3 && a == 0 && b == 8191 &&
+          memcmp(want, "0008192", 7) == 0);
+    CHECK(internal_fclose(f) == 0);
+    CHECK(fsc(libc_internal_std_stream(0), "%d", &a, NULL, NULL) == -1);
+}
+
 int main(void) {
     test_reading();
+    test_scanning();
     test_text();
     if (failures) {
         printf("libc_internal_io_test: %d failure(s)\n", failures);

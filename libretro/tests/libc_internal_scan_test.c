@@ -24,6 +24,16 @@ static int failures;
         }                                                                                      \
     } while (0)
 
+s32 PS4_SYSV_ABI internal_fgetc(OrbisFILE* file) {
+    (void)file;
+    return -1;
+}
+s32 PS4_SYSV_ABI internal_ungetc(s32 c, OrbisFILE* file) {
+    (void)c;
+    (void)file;
+    return -1;
+}
+
 /* Not linked here: the library's files and its heap (strdup's) */
 void* PS4_SYSV_ABI internal_malloc(size_t size) {
     (void)size;
