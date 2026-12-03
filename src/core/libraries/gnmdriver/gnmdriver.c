@@ -43,6 +43,7 @@
 #define PM4_IT_DRAW_INDEX2 0x27
 #define PM4_IT_DRAW_INDIRECT_MULTI 0x2c
 #define PM4_IT_DRAW_INDEX_AUTO 0x2d
+#define PM4_IT_DRAW_INDEX_MULTI_INST 0x3a
 #define PM4_IT_DRAW_INDEX_OFFSET2 0x35
 #define PM4_IT_WRITE_DATA 0x37
 #define PM4_IT_DRAW_INDEX_INDIRECT_MULTI 0x38
@@ -554,11 +555,32 @@ int PS4_SYSV_ABI sceGnmDrawIndexIndirectMulti(u32* cmdbuf, u32 size, u32 data_of
     return -1;
 }
 
-int PS4_SYSV_ABI sceGnmDrawIndexMultiInstanced(void) {
-    c_log(C_LOG_LIB_GNM_DRIVER, C_LOG_LEVEL_ERROR, "sceGnmDrawIndexMultiInstanced",
-          "(STUBBED) called");
-    c_unreachable(__FILE__, __LINE__, "sceGnmDrawIndexMultiInstanced", "Unreachable code!");
-    return ORBIS_OK;
+/* Draws @index_count indices from @index_addr @instance_count times over. 13 words: the
+ * draw's own packet (a DRAW_INDEX_MULTI_INST: the instances, the object IDs' address, the most
+ * indices, the index buffer's address, their count, the draw initiator), then a NOP. Both
+ * ends of the packet are the core's (liverpool.cpp reads it), and the arguments are what a
+ * game module's command buffer wrapper hands over (libSceS3DConversion's: 13 words, the two
+ * counts, the two addresses, then the predication bit and the modifier in bits 29 to 31). The
+ * object IDs (one per instance, for the GPU's object ID output) are passed on and not used:
+ * the core has no object ID output. */
+s32 PS4_SYSV_ABI sceGnmDrawIndexMultiInstanced(u32* cmdbuf, u32 size, u32 index_count,
+                                               u32 instance_count, uintptr_t index_addr,
+                                               uintptr_t object_id_addr, u32 flags) {
+    if (cmdbuf && (size == 13) && (index_addr != 0) && (index_addr & 1) == 0 &&
+        (flags & 0x1ffffffe) == 0) { /* no predication will be set in the packet */
+        cmdbuf[0] = PM4_HDR(PM4_IT_DRAW_INDEX_MULTI_INST, 8, PM4_GFX, 0);
+        cmdbuf[1] = instance_count;
+        cmdbuf[2] = (u32)(object_id_addr);
+        cmdbuf[3] = (u32)((u64)object_id_addr >> 32);
+        cmdbuf[4] = index_count;
+        cmdbuf[5] = (u32)(index_addr);
+        cmdbuf[6] = (u32)((u64)index_addr >> 32);
+        cmdbuf[7] = index_count;
+        cmdbuf[8] = kernel_is_neo_mode() ? flags & 0xe0000000u : 0;
+        pm4_nop(cmdbuf + 9, 3);
+        return ORBIS_OK;
+    }
+    return -1;
 }
 
 s32 PS4_SYSV_ABI sceGnmDrawIndexOffset(u32* cmdbuf, u32 size, u32 index_offset, u32 index_count,
@@ -739,9 +761,21 @@ u32 PS4_SYSV_ABI sceGnmDrawInitToDefaultContextState400(u32* cmdbuf, u32 size) {
     return 0x100u;
 }
 
-int PS4_SYSV_ABI sceGnmDrawOpaqueAuto(void) {
-    c_log(C_LOG_LIB_GNM_DRIVER, C_LOG_LEVEL_ERROR, "sceGnmDrawOpaqueAuto", "(STUBBED) called");
-    return ORBIS_OK;
+/* A draw whose vertex count is what the GPU's stream output wrote (the draw initiator's
+ * "use opaque" bit, with no count of its own). 7 words, as sceGnmDrawIndexAuto: the packet
+ * and a NOP, so that the words the game set aside for it hold commands; until now nothing
+ * was written there, and the GPU read as commands whatever the buffer held before. The core
+ * has no stream output, so the draw is of no vertices: nothing is drawn. */
+s32 PS4_SYSV_ABI sceGnmDrawOpaqueAuto(u32* cmdbuf, u32 size, u32 flags) {
+    if (cmdbuf && (size == 7) &&
+        (flags & 0x1ffffffe) == 0) { /* no predication will be set in the packet */
+        cmdbuf = pm4_w3(cmdbuf, PM4_HDR(PM4_IT_DRAW_INDEX_AUTO, 2, PM4_GFX, 0), 0u,
+                        (kernel_is_neo_mode() ? flags & 0xe0000000u : 0u) |
+                            0x40u /* use opaque */ | 2u /* auto index */);
+        pm4_nop(cmdbuf, 3);
+        return ORBIS_OK;
+    }
+    return -1;
 }
 
 bool PS4_SYSV_ABI sceGnmDriverCaptureInProgress(void) {

@@ -676,6 +676,33 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                                         [&] { rasterizer->Draw(true); });
                 break;
             }
+            case PM4ItOpcode::DrawIndexMultiInst: {
+                // An indexed draw that carries its own number of instances: the game's
+                // NUM_INSTANCES is put back after it, as it was
+                const AmdGpu::PM4CmdDrawIndexMultiInst* draw_index =
+                    reinterpret_cast<const PM4CmdDrawIndexMultiInst*>(header);
+                const u32 instances_before = regs.num_instances.num_instances;
+                regs.num_instances.num_instances = draw_index->instance_count;
+                MarkField(regs.num_instances);
+                regs.max_index_size = draw_index->max_size;
+                MarkField(regs.max_index_size);
+                regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
+                MarkField(regs.index_base_address);
+                regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
+                MarkField(regs.index_base_address);
+                regs.num_indices = draw_index->index_count;
+                MarkField(regs.num_indices);
+                regs.draw_initiator = draw_index->draw_initiator;
+                MarkField(regs.draw_initiator);
+                if (rasterizer) {
+                    const void* const cmd_address = reinterpret_cast<const void*>(header);
+                    rasterizer->ScopeMarker("gfx:0x%llx:DrawIndexMultiInst", cmd_address,
+                                            [&] { rasterizer->Draw(true); });
+                }
+                regs.num_instances.num_instances = instances_before;
+                MarkField(regs.num_instances);
+                break;
+            }
             case PM4ItOpcode::DrawIndexOffset2: {
                 const AmdGpu::PM4CmdDrawIndexOffset2* draw_index_off =
                     reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);

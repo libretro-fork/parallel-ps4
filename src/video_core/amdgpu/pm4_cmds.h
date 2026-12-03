@@ -307,6 +307,20 @@ struct PM4CmdDrawIndex2 {
     u32 draw_initiator; ///< written to the VGT_DRAW_INITIATOR register
 };
 
+/// As sceGnmDrawIndexMultiInstanced writes it (gnmdriver.c): an indexed draw with its own
+/// number of instances and index buffer
+struct PM4CmdDrawIndexMultiInst {
+    PM4Type3Header header;
+    u32 instance_count;
+    u32 object_id_lo; ///< the address of an object ID an instance; not used
+    u32 object_id_hi;
+    u32 max_size;
+    u32 index_base_lo;
+    u32 index_base_hi;
+    u32 index_count;
+    u32 draw_initiator;
+};
+
 struct PM4CmdDrawIndexType {
     PM4Type3Header header;
     union {
