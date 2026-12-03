@@ -54,6 +54,32 @@ s32 PS4_SYSV_ABI internal_iswxdigit(s32 c);
 s32 PS4_SYSV_ABI internal_towlower(s32 c);
 s32 PS4_SYSV_ABI internal_towupper(s32 c);
 
+/* Between the caller's strings and its wide strings, by the C standard's "C" locale: one
+ * byte is one character and the character is the byte's value, so nothing has a state and
+ * the mbstate_t given is not looked at. Not UTF-8. A wide character above 255 has no byte:
+ * -1 (as a size_t where a size_t is returned). */
+s32 PS4_SYSV_ABI internal_mblen(const char* s, size_t n);
+s32 PS4_SYSV_ABI internal_mbtowc(libc_wchar_t* pwc, const char* s, size_t n);
+s32 PS4_SYSV_ABI internal_wctomb(char* s, libc_wchar_t wc);
+size_t PS4_SYSV_ABI internal_mbstowcs(libc_wchar_t* dest, const char* src, size_t n);
+size_t PS4_SYSV_ABI internal_wcstombs(char* dest, const libc_wchar_t* src, size_t n);
+s32 PS4_SYSV_ABI internal_btowc(s32 c);
+s32 PS4_SYSV_ABI internal_wctob(s32 wc);
+s32 PS4_SYSV_ABI internal_mbsinit(const void* state);
+size_t PS4_SYSV_ABI internal_mbrlen(const char* s, size_t n, void* state);
+size_t PS4_SYSV_ABI internal_mbrtowc(libc_wchar_t* pwc, const char* s, size_t n, void* state);
+size_t PS4_SYSV_ABI internal_wcrtomb(char* s, libc_wchar_t wc, void* state);
+size_t PS4_SYSV_ABI internal_mbsrtowcs(libc_wchar_t* dest, const char** src, size_t n,
+                                       void* state);
+size_t PS4_SYSV_ABI internal_wcsrtombs(char* dest, const libc_wchar_t** src, size_t n,
+                                       void* state);
+/* Numbers in wide strings: the narrow readers' (strtol and the rest), on the wide string's
+ * characters below 128; @end, when not NULL, gets where the number ended */
+s64 PS4_SYSV_ABI internal_wcstoll(const libc_wchar_t* s, libc_wchar_t** end, s32 base);
+u64 PS4_SYSV_ABI internal_wcstoull(const libc_wchar_t* s, libc_wchar_t** end, s32 base);
+double PS4_SYSV_ABI internal_wcstod(const libc_wchar_t* s, libc_wchar_t** end);
+float PS4_SYSV_ABI internal_wcstof(const libc_wchar_t* s, libc_wchar_t** end);
+
 RETRO_END_DECLS
 
 #endif

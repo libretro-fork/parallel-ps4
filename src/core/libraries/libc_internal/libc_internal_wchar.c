@@ -200,3 +200,203 @@ s32 PS4_SYSV_ABI internal_towlower(s32 c) {
 s32 PS4_SYSV_ABI internal_towupper(s32 c) {
     return c >= 0 && c < 128 ? internal_toupper(c) : c;
 }
+
+s32 PS4_SYSV_ABI internal_mblen(const char* s, size_t n) {
+    return internal_mbtowc(NULL, s, n);
+}
+
+s32 PS4_SYSV_ABI internal_mbtowc(libc_wchar_t* pwc, const char* s, size_t n) {
+    if (s == NULL) {
+        return 0; /* no states */
+    }
+    if (n == 0) {
+        return -1;
+    }
+    if (pwc != NULL) {
+        *pwc = (libc_wchar_t)(unsigned char)*s;
+    }
+    return *s != 0;
+}
+
+s32 PS4_SYSV_ABI internal_wctomb(char* s, libc_wchar_t wc) {
+    if (s == NULL) {
+        return 0;
+    }
+    if (wc < 0 || wc > 255) {
+        return -1;
+    }
+    *s = (char)(unsigned char)wc;
+    return 1;
+}
+
+size_t PS4_SYSV_ABI internal_mbstowcs(libc_wchar_t* dest, const char* src, size_t n) {
+    size_t i;
+    if (dest == NULL) {
+        return strlen(src);
+    }
+    for (i = 0; i < n; i++) {
+        dest[i] = (libc_wchar_t)(unsigned char)src[i];
+        if (src[i] == 0) {
+            break;
+        }
+    }
+    return i;
+}
+
+size_t PS4_SYSV_ABI internal_wcstombs(char* dest, const libc_wchar_t* src, size_t n) {
+    size_t i;
+    for (i = 0; dest == NULL || i < n; i++) {
+        if (src[i] < 0 || src[i] > 255) {
+            return (size_t)-1;
+        }
+        if (dest != NULL) {
+            dest[i] = (char)(unsigned char)src[i];
+        }
+        if (src[i] == 0) {
+            break;
+        }
+    }
+    return i;
+}
+
+s32 PS4_SYSV_ABI internal_btowc(s32 c) {
+    return c == -1 ? -1 : (s32)(u8)c;
+}
+
+s32 PS4_SYSV_ABI internal_wctob(s32 wc) {
+    return wc >= 0 && wc <= 255 ? wc : -1;
+}
+
+s32 PS4_SYSV_ABI internal_mbsinit(const void* state) {
+    (void)state;
+    return 1;
+}
+
+size_t PS4_SYSV_ABI internal_mbrlen(const char* s, size_t n, void* state) {
+    return internal_mbrtowc(NULL, s, n, state);
+}
+
+size_t PS4_SYSV_ABI internal_mbrtowc(libc_wchar_t* pwc, const char* s, size_t n, void* state) {
+    (void)state;
+    if (s == NULL) {
+        return 0;
+    }
+    if (n == 0) {
+        return (size_t)-2;
+    }
+    if (pwc != NULL) {
+        *pwc = (libc_wchar_t)(unsigned char)*s;
+    }
+    return *s != 0;
+}
+
+size_t PS4_SYSV_ABI internal_wcrtomb(char* s, libc_wchar_t wc, void* state) {
+    (void)state;
+    if (s == NULL) {
+        return 1; /* as for the wide 0 */
+    }
+    if (wc < 0 || wc > 255) {
+        return (size_t)-1;
+    }
+    *s = (char)(unsigned char)wc;
+    return 1;
+}
+
+size_t PS4_SYSV_ABI internal_mbsrtowcs(libc_wchar_t* dest, const char** src, size_t n,
+                                       void* state) {
+    const char* s = *src;
+    size_t i;
+    (void)state;
+    if (dest == NULL) {
+        return strlen(s);
+    }
+    for (i = 0; i < n; i++) {
+        dest[i] = (libc_wchar_t)(unsigned char)s[i];
+        if (s[i] == 0) {
+            *src = NULL;
+            return i;
+        }
+    }
+    *src = s + i;
+    return i;
+}
+
+size_t PS4_SYSV_ABI internal_wcsrtombs(char* dest, const libc_wchar_t** src, size_t n,
+                                       void* state) {
+    const libc_wchar_t* s = *src;
+    size_t i;
+    (void)state;
+    for (i = 0; dest == NULL || i < n; i++) {
+        if (s[i] < 0 || s[i] > 255) {
+            if (dest != NULL) {
+                *src = s + i;
+            }
+            return (size_t)-1;
+        }
+        if (dest != NULL) {
+            dest[i] = (char)(unsigned char)s[i];
+        }
+        if (s[i] == 0) {
+            if (dest != NULL) {
+                *src = NULL;
+            }
+            return i;
+        }
+    }
+    *src = s + i;
+    return i;
+}
+
+/* The longest number read from a wide string: its characters below 128 up to here are
+ * handed to the narrow reader, which stops where the number does */
+#define WIDE_NUMBER_MAX 127
+
+static size_t narrow_number(const libc_wchar_t* s, char* text) {
+    size_t i = 0;
+    while (i < WIDE_NUMBER_MAX && s[i] > 0 && s[i] < 128) {
+        text[i] = (char)s[i];
+        i++;
+    }
+    text[i] = 0;
+    return i;
+}
+
+s64 PS4_SYSV_ABI internal_wcstoll(const libc_wchar_t* s, libc_wchar_t** end, s32 base) {
+    char text[WIDE_NUMBER_MAX + 1];
+    char* stop;
+    s64 value;
+    narrow_number(s, text);
+    value = internal__Stoll(text, &stop, base);
+    if (end != NULL) {
+        *end = (libc_wchar_t*)s + (stop - text);
+    }
+    return value;
+}
+
+u64 PS4_SYSV_ABI internal_wcstoull(const libc_wchar_t* s, libc_wchar_t** end, s32 base) {
+    char text[WIDE_NUMBER_MAX + 1];
+    char* stop;
+    u64 value;
+    narrow_number(s, text);
+    value = internal__Stoul(text, &stop, base);
+    if (end != NULL) {
+        *end = (libc_wchar_t*)s + (stop - text);
+    }
+    return value;
+}
+
+double PS4_SYSV_ABI internal_wcstod(const libc_wchar_t* s, libc_wchar_t** end) {
+    char text[WIDE_NUMBER_MAX + 1];
+    char* stop;
+    double value;
+    narrow_number(s, text);
+    value = internal_strtod(text, &stop);
+    if (end != NULL) {
+        *end = (libc_wchar_t*)s + (stop - text);
+    }
+    return value;
+}
+
+float PS4_SYSV_ABI internal_wcstof(const libc_wchar_t* s, libc_wchar_t** end) {
+    return (float)internal_wcstod(s, end);
+}

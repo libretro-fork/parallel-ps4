@@ -42,6 +42,7 @@
 #include "core/libraries/libc_internal/libc_internal_io.h"
 #include "core/libraries/libc_internal/libc_internal_math.h"
 #include "core/libraries/libc_internal/libc_internal_memory.h"
+#include "core/libraries/libc_internal/libc_internal_scan.h"
 #include "core/libraries/libc_internal/libc_internal_sort.h"
 #include "core/libraries/libc_internal/libc_internal_stdlib.h"
 #include "core/libraries/libc_internal/libc_internal_str.h"
@@ -972,6 +973,60 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("pzUa7KEoydw", "libSceLibcInternal", 1, "libSceLibcInternal",
                  sceLibcMspaceIsHeapEmpty);
     LIB_FUNCTION("eLdDw6l0-bU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_snprintf);
+    LIB_FUNCTION("1Pk0qZQGeWo", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_sscanf); // sscanf
+    LIB_FUNCTION("UTrpOVLcoOA", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_vsscanf); // vsscanf
+    LIB_FUNCTION("7XEv6NnznWw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_scanf); // scanf
+    LIB_FUNCTION("j7Jk3yd3yC8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_vscanf); // vscanf
+    LIB_FUNCTION("L3XZiuKqZUM", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_getchar); // getchar
+    LIB_FUNCTION("aZK8lNei-Qw", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_fputc); // fputc
+    LIB_FUNCTION("tLB5+4TEOK0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_fputc); // putc
+    LIB_FUNCTION("m5wN+SwZOR4", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_putchar); // putchar
+    LIB_FUNCTION("hew0fReI2H0", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mblen); // mblen
+    LIB_FUNCTION("6eU9xX9oEdQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbtowc); // mbtowc
+    LIB_FUNCTION("7PxmvOEX3oc", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wctomb); // wctomb
+    LIB_FUNCTION("VUzjXknPPBs", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbstowcs); // mbstowcs
+    LIB_FUNCTION("v7S7LhP2OJc", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstombs); // wcstombs
+    LIB_FUNCTION("LEvm25Sxi7I", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_btowc); // btowc
+    LIB_FUNCTION("CL7VJxznu6g", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wctob); // wctob
+    LIB_FUNCTION("UbnVmck+o10", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbsinit); // mbsinit
+    LIB_FUNCTION("j6OnScWpu7k", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbrlen); // mbrlen
+    LIB_FUNCTION("qVHpv0PxouI", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbrtowc); // mbrtowc
+    LIB_FUNCTION("y9OoA+P5cjk", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcrtomb); // wcrtomb
+    LIB_FUNCTION("8hygs6D9KBY", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_mbsrtowcs); // mbsrtowcs
+    LIB_FUNCTION("sOOMlZoy1pg", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcsrtombs); // wcsrtombs
+    LIB_FUNCTION("d3dMyWORw8A", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoll); // wcstol
+    LIB_FUNCTION("34nH7v2xvNQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoll); // wcstoll
+    LIB_FUNCTION("5AYcEn7aoro", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoull); // wcstoul
+    LIB_FUNCTION("DAbZ-Vfu6lQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstoull); // wcstoull
+    LIB_FUNCTION("7-a7sBHeUQ8", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstod); // wcstod
+    LIB_FUNCTION("7SXNu+0KBYQ", "libSceLibcInternal", 1, "libSceLibcInternal",
+                 internal_wcstof); // wcstof
     LIB_FUNCTION("WkkeywLJcgU", "libSceLibcInternal", 1, "libSceLibcInternal",
                  internal_wcslen);
     LIB_FUNCTION("FM5NPnLqBc8", "libSceLibcInternal", 1, "libSceLibcInternal",

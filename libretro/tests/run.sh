@@ -238,6 +238,14 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     src/core/libraries/libc_internal/libc_internal_wchar.c $L/compat/compat_strl.c \
     -o "$OUT/libc_internal_str_test" -lm
 "$OUT/libc_internal_str_test"
+# Its sscanf against strings with their answers, the 80-bit number of a long double, and the
+# conversions between strings and wide strings
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/libc_internal_scan_test.c src/core/libraries/libc_internal/libc_internal_scan.c \
+    src/core/libraries/libc_internal/libc_internal_wchar.c \
+    src/core/libraries/libc_internal/libc_internal_str.c $L/compat/compat_strl.c \
+    -o "$OUT/libc_internal_scan_test" -lm
+"$OUT/libc_internal_scan_test"
 # Its calendar: every day of 800 years both ways, and mktime bringing fields into range
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/libc_internal_time_test.c src/core/libraries/libc_internal/libc_internal_time.c \
