@@ -1397,16 +1397,28 @@ bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
     // (stencil_fill.h)
     const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (info.buffers.size() != 2 || !info.images.empty() || info.has_bitwise_xor) {
+    if (!info.images.empty() || info.has_bitwise_xor) {
         return false;
     }
-    const Shader::BufferResource& desc0 = info.buffers[0];
-    const Shader::BufferResource& desc1 = info.buffers[1];
-    if (desc0.IsSpecial() || desc1.IsSpecial() || desc0.is_written || !desc1.is_written) {
+    // Two buffers of the game's: the one read, then the one written. The shader's own
+    // (the copy of its user data, which a count read from a register brings in) are not
+    // the game's and do not count
+    const Shader::BufferResource* descs[2]{};
+    u32 num_descs = 0;
+    for (const Shader::BufferResource& desc : info.buffers) {
+        if (desc.IsSpecial()) {
+            continue;
+        }
+        if (num_descs == 2) {
+            return false;
+        }
+        descs[num_descs++] = &desc;
+    }
+    if (num_descs != 2 || descs[0]->is_written || !descs[1]->is_written) {
         return false;
     }
-    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
-    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
+    const AmdGpu::Buffer buf0 = descs[0]->GetSharp(info);
+    const AmdGpu::Buffer buf1 = descs[1]->GetSharp(info);
     if (buf0.GetSize() != 16 || buf1.base_address == 0) {
         return false;
     }
@@ -1435,9 +1447,12 @@ bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
 
     u32 words[2]{};
     memory->CopySparseMemory(buf0.base_address, reinterpret_cast<u8*>(words), sizeof(words));
-    const u64 threads = u64(cs_pgm.dim_x) * cs_pgm.dim_y * cs_pgm.dim_z *
-                        cs_pgm.num_thread_x.full * cs_pgm.num_thread_y.full *
-                        cs_pgm.num_thread_z.full;
+    // A count of threads left at nothing in an axis the shader does not use is one
+    const u64 threads = u64(cs_pgm.dim_x) * Common::Max<u32>(cs_pgm.dim_y, 1) *
+                        Common::Max<u32>(cs_pgm.dim_z, 1) *
+                        Common::Max<u32>(cs_pgm.num_thread_x.full, 1) *
+                        Common::Max<u32>(cs_pgm.num_thread_y.full, 1) *
+                        Common::Max<u32>(cs_pgm.num_thread_z.full, 1);
     const int byte = stencil_fill_byte(words[0], words[1], threads, buf1.GetSize(),
                                        depth.info.stencil_size);
     if (byte < 0) {
