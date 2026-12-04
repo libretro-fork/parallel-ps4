@@ -107,6 +107,7 @@ constexpr u64 OcclusionUnknown = 0x2FFFFFFULL;
 
 void Rasterizer::OcclusionStart() {
     retro_atomic_int_init(&occlusion_pending, 0);
+    retro_atomic_int_init(&occlusion_done, 0);
     if (emu_settings_get_null_gpu() || !instance.IsHostQueryResetSupported()) {
         return;
     }
@@ -245,8 +246,12 @@ void Rasterizer::OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, 
         }
         occ_book_set_freed(occlusion_book, bound);
     }
+    retro_atomic_fetch_add_int(&occlusion_done, 1);
     retro_atomic_fetch_sub_int(&occlusion_pending, 1);
     retro_eventcount_notify(&occlusion_ec);
+    // A result in the game's memory is progress a game's thread may be waiting for
+    // (gnm_gpu_busy)
+    retro_eventcount_notify(&liverpool->progress_ec);
 }
 
 void Rasterizer::DescribeProgress(char* buf, size_t size) const {

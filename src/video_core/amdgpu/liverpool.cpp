@@ -1685,6 +1685,25 @@ extern "C" bool gnm_gpu_caught_up(u32 stamp) {
     return !liverpool || liverpool->CaughtUp(stamp);
 }
 
+extern "C" bool gnm_gpu_busy(u32* progress, u32* submitted) {
+    *progress = 0;
+    *submitted = 0;
+    return liverpool && liverpool->Busy(progress, submitted);
+}
+
+bool AmdGpu::Liverpool::Busy(u32* progress, u32* submitted) const {
+    const u32 made = static_cast<u32>(retro_atomic_load_acquire_int(&submit_seq));
+    const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&retire_seq));
+    const int results = rasterizer ? rasterizer->OcclusionPending() : 0;
+    *progress = done + (rasterizer ? rasterizer->OcclusionDone() : 0);
+    *submitted = made;
+    // A queue waiting on the game's memory needs the game: not work that goes on by itself
+    if (retro_atomic_load_acquire_int(&game_waits) > 0) {
+        return false;
+    }
+    return made != done || results > 0;
+}
+
 extern "C" retro_eventcount_t* gnm_gpu_progress_ec(void) {
     return liverpool ? &liverpool->progress_ec : nullptr;
 }

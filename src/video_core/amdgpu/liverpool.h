@@ -424,6 +424,9 @@ public:
         const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&retire_seq));
         return static_cast<s32>(done - stamp) >= 0;
     }
+    /// Whether there is work in hand that goes on with nothing from the game, and the counts
+    /// a thread waiting on it goes by (gnm_gpu_busy)
+    bool Busy(u32* progress, u32* submitted) const;
 
 private:
     void Retired() {

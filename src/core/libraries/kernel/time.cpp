@@ -10,8 +10,10 @@
 #include "common/native_clock.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/kernel/kernel_c.h"
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/posix_error.h"
+#include "core/libraries/kernel/spin_park.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
@@ -80,6 +82,7 @@ game_clock_thread_t* GameThreadSelf() {
 
 namespace {
 thread_local bool sound_output_thread = false;
+thread_local spin_park_t spin_park{};
 thread_local retro_atomic_int_t* noted_wakes[4]{};
 thread_local int noted_count = 0;
 } // namespace
@@ -198,7 +201,21 @@ u64 PS4_SYSV_ABI sceKernelReadTsc() {
 static bool GuestSleep(u64 ns, u64* left, bool interruptible) {
     *left = 0;
     if (ns == 0) {
-        // A sleep of nothing: a yield
+        // A sleep of nothing: a yield, unless the thread has shown itself to be waiting on the
+        // GPU that way (spin_park.h): then it waits for the GPU's progress, an event, in place
+        // of asking tens of thousands of times a frame
+        u32 progress;
+        u32 submitted;
+        const bool busy = gnm_gpu_busy(&progress, &submitted);
+        if (spin_park_sleep(&spin_park, busy, progress, submitted)) {
+            const u32 mark = spin_park.mark;
+            GameWait(gnm_gpu_progress_ec(), 0, [mark] {
+                u32 now;
+                u32 made;
+                return !gnm_gpu_busy(&now, &made) || now != mark;
+            });
+            return true;
+        }
         GameYield();
         return true;
     }

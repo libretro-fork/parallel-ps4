@@ -171,6 +171,14 @@ public:
     /// on the thread that records: false when the host's occlusion queries are not to be had
     /// (the counters are then made up as before). See occlusion_book.h.
     bool OcclusionDump(VAddr addr, u32 pairs);
+    /// The occlusion results still to be written to the game's memory, and how many have been
+    /// (a count that wraps): any thread
+    int OcclusionPending() const {
+        return retro_atomic_load_acquire_int(&occlusion_pending);
+    }
+    u32 OcclusionDone() const {
+        return static_cast<u32>(retro_atomic_load_acquire_int(&occlusion_done));
+    }
 
     /// Stage A passed on a flip of the game's: its count of the frames (target_addrs.h)
     void OnFlipSent() {
@@ -212,6 +220,7 @@ private:
     occ_book_t* occlusion_book{};
     bool occlusion_precise{};
     retro_atomic_int_t occlusion_pending{};
+    retro_atomic_int_t occlusion_done{};
     retro_eventcount_t occlusion_ec{};
     /// Before and after a draw: counted in a slot if a window is open
     bool OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot);

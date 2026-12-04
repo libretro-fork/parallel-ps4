@@ -478,6 +478,11 @@ build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-sta
     -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/stencil_fill_test.c \
     -o "$OUT/stencil_fill_test"
 "$OUT/stencil_fill_test"
+# A thread that sleeps for nothing over and over while the GPU works is parked on its progress
+build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/spin_park_test.c \
+    -o "$OUT/spin_park_test"
+"$OUT/spin_park_test"
 # A title with no chunk file is wholly installed
 build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \
     -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/playgo_absent_test.c \
