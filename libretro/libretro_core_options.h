@@ -529,6 +529,22 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          {NULL, NULL},
      },
      "gpu"},
+    {"shadps4_gpu_waits",
+     "Waits on the GPU (diagnostics)",
+     NULL,
+     "What a game's thread does when it waits for the GPU by sleeping for no "
+     "time over and over. Wait: once it has shown itself to be doing that, it "
+     "waits for the GPU's progress, which leaves a processor core free. Spin: "
+     "it keeps asking, as before. For finding out whether a glitch comes from "
+     "the waiting. Takes effect at once.",
+     NULL,
+     "video",
+     {
+         {"wait", "Wait"},
+         {"spin", "Spin"},
+         {NULL, NULL},
+     },
+     "wait"},
     {"shadps4_dump_shaders",
      "Dump Shaders (diagnostics)",
      NULL,

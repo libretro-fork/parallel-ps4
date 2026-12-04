@@ -645,6 +645,7 @@ void ReadCoreOptions(Libretro::SharedOptions& options) {
     options.vertex_capture = enabled("shadps4_vertex_capture", "disabled");
     options.frame_notes = enabled("shadps4_frame_notes", "disabled");
     options.occlusion_visible = OptionValue("shadps4_occlusion_queries", "gpu") == "visible" ? 1 : 0;
+    options.gpu_wait_spin = OptionValue("shadps4_gpu_waits", "wait") == "spin" ? 1 : 0;
     options.volume = std::clamp(std::atoi(OptionValue("shadps4_volume", "100").c_str()), 0, 500);
     options.pads = static_cast<uint32_t>(std::clamp(
         std::atoi(OptionValue("shadps4_controllers", "1").c_str()), 1,
@@ -2070,6 +2071,7 @@ RETRO_API void retro_run(void) {
         (void)retro_atomic_exchange_int(&live.vertex_capture, options.vertex_capture);
         (void)retro_atomic_exchange_int(&live.frame_notes, options.frame_notes);
         (void)retro_atomic_exchange_int(&live.occlusion_visible, options.occlusion_visible);
+        (void)retro_atomic_exchange_int(&live.gpu_wait_spin, options.gpu_wait_spin);
         (void)retro_atomic_exchange_int(&live.volume, options.volume);
         (void)retro_atomic_exchange_int(&live.trophy_popup, options.trophy_popup);
         (void)retro_atomic_exchange_int(&live.trophy_side, options.trophy_side);

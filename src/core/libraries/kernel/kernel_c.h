@@ -123,6 +123,9 @@ u64 kernel_game_deadline_in(u64 ns);
  * (false; 0: none), as the calling thread is counted (Kernel::GameWait) */
 bool kernel_game_wait(struct retro_eventcount* ec, u64 deadline, int (*ready)(void* ctx),
                       void* ctx);
+/* Diagnostics (the core option): whether a thread that waits on the GPU by sleeping for no time
+ * over and over is made to wait for the GPU's progress (spin_park.h); off, it spins. Any thread. */
+void kernel_spin_park_set(int on);
 /* Before waking the game threads parked on an event whose epoch is @word, notes them for a
  * sound output thread's pace (Kernel::GameNoteWake) */
 void kernel_game_note_wake(retro_atomic_int_t* word);

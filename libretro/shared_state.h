@@ -114,6 +114,8 @@ struct SharedOptions {
     std::uint32_t frame_notes;
     /// Diagnostics: the game's occlusion queries all read as visible
     std::uint32_t occlusion_visible;
+    /// Diagnostics: a thread waiting on the GPU by sleeps of nothing keeps spinning
+    std::uint32_t gpu_wait_spin;
     std::int32_t volume;
     /// How many of the frontend's ports are connected as pads, 1 to MAX_PADS.
     std::uint32_t pads;
@@ -222,6 +224,8 @@ struct SharedState {
         retro_atomic_int_t frame_notes;
         /// Diagnostics: switched on, every occlusion query reads as visible
         retro_atomic_int_t occlusion_visible;
+        /// Diagnostics: switched on, a thread waiting on the GPU by sleeps of nothing spins
+        retro_atomic_int_t gpu_wait_spin;
     } live;
     retro_atomic_int_t options_serial;
 

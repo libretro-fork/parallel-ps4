@@ -83,6 +83,7 @@ game_clock_thread_t* GameThreadSelf() {
 namespace {
 thread_local bool sound_output_thread = false;
 thread_local spin_park_t spin_park{};
+retro_atomic_int_t spin_park_on{1};
 thread_local retro_atomic_int_t* noted_wakes[4]{};
 thread_local int noted_count = 0;
 } // namespace
@@ -207,7 +208,8 @@ static bool GuestSleep(u64 ns, u64* left, bool interruptible) {
         u32 progress;
         u32 submitted;
         const bool busy = gnm_gpu_busy(&progress, &submitted);
-        if (spin_park_sleep(&spin_park, busy, progress, submitted)) {
+        if (retro_atomic_load_relaxed_int(&spin_park_on) != 0 &&
+            spin_park_sleep(&spin_park, busy, progress, submitted)) {
             const u32 mark = spin_park.mark;
             GameWait(gnm_gpu_progress_ec(), 0, [mark] {
                 u32 now;
@@ -869,6 +871,10 @@ extern "C" u64 kernel_game_deadline_in(u64 ns) {
 
 extern "C" void kernel_game_note_wake(retro_atomic_int_t* word) {
     Libraries::Kernel::GameNoteWake(word);
+}
+
+extern "C" void kernel_spin_park_set(int on) {
+    retro_atomic_store_release_int(&Libraries::Kernel::spin_park_on, on ? 1 : 0);
 }
 
 extern "C" bool kernel_game_wait(struct retro_eventcount* ec, u64 deadline, int (*ready)(void* ctx),

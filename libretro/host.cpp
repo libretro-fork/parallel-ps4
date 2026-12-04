@@ -55,6 +55,7 @@
 #include "pixel_order.h"
 #include "shared_state.h"
 #include "touch_track.h"
+#include "core/libraries/kernel/kernel_c.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_vertex_capture.h"
@@ -139,6 +140,7 @@ void ApplyLiveOptions() {
     }
     noting = notes;
     occ_book_set_all_visible(retro_atomic_load_seq_cst_int(&live.occlusion_visible));
+    kernel_spin_park_set(retro_atomic_load_seq_cst_int(&live.gpu_wait_spin) == 0);
     emu_settings_set_volume_slider(static_cast<std::int32_t>(retro_atomic_load_seq_cst_int(&live.volume)), false);
     emu_settings_set_show_fps_counter(
         static_cast<std::uint32_t>(
@@ -740,6 +742,7 @@ void ApplyCoreOptions() {
     emu_settings_set_copy_gpu_buffers(options.copy_gpu_buffers != 0, false);
     emu_settings_set_draw_pipe(options.draw_pipe != 0, false);
     occ_book_set_all_visible(options.occlusion_visible != 0);
+    kernel_spin_park_set(options.gpu_wait_spin == 0);
     emu_settings_set_async_shaders(options.async_shaders != 0, false);
     emu_settings_set_hdr_allowed(options.hdr_output != 0, false);
     emu_settings_set_hdr_paper_white(options.hdr_paper_white, false);
