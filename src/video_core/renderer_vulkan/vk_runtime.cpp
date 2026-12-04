@@ -848,6 +848,34 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
+void Runtime::ClearStencil(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
+                           u32 stencil) {
+    scheduler.EndRendering();
+
+    const bool needs_flush =
+        Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT, &range);
+    if (needs_flush) {
+        FlushBarriers();
+    }
+
+    const VkImageSubresourceRange vk_range = {
+        .aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT,
+        .baseMipLevel = range.base.level,
+        .levelCount = range.extent.levels,
+        .baseArrayLayer = range.base.layer,
+        .layerCount = range.extent.layers,
+    };
+    const VkClearDepthStencilValue value = {.depth = 0.0f, .stencil = stencil};
+    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
+    instance.Mark(cmdbuf, "clear stencil: image at, value, w|h<<16", dst->info.guest_address,
+                  stencil, u64(dst->info.size.width) | u64(dst->info.size.height) << 16);
+    vkCmdClearDepthStencilImage(cmdbuf, dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                &value, 1, &vk_range);
+
+    dst->flags |= VideoCore::ImageFlagBits::GpuModified;
+}
+
 void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing) {
     VideoCore::Image::BackingImage*& backing = image->backing;
     Common::SmallVector<VideoCore::Image::BackingImage, 2>& backing_images = image->backing_images;

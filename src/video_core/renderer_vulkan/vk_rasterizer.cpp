@@ -16,6 +16,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/sample_locs.h"
+#include "video_core/amdgpu/stencil_fill.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
@@ -957,7 +958,7 @@ void Rasterizer::OnFence() {
 
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
-        IsComputeImageClear(pipeline)) {
+        IsComputeImageClear(pipeline) || IsComputeStencilClear(pipeline)) {
         return false;
     }
 
@@ -1384,6 +1385,68 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     VideoCore::Image& src_image = desc0.is_written ? image1 : image0;
     VideoCore::Image& dst_image = desc0.is_written ? image0 : image1;
     runtime.CopyColorAndDepth(&src_image, &dst_image);
+    return true;
+}
+
+bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
+    if (!pipeline->IsCompute()) {
+        return false;
+    }
+
+    // The fill: the word and how many of them, and the buffer they are stored into
+    // (stencil_fill.h)
+    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
+    const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
+    if (info.buffers.size() != 2 || !info.images.empty() || info.has_bitwise_xor) {
+        return false;
+    }
+    const Shader::BufferResource& desc0 = info.buffers[0];
+    const Shader::BufferResource& desc1 = info.buffers[1];
+    if (desc0.IsSpecial() || desc1.IsSpecial() || desc0.is_written || !desc1.is_written) {
+        return false;
+    }
+    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
+    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
+    if (buf0.GetSize() != 16 || buf1.base_address == 0) {
+        return false;
+    }
+
+    // The memory is the stencil plane of a depth image
+    VideoCore::ImageId plane_id{};
+    texture_cache.ForEachImageWithAddress(
+        buf1.base_address, [&](VideoCore::ImageId image_id, VideoCore::Image& image) {
+            if (image.depth_id) {
+                plane_id = image_id;
+            }
+        });
+    if (!plane_id) {
+        return false;
+    }
+    VideoCore::Image& plane = texture_cache.GetImage(plane_id);
+    const VideoCore::ImageId depth_id = texture_cache.GetAssociatedDepth(plane);
+    if (!depth_id) {
+        return false;
+    }
+    VideoCore::Image& depth = texture_cache.GetImage(depth_id);
+    if (!depth.backing || (depth.aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) == 0 ||
+        depth.info.stencil_addr != buf1.base_address) {
+        return false;
+    }
+
+    u32 words[2]{};
+    memory->CopySparseMemory(buf0.base_address, reinterpret_cast<u8*>(words), sizeof(words));
+    const u64 threads = u64(cs_pgm.dim_x) * cs_pgm.dim_y * cs_pgm.dim_z *
+                        cs_pgm.num_thread_x.full * cs_pgm.num_thread_y.full *
+                        cs_pgm.num_thread_z.full;
+    const int byte = stencil_fill_byte(words[0], words[1], threads, buf1.GetSize(),
+                                       depth.info.stencil_size);
+    if (byte < 0) {
+        return false;
+    }
+
+    VideoCore::SubresourceRange range{};
+    range.extent = depth.info.resources;
+    runtime.ClearStencil(&depth, range, static_cast<u32>(byte));
     return true;
 }
 

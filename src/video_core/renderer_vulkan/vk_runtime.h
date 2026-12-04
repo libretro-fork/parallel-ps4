@@ -73,6 +73,9 @@ public:
                       const VideoCore::SubresourceRange& dst_range);
     void ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                     const VkClearValue& clear_value);
+    /// The stencil plane of a depth image, every pixel to one value; its depth is left as it is
+    void ClearStencil(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
+                      u32 stencil);
 
     /// One plane of a depth buffer, from one of its samples, into a colour image
     void CopyDepthToColor(VideoCore::Image* src, VideoCore::Image* dst, bool stencil, bool uint_out,
