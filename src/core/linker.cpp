@@ -13,6 +13,7 @@
 #include "common/thread_name.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
+#include "core/call_notes.h"
 #include "core/emulator_settings.h"
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 #include <cstdlib>
@@ -838,6 +839,22 @@ void Linker::Relocate(Module* module) {
             rel_is_resolved = (symbol_virtual_addr != 0);
             rel_value = (rel_is_resolved ? symbol_virtual_addr + addend : 0);
             rel_name = symrec.symbol.name;
+#ifndef SHADPS4_ENABLE_FEX_GUEST_CPU
+            // With Dump Shaders on, an imported function is reached through code that counts
+            // the call, so a frame's notes can say what the game called (call_notes.h)
+            if (type == R_X86_64_JUMP_SLOT && rel_is_resolved && sym_bind != STB_LOCAL &&
+                rel_sym_type == Loader::SymbolType::Function && emu_settings_get_dump_shaders()) {
+                const AeroLib::NidEntry* const known =
+                    symrec.symbol.nidName.empty() ? AeroLib::FindByNid(rel_name.c_str())
+                                                  : nullptr;
+                const std::string shown =
+                    (!symrec.symbol.nidName.empty() ? symrec.symbol.nidName
+                     : known                        ? std::string(known->name)
+                                                    : rel_name) +
+                    " (" + symrec.symbol.library + ")";
+                rel_value = call_notes_wrap(rel_value, shown.c_str());
+            }
+#endif
             break;
         }
         default:

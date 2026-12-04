@@ -8,6 +8,7 @@
 #include <streams/file_stream.h>
 
 #include "common/io_stats.h"
+#include "core/call_notes.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 
@@ -42,9 +43,13 @@ void frame_notes_flip(const char* dir) {
         note("file reads: done|asynchronous asked<<32, kilobytes, longest asynchronous wait in "
              "frames|asynchronous not done<<32",
              io);
+        /* And the functions of other modules the game called during it */
+        call_notes_flip(file);
         vk_device_fault_sink(NULL);
         filestream_close(file);
         file = NULL;
+    } else {
+        call_notes_flip(NULL);
     }
     ++flips;
     if (draws < BUSY) {

@@ -427,13 +427,22 @@ build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address
 # loading screens (video_core/renderer_vulkan/frame_notes.h)
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
     -Isrc -I$L/include libretro/tests/frame_notes_test.c src/video_core/renderer_vulkan/frame_notes.c \
-    src/common/io_stats.c \
+    src/common/io_stats.c src/core/call_notes.c \
     $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
     $L/compat/compat_strl.c $L/compat/compat_strcasestr.c $L/string/stdstring.c $L/string/rstrtod.c \
     $L/encodings/encoding_utf.c $L/time/rtime.c $L/file/retro_dirent.c $L/features/features_cpu.c \
     -o "$OUT/frame_notes_test" -lpthread -lm
 rm -rf "$OUT/frame_notes_dir" && mkdir -p "$OUT/frame_notes_dir"
 "$OUT/frame_notes_test" "$OUT/frame_notes_dir"
+# Call notes: the code that counts calls to an imported function is run, and a frame's calls
+# are written (core/call_notes.h)
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/call_notes_test.c src/core/call_notes.c \
+    $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+    $L/compat/compat_strl.c $L/compat/compat_strcasestr.c $L/string/stdstring.c $L/string/rstrtod.c \
+    $L/encodings/encoding_utf.c $L/time/rtime.c $L/file/retro_dirent.c $L/features/features_cpu.c \
+    -o "$OUT/call_notes_test" -lpthread -lm
+"$OUT/call_notes_test" "$OUT/call_notes_test.txt"
 # A game param's field changed in a BND4 of PARAM files, and Dark Souls III's regulation
 # encryption (common/param_patch.h)
 build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
