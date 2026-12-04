@@ -59,6 +59,7 @@ s32 PS4_SYSV_ABI scePlayGoClose(OrbisPlayGoHandle handle) {
 s32 PS4_SYSV_ABI scePlayGoGetChunkId(OrbisPlayGoHandle handle, OrbisPlayGoChunkId* outChunkIdList,
                                      u32 numberOfEntries, u32* outEntries) {
     u32 i;
+    u32 total;
     c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoGetChunkId", "called");
 
     if (handle != PLAYGO_HANDLE) {
@@ -74,18 +75,15 @@ s32 PS4_SYSV_ABI scePlayGoGetChunkId(OrbisPlayGoHandle handle, OrbisPlayGoChunkI
         return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
     }
 
-    if (g_playgo.file.file_size == 0) {
-        *outEntries = 0;
-        return ORBIS_OK;
-    }
-
+    /* With no chunk file the title has playgo_absent.h's number of chunks */
+    total = playgo_chunk_total(g_playgo.file.file_size, g_playgo.file.chunk_count);
     if (outChunkIdList == NULL) {
-        *outEntries = g_playgo.file.chunk_count;
+        *outEntries = total;
         return ORBIS_OK;
     }
 
-    if (numberOfEntries > g_playgo.file.chunk_count) {
-        numberOfEntries = g_playgo.file.chunk_count;
+    if (numberOfEntries > total) {
+        numberOfEntries = total;
     }
 
     for (i = 0; i < numberOfEntries; i++) {
@@ -220,6 +218,11 @@ s32 PS4_SYSV_ABI scePlayGoGetProgress(OrbisPlayGoHandle handle, const OrbisPlayG
     if (g_playgo.file.file_size == 0) {
         /* No chunk file, so no sizes: all of it done, and not nothing of nothing, which a
          * game dividing one by the other would trip on */
+        for (i = 0; i < numberOfEntries; i++) {
+            if (!playgo_chunk_present(0, 0, chunkIds[i])) {
+                return ORBIS_PLAYGO_ERROR_BAD_CHUNK_ID;
+            }
+        }
         outProgress->progressSize = numberOfEntries;
         outProgress->totalSize = numberOfEntries;
         return ORBIS_OK;
