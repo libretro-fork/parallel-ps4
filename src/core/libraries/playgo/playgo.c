@@ -116,7 +116,7 @@ s32 PS4_SYSV_ABI scePlayGoGetInstallSpeed(OrbisPlayGoHandle handle,
                                           OrbisPlayGoInstallSpeed* outSpeed) {
     s64 word;
     OrbisPlayGoInstallSpeed speed;
-    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_INFO, "scePlayGoGetInstallSpeed", "called");
+    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoGetInstallSpeed", "called");
 
     if (handle != PLAYGO_HANDLE) {
         return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
@@ -245,7 +245,7 @@ s32 PS4_SYSV_ABI scePlayGoGetProgress(OrbisPlayGoHandle handle, const OrbisPlayG
 
 s32 PS4_SYSV_ABI scePlayGoGetToDoList(OrbisPlayGoHandle handle, OrbisPlayGoToDo* outTodoList,
                                       u32 numberOfEntries, u32* outEntries) {
-    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_INFO, "scePlayGoGetToDoList",
+    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoGetToDoList",
           "called handle = %u numberOfEntries = %u", (unsigned)handle, (unsigned)numberOfEntries);
 
     if (handle != PLAYGO_HANDLE) {
@@ -333,7 +333,7 @@ s32 PS4_SYSV_ABI scePlayGoOpen(OrbisPlayGoHandle* outHandle, const void* param) 
 
 s32 PS4_SYSV_ABI scePlayGoPrefetch(OrbisPlayGoHandle handle, const OrbisPlayGoChunkId* chunkIds,
                                    u32 numberOfEntries, OrbisPlayGoLocus minimumLocus) {
-    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_INFO, "scePlayGoPrefetch", "called");
+    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoPrefetch", "called");
 
     if (handle != PLAYGO_HANDLE) {
         return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
@@ -360,7 +360,7 @@ s32 PS4_SYSV_ABI scePlayGoPrefetch(OrbisPlayGoHandle handle, const OrbisPlayGoCh
 }
 
 s32 PS4_SYSV_ABI scePlayGoSetInstallSpeed(OrbisPlayGoHandle handle, OrbisPlayGoInstallSpeed speed) {
-    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_INFO, "scePlayGoSetInstallSpeed", "called");
+    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoSetInstallSpeed", "called");
 
     if (handle != PLAYGO_HANDLE) {
         return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
@@ -400,7 +400,7 @@ s32 PS4_SYSV_ABI scePlayGoSetLanguageMask(OrbisPlayGoHandle handle,
 
 s32 PS4_SYSV_ABI scePlayGoSetToDoList(OrbisPlayGoHandle handle, const OrbisPlayGoToDo* todoList,
                                       u32 numberOfEntries) {
-    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_INFO, "scePlayGoSetToDoList", "called");
+    c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_DEBUG, "scePlayGoSetToDoList", "called");
 
     if (handle != PLAYGO_HANDLE) {
         return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
