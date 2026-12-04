@@ -16,6 +16,7 @@
 #define APART 300u  /* frames from one written frame to the next of a run */
 #define PER_RUN 3u  /* frames written in a run */
 #define RUNS 3u     /* runs in all: once the game is first shown, and after each of two loads */
+#define CALLS_APART 600u /* frames from one list of the game's calls to the next */
 #define LOADING 60u /* frames in a row with few draws that count as a loading screen */
 
 static RFILE* file;
@@ -48,6 +49,16 @@ void frame_notes_flip(const char* dir) {
         vk_device_fault_sink(NULL);
         filestream_close(file);
         file = NULL;
+    } else if (dir && call_notes_count() && flips % CALLS_APART == 0 && strlen(dir) < 3900) {
+        /* And every so often by themselves, with nothing to switch on: a game that sits
+         * waiting is caught by leaving it to wait */
+        char path[4096];
+        RFILE* calls;
+        sprintf(path, "%s/calls_%05lu.txt", dir, flips);
+        calls = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+        call_notes_flip(calls);
+        if (calls)
+            filestream_close(calls);
     } else {
         call_notes_flip(NULL);
     }
