@@ -12,6 +12,7 @@
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/kernel_c.h"
 #include "core/libraries/playgo/playgo.h"
+#include "core/libraries/playgo/playgo_absent.h"
 #include "core/libraries/system/systemservice_c.h"
 
 #define PLAYGO_HANDLE 1
@@ -183,12 +184,11 @@ s32 PS4_SYSV_ABI scePlayGoGetLocus(OrbisPlayGoHandle handle, const OrbisPlayGoCh
     if (!g_playgo.initialized) {
         return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
     }
-    if (g_playgo.file.file_size == 0) {
-        return ORBIS_PLAYGO_ERROR_NOT_SUPPORT_PLAYGO;
-    }
 
+    /* With no chunk file every chunk is on the disk (playgo_absent.h) */
     for (i = 0; i < numberOfEntries; i++) {
-        if (chunkIds[i] < g_playgo.file.chunk_count) {
+        if (playgo_chunk_present(g_playgo.file.file_size, g_playgo.file.chunk_count,
+                                 chunkIds[i])) {
             outLoci[i] = ORBIS_PLAYGO_LOCUS_LOCAL_FAST;
         } else {
             outLoci[i] = ORBIS_PLAYGO_LOCUS_NOT_DOWNLOADED;
@@ -218,7 +218,11 @@ s32 PS4_SYSV_ABI scePlayGoGetProgress(OrbisPlayGoHandle handle, const OrbisPlayG
         return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
     }
     if (g_playgo.file.file_size == 0) {
-        return ORBIS_PLAYGO_ERROR_BAD_CHUNK_ID;
+        /* No chunk file, so no sizes: all of it done, and not nothing of nothing, which a
+         * game dividing one by the other would trip on */
+        outProgress->progressSize = numberOfEntries;
+        outProgress->totalSize = numberOfEntries;
+        return ORBIS_OK;
     }
 
     outProgress->progressSize = 0;
@@ -298,7 +302,7 @@ s32 PS4_SYSV_ABI scePlayGoInitialize(OrbisPlayGoInitParams* param) {
 
     if (!fs_lend_guest_file("/app0/sce_sys/playgo-chunk.dat", playgo_read_file, NULL)) {
         c_log(C_LOG_LIB_PLAYGO, C_LOG_LEVEL_WARNING, "scePlayGoInitialize",
-              "Could not open PlayGo file");
+              "No PlayGo file: every chunk is taken as installed");
     }
 
     system_service_param_get_int(SYSTEM_SERVICE_PARAM_ID_LANG, &system_lang);
@@ -321,10 +325,8 @@ s32 PS4_SYSV_ABI scePlayGoOpen(OrbisPlayGoHandle* outHandle, const void* param) 
     if (!g_playgo.initialized) {
         return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
     }
-    if (g_playgo.file.file_size == 0) {
-        return ORBIS_PLAYGO_ERROR_NOT_SUPPORT_PLAYGO;
-    }
-
+    /* Opens with no chunk file too: the title is then taken as wholly installed
+     * (playgo_absent.h) */
     g_playgo.handle = *outHandle = PLAYGO_HANDLE;
     return ORBIS_OK;
 }

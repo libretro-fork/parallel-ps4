@@ -478,6 +478,11 @@ build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-sta
     -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/stencil_fill_test.c \
     -o "$OUT/stencil_fill_test"
 "$OUT/stencil_fill_test"
+# A title with no chunk file is wholly installed
+build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/playgo_absent_test.c \
+    -o "$OUT/playgo_absent_test"
+"$OUT/playgo_absent_test"
 # The memory a crash report shows around an address
 build $CC -std=c89 -pedantic -Wno-long-long -O1 -g -Wall -Wdeclaration-after-statement \
     -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/hex_dump_test.c \
