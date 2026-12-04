@@ -74,6 +74,25 @@ int main(int argc, char** argv) {
     check(strstr(text, "call: plus_one (lib) | 1\n") != NULL, "one call noted");
     check(strlen(text) == strlen("call: twice (lib) | 5\n") + strlen("call: plus_one (lib) | 1\n"),
           "and nothing else");
+
+    /* All the calls since the start, then only those since */
+    file = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+    check(file != NULL, "file again");
+    if (file) {
+        call_notes_since(file);
+        (void)fa(1);
+        call_notes_since(file);
+        call_notes_since(file);
+        filestream_close(file);
+    }
+    file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+    got = file ? filestream_read(file, text, sizeof(text) - 1) : 0;
+    if (file)
+        filestream_close(file);
+    text[got > 0 ? got : 0] = '\0';
+    check(strstr(text, "since: twice (lib) | 6\n") != NULL, "six calls since the start");
+    check(strstr(text, "since: plus_one (lib) | 1\n") != NULL, "one call since the start");
+    check(strstr(text, "since: twice (lib) | 1\n") != NULL, "one call since the last list");
     remove(path);
 #else
     (void)argc;

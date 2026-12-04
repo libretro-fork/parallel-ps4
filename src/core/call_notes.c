@@ -22,6 +22,7 @@ static retro_atomic_64_t keys[SLOTS];   /* the function a slot counts, 0: free *
 static retro_atomic_int_t ready[SLOTS]; /* its code and name are written */
 static char names[SLOTS][NAME];
 static uint64_t last[SLOTS];
+static uint64_t since[SLOTS]; /* each count when call_notes_since last wrote */
 static retro_atomic_ptr_t code; /* SLOTS * CODE bytes the game can run */
 static retro_atomic_int_t used;
 
@@ -102,6 +103,23 @@ void call_notes_flip(RFILE* out) {
         if (out && count != last[i])
             filestream_printf(out, "call: %s | %lu\n", names[i], (unsigned long)(count - last[i]));
         last[i] = count;
+    }
+}
+
+void call_notes_since(RFILE* out) {
+    const unsigned char* memory = (const unsigned char*)retro_atomic_load_acquire_ptr(&code);
+    unsigned i;
+    if (!memory)
+        return;
+    for (i = 0; i < SLOTS; ++i) {
+        uint64_t count;
+        if (!retro_atomic_load_acquire_int(&ready[i]))
+            continue;
+        memcpy(&count, memory + i * CODE + 16, sizeof(count));
+        if (out && count != since[i])
+            filestream_printf(out, "since: %s | %lu\n", names[i],
+                              (unsigned long)(count - since[i]));
+        since[i] = count;
     }
 }
 

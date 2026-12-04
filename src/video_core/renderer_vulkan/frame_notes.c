@@ -57,6 +57,8 @@ void frame_notes_flip(const char* dir) {
         sprintf(path, "%s/calls_%05lu.txt", dir, flips);
         calls = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
         call_notes_flip(calls);
+        /* And all of them since the last of these files: what happened in between */
+        call_notes_since(calls);
         if (calls)
             filestream_close(calls);
     } else {

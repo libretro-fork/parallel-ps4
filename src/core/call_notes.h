@@ -37,6 +37,11 @@ uint64_t call_notes_wrap(uint64_t target, const char* name);
  * the functions called since the last end of frame are written to it first, one a line. */
 void call_notes_flip(struct RFILE* out);
 
+/* The functions called since this was last called (since the game started, the first time),
+ * one a line, "since: name | count": what a frame's list misses, the calls made between two
+ * lists (a file opened once, the reads of a load) */
+void call_notes_since(struct RFILE* out);
+
 /* How many functions are wrapped (tests) */
 unsigned call_notes_count(void);
 
