@@ -36,6 +36,13 @@ typedef struct dxil_shader_ops {
     dxil_type_t type_float;
     dxil_value_t load_input[2]; /* the i32 form, the f32 form */
     dxil_value_t store_output[2];
+    /* Resources: the handle one is used through, and a raw buffer's load with what it gives */
+    dxil_type_t type_i1;
+    dxil_type_t type_handle;
+    dxil_type_t type_loaded[2];
+    dxil_value_t create_handle;
+    dxil_value_t raw_buffer_load[2];
+    dxil_value_t attribute_at_vertex;
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -45,14 +52,41 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
 dxil_value_t dxil_shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
                                     unsigned element, unsigned row, unsigned column);
 
+/* A pixel shader's float input @element as it is at vertex @vertex (0 to 2) of the triangle,
+ * not interpolated: the element has to be one that is not (DXIL_INTERPOLATION_CONSTANT). The
+ * weights to combine the three with are the input SV_Barycentrics. */
+dxil_value_t dxil_shader_attribute_at_vertex(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                             unsigned element, unsigned row, unsigned column,
+                                             unsigned vertex);
+
 /* @value into that column of output @element */
 void dxil_shader_store_output(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
                               unsigned element, unsigned row, unsigned column,
                               dxil_value_t value);
 
+/* The handle of resource @range (its place among the shader's resources of that class: enum
+ * dxil_resource_class), which is in register @index. Made where it is asked for: once, in
+ * the function's first block, is how a shader has it. */
+enum dxil_resource_class {
+    DXIL_RESOURCE_CLASS_SRV = 0,
+    DXIL_RESOURCE_CLASS_UAV = 1,
+    DXIL_RESOURCE_CLASS_CBV = 2,
+    DXIL_RESOURCE_CLASS_SAMPLER = 3
+};
+dxil_value_t dxil_shader_create_handle(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                       unsigned resource_class, unsigned range, unsigned index);
+
+/* Up to four 32-bit values (@mask: a bit each, from the first) read from the raw buffer
+ * @handle at byte @offset (an i32), as i32 or as float (@type: enum dxil_signature_type).
+ * What it gives is one value of several members: dxil_inst_extract takes value n out as
+ * member n. Past the buffer's end it reads zeros. */
+dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                         unsigned type, dxil_value_t handle,
+                                         dxil_value_t offset, unsigned mask);
+
 /* The module's metadata for @shader, whose code is @entry (a defined function): the versions,
- * the shader model, the entry point and its signatures. Returns 0 if it cannot be given, which
- * for now includes a shader with resources. */
+ * the shader model, the entry point with its signatures and its resources. Returns 0 if it
+ * cannot be given, which for now includes a resource that is not a raw buffer to read. */
 int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
                          const dxil_validation_t* shader);
 

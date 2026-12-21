@@ -109,6 +109,31 @@ int main(void) {
               "and each still has its own name");
     }
 
+    /* An element in no register: last in the part, its register all ones, its columns
+     * counted from the first */
+    {
+        dxil_signature_element_t mixed[2];
+        dxil_validation_t w;
+        mixed[0] = element("SV_Barycentrics", 0, DXIL_SEMANTIC_BARYCENTRICS, 0, 3, 6,
+                           DXIL_INTERPOLATION_LINEAR);
+        mixed[0].no_register = 1;
+        mixed[1] = element("TEXCOORD", 0, DXIL_SEMANTIC_ARBITRARY, 2, 4, 1,
+                           DXIL_INTERPOLATION_CONSTANT);
+        size = dxil_signature_write(out, sizeof(out), mixed, 2, 0);
+        check(size != 0 && word_at(out, 8 + 20) == 2 && word_at(out, 40 + 20) == 0xfffffffful &&
+                  word_at(out, 40 + 12) == 23 && out[40 + 24] == 7 && out[40 + 25] == 6,
+              "an element in no register comes last, with its mask from the first column");
+        memset(&w, 0, sizeof(w));
+        w.kind = DXIL_SHADER_PIXEL;
+        w.inputs = mixed;
+        w.input_count = 2;
+        w.outputs = outs;
+        w.output_count = 1;
+        size = dxil_validation_write(out, sizeof(out), &w);
+        /* Three rows of inputs, the parameter's: the weights take none */
+        check(size != 0 && out[35] == 3, "an element in no register adds no row");
+    }
+
     /* What is not a signature */
     check(dxil_signature_write(out, 91, in, 2, 0) == 0, "too small a buffer is refused");
     check(dxil_signature_write(out, sizeof(out), in, 0, 0) == 8 && word_at(out, 0) == 0,

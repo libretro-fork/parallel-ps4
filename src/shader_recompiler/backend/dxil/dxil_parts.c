@@ -23,13 +23,22 @@ static int element_valid(const dxil_signature_element_t* element) {
            element->interpolation <= DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE;
 }
 
+/* The register an element is in, past every real one for an element in none */
+static uint32_t element_register(const dxil_signature_element_t* element) {
+    return element->no_register ? 0xffffffffu : element->row;
+}
+
+static unsigned element_first(const dxil_signature_element_t* element) {
+    return element->no_register ? 0u : element->first_column;
+}
+
 static uint8_t element_mask(const dxil_signature_element_t* element) {
-    return (uint8_t)(((1u << element->columns) - 1u) << element->first_column);
+    return (uint8_t)(((1u << element->columns) - 1u) << element_first(element));
 }
 
 /* The columns of the register the shader reads or writes of it */
 static uint8_t element_used(const dxil_signature_element_t* element) {
-    return (uint8_t)(((unsigned)element->used << element->first_column) &
+    return (uint8_t)(((unsigned)element->used << element_first(element)) &
                      element_mask(element));
 }
 
@@ -67,6 +76,8 @@ static uint32_t system_value(unsigned semantic) {
         return 67;
     case DXIL_SEMANTIC_DEPTH_LESS_EQUAL:
         return 68;
+    case DXIL_SEMANTIC_BARYCENTRICS:
+        return 23;
     case DXIL_SEMANTIC_STENCIL_REF:
         return 69;
     default:
@@ -128,8 +139,8 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
     for (i = 0; i < count; i++) {
         place[i] = 0;
         for (j = 0; j < count; j++) {
-            if (elements[j].row < elements[i].row ||
-                (elements[j].row == elements[i].row &&
+            if (element_register(&elements[j]) < element_register(&elements[i]) ||
+                (element_register(&elements[j]) == element_register(&elements[i]) &&
                  (name_at[j] < name_at[i] || (name_at[j] == name_at[i] && j < i)))) {
                 place[i]++;
             }
@@ -147,7 +158,7 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
         put32(at + 8, element->index);
         put32(at + 12, system_value(element->semantic));
         put32(at + 16, element->type);
-        put32(at + 20, element->row);
+        put32(at + 20, element_register(element));
         at[24] = mask;
         /* An input's columns the shader always reads; of an output's register, all four the
          * shader never writes, the ones that are not the element's among them */
@@ -171,7 +182,7 @@ static unsigned signature_vectors(const dxil_signature_element_t* elements, unsi
     unsigned vectors = 0;
     unsigned i;
     for (i = 0; i < count; i++) {
-        if ((unsigned)elements[i].row + 1 > vectors) {
+        if (!elements[i].no_register && (unsigned)elements[i].row + 1 > vectors) {
             vectors = (unsigned)elements[i].row + 1;
         }
     }
@@ -184,7 +195,7 @@ static void signature_used(const dxil_signature_element_t* elements, unsigned co
     unsigned i;
     unsigned column;
     for (i = 0; i < count; i++) {
-        for (column = 0; column < 4; column++) {
+        for (column = 0; column < 4 && !elements[i].no_register; column++) {
             if (element_used(&elements[i]) & (1u << column)) {
                 const unsigned bit = (unsigned)elements[i].row * 4 + column;
                 used[bit >> 5] |= 1u << (bit & 31);
@@ -259,7 +270,8 @@ static uint32_t validation_names(const dxil_validation_t* validation, uint32_t* 
             continue;
         }
         for (j = 0; j < i && name_at[i] == 0; j++) {
-            if (name_at[j] != 0 && strcmp(validation_nth(validation, j)->name, element->name) == 0) {
+            if (name_at[j] != 0 &&
+                strcmp(validation_nth(validation, j)->name, element->name) == 0) {
                 name_at[i] = name_at[j];
             }
         }
@@ -282,9 +294,13 @@ static void validation_element(uint8_t* at, const dxil_signature_element_t* elem
     put32(at, name);
     put32(at + 4, index_at);
     at[8] = 1; /* one row */
-    at[9] = element->row;
-    /* The columns, where they start, and that it has a place */
-    at[10] = (uint8_t)(element->columns | element->first_column << 4 | 1u << 6);
+    /* The columns, and for one in a register: where they start and that it has a place */
+    if (element->no_register) {
+        at[10] = element->columns;
+    } else {
+        at[9] = element->row;
+        at[10] = (uint8_t)(element->columns | element->first_column << 4 | 1u << 6);
+    }
     at[11] = element->semantic;
     at[12] = element->type;
     at[13] = element->interpolation;

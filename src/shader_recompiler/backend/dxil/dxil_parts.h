@@ -44,7 +44,8 @@ enum dxil_semantic {
     DXIL_SEMANTIC_DEPTH = 17,
     DXIL_SEMANTIC_DEPTH_LESS_EQUAL = 18,
     DXIL_SEMANTIC_DEPTH_GREATER_EQUAL = 19,
-    DXIL_SEMANTIC_STENCIL_REF = 20
+    DXIL_SEMANTIC_STENCIL_REF = 20,
+    DXIL_SEMANTIC_BARYCENTRICS = 28
 };
 
 /* An element's component type, as the signature parts number it */
@@ -78,6 +79,8 @@ typedef struct dxil_signature_element {
     uint8_t columns;       /* 1 to 4, first_column + columns at most 4 */
     uint8_t used;          /* a bit a column, the element's first column bit 0: an input's
                             * the shader always reads, an output's the shader writes */
+    uint8_t no_register;   /* it is in no register (the barycentric weights, a pixel's depth
+                            * or coverage): @row and @first_column say nothing */
 } dxil_signature_element_t;
 
 #define DXIL_SIGNATURE_ELEMENTS_MAX 32u
@@ -146,7 +149,15 @@ typedef struct dxil_validation {
      * word an input component for up to 8 output rows, two up to 16, and so on. NULL: every
      * component written is taken to depend on every component read. */
     const uint32_t* dependencies;
+    /* What the shader needs said of it beyond its resources: enum dxil_shader_feature */
+    uint32_t features;
 } dxil_validation_t;
+
+/* Each is said twice, as a flag of the shader in the module and as a feature the device has
+ * to have in the container; dxil_shader.c writes both from this */
+enum dxil_shader_feature {
+    DXIL_SHADER_FEATURE_BARYCENTRICS = 1 /* a pixel shader reads SV_Barycentrics */
+};
 
 /* The dependency table of @validation into @table (DXIL_DEPENDENCY_WORDS_MAX words of room),
  * as dxil_validation_t::dependencies lays it out. Returns its length in words, 0 for a shader

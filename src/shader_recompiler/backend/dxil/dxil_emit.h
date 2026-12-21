@@ -28,6 +28,8 @@ typedef struct dxil_emit_result {
     dxil_validation_t shader;
     dxil_signature_element_t inputs[DXIL_SIGNATURE_ELEMENTS_MAX];
     dxil_signature_element_t outputs[DXIL_SIGNATURE_ELEMENTS_MAX];
+    /* and its resources: the buffers it reads, each in the register of its number */
+    dxil_resource_binding_t resources[32];
     /* When it is refused: the instruction (its place in the program) and its opcode, or
      * DXIL_IR_OP_COUNT when it was not an instruction that stopped it */
     uint32_t refused_inst;

@@ -323,7 +323,33 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/loop_vs.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
-        echo "dxil_emit_test: dxil-spirv gives both translated shaders as written"
+        "$dxil_spirv" "$OUT/dxil_emit/buffers_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/buffers_ps.glsl"
+        "$dxil_spirv" "$OUT/dxil_emit/weights_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/weights_ps.glsl"
+        for line in \
+            'layout(set = 0, binding = 1) uniform usamplerBuffer' \
+            'layout(set = 0, binding = 4) uniform usamplerBuffer' \
+            'layout(location = 1) out vec4 SV_Target_1;' \
+            'SV_Target_1.x = fma(' \
+            'umulExtended(3435973837u,' \
+            'bitfieldExtract(' \
+            '(isnan(1.0) || (isnan(' \
+            '= 1.0 / '; do
+            grep -qF -- "$line" "$OUT/dxil_emit/buffers_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        for line in \
+            'layout(location = 2) pervertexEXT in vec4 TEXCOORD_1[3];' \
+            'TEXCOORD_1[1u].z - TEXCOORD_1[0u].z;' \
+            'TEXCOORD_1[2u].z - TEXCOORD_1[0u].z;' \
+            'gl_BaryCoordEXT.z, fma(' \
+            'gl_BaryCoordEXT.y, TEXCOORD_1[0u].z));' \
+            'SV_Target.y = gl_BaryCoordNoPerspEXT.z;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/weights_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
     # the tool a game's dumped shaders are run through), on a sample in the dump's form
@@ -357,7 +383,8 @@ for san in address,undefined thread; do
             -Wno-long-long tools/dxil_validate.c -o "$OUT/dxil_validate" -ldl
         "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
-            "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
+            "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
+            "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)

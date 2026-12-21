@@ -54,6 +54,8 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
 #define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
 #define DXIL_IR_ATTRIBUTE_FRAG_COORD 78u
+#define DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP 79u /* then its centroid and sample forms */
+#define DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH 82u   /* and the same three */
 
 /* An operand: an instruction's result (type OPAQUE, @payload the instruction's place in the
  * program's instructions), or a value of its own (@payload its bits: a float's as it is

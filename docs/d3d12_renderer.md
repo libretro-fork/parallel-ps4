@@ -116,9 +116,22 @@ the held/busy protocol do not change.
    things (floats to six digits, the type of a value in a phi, most instructions' flags), so
    it is for coverage and not for comparing results. The first count, on one game's 482
    vertex and pixel shaders: 2 translate; 372 are stopped by the barycentric inputs their
-   pixel shaders interpolate with by hand, 61 by buffer loads, 40 by reads of constants. That
-   is the order of what comes next: constants and buffers (resources), then the barycentric
-   inputs and reading an attribute at a vertex, then images.
+   pixel shaders interpolate with by hand, 61 by buffer loads, 40 by reads of constants.
+
+   **Then in the tree:** resources, the first kind. A buffer the program reads (constants a
+   word at a time, vectors of up to four) is a raw buffer in the register of its number,
+   read with `rawBufferLoad`, one load for a whole vector; its handle is made once in the
+   function's first block; the module's resource metadata, the shader's flags and the
+   validation data's bindings are written from the one list. And the pixel shader's own
+   interpolation: a shader that reads the barycentric weights reads its parameters at each
+   of the triangle's vertices (`attributeAtVertex`, the element not interpolated) and the
+   weights as `SV_Barycentrics`, which is in no register (signature elements can now be) and
+   of which Direct3D has two, so a shader using a third kind of weights is refused. Also
+   the fused multiply-add, reciprocal, the three-way minimum, maximum and median with the
+   console's NaN rule, the upper half of a product, and the bit-field extracts. The count
+   is then 92 of 482, every one of them accepted by Microsoft's validator; 335 of the rest
+   stop at image sampling, 35 at a boolean attribute (the front face). So next: images and
+   samplers, then the remaining attributes.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5

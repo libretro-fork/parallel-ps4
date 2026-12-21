@@ -142,10 +142,18 @@ static void build_vertex(void) {
     block();
     id = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
              ATTRIBUTE(DXIL_IR_ATTRIBUTE_VERTEX_ID), U32(0));
+    /* Three inputs, each to have a register of its own: a parameter, and both numbers */
+    id = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(id),
+             INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_INSTANCE_ID), U32(0))));
+    id = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(id),
+             INST(add(DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, 1,
+                      INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                               ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 5), U32(2), U32(0))))));
     block();
-    /* The phis name values made further on: instructions 3 (the sum) and 5 (the count) */
-    i = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), U32(0), FROM(2), INST(6));
-    acc = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), INST(id), FROM(2), INST(4));
+    /* The phis name values made further on: instructions 9 (the sum) and 11 (the count) */
+    i = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), U32(0), FROM(2), INST(11));
+    acc = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), INST(id), FROM(2), INST(9));
     acc2 = add(DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, 2, INST(i), U32(3));
     acc2 = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(acc), INST(acc2));
     done = add(DXIL_IR_OP_UGreaterThanEqual32, DXIL_IR_TYPE_U1, 2, INST(i), U32(4));
@@ -172,7 +180,7 @@ static void build_vertex(void) {
     add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 2),
         INST(add(DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, 3, INST(done), INST(f), INST(neg))),
         U32(1));
-    check(i == 1 && acc2 == 4 && i2 == 6, "the instructions the loop's phis name");
+    check(i == 6 && acc2 == 9 && i2 == 11, "the instructions the loop's phis name");
     node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
     node(DXIL_IR_NODE_LOOP, 1, 3, 2, U1(0));
     node(DXIL_IR_NODE_BLOCK, 1, 0, 0, U1(0));
@@ -183,9 +191,72 @@ static void build_vertex(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A pixel shader that reads: constants a word at a time, a vector from a buffer, and the
+ * arithmetic real shaders were first stopped by */
+static void build_buffers(void) {
+    uint32_t word, scale, vec, x, y, hi, bits, mid, value;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    word = add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(1), U32(52));
+    scale = add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, INST(word));
+    vec = add(DXIL_IR_OP_LoadBufferF32x4, DXIL_IR_TYPE_F32X4, 2, U32(4), INST(word));
+    x = add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(vec), U32(0));
+    y = add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(vec), U32(3));
+    value = add(DXIL_IR_OP_FPFma32, DXIL_IR_TYPE_F32, 3, INST(x), INST(scale), INST(y));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1), INST(value), U32(0));
+    hi = add(DXIL_IR_OP_UMulHi, DXIL_IR_TYPE_U32, 2, U32(0xcccccccdu), INST(word));
+    bits = add(DXIL_IR_OP_BitFieldUExtract, DXIL_IR_TYPE_U32, 3, INST(hi), U32(2), U32(5));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1),
+        INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, INST(bits))), U32(1));
+    mid = add(DXIL_IR_OP_FPMedTri32, DXIL_IR_TYPE_F32, 3, F32(ONE), INST(x), F32(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1), INST(mid), U32(2));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1),
+        INST(add(DXIL_IR_OP_FPRecip32, DXIL_IR_TYPE_F32, 1, INST(y))), U32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* A pixel shader that interpolates for itself: a parameter read at each of the triangle's
+ * vertices and put together with the barycentric weights, as the console's shaders do */
+static void build_weights(void) {
+    uint32_t i, j, p0, p1, p2, value;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    i = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH), U32(0), U32(0));
+    j = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH), U32(1), U32(0));
+    p0 = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 1), U32(2), U32(0));
+    p1 = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 1), U32(2), U32(1));
+    p2 = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 1), U32(2), U32(2));
+    p1 = add(DXIL_IR_OP_FPSub32, DXIL_IR_TYPE_F32, 2, INST(p1), INST(p0));
+    p2 = add(DXIL_IR_OP_FPSub32, DXIL_IR_TYPE_F32, 2, INST(p2), INST(p0));
+    value = add(DXIL_IR_OP_FPFma32, DXIL_IR_TYPE_F32, 3, INST(p1), INST(i), INST(p0));
+    value = add(DXIL_IR_OP_FPFma32, DXIL_IR_TYPE_F32, 3, INST(p2), INST(j), INST(value));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(value), U32(0));
+    /* The other set of weights too: a shader can have two */
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                 ATTRIBUTE(DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP), U32(1), U32(0))),
+        U32(1));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 static const dxil_limits_t limits = {32, 64, 16, 128, 128, 256, 8, 128, 512, 16, 1024};
 
-static void translate(const char* dir, const char* file, int pixel) {
+static void translate(const char* dir, const char* file, int pixel, int which) {
+    const int buffers = which == 1;
+    const int weights = which == 2;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -214,18 +285,42 @@ static void translate(const char* dir, const char* file, int pixel) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (pixel) {
+        if (weights) {
+            /* The parameter in its register, not interpolated; the weights in none, numbered
+             * in the order of their attributes, the second and third of each used */
+            check(result.shader.input_count == 3 && result.inputs[0].row == 2 &&
+                      result.inputs[0].interpolation == DXIL_INTERPOLATION_CONSTANT &&
+                      result.inputs[0].used == 4 && result.inputs[1].no_register &&
+                      result.inputs[1].semantic == DXIL_SEMANTIC_BARYCENTRICS &&
+                      result.inputs[1].index == 0 && result.inputs[1].used == 4 &&
+                      result.inputs[1].interpolation ==
+                          DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE &&
+                      result.inputs[2].index == 1 && result.inputs[2].used == 6 &&
+                      result.inputs[2].interpolation == DXIL_INTERPOLATION_LINEAR &&
+                      result.shader.features == DXIL_SHADER_FEATURE_BARYCENTRICS,
+                  "weights: a parameter read at the vertices, and both sets of weights");
+        } else if (buffers) {
+            check(result.shader.resource_count == 2 &&
+                      result.resources[0].type == DXIL_RESOURCE_SRV_RAW &&
+                      result.resources[0].lower == 1 && result.resources[0].upper == 1 &&
+                      result.resources[1].lower == 4 && result.shader.input_count == 0 &&
+                      result.shader.output_count == 1 && result.outputs[0].row == 1,
+                  "buffers: the two it reads, each in the register of its number");
+        } else if (pixel) {
             check(result.shader.input_count == 1 && result.inputs[0].row == 3 &&
                       result.inputs[0].index == 2 && result.inputs[0].used == 3 &&
                       result.shader.output_count == 1 && result.outputs[0].used == 0xf,
                   "pixel: parameter 2 in register 3 with two columns read, one target");
         } else {
-            check(result.shader.input_count == 1 &&
-                      result.inputs[0].semantic == DXIL_SEMANTIC_VERTEX_ID &&
+            check(result.shader.input_count == 3 && result.inputs[0].row == 0 &&
+                      result.inputs[0].index == 5 && result.inputs[1].row == 1 &&
+                      result.inputs[1].semantic == DXIL_SEMANTIC_VERTEX_ID &&
+                      result.inputs[2].row == 2 &&
+                      result.inputs[2].semantic == DXIL_SEMANTIC_INSTANCE_ID &&
                       result.shader.output_count == 2 &&
                       result.outputs[0].semantic == DXIL_SEMANTIC_POSITION &&
                       result.outputs[1].row == 3 && result.outputs[1].used == 3,
-                  "vertex: the vertex's number in, the position and parameter 2 out");
+                  "vertex: three inputs a register each, the position and parameter 2 out");
         }
         check(save(dir, file, out, size), "the container is written out");
     }
@@ -293,9 +388,13 @@ int main(int argc, char** argv) {
     const char* const dir = argc > 1 ? argv[1] : NULL;
     (void)for_llvm; /* the shared reader's, for the tests that give llvm-dis a module */
     build_pixel();
-    translate(dir, "branch_ps.dxil", 1);
+    translate(dir, "branch_ps.dxil", 1, 0);
     build_vertex();
-    translate(dir, "loop_vs.dxil", 0);
+    translate(dir, "loop_vs.dxil", 0, 0);
+    build_buffers();
+    translate(dir, "buffers_ps.dxil", 1, 1);
+    build_weights();
+    translate(dir, "weights_ps.dxil", 1, 2);
     refusals();
     if (failures) {
         return 1;

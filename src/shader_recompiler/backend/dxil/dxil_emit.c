@@ -28,10 +28,15 @@
 #define OP_IMIN 38u
 #define OP_UMAX 39u
 #define OP_UMIN 40u
+#define OP_FMAD 46u
+#define OP_UMUL 42u
+#define OP_IBFE 51u
+#define OP_UBFE 52u
 #define OP_DISCARD 82u
 
 #define EMIT_ATTRIBUTES 104u /* IR::Attribute::Max and a little */
 #define EMIT_NO_ELEMENT 0xffu
+#define EMIT_BUFFERS 32u
 
 /* The dx.op functions, each declared the first time it is wanted */
 enum emit_function {
@@ -40,6 +45,9 @@ enum emit_function {
     EMIT_FN_BINARY_I32,
     EMIT_FN_SPECIAL_F32,
     EMIT_FN_DISCARD,
+    EMIT_FN_TERTIARY_F32,
+    EMIT_FN_TERTIARY_I32,
+    EMIT_FN_TWO_OUTS_I32,
     EMIT_FN_COUNT
 };
 
@@ -59,6 +67,13 @@ typedef struct emit_context {
     uint8_t output_of[EMIT_ATTRIBUTES];
     uint8_t input_used[EMIT_ATTRIBUTES];
     uint8_t output_used[EMIT_ATTRIBUTES];
+    /* The buffers read, by the number the program has them under: each one's handle, made
+     * in the function's first block */
+    dxil_value_t buffers[EMIT_BUFFERS];
+    dxil_type_t type_two_i32;
+    /* A pixel shader that reads the barycentric weights reads its parameters as they are at
+     * each vertex and interpolates them itself */
+    int per_vertex;
     int block_open; /* the block being written has no ending yet */
 } emit_context_t;
 
@@ -149,9 +164,10 @@ static dxil_value_t emit_operand(emit_context_t* ctx, const dxil_ir_value_t* val
 
 static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which) {
     static const char* const names[EMIT_FN_COUNT] = {
-        "dx.op.unary.f32", "dx.op.binary.f32", "dx.op.binary.i32", "dx.op.isSpecialFloat.f32",
-        "dx.op.discard"};
-    dxil_type_t parameters[3];
+        "dx.op.unary.f32",    "dx.op.binary.f32",   "dx.op.binary.i32",
+        "dx.op.isSpecialFloat.f32", "dx.op.discard", "dx.op.tertiary.f32",
+        "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32"};
+    dxil_type_t parameters[4];
     dxil_type_t result;
     unsigned count;
     unsigned attributes = DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READNONE;
@@ -183,6 +199,32 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         result = ctx->type_i1;
         count = 2;
         break;
+    case EMIT_FN_TERTIARY_F32:
+        parameters[1] = ctx->ops.type_float;
+        parameters[2] = ctx->ops.type_float;
+        parameters[3] = ctx->ops.type_float;
+        result = ctx->ops.type_float;
+        count = 4;
+        break;
+    case EMIT_FN_TERTIARY_I32:
+        parameters[1] = ctx->ops.type_i32;
+        parameters[2] = ctx->ops.type_i32;
+        parameters[3] = ctx->ops.type_i32;
+        result = ctx->ops.type_i32;
+        count = 4;
+        break;
+    case EMIT_FN_TWO_OUTS_I32: {
+        /* Two results at once: a product's two halves */
+        dxil_type_t members[2];
+        members[0] = ctx->ops.type_i32;
+        members[1] = ctx->ops.type_i32;
+        ctx->type_two_i32 = dxil_type_struct(ctx->module, "dx.types.twoi32", members, 2);
+        parameters[1] = ctx->ops.type_i32;
+        parameters[2] = ctx->ops.type_i32;
+        result = ctx->type_two_i32;
+        count = 3;
+        break;
+    }
     default:
         parameters[1] = ctx->type_i1;
         result = ctx->ops.type_void;
@@ -205,6 +247,34 @@ static dxil_value_t emit_op(emit_context_t* ctx, enum emit_function which, unsig
     arguments[2] = b;
     return dxil_inst_call(ctx->module, emit_function(ctx, which), arguments,
                           b == DXIL_NONE ? 2 : 3);
+}
+
+/* And of three */
+static dxil_value_t emit_op3(emit_context_t* ctx, enum emit_function which, unsigned op,
+                             dxil_value_t a, dxil_value_t b, dxil_value_t c) {
+    dxil_value_t arguments[4];
+    arguments[0] = dxil_const_int(ctx->module, ctx->ops.type_i32, op);
+    arguments[1] = a;
+    arguments[2] = b;
+    arguments[3] = c;
+    return dxil_inst_call(ctx->module, emit_function(ctx, which), arguments, 4);
+}
+
+/* The byte a 32-bit word of a buffer starts at, from its place counted in words */
+static dxil_value_t emit_word_offset(emit_context_t* ctx, dxil_value_t word) {
+    return dxil_inst_binop(ctx->module, DXIL_SHL, word,
+                           dxil_const_int(ctx->module, ctx->ops.type_i32, 2));
+}
+
+/* The buffer an instruction names, if the program has it */
+static int emit_buffer(const emit_context_t* ctx, const dxil_ir_value_t* value,
+                       dxil_value_t* handle) {
+    if (value->type != DXIL_IR_TYPE_U32 || value->payload >= EMIT_BUFFERS ||
+        ctx->buffers[value->payload] == DXIL_NONE) {
+        return 0;
+    }
+    *handle = ctx->buffers[value->payload];
+    return 1;
 }
 
 /* The instructions that are one LLVM instruction of two operands; -1: not one of them */
@@ -415,12 +485,20 @@ static int emit_small(const dxil_ir_value_t* value, unsigned below, unsigned* nu
     return 1;
 }
 
+/* The six barycentric attributes: no perspective and smooth, each at the pixel's centre, at
+ * the centroid and at the sample */
+static int emit_barycentric(unsigned attribute) {
+    return attribute >= DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP &&
+           attribute < DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + 6;
+}
+
 /* A signature element for attribute @attribute, read (@output 0) or written: what it is
  * called, what it holds and the register it is in. Returns 0 for an attribute this stage does
  * not have that way yet.
  *
  * The registers are the same in the stage that writes and the stage that reads: the position
- * in 0, parameter n in n + 1, target n in n. */
+ * in 0, parameter n in n + 1, target n in n. (A vertex shader's inputs are numbered apart, by
+ * emit_signatures.) */
 static int emit_element(const emit_context_t* ctx, unsigned attribute, int output,
                         dxil_signature_element_t* element) {
     const enum dxil_shader_kind stage = ctx->program->stage;
@@ -433,11 +511,34 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         element->index = attribute - DXIL_IR_ATTRIBUTE_PARAM0;
         element->semantic = DXIL_SEMANTIC_ARBITRARY;
         element->row = (uint8_t)(attribute - DXIL_IR_ATTRIBUTE_PARAM0 + 1);
-        /* Between stages it is interpolated; a vertex's own inputs are not */
+        /* Between stages it is interpolated, unless the pixel shader does that itself; a
+         * vertex's own inputs are not */
         if (stage == DXIL_SHADER_PIXEL || output) {
-            element->interpolation = DXIL_INTERPOLATION_LINEAR;
+            element->interpolation =
+                (uint8_t)(stage == DXIL_SHADER_PIXEL && ctx->per_vertex
+                              ? DXIL_INTERPOLATION_CONSTANT
+                              : DXIL_INTERPOLATION_LINEAR);
         }
         return element->row < 32;
+    }
+    if (stage == DXIL_SHADER_PIXEL && !output && emit_barycentric(attribute)) {
+        /* The three weights, the first the first vertex's; the program's two are the second
+         * and third. */
+        static const uint8_t interpolations[6] = {
+            DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE,
+            DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID,
+            DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE,
+            DXIL_INTERPOLATION_LINEAR,
+            DXIL_INTERPOLATION_LINEAR_CENTROID,
+            DXIL_INTERPOLATION_LINEAR_SAMPLE};
+        /* It is in no register; a shader can have two of them, numbered by emit_signatures */
+        element->name = "SV_Barycentrics";
+        element->semantic = DXIL_SEMANTIC_BARYCENTRICS;
+        element->interpolation =
+            interpolations[attribute - DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP];
+        element->columns = 3;
+        element->no_register = 1;
+        return 1;
     }
     if (stage == DXIL_SHADER_VERTEX && output && attribute == DXIL_IR_ATTRIBUTE_POSITION0) {
         element->name = "SV_Position";
@@ -478,13 +579,18 @@ static int emit_signatures(emit_context_t* ctx) {
     dxil_emit_result_t* const result = ctx->result;
     unsigned inputs = 0;
     unsigned outputs = 0;
+    unsigned resources = 0;
+    unsigned weights = 0;
+    uint32_t buffers_read = 0;
     unsigned attribute;
     unsigned component;
     uint32_t i;
+    memset(&result->shader, 0, sizeof(result->shader));
     memset(ctx->input_of, EMIT_NO_ELEMENT, sizeof(ctx->input_of));
     memset(ctx->output_of, EMIT_NO_ELEMENT, sizeof(ctx->output_of));
     memset(ctx->input_used, 0, sizeof(ctx->input_used));
     memset(ctx->output_used, 0, sizeof(ctx->output_used));
+    ctx->per_vertex = 0;
     for (i = 0; i < program->inst_count; i++) {
         const dxil_ir_inst_t* const inst = &program->insts[i];
         const dxil_ir_value_t* const args = program->args + inst->first_arg;
@@ -495,6 +601,14 @@ static int emit_signatures(emit_context_t* ctx) {
                 !emit_small(&args[1], 4, &component)) {
                 return emit_refuse(ctx, i);
             }
+            if (emit_barycentric(attribute)) {
+                /* The program's two weights are the second and third of the three */
+                if (component > 1) {
+                    return emit_refuse(ctx, i);
+                }
+                component++;
+                ctx->per_vertex = 1;
+            }
             ctx->input_used[attribute] |= (uint8_t)(1u << component);
             break;
         case DXIL_IR_OP_SetAttribute:
@@ -504,8 +618,38 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             ctx->output_used[attribute] |= (uint8_t)(1u << component);
             break;
+        case DXIL_IR_OP_ReadConstBuffer:
+        case DXIL_IR_OP_LoadBufferU32:
+        case DXIL_IR_OP_LoadBufferU32x2:
+        case DXIL_IR_OP_LoadBufferU32x3:
+        case DXIL_IR_OP_LoadBufferU32x4:
+        case DXIL_IR_OP_LoadBufferF32:
+        case DXIL_IR_OP_LoadBufferF32x2:
+        case DXIL_IR_OP_LoadBufferF32x3:
+        case DXIL_IR_OP_LoadBufferF32x4:
+            if (inst->arg_count != 2 || !emit_small(&args[0], EMIT_BUFFERS, &component)) {
+                return emit_refuse(ctx, i);
+            }
+            buffers_read |= 1u << component;
+            break;
         default:
             break;
+        }
+    }
+    /* A buffer read is a raw buffer in the register of its number */
+    for (i = 0; i < EMIT_BUFFERS; i++) {
+        if (buffers_read & (1u << i)) {
+            dxil_resource_binding_t* const resource = &result->resources[resources];
+            resource->type = DXIL_RESOURCE_SRV_RAW;
+            resource->space = 0;
+            resource->lower = i;
+            resource->upper = i;
+            resource->kind = DXIL_RESOURCE_KIND_RAW_BUFFER;
+            resource->flags = 0;
+            /* Kept for emit_handles: which of the resources it is */
+            ctx->buffers[i] = resources++;
+        } else {
+            ctx->buffers[i] = DXIL_NONE;
         }
     }
     for (attribute = 0; attribute < EMIT_ATTRIBUTES; attribute++) {
@@ -515,6 +659,20 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->refused_attribute = attribute;
                 result->refused_attribute_output = 0;
                 return emit_refuse(ctx, program->inst_count);
+            }
+            /* A vertex shader's inputs meet no other stage's outputs: a register each, in
+             * their order */
+            if (program->stage == DXIL_SHADER_VERTEX) {
+                result->inputs[inputs].row = (uint8_t)inputs;
+            }
+            /* Direct3D has two sets of weights at most, the first and the second */
+            if (emit_barycentric(attribute)) {
+                if (weights > 1) {
+                    result->refused_attribute = attribute;
+                    return emit_refuse(ctx, program->inst_count);
+                }
+                result->inputs[inputs].index = weights++;
+                result->shader.features |= DXIL_SHADER_FEATURE_BARYCENTRICS;
             }
             result->inputs[inputs].used = (uint8_t)(
                 ctx->input_used[attribute] & ((1u << result->inputs[inputs].columns) - 1u));
@@ -531,13 +689,25 @@ static int emit_signatures(emit_context_t* ctx) {
             ctx->output_of[attribute] = (uint8_t)outputs++;
         }
     }
-    memset(&result->shader, 0, sizeof(result->shader));
     result->shader.kind = program->stage;
     result->shader.inputs = result->inputs;
     result->shader.input_count = inputs;
     result->shader.outputs = result->outputs;
     result->shader.output_count = outputs;
+    result->shader.resources = result->resources;
+    result->shader.resource_count = resources;
     return 1;
+}
+
+/* The handles of the resources, in the function's first block, which every other follows */
+static void emit_handles(emit_context_t* ctx) {
+    unsigned i;
+    for (i = 0; i < EMIT_BUFFERS; i++) {
+        if (ctx->buffers[i] != DXIL_NONE) {
+            ctx->buffers[i] = dxil_shader_create_handle(
+                ctx->module, &ctx->ops, DXIL_RESOURCE_CLASS_SRV, ctx->buffers[i], i);
+        }
+    }
 }
 
 /* One instruction. Its components' values go into ctx->values. */
@@ -664,9 +834,23 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             component >= ctx->result->inputs[ctx->input_of[attribute]].columns) {
             return emit_refuse(ctx, index);
         }
-        out[0] = dxil_shader_load_input(m, &ctx->ops,
-                                        ctx->result->inputs[ctx->input_of[attribute]].type,
-                                        ctx->input_of[attribute], 0, component);
+        if (emit_barycentric(attribute)) {
+            component++;
+        }
+        if (ctx->per_vertex && attribute >= DXIL_IR_ATTRIBUTE_PARAM0 &&
+            attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32) {
+            /* The parameter as it is at one of the triangle's vertices */
+            unsigned vertex;
+            if (inst->arg_count < 3 || !emit_small(&args[2], 3, &vertex)) {
+                return emit_refuse(ctx, index);
+            }
+            out[0] = dxil_shader_attribute_at_vertex(m, &ctx->ops, ctx->input_of[attribute], 0,
+                                                     component, vertex);
+        } else {
+            out[0] = dxil_shader_load_input(m, &ctx->ops,
+                                            ctx->result->inputs[ctx->input_of[attribute]].type,
+                                            ctx->input_of[attribute], 0, component);
+        }
         /* A number asked for as a float, or the other way round, is its bits */
         if (out[0] != DXIL_NONE &&
             dxil_value_type(m, out[0]) != emit_scalar_type(ctx, inst->type)) {
@@ -685,6 +869,34 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
                                  ctx->output_of[attribute], 0, component, a);
         return 1;
+
+    /* Reads of buffers: the place is counted in 32-bit words */
+    case DXIL_IR_OP_ReadConstBuffer:
+    case DXIL_IR_OP_LoadBufferU32:
+    case DXIL_IR_OP_LoadBufferU32x2:
+    case DXIL_IR_OP_LoadBufferU32x3:
+    case DXIL_IR_OP_LoadBufferU32x4:
+    case DXIL_IR_OP_LoadBufferF32:
+    case DXIL_IR_OP_LoadBufferF32x2:
+    case DXIL_IR_OP_LoadBufferF32x3:
+    case DXIL_IR_OP_LoadBufferF32x4:
+        if (components == 0 || !emit_buffer(ctx, &args[0], &a)) {
+            return emit_refuse(ctx, index);
+        }
+        b = emit_operand(ctx, &args[1], 0);
+        if (b == DXIL_NONE) {
+            return emit_refuse(ctx, index);
+        }
+        /* One load for all of a vector's components */
+        c = dxil_shader_raw_buffer_load(m, &ctx->ops,
+                                        emit_scalar_type(ctx, inst->type) == ctx->ops.type_float
+                                            ? DXIL_SIGNATURE_FLOAT32
+                                            : DXIL_SIGNATURE_UINT32,
+                                        a, emit_word_offset(ctx, b), (1u << components) - 1u);
+        for (i = 0; i < components; i++) {
+            out[i] = dxil_inst_extract(m, c, i);
+        }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
 
     case DXIL_IR_OP_Discard:
     case DXIL_IR_OP_DiscardCond: {
@@ -786,6 +998,66 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         case DXIL_IR_OP_FPIsInf32:
             out[0] = emit_op(ctx, EMIT_FN_SPECIAL_F32, OP_IS_INF, a, DXIL_NONE);
             break;
+        case DXIL_IR_OP_FPRecip32:
+            out[0] = dxil_inst_binop(m, DXIL_SDIV,
+                                     dxil_const_float(m, ctx->ops.type_float, 0x3f800000u), a);
+            break;
+        case DXIL_IR_OP_FPFma32:
+            /* a * b + c in one operation: fused or not is the driver's to say, as it is the
+             * console's */
+            if (inst->arg_count == 3) {
+                out[0] = emit_op3(ctx, EMIT_FN_TERTIARY_F32, OP_FMAD, a, b, c);
+            }
+            break;
+        case DXIL_IR_OP_FPMinTri32:
+        case DXIL_IR_OP_FPMaxTri32:
+            /* A NaN among them is passed over, as DXIL's two do and the console's */
+            if (inst->arg_count == 3) {
+                const unsigned op2 = opcode == DXIL_IR_OP_FPMinTri32 ? OP_FMIN : OP_FMAX;
+                out[0] = emit_op(ctx, EMIT_FN_BINARY_F32, op2, a,
+                                 emit_op(ctx, EMIT_FN_BINARY_F32, op2, b, c));
+            }
+            break;
+        case DXIL_IR_OP_FPMedTri32:
+            /* The middle one of three: max(min(a, b), min(max(a, b), c)). With a NaN among
+             * them DXIL's min and max give what the console's median does not, so there the
+             * smallest of the rest is given, as the SPIR-V backend has it. */
+            if (inst->arg_count == 3) {
+                const dxil_value_t nan = dxil_inst_binop(
+                    m, DXIL_OR, emit_op(ctx, EMIT_FN_SPECIAL_F32, OP_IS_NAN, a, DXIL_NONE),
+                    dxil_inst_binop(m, DXIL_OR,
+                                    emit_op(ctx, EMIT_FN_SPECIAL_F32, OP_IS_NAN, b, DXIL_NONE),
+                                    emit_op(ctx, EMIT_FN_SPECIAL_F32, OP_IS_NAN, c, DXIL_NONE)));
+                const dxil_value_t upper = emit_op(
+                    ctx, EMIT_FN_BINARY_F32, OP_FMIN,
+                    emit_op(ctx, EMIT_FN_BINARY_F32, OP_FMAX, a, b), c);
+                const dxil_value_t middle = emit_op(
+                    ctx, EMIT_FN_BINARY_F32, OP_FMAX,
+                    emit_op(ctx, EMIT_FN_BINARY_F32, OP_FMIN, a, b), upper);
+                const dxil_value_t least = emit_op(
+                    ctx, EMIT_FN_BINARY_F32, OP_FMIN, a,
+                    emit_op(ctx, EMIT_FN_BINARY_F32, OP_FMIN, b, c));
+                out[0] = dxil_inst_select(m, nan, least, middle);
+            }
+            break;
+        case DXIL_IR_OP_UMulHi:
+            /* The upper half of the 64-bit product: the first of the two the operation
+             * gives */
+            if (inst->arg_count == 2) {
+                out[0] = dxil_inst_extract(
+                    m, emit_op(ctx, EMIT_FN_TWO_OUTS_I32, OP_UMUL, a, b), 0);
+            }
+            break;
+        case DXIL_IR_OP_BitFieldUExtract:
+        case DXIL_IR_OP_BitFieldSExtract:
+            /* (value, first bit, how many): the operation takes how many, the first bit,
+             * the value */
+            if (inst->arg_count == 3) {
+                out[0] = emit_op3(ctx, EMIT_FN_TERTIARY_I32,
+                                  opcode == DXIL_IR_OP_BitFieldUExtract ? OP_UBFE : OP_IBFE, c,
+                                  b, a);
+            }
+            break;
         case DXIL_IR_OP_FPMax32:
         case DXIL_IR_OP_FPMin32:
             if (inst->arg_count == 2) {
@@ -881,13 +1153,16 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     ctx.type_i1 = dxil_type_int(module, 1);
     ctx.type_i64 = dxil_type_int(module, 64);
     ctx.type_double = dxil_type_float(module, 64);
+    ctx.type_two_i32 = DXIL_NONE;
     entry = dxil_function(module, "main",
                           dxil_type_function(module, ctx.ops.type_void, NULL, 0), 1);
     dxil_body_begin(module, entry);
     for (i = 0; i < program->block_count; i++) {
         ctx.labels[i] = dxil_label(module);
     }
-    /* The function's first block is open and empty: the program's first block follows it */
+    /* The function's first block is open, and holds the resources' handles: the program's
+     * first block follows it */
+    emit_handles(&ctx);
     ctx.block_open = 1;
     for (n = 0; n < program->node_count; n++) {
         const dxil_ir_node_t* const node = &program->nodes[n];
