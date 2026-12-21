@@ -76,8 +76,12 @@ the held/busy protocol do not change.
    before; on Windows it goes through the rasterizer's table. The state callers read on their
    own (the occlusion counts, whether the draw pipe runs, its frame count, whether markers
    are wanted) lives in the `gpu_rasterizer_t` itself, inside the renderer's object, and is
-   read without a call as before. **To do:** the presenter's half, and choosing the renderer
-   (`gnm_gpu_create`).
+   read without a call as before. The presenter's half the same way: `gpu_presenter_t`, made
+   by `gpu_vk_presenter_create` in `gnm_gpu_create`, which is the one place that names a
+   renderer and where the second one will be chosen; libSceVideoOut's GPU side calls
+   `gpu_presenter_<name>`. **To do:** the Renderer core option, with the second renderer
+   (step 5). The texture and buffer caches are still Vulkan's own and sit under the Vulkan
+   rasterizer: their shared logic moves down in step 7.
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
    frontend. A blank frame and the overlays, no guest draws.
 6. The IR to DXIL: control flow and scalar arithmetic; buffers, constants and attributes; images

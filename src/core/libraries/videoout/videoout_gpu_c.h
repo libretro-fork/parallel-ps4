@@ -4,8 +4,8 @@
 #ifndef SHADPS4_VIDEOOUT_GPU_C_H
 #define SHADPS4_VIDEOOUT_GPU_C_H
 
-/* The GPU's side of libSceVideoOut, for driver.c: the presenter (Vulkan::Presenter), the GPU
- * thread (AmdGpu::Liverpool) and its flip interrupt (Platform::IrqC). Defined in
+/* The GPU's side of libSceVideoOut, for driver.c: the renderer's presenter (gpu_presenter_t),
+ * the GPU thread (AmdGpu::Liverpool) and its flip interrupt (Platform::IrqC). Defined in
  * video_core/amdgpu/liverpool.cpp, which holds the presenter and the GPU. */
 
 #include <boolean.h>
@@ -18,19 +18,19 @@
 RETRO_BEGIN_DECLS
 
 struct VideoOutPort;
-/* A Vulkan::Frame */
+/* A frame of the renderer's */
 struct videoout_frame;
 
-/* Presenter::RegisterVideoOutSurface */
+/* gpu_presenter_register_surface */
 void videoout_gpu_register_surface(const BufferAttributeGroup* group, uintptr_t address);
-/* Presenter::PrepareFrame, PrepareBlankFrame and PrepareLastFrame (NULL: none to show) */
+/* gpu_presenter_prepare_frame, _blank_frame and _last_frame (NULL: none to show) */
 struct videoout_frame* videoout_gpu_prepare_frame(const BufferAttributeGroup* group,
                                                   uintptr_t address, bool game_hdr);
 struct videoout_frame* videoout_gpu_prepare_blank_frame(bool present_thread);
 struct videoout_frame* videoout_gpu_prepare_last_frame(void);
-/* Presenter::Present */
+/* gpu_presenter_present */
 void videoout_gpu_present(struct videoout_frame* frame, bool is_reusing_frame, bool is_game_frame);
-/* Presenter::IsHDRSupported, and the post-processing's gamma */
+/* gpu_presenter_is_hdr_supported, and the post-processing's gamma */
 bool videoout_gpu_is_hdr_supported(void);
 void videoout_gpu_set_gamma(float gamma);
 

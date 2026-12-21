@@ -11,6 +11,9 @@
  * platform with one renderer the entry points are called by name, directly, as before the
  * seam; where there are two (Windows), through the rasterizer's table.
  *
+ * The presenter, which shows the game's frames and owns the rasterizer, is a gpu_presenter_t
+ * in the same way. Making one makes the whole renderer.
+ *
  * Plain C89, usable from C and C++. */
 
 #ifndef SHADPS4_VIDEO_CORE_GPU_BACKEND_H
@@ -185,6 +188,84 @@ static INLINE uint32_t gpu_rasterizer_occlusion_done(const gpu_rasterizer_t* r) 
 static INLINE void gpu_rasterizer_on_flip_sent(gpu_rasterizer_t* r) {
     ++r->pipe_frame;
 }
+
+/* The presenter */
+
+typedef struct gpu_presenter gpu_presenter_t;
+struct BufferAttributeGroup; /* core/libraries/videoout/buffer.h */
+struct videoout_frame;       /* a frame of the renderer's, to its users a handle */
+
+#define GPU_PRESENTER_VOID_ENTRIES(X)                                                          \
+    /* The renderer and everything it holds, gone */                                           \
+    X(destroy, (gpu_presenter_t* p), (p))                                                      \
+    /* A buffer the game registered to show its frames from */                                 \
+    X(register_surface,                                                                        \
+      (gpu_presenter_t* p, const struct BufferAttributeGroup* group, uint64_t address),       \
+      (p, group, address))                                                                     \
+    X(present,                                                                                 \
+      (gpu_presenter_t* p, struct videoout_frame* frame, int is_reusing_frame,                \
+       int is_game_frame),                                                                     \
+      (p, frame, is_reusing_frame, is_game_frame))                                             \
+    X(set_gamma, (gpu_presenter_t* p, float gamma), (p, gamma))
+
+#define GPU_PRESENTER_VALUE_ENTRIES(X)                                                         \
+    /* The frame to show: of the game's buffer, a blank one, the last one again (NULL: none) */\
+    X(struct videoout_frame*, prepare_frame,                                                   \
+      (gpu_presenter_t* p, const struct BufferAttributeGroup* group, uint64_t address,        \
+       int game_hdr),                                                                          \
+      (p, group, address, game_hdr))                                                           \
+    X(struct videoout_frame*, prepare_blank_frame, (gpu_presenter_t* p, int present_thread),   \
+      (p, present_thread))                                                                     \
+    X(struct videoout_frame*, prepare_last_frame, (gpu_presenter_t* p), (p))                   \
+    X(int, is_hdr_supported, (const gpu_presenter_t* p), (p))
+
+typedef struct gpu_presenter_ops {
+#define GPU_PRESENTER_MEMBER_VOID(name, parameters, arguments) void(*name) parameters;
+#define GPU_PRESENTER_MEMBER(result, name, parameters, arguments) result(*name) parameters;
+    GPU_PRESENTER_VOID_ENTRIES(GPU_PRESENTER_MEMBER_VOID)
+    GPU_PRESENTER_VALUE_ENTRIES(GPU_PRESENTER_MEMBER)
+#undef GPU_PRESENTER_MEMBER_VOID
+#undef GPU_PRESENTER_MEMBER
+} gpu_presenter_ops_t;
+
+struct gpu_presenter {
+    const gpu_presenter_ops_t* ops;
+};
+
+/* The Vulkan renderer's, by name and as a table */
+#define GPU_PRESENTER_DECLARE_VOID(name, parameters, arguments)                               \
+    void gpu_vk_presenter_##name parameters;
+#define GPU_PRESENTER_DECLARE(result, name, parameters, arguments)                            \
+    result gpu_vk_presenter_##name parameters;
+GPU_PRESENTER_VOID_ENTRIES(GPU_PRESENTER_DECLARE_VOID)
+GPU_PRESENTER_VALUE_ENTRIES(GPU_PRESENTER_DECLARE)
+#undef GPU_PRESENTER_DECLARE_VOID
+#undef GPU_PRESENTER_DECLARE
+extern const gpu_presenter_ops_t gpu_vk_presenter_ops;
+
+/* The Vulkan renderer made for the emulated GPU @liverpool (an AmdGpu::Liverpool): its
+ * presenter, which makes the rasterizer and binds it to the GPU and to the memory manager.
+ * Until gpu_presenter_destroy. */
+gpu_presenter_t* gpu_vk_presenter_create(void* liverpool);
+
+/* gpu_presenter_<name>(p, ...) */
+#if defined(_WIN32) || defined(GPU_BACKEND_DISPATCH)
+#define GPU_PRESENTER_TARGET(name) p->ops->name
+#else
+#define GPU_PRESENTER_TARGET(name) gpu_vk_presenter_##name
+#endif
+#define GPU_PRESENTER_CALL_VOID(name, parameters, arguments)                                  \
+    static INLINE void gpu_presenter_##name parameters {                                      \
+        GPU_PRESENTER_TARGET(name) arguments;                                                 \
+    }
+#define GPU_PRESENTER_CALL(result, name, parameters, arguments)                               \
+    static INLINE result gpu_presenter_##name parameters {                                    \
+        return GPU_PRESENTER_TARGET(name) arguments;                                          \
+    }
+GPU_PRESENTER_VOID_ENTRIES(GPU_PRESENTER_CALL_VOID)
+GPU_PRESENTER_VALUE_ENTRIES(GPU_PRESENTER_CALL)
+#undef GPU_PRESENTER_CALL_VOID
+#undef GPU_PRESENTER_CALL
 
 RETRO_END_DECLS
 

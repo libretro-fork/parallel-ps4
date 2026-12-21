@@ -3,7 +3,8 @@
 
 /* The seam between the emulated GPU and its renderer (video_core/gpu_backend.h): every entry
  * point called once through gpu_rasterizer_<name> has to reach that entry and no other, with
- * its arguments in the order given, and what it returns has to come back. Built twice by
+ * its arguments in the order given, and what it returns has to come back; the same for the
+ * presenter's gpu_presenter_<name>. Built twice by
  * run.sh: as on a platform with one renderer, where the call is the Vulkan renderer's
  * function by name (stood in for here), and with GPU_BACKEND_DISPATCH, as on Windows, where
  * it goes through the rasterizer's table. The header is C89 and is compiled as that. */
@@ -250,6 +251,107 @@ uint32_t STAND_IN(gpu_thread_id)(gpu_rasterizer_t* r) {
     return 4242;
 }
 
+/* The presenter's stand-ins */
+enum {
+#define PRESENTER_VOID(name, parameters, arguments) PRESENTER_##name,
+#define PRESENTER(result, name, parameters, arguments) PRESENTER_##name,
+    GPU_PRESENTER_VOID_ENTRIES(PRESENTER_VOID) GPU_PRESENTER_VALUE_ENTRIES(PRESENTER)
+#undef PRESENTER_VOID
+#undef PRESENTER
+    PRESENTER_COUNT
+};
+
+static unsigned presenter_hits[PRESENTER_COUNT];
+static gpu_presenter_t presenter;
+static const gpu_presenter_t* presenter_seen;
+static float given_gamma;
+/* Never looked into: only their addresses are passed along */
+static const char group_bytes[4];
+static char frame_bytes[4];
+#define TEST_GROUP ((const struct BufferAttributeGroup*)(const void*)group_bytes)
+#define TEST_FRAME ((struct videoout_frame*)(void*)frame_bytes)
+
+void gpu_vk_presenter_destroy(gpu_presenter_t* p) {
+    presenter_hits[PRESENTER_destroy]++;
+    presenter_seen = p;
+}
+
+void gpu_vk_presenter_register_surface(gpu_presenter_t* p,
+                                       const struct BufferAttributeGroup* group,
+                                       uint64_t address) {
+    presenter_hits[PRESENTER_register_surface]++;
+    presenter_seen = p;
+    given_pointer[0] = group;
+    given[0] = address;
+}
+
+void gpu_vk_presenter_present(gpu_presenter_t* p, struct videoout_frame* frame,
+                              int is_reusing_frame, int is_game_frame) {
+    presenter_hits[PRESENTER_present]++;
+    presenter_seen = p;
+    given_pointer[0] = frame;
+    given[0] = (uint64_t)is_reusing_frame;
+    given[1] = (uint64_t)is_game_frame;
+}
+
+void gpu_vk_presenter_set_gamma(gpu_presenter_t* p, float gamma) {
+    presenter_hits[PRESENTER_set_gamma]++;
+    presenter_seen = p;
+    given_gamma = gamma;
+}
+
+struct videoout_frame* gpu_vk_presenter_prepare_frame(gpu_presenter_t* p,
+                                                      const struct BufferAttributeGroup* group,
+                                                      uint64_t address, int game_hdr) {
+    presenter_hits[PRESENTER_prepare_frame]++;
+    presenter_seen = p;
+    given_pointer[0] = group;
+    given[0] = address;
+    given[1] = (uint64_t)game_hdr;
+    return TEST_FRAME;
+}
+
+struct videoout_frame* gpu_vk_presenter_prepare_blank_frame(gpu_presenter_t* p,
+                                                            int present_thread) {
+    presenter_hits[PRESENTER_prepare_blank_frame]++;
+    presenter_seen = p;
+    given[0] = (uint64_t)present_thread;
+    return TEST_FRAME;
+}
+
+struct videoout_frame* gpu_vk_presenter_prepare_last_frame(gpu_presenter_t* p) {
+    presenter_hits[PRESENTER_prepare_last_frame]++;
+    presenter_seen = p;
+    return NULL;
+}
+
+int gpu_vk_presenter_is_hdr_supported(const gpu_presenter_t* p) {
+    presenter_hits[PRESENTER_is_hdr_supported]++;
+    presenter_seen = p;
+    return 1;
+}
+
+static const gpu_presenter_ops_t presenter_ops = {
+#define OPS_VOID(name, parameters, arguments) gpu_vk_presenter_##name,
+#define OPS(result, name, parameters, arguments) gpu_vk_presenter_##name,
+    GPU_PRESENTER_VOID_ENTRIES(OPS_VOID) GPU_PRESENTER_VALUE_ENTRIES(OPS)
+#undef OPS_VOID
+#undef OPS
+};
+
+static void presenter_reached(unsigned entry, const char* what) {
+    unsigned i;
+    int ok = presenter_seen == &presenter;
+    for (i = 0; i < PRESENTER_COUNT; i++) {
+        if (presenter_hits[i] != (i == entry ? 1u : 0u)) {
+            ok = 0;
+        }
+    }
+    check(ok, what);
+    memset(presenter_hits, 0, sizeof(presenter_hits));
+    presenter_seen = NULL;
+}
+
 /* The table of them, as a renderer gives it */
 static const gpu_rasterizer_ops_t ops = {
 #define OPS_VOID(name, parameters, arguments) gpu_vk_rasterizer_##name,
@@ -421,6 +523,37 @@ int main(void) {
     check(gpu_rasterizer_occlusion_pending(&rasterizer) == 3 &&
               gpu_rasterizer_occlusion_done(&rasterizer) == 5,
           "the occlusion counts");
+
+    /* The presenter */
+    presenter.ops = &presenter_ops;
+    gpu_presenter_register_surface(&presenter, TEST_GROUP, high | 50);
+    presenter_reached(PRESENTER_register_surface, "register_surface");
+    check(given_pointer[0] == (const void*)group_bytes && given[0] == (high | 50),
+          "register_surface: arguments");
+    gpu_presenter_present(&presenter, TEST_FRAME, 0, 1);
+    presenter_reached(PRESENTER_present, "present");
+    check(given_pointer[0] == (const void*)frame_bytes && given[0] == 0 && given[1] == 1,
+          "present: arguments");
+    gpu_presenter_set_gamma(&presenter, 2.25f);
+    presenter_reached(PRESENTER_set_gamma, "set_gamma");
+    check(given_gamma == 2.25f, "set_gamma: arguments");
+    check(gpu_presenter_prepare_frame(&presenter, TEST_GROUP, high | 51, 1) == TEST_FRAME,
+          "prepare_frame: what it returns");
+    presenter_reached(PRESENTER_prepare_frame, "prepare_frame");
+    check(given_pointer[0] == (const void*)group_bytes && given[0] == (high | 51) &&
+              given[1] == 1,
+          "prepare_frame: arguments");
+    check(gpu_presenter_prepare_blank_frame(&presenter, 1) == TEST_FRAME,
+          "prepare_blank_frame: what it returns");
+    presenter_reached(PRESENTER_prepare_blank_frame, "prepare_blank_frame");
+    check(given[0] == 1, "prepare_blank_frame: arguments");
+    check(gpu_presenter_prepare_last_frame(&presenter) == NULL,
+          "prepare_last_frame: what it returns");
+    presenter_reached(PRESENTER_prepare_last_frame, "prepare_last_frame");
+    check(gpu_presenter_is_hdr_supported(&presenter) == 1, "is_hdr_supported: what it returns");
+    presenter_reached(PRESENTER_is_hdr_supported, "is_hdr_supported");
+    gpu_presenter_destroy(&presenter);
+    presenter_reached(PRESENTER_destroy, "destroy");
 
     if (failures) {
         return 1;

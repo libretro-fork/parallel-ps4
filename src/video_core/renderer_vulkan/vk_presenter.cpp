@@ -1084,4 +1084,75 @@ void Presenter::SetExpectedGameSize(s32 width, s32 height) {
     }
 }
 
+Presenter* Presenter::FromGpu(gpu_presenter_t* p) {
+    return reinterpret_cast<Presenter*>(reinterpret_cast<char*>(p) - offsetof(Presenter, gpu));
+}
+
+const Presenter* Presenter::FromGpu(const gpu_presenter_t* p) {
+    return reinterpret_cast<const Presenter*>(reinterpret_cast<const char*>(p) -
+                                              offsetof(Presenter, gpu));
+}
+
 } // namespace Vulkan
+
+// The presenter as the rest of the core calls it (video_core/gpu_backend.h)
+
+using Vulkan::Presenter;
+
+extern "C" {
+
+gpu_presenter_t* gpu_vk_presenter_create(void* liverpool) {
+    return &(new Presenter(static_cast<AmdGpu::Liverpool*>(liverpool)))->gpu;
+}
+
+void gpu_vk_presenter_destroy(gpu_presenter_t* p) {
+    delete Presenter::FromGpu(p);
+}
+
+void gpu_vk_presenter_register_surface(gpu_presenter_t* p, const BufferAttributeGroup* group,
+                                       uint64_t address) {
+    Presenter::FromGpu(p)->RegisterVideoOutSurface(*group, address);
+}
+
+void gpu_vk_presenter_present(gpu_presenter_t* p, videoout_frame* frame, int is_reusing_frame,
+                              int is_game_frame) {
+    Presenter::FromGpu(p)->Present(reinterpret_cast<Vulkan::Frame*>(frame), is_reusing_frame != 0,
+                                   is_game_frame != 0);
+}
+
+void gpu_vk_presenter_set_gamma(gpu_presenter_t* p, float gamma) {
+    Presenter::FromGpu(p)->GetPPSettingsRef().gamma = gamma;
+}
+
+videoout_frame* gpu_vk_presenter_prepare_frame(gpu_presenter_t* p,
+                                               const BufferAttributeGroup* group, uint64_t address,
+                                               int game_hdr) {
+    return reinterpret_cast<videoout_frame*>(
+        Presenter::FromGpu(p)->PrepareFrame(*group, address, game_hdr != 0));
+}
+
+videoout_frame* gpu_vk_presenter_prepare_blank_frame(gpu_presenter_t* p, int present_thread) {
+    return reinterpret_cast<videoout_frame*>(
+        Presenter::FromGpu(p)->PrepareBlankFrame(present_thread != 0));
+}
+
+videoout_frame* gpu_vk_presenter_prepare_last_frame(gpu_presenter_t* p) {
+    return reinterpret_cast<videoout_frame*>(Presenter::FromGpu(p)->PrepareLastFrame());
+}
+
+int gpu_vk_presenter_is_hdr_supported(const gpu_presenter_t* p) {
+    return Presenter::FromGpu(p)->IsHDRSupported();
+}
+
+#define GPU_VK_PRESENTER_ENTRY_VOID(name, parameters, arguments) gpu_vk_presenter_##name,
+#define GPU_VK_PRESENTER_ENTRY(result, name, parameters, arguments) gpu_vk_presenter_##name,
+// clang-format off
+const gpu_presenter_ops_t gpu_vk_presenter_ops = {
+    GPU_PRESENTER_VOID_ENTRIES(GPU_VK_PRESENTER_ENTRY_VOID)
+    GPU_PRESENTER_VALUE_ENTRIES(GPU_VK_PRESENTER_ENTRY)
+};
+// clang-format on
+#undef GPU_VK_PRESENTER_ENTRY_VOID
+#undef GPU_VK_PRESENTER_ENTRY
+
+} // extern "C"

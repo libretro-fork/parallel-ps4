@@ -20,7 +20,6 @@
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/gpu_backend.h"
-#include "video_core/renderer_vulkan/vk_presenter.h"
 
 namespace {
 
@@ -1698,7 +1697,16 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, Common::Span<const u32> acb) {
 } // namespace AmdGpu
 
 // The GPU and the presenter, made as libSceGnmDriver is registered (gnm_gpu_create)
-static std::unique_ptr<Vulkan::Presenter> presenter;
+// The renderer, through the seam (video_core/gpu_backend.h): gone with the core, after the GPU
+// it was made for, as it always was
+static struct PresenterHolder {
+    gpu_presenter* gpu{};
+    ~PresenterHolder() {
+        if (gpu) {
+            gpu_presenter_destroy(gpu);
+        }
+    }
+} presenter;
 static std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
 static_assert(GNM_GPU_NUM_COMPUTE_PIPES == AmdGpu::Liverpool::NumComputePipes);
@@ -1709,7 +1717,12 @@ static_assert(GNM_GPU_NUM_COMPUTE_RINGS == AmdGpu::Liverpool::NumComputeRings);
 
 extern "C" void gnm_gpu_create(void) {
     liverpool = std::make_unique<AmdGpu::Liverpool>();
-    presenter = std::make_unique<Vulkan::Presenter>(liverpool.get());
+    // The one renderer there is; where a second can be chosen, here is where
+    gpu_presenter* const before = presenter.gpu;
+    presenter.gpu = gpu_vk_presenter_create(liverpool.get());
+    if (before) {
+        gpu_presenter_destroy(before);
+    }
 }
 
 extern "C" void gnm_gpu_reserve_copy_buffer_space(void) {
@@ -1915,43 +1928,35 @@ extern "C" s32 gnm_eq_event_delete(s64 eq, u64 id) {
 }
 
 // The GPU's side of libSceVideoOut (videoout_gpu_c.h), on the presenter and GPU held here
-static Vulkan::Frame* ToFrame(videoout_frame* frame) {
-    return reinterpret_cast<Vulkan::Frame*>(frame);
-}
-
-static videoout_frame* FromFrame(Vulkan::Frame* frame) {
-    return reinterpret_cast<videoout_frame*>(frame);
-}
-
 extern "C" void videoout_gpu_register_surface(const BufferAttributeGroup* group,
                                               uintptr_t address) {
-    presenter->RegisterVideoOutSurface(*group, address);
+    gpu_presenter_register_surface(presenter.gpu, group, address);
 }
 
 extern "C" videoout_frame* videoout_gpu_prepare_frame(const BufferAttributeGroup* group,
                                                       uintptr_t address, bool game_hdr) {
-    return FromFrame(presenter->PrepareFrame(*group, address, game_hdr));
+    return gpu_presenter_prepare_frame(presenter.gpu, group, address, game_hdr);
 }
 
 extern "C" videoout_frame* videoout_gpu_prepare_blank_frame(bool present_thread) {
-    return FromFrame(presenter->PrepareBlankFrame(present_thread));
+    return gpu_presenter_prepare_blank_frame(presenter.gpu, present_thread);
 }
 
 extern "C" videoout_frame* videoout_gpu_prepare_last_frame(void) {
-    return FromFrame(presenter->PrepareLastFrame());
+    return gpu_presenter_prepare_last_frame(presenter.gpu);
 }
 
 extern "C" void videoout_gpu_present(videoout_frame* frame, bool is_reusing_frame,
                                      bool is_game_frame) {
-    presenter->Present(ToFrame(frame), is_reusing_frame, is_game_frame);
+    gpu_presenter_present(presenter.gpu, frame, is_reusing_frame, is_game_frame);
 }
 
 extern "C" bool videoout_gpu_is_hdr_supported(void) {
-    return presenter->IsHDRSupported();
+    return gpu_presenter_is_hdr_supported(presenter.gpu) != 0;
 }
 
 extern "C" void videoout_gpu_set_gamma(float gamma) {
-    presenter->GetPPSettingsRef().gamma = gamma;
+    gpu_presenter_set_gamma(presenter.gpu, gamma);
 }
 
 extern "C" void videoout_gpu_set_vo_port(VideoOutPort* port) {

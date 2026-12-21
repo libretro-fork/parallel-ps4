@@ -7,6 +7,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/videoout/buffer.h"
 #include "libretro/libretro_bridge.h"
+#include "video_core/gpu_backend.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_output_images.h"
@@ -46,6 +47,11 @@ class Rasterizer;
 
 class Presenter {
 public:
+    /// What the rest of the core holds of the presenter (video_core/gpu_backend.h)
+    gpu_presenter_t gpu{&gpu_vk_presenter_ops};
+    static Presenter* FromGpu(gpu_presenter_t* p);
+    static const Presenter* FromGpu(const gpu_presenter_t* p);
+
     explicit Presenter(AmdGpu::Liverpool* liverpool);
     ~Presenter();
 

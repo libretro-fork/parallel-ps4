@@ -913,12 +913,13 @@ for san in address,undefined thread; do
         -o "$OUT/ovl_invdialog_test" -lm -lpthread
     "$OUT/ovl_invdialog_test"
 done
-# The seam holds: outside its own folder nothing names the Vulkan rasterizer or takes its
-# header (video_core/gpu_backend.h is how it is reached)
-if grep -rnE 'Vulkan::Rasterizer|renderer_vulkan/vk_rasterizer\.h' src libretro \
+# The seam holds: outside its own folder nothing names the Vulkan rasterizer, presenter or
+# frame, or takes their headers (video_core/gpu_backend.h is how they are reached)
+if grep -rnE 'Vulkan::(Rasterizer|Presenter|Frame)|renderer_vulkan/vk_(rasterizer|presenter)\.h' \
+    src libretro \
     --include='*.h' --include='*.c' --include='*.cpp' |
     grep -v '^src/video_core/renderer_vulkan/'; then
-    echo "gpu_backend: the Vulkan rasterizer is named outside the Vulkan renderer"
+    echo "gpu_backend: the Vulkan rasterizer or presenter is named outside the Vulkan renderer"
     exit 1
 fi
-echo "gpu_backend: nothing outside the Vulkan renderer names its rasterizer"
+echo "gpu_backend: nothing outside the Vulkan renderer names its rasterizer or presenter"
