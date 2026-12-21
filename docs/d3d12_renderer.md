@@ -48,9 +48,13 @@ the held/busy protocol do not change.
 2. The DXIL module. **In the tree:** the builder (`dxil_module.c`): types and constants made
    once, declared and defined functions, metadata, bodies with calls, arithmetic, compares,
    casts, selects, struct members, branches and phis, written as LLVM 3.7 bitcode. **To do:**
-   loads, stores and the rest of the instructions as the IR needs them; function attributes;
-   the signatures, the validation data and the feature flags; a constant-colour vertex and
-   pixel shader as the first whole program in its container.
+   loads, stores and the rest of the instructions as the IR needs them; function attributes.
+   Also **in the tree:** the container's other parts (`dxil_parts.c`): the input and output
+   signatures (ISG1, OSG1) and the pipeline state validation data (PSV0, in the form that goes
+   with validator 1.2: runtime info 1, resource bind info 0, signature element 0), for vertex
+   and pixel shaders. **To do:** the other stages' validation data; the feature flags part; the
+   signature metadata in the module; a constant-colour vertex and pixel shader as the first
+   whole program in its container.
 3. A check program for Windows (`dxil_d3d12_check.exe`) that makes pipelines from every test
    shader: the one thing that can say the runtime takes what is written here.
 4. The seam (`gpu_backend.h`), with the Vulkan renderer installed through it and unchanged.
@@ -65,7 +69,9 @@ the held/busy protocol do not change.
 
 On the build machine (Linux, no GPU): the bitcode by LLVM's own disassembler (`llvm-dis` gives
 back the functions, instructions and metadata that were built), the container's layout byte for
-byte, the digest's rounds against MD5. A current LLVM refuses DXIL's data layout (`i8` aligned to
+byte, the digest's rounds against MD5. The signature and validation parts are checked against
+their layout as the published headers give it, read by hand: nothing on the build machine
+makes those parts to compare with. A current LLVM refuses DXIL's data layout (`i8` aligned to
 32 bits), so the copies it is given have that one entry changed; the module the core writes has
 DXIL's.
 

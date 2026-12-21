@@ -1,0 +1,182 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The signature and validation parts of a DXIL container, byte for byte against the layout
+ * DirectXShaderCompiler's headers give (DxilContainer.h, DxilPipelineStateValidation.h), for a
+ * vertex shader with a position and a texture coordinate in and out, and a pixel shader with a
+ * resource. The expected bytes are that layout read by hand: no tool on the build machine makes
+ * these parts to compare with. */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "shader_recompiler/backend/dxil/dxil_parts.h"
+
+static int failures;
+
+static void check(int ok, const char* what) {
+    if (!ok) {
+        printf("dxil_parts_test: %s\n", what);
+        failures++;
+    }
+}
+
+static unsigned long word_at(const unsigned char* in, size_t at) {
+    return (unsigned long)in[at] | (unsigned long)in[at + 1] << 8 |
+           (unsigned long)in[at + 2] << 16 | (unsigned long)in[at + 3] << 24;
+}
+
+static dxil_signature_element_t element(const char* name, unsigned index, unsigned semantic,
+                                        unsigned row, unsigned columns, unsigned used,
+                                        unsigned interpolation) {
+    dxil_signature_element_t e;
+    memset(&e, 0, sizeof(e));
+    e.name = name;
+    e.index = index;
+    e.semantic = (uint8_t)semantic;
+    e.type = DXIL_SIGNATURE_FLOAT32;
+    e.interpolation = (uint8_t)interpolation;
+    e.row = (uint8_t)row;
+    e.columns = (uint8_t)columns;
+    e.used = (uint8_t)used;
+    return e;
+}
+
+int main(void) {
+    static unsigned char out[512];
+    dxil_signature_element_t in[2];
+    dxil_signature_element_t outs[2];
+    dxil_resource_binding_t resource;
+    dxil_validation_t v;
+    size_t size;
+    unsigned i;
+
+    in[0] = element("POSITION", 0, DXIL_SEMANTIC_ARBITRARY, 0, 3, 7, 0);
+    in[1] = element("TEXCOORD", 0, DXIL_SEMANTIC_ARBITRARY, 1, 2, 3, 0);
+    outs[0] = element("SV_Position", 0, DXIL_SEMANTIC_POSITION, 0, 4, 0xf,
+                      DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE);
+    outs[1] = element("TEXCOORD", 0, DXIL_SEMANTIC_ARBITRARY, 1, 2, 1, DXIL_INTERPOLATION_LINEAR);
+
+    /* The input signature */
+    memset(out, 0xee, sizeof(out));
+    size = dxil_signature_write(out, sizeof(out), in, 2, 0);
+    check(size == 92, "inputs: 8 + 2 * 32 + two names of nine bytes, padded");
+    check(word_at(out, 0) == 2 && word_at(out, 4) == 8, "inputs: the count and where they start");
+    check(word_at(out, 8) == 0 && word_at(out, 12) == 72 && word_at(out, 16) == 0 &&
+              word_at(out, 20) == 0 && word_at(out, 24) == 3 && word_at(out, 28) == 0,
+          "inputs: the position's stream, name, index, system value, type and register");
+    check(out[32] == 7 && out[33] == 7 && out[34] == 0 && out[35] == 0 && word_at(out, 36) == 0,
+          "inputs: the position's mask, what is read of it, and the precision");
+    check(word_at(out, 44) == 81 && word_at(out, 60) == 1 && out[64] == 3 && out[65] == 3,
+          "inputs: the texture coordinate");
+    check(memcmp(out + 72, "POSITION\0TEXCOORD\0\0\0", 20) == 0, "inputs: the names and padding");
+    check(out[92] == 0xee, "inputs: nothing written past the part");
+
+    /* The output signature: a system value, and a column that is never written */
+    size = dxil_signature_write(out, sizeof(out), outs, 2, 1);
+    check(size == 96, "outputs: the size");
+    check(word_at(out, 20) == 1 && out[32] == 0xf && out[33] == 0,
+          "outputs: the position is a system value, all of it written");
+    check(out[64] == 3 && out[65] == 2, "outputs: the coordinate's second column never written");
+    check(memcmp(out + 72, "SV_Position\0TEXCOORD\0\0\0\0", 24) == 0, "outputs: the names");
+
+    /* A name used twice is kept once */
+    in[1].name = "POSITION";
+    in[1].index = 1;
+    size = dxil_signature_write(out, sizeof(out), in, 2, 0);
+    check(size == 84 && word_at(out, 12) == 72 && word_at(out, 44) == 72 && word_at(out, 48) == 1,
+          "a name shared by two elements is kept once");
+    in[1].name = "TEXCOORD";
+    in[1].index = 0;
+
+    /* What is not a signature */
+    check(dxil_signature_write(out, 91, in, 2, 0) == 0, "too small a buffer is refused");
+    check(dxil_signature_write(out, sizeof(out), in, 0, 0) == 8 && word_at(out, 0) == 0,
+          "no elements is a header alone");
+    in[0].columns = 3;
+    in[0].first_column = 2;
+    check(dxil_signature_write(out, sizeof(out), in, 2, 0) == 0, "columns past the fourth");
+    in[0].first_column = 0;
+    in[0].type = 0;
+    check(dxil_signature_write(out, sizeof(out), in, 2, 0) == 0, "no type");
+    in[0].type = DXIL_SIGNATURE_FLOAT32;
+
+    /* The validation data of the vertex shader */
+    memset(&v, 0, sizeof(v));
+    v.kind = DXIL_SHADER_VERTEX;
+    v.inputs = in;
+    v.input_count = 2;
+    v.outputs = outs;
+    v.output_count = 2;
+    memset(out, 0xee, sizeof(out));
+    size = dxil_validation_write(out, sizeof(out), &v);
+    check(size == 188, "validation: the size");
+    check(word_at(out, 0) == 36, "validation: the runtime info's size");
+    check(out[4] == 1, "validation: a position is written");
+    check(word_at(out, 20) == 0 && word_at(out, 24) == 0xfffffffful, "validation: any lane count");
+    check(out[28] == 1 && out[29] == 0, "validation: a vertex shader, no view id");
+    check(out[32] == 2 && out[33] == 2 && out[34] == 0 && out[35] == 2 && out[36] == 2 &&
+              out[37] == 0,
+          "validation: two inputs and outputs, two rows each");
+    check(word_at(out, 40) == 0, "validation: no resources");
+    check(word_at(out, 44) == 20 && memcmp(out + 48, "\0POSITION\0TEXCOORD\0\0", 20) == 0,
+          "validation: the string table, the empty string first, a name once");
+    check(word_at(out, 68) == 4, "validation: four semantic indices");
+    check(word_at(out, 88) == 16, "validation: an element's size");
+    /* The position in: name at 1, index 0, one row, row 0, three columns allocated, arbitrary,
+     * float */
+    check(word_at(out, 92) == 1 && word_at(out, 96) == 0 && out[100] == 1 && out[101] == 0 &&
+              out[102] == (3 | 1 << 6) && out[103] == 0 && out[104] == 3 && out[105] == 0,
+          "validation: the position in");
+    check(word_at(out, 108) == 10 && word_at(out, 112) == 1 && out[117] == 1 &&
+              out[118] == (2 | 1 << 6),
+          "validation: the coordinate in");
+    check(word_at(out, 124) == 0 && word_at(out, 128) == 2 && out[134] == (4 | 1 << 6) &&
+              out[135] == DXIL_SEMANTIC_POSITION && out[137] == 4,
+          "validation: the position out has no name of its own, and its interpolation");
+    check(word_at(out, 140) == 10 && out[149] == 1 && out[153] == 2,
+          "validation: the coordinate out shares the name");
+    /* Inputs read: row 0 columns 0 to 2, row 1 columns 0 and 1. Outputs written: row 0 all,
+     * row 1 column 0. */
+    for (i = 0; i < 8; i++) {
+        const unsigned long want = (i < 3 || i == 4 || i == 5) ? 0x1ful : 0;
+        if (word_at(out, 156 + i * 4) != want) {
+            printf("dxil_parts_test: validation: what depends on input component %u\n", i);
+            failures++;
+        }
+    }
+    check(out[188] == 0xee, "validation: nothing written past the part");
+    check(dxil_validation_write(out, 187, &v) == 0, "validation: too small a buffer is refused");
+
+    /* A pixel shader: a resource, depth written, no inputs to depend on */
+    resource.type = DXIL_RESOURCE_SRV_TYPED;
+    resource.space = 0;
+    resource.lower = 3;
+    resource.upper = 3;
+    outs[0] = element("SV_Target", 0, DXIL_SEMANTIC_TARGET, 0, 4, 0xf, 0);
+    v.kind = DXIL_SHADER_PIXEL;
+    v.inputs = NULL;
+    v.input_count = 0;
+    v.output_count = 1;
+    v.resources = &resource;
+    v.resource_count = 1;
+    v.depth_output = 1;
+    size = dxil_validation_write(out, sizeof(out), &v);
+    /* 4 + 36 + 4, 4 + 16 for the resource, 4 + 4 of strings, 4 + 4 of indices, 4 + 16 */
+    check(size == 100, "pixel: the size");
+    check(out[4] == 1 && out[5] == 0 && out[28] == 0, "pixel: depth written, a pixel shader");
+    check(word_at(out, 40) == 1 && word_at(out, 44) == 16 &&
+              word_at(out, 48) == DXIL_RESOURCE_SRV_TYPED && word_at(out, 52) == 0 &&
+              word_at(out, 56) == 3 && word_at(out, 60) == 3,
+          "pixel: the resource");
+    check(word_at(out, 64) == 4 && word_at(out, 68) == 0, "pixel: an empty string table");
+    check(out[95] == DXIL_SEMANTIC_TARGET, "pixel: the target");
+    v.kind = DXIL_SHADER_COMPUTE;
+    check(dxil_validation_write(out, sizeof(out), &v) == 0, "a stage not written yet is refused");
+
+    if (failures) {
+        return 1;
+    }
+    printf("dxil_parts_test: ok\n");
+    return 0;
+}

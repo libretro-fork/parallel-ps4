@@ -155,6 +155,13 @@ for san in address,undefined thread; do
         libretro/tests/dxil_container_test.c src/shader_recompiler/backend/dxil/dxil_bitstream.c \
         src/shader_recompiler/backend/dxil/dxil_container.c -o "$OUT/$name"
     "$OUT/$name"
+    # DXIL: the signature and validation parts of the container, byte for byte
+    name=dxil_parts_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_parts_test.c src/shader_recompiler/backend/dxil/dxil_parts.c \
+        -o "$OUT/$name"
+    "$OUT/$name"
     # DXIL: the module builder, and its bitcode as LLVM's own disassembler reads it, where
     # that is installed
     name=dxil_module_test-$(echo $san | tr , -)
