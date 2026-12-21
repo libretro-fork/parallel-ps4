@@ -283,6 +283,48 @@ for san in address,undefined thread; do
         done
         echo "dxil_shader_test: dxil-spirv takes both containers and gives the shaders written"
     fi
+    # DXIL: the IR translated (dxil_emit.c), on programs laid flat by hand; its shaders go
+    # the same two ways as the renderer's own
+    name=dxil_emit_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_emit_test.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
+            dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) -o "$OUT/$name"
+    rm -rf "$OUT/dxil_emit" && mkdir -p "$OUT/dxil_emit"
+    "$OUT/$name" "$OUT/dxil_emit"
+    if [ -n "$dxil_spirv" ]; then
+        "$dxil_spirv" "$OUT/dxil_emit/branch_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/branch_ps.glsl"
+        "$dxil_spirv" "$OUT/dxil_emit/loop_vs.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/loop_vs.glsl"
+        for line in \
+            'layout(location = 3) in vec4 TEXCOORD_2;' \
+            'TEXCOORD_2.x + TEXCOORD_2.y;' \
+            '* 0.5;' \
+            '> 0.25)' \
+            '= sqrt(' \
+            'SV_Target.y = abs(TEXCOORD_2.x);' \
+            'isnan(TEXCOORD_2.y)' \
+            'SV_Target.w = 1.0;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/branch_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        for line in \
+            'layout(location = 3) out vec4 TEXCOORD_2;' \
+            'for (;;)' \
+            '* 3u);' \
+            '>= 4u;' \
+            '!= 0u)) ? (' \
+            '+ 7u) :' \
+            '= (-0.0) - ' \
+            'gl_Position.z = 0.5;' \
+            'TEXCOORD_2.x = uintBitsToFloat(~'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/loop_vs.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        echo "dxil_emit_test: dxil-spirv gives both translated shaders as written"
+    fi
     # And through Microsoft's validator, where DXIL_VALIDATOR names its library (libdxil.so
     # of DirectXShaderCompiler): the module by DXIL's rules, every part of the container
     # against the one the validator makes from the module, and the digest against its own
@@ -290,7 +332,8 @@ for san in address,undefined thread; do
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
             -Wno-long-long tools/dxil_validate.c -o "$OUT/dxil_validate" -ldl
         "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
-            "$OUT/dxil_shader/colour_ps.dxil"
+            "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
+            "$OUT/dxil_emit/loop_vs.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
@@ -927,6 +970,14 @@ for san in address,undefined thread; do
         -o "$OUT/ovl_invdialog_test" -lm -lpthread
     "$OUT/ovl_invdialog_test"
 done
+# The IR's opcodes as C has them are the IR's own list: the header kept in the tree is what
+# its generator makes of opcodes.inc now
+if ! sh tools/gen_dxil_ir_opcodes.sh |
+    cmp -s - src/shader_recompiler/backend/dxil/dxil_ir_opcodes.h; then
+    echo "dxil_ir_opcodes.h is not what tools/gen_dxil_ir_opcodes.sh makes of opcodes.inc"
+    exit 1
+fi
+echo "dxil_ir_opcodes.h: as generated"
 # The seam holds: outside its own folder nothing names the Vulkan rasterizer, presenter or
 # frame, or takes their headers (video_core/gpu_backend.h is how they are reached)
 if grep -rnE 'Vulkan::(Rasterizer|Presenter|Frame)|renderer_vulkan/vk_(rasterizer|presenter)\.h' \

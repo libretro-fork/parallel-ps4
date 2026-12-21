@@ -1,0 +1,303 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The IR to DXIL (dxil_emit.c), on programs laid flat by hand as the recompiler will lay a
+ * game's: a pixel shader with a branch and a phi, and a vertex shader with a loop, integer
+ * arithmetic, vectors made and taken apart, and conversions. Checked here: each is translated
+ * and makes a container that holds together; a program with something not translated yet is
+ * refused, with the instruction named; too little working memory is refused. With a directory
+ * as argument the containers are written out: run.sh gives them to Microsoft's validator and
+ * to dxil-spirv where those are to be had, and looks for what the shaders have to come out
+ * as. */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "shader_recompiler/backend/dxil/dxil_container.h"
+#include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_shader.h"
+
+#include "dxil_bitcode_walk.h"
+
+static int failures;
+
+static void check(int ok, const char* what) {
+    if (!ok) {
+        printf("dxil_emit_test: %s\n", what);
+        failures++;
+    }
+}
+
+/* A program being put together */
+static dxil_ir_value_t args[512];
+static dxil_ir_inst_t insts[128];
+static dxil_ir_block_t blocks[8];
+static dxil_ir_node_t nodes[16];
+static dxil_ir_program_t program;
+
+static dxil_ir_value_t value_of(uint32_t type, uint64_t payload) {
+    dxil_ir_value_t v;
+    v.type = type;
+    v.reserved = 0;
+    v.payload = payload;
+    return v;
+}
+
+#define INST(index) value_of(DXIL_IR_TYPE_OPAQUE, index)
+#define U1(v) value_of(DXIL_IR_TYPE_U1, v)
+#define U32(v) value_of(DXIL_IR_TYPE_U32, v)
+#define F32(bits) value_of(DXIL_IR_TYPE_F32, bits)
+#define ATTRIBUTE(a) value_of(DXIL_IR_TYPE_ATTRIBUTE, a)
+#define FROM(block) value_of(DXIL_IR_TYPE_VOID, block)
+
+#define HALF 0x3f000000u
+#define QUARTER 0x3e800000u
+#define ONE 0x3f800000u
+
+static void begin(enum dxil_shader_kind stage) {
+    memset(&program, 0, sizeof(program));
+    program.stage = stage;
+    program.nodes = nodes;
+    program.blocks = blocks;
+    program.insts = insts;
+    program.args = args;
+}
+
+/* An instruction with @count operands, at the end of the block being filled; its place */
+static uint32_t add(unsigned opcode, uint32_t type, unsigned count, ...) {
+    dxil_ir_inst_t* const inst = &insts[program.inst_count];
+    va_list list;
+    unsigned i;
+    inst->opcode = (uint16_t)opcode;
+    inst->arg_count = (uint16_t)count;
+    inst->type = type;
+    inst->first_arg = program.arg_count;
+    inst->flags = 0;
+    va_start(list, count);
+    for (i = 0; i < count; i++) {
+        args[program.arg_count++] = va_arg(list, dxil_ir_value_t);
+    }
+    va_end(list);
+    blocks[program.block_count - 1].inst_count++;
+    return program.inst_count++;
+}
+
+static uint32_t block(void) {
+    blocks[program.block_count].first_inst = program.inst_count;
+    blocks[program.block_count].inst_count = 0;
+    return program.block_count++;
+}
+
+static void node(unsigned type, uint32_t a, uint32_t merge, uint32_t other,
+                 dxil_ir_value_t condition) {
+    dxil_ir_node_t* const n = &nodes[program.node_count++];
+    n->type = type;
+    n->block = a;
+    n->merge = merge;
+    n->other = other;
+    n->condition = condition;
+}
+
+/* A pixel shader: a branch, and a value that comes one of two ways */
+static void build_pixel(void) {
+    uint32_t t, u, m, c, root, phi, mag;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    t = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 2), U32(0), U32(0));
+    u = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 2), U32(1), U32(0));
+    m = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(t), INST(u));
+    m = add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, INST(m), F32(HALF));
+    c = add(DXIL_IR_OP_FPOrdGreaterThan32, DXIL_IR_TYPE_U1, 2, INST(m), F32(QUARTER));
+    block();
+    root = add(DXIL_IR_OP_FPSqrt, DXIL_IR_TYPE_F32, 1, INST(m));
+    block();
+    phi = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_F32, 4, FROM(0), INST(m), FROM(1), INST(root));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(phi), U32(0));
+    mag = add(DXIL_IR_OP_FPAbs32, DXIL_IR_TYPE_F32, 1, INST(t));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(mag), U32(1));
+    add(DXIL_IR_OP_DiscardCond, DXIL_IR_TYPE_VOID, 1,
+        INST(add(DXIL_IR_OP_FPIsNan32, DXIL_IR_TYPE_U1, 1, INST(u))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(0), U32(2));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_IF, 1, 2, 0, INST(c));
+    node(DXIL_IR_NODE_BLOCK, 1, 0, 0, U1(0));
+    node(DXIL_IR_NODE_END_IF, 0, 2, 0, U1(0));
+    node(DXIL_IR_NODE_BLOCK, 2, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* A vertex shader: a loop over integers, a vector made and taken apart, conversions */
+static void build_vertex(void) {
+    uint32_t id, i, acc, acc2, done, i2, rem, f, vec, vec2, x, neg;
+    begin(DXIL_SHADER_VERTEX);
+    block();
+    id = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_VERTEX_ID), U32(0));
+    block();
+    /* The phis name values made further on: instructions 3 (the sum) and 5 (the count) */
+    i = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), U32(0), FROM(2), INST(6));
+    acc = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(0), INST(id), FROM(2), INST(4));
+    acc2 = add(DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, 2, INST(i), U32(3));
+    acc2 = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(acc), INST(acc2));
+    done = add(DXIL_IR_OP_UGreaterThanEqual32, DXIL_IR_TYPE_U1, 2, INST(i), U32(4));
+    block();
+    i2 = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(i), U32(1));
+    block();
+    rem = add(DXIL_IR_OP_SMod32, DXIL_IR_TYPE_U32, 2, INST(acc2), U32(7));
+    f = add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, INST(rem));
+    neg = add(DXIL_IR_OP_FPNeg32, DXIL_IR_TYPE_F32, 1, INST(f));
+    vec = add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, INST(f), INST(neg),
+              F32(0), F32(ONE));
+    vec2 = add(DXIL_IR_OP_CompositeInsertF32x4, DXIL_IR_TYPE_F32X4, 3, INST(vec), F32(HALF),
+               U32(2));
+    for (x = 0; x < 4; x++) {
+        const uint32_t part = add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2,
+                                  INST(vec2), U32(x));
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0), INST(part), U32(x));
+    }
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 2),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_BitwiseNot32, DXIL_IR_TYPE_U32, 1, INST(id))))),
+        U32(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 2),
+        INST(add(DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, 3, INST(done), INST(f), INST(neg))),
+        U32(1));
+    check(i == 1 && acc2 == 4 && i2 == 6, "the instructions the loop's phis name");
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_LOOP, 1, 3, 2, U1(0));
+    node(DXIL_IR_NODE_BLOCK, 1, 0, 0, U1(0));
+    node(DXIL_IR_NODE_BREAK, 0, 3, 2, INST(done));
+    node(DXIL_IR_NODE_BLOCK, 2, 0, 0, U1(0));
+    node(DXIL_IR_NODE_REPEAT, 1, 3, 0, U1(1));
+    node(DXIL_IR_NODE_BLOCK, 3, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+static const dxil_limits_t limits = {32, 64, 16, 128, 128, 256, 8, 128, 512, 16, 1024};
+
+static void translate(const char* dir, const char* file, int pixel) {
+    static unsigned char out[8192];
+    static dxil_emit_result_t result;
+    const size_t storage_size = dxil_module_storage(&limits);
+    void* const storage = malloc(storage_size);
+    const size_t scratch_size = dxil_emit_scratch_size(&program);
+    void* const scratch = malloc(scratch_size ? scratch_size : 1);
+    dxil_module_t* module;
+    size_t size;
+    if (!storage || !scratch) {
+        printf("dxil_emit_test: no memory\n");
+        exit(1);
+    }
+    module = dxil_module_init(storage, storage_size, &limits);
+    check(module != NULL, "a module");
+    check(dxil_emit(&program, module, scratch, scratch_size - 1, &result) == 0,
+          "too little working memory is refused");
+    dxil_module_reset(module);
+    if (!dxil_emit(&program, module, scratch, scratch_size, &result)) {
+        printf("dxil_emit_test: %s refused at instruction %u, opcode %u\n", file,
+               (unsigned)result.refused_inst, (unsigned)result.refused_opcode);
+        failures++;
+    } else {
+        memset(out, 0xee, sizeof(out));
+        size = dxil_shader_write(out, sizeof(out) - 1, &result.shader, module);
+        check(size != 0 && dxil_container_valid(out, size) && out[size] == 0xee,
+              "the translated shader makes a container that holds together");
+        check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
+              "the stage");
+        if (pixel) {
+            check(result.shader.input_count == 1 && result.inputs[0].row == 3 &&
+                      result.inputs[0].index == 2 && result.inputs[0].used == 3 &&
+                      result.shader.output_count == 1 && result.outputs[0].used == 0xf,
+                  "pixel: parameter 2 in register 3 with two columns read, one target");
+        } else {
+            check(result.shader.input_count == 1 &&
+                      result.inputs[0].semantic == DXIL_SEMANTIC_VERTEX_ID &&
+                      result.shader.output_count == 2 &&
+                      result.outputs[0].semantic == DXIL_SEMANTIC_POSITION &&
+                      result.outputs[1].row == 3 && result.outputs[1].used == 3,
+                  "vertex: the vertex's number in, the position and parameter 2 out");
+        }
+        check(save(dir, file, out, size), "the container is written out");
+    }
+    free(scratch);
+    free(storage);
+}
+
+/* What is not translated is refused, and says where */
+static void refusals(void) {
+    static dxil_emit_result_t result;
+    const size_t storage_size = dxil_module_storage(&limits);
+    void* const storage = malloc(storage_size);
+    void* scratch;
+    dxil_module_t* module;
+    uint32_t at;
+    if (!storage) {
+        exit(1);
+    }
+    module = dxil_module_init(storage, storage_size, &limits);
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(0));
+    at = add(DXIL_IR_OP_ImageSampleImplicitLod, DXIL_IR_TYPE_F32X4, 1, U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+    scratch = malloc(dxil_emit_scratch_size(&program));
+    check(dxil_emit(&program, module, scratch, dxil_emit_scratch_size(&program), &result) == 0 &&
+              result.refused_inst == at &&
+              result.refused_opcode == DXIL_IR_OP_ImageSampleImplicitLod,
+          "an instruction not translated yet is refused and named");
+    free(scratch);
+
+    /* An output the stage does not have */
+    dxil_module_reset(module);
+    begin(DXIL_SHADER_VERTEX);
+    block();
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+    scratch = malloc(dxil_emit_scratch_size(&program));
+    check(dxil_emit(&program, module, scratch, dxil_emit_scratch_size(&program), &result) == 0 &&
+              result.refused_opcode == DXIL_IR_OP_COUNT,
+          "a vertex shader writing a render target is refused");
+    free(scratch);
+
+    /* A block left without an ending */
+    dxil_module_reset(module);
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    scratch = malloc(dxil_emit_scratch_size(&program));
+    check(dxil_emit(&program, module, scratch, dxil_emit_scratch_size(&program), &result) == 0,
+          "a program that does not end is refused");
+    free(scratch);
+    free(storage);
+}
+
+int main(int argc, char** argv) {
+    const char* const dir = argc > 1 ? argv[1] : NULL;
+    (void)for_llvm; /* the shared reader's, for the tests that give llvm-dis a module */
+    build_pixel();
+    translate(dir, "branch_ps.dxil", 1);
+    build_vertex();
+    translate(dir, "loop_vs.dxil", 0);
+    refusals();
+    if (failures) {
+        return 1;
+    }
+    printf("dxil_emit_test: ok\n");
+    return 0;
+}

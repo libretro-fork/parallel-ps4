@@ -1,0 +1,122 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* A shader's IR laid flat for C: the program the recompiler has made (IR::Program, after its
+ * passes), as arrays a C89 backend walks without knowing the C++ it came from. The recompiler
+ * fills one in a single pass over the program; nothing here owns memory.
+ *
+ * Numbers are the IR's own: an opcode is IR::Opcode (dxil_ir_opcodes.h, made from the IR's
+ * list), a type is IR::Type's bits, a syntax node's kind is IR::AbstractSyntaxNode::Type, an
+ * attribute is IR::Attribute. */
+
+#ifndef SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_H
+#define SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <retro_common_api.h>
+
+#include "shader_recompiler/backend/dxil/dxil_container.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_opcodes.h"
+
+RETRO_BEGIN_DECLS
+
+/* IR::Type */
+#define DXIL_IR_TYPE_VOID 0u
+#define DXIL_IR_TYPE_OPAQUE (1u << 0) /* an instruction's result */
+#define DXIL_IR_TYPE_ATTRIBUTE (1u << 4)
+#define DXIL_IR_TYPE_U1 (1u << 6)
+#define DXIL_IR_TYPE_U8 (1u << 7)
+#define DXIL_IR_TYPE_U16 (1u << 8)
+#define DXIL_IR_TYPE_U32 (1u << 9)
+#define DXIL_IR_TYPE_U64 (1u << 10)
+#define DXIL_IR_TYPE_F16 (1u << 11)
+#define DXIL_IR_TYPE_F32 (1u << 12)
+#define DXIL_IR_TYPE_F64 (1u << 13)
+#define DXIL_IR_TYPE_U32X2 (1u << 14)
+#define DXIL_IR_TYPE_U32X3 (1u << 15)
+#define DXIL_IR_TYPE_U32X4 (1u << 16)
+#define DXIL_IR_TYPE_F16X2 (1u << 17)
+#define DXIL_IR_TYPE_F16X3 (1u << 18)
+#define DXIL_IR_TYPE_F16X4 (1u << 19)
+#define DXIL_IR_TYPE_F32X2 (1u << 20)
+#define DXIL_IR_TYPE_F32X3 (1u << 21)
+#define DXIL_IR_TYPE_F32X4 (1u << 22)
+#define DXIL_IR_TYPE_F64X2 (1u << 23)
+#define DXIL_IR_TYPE_F64X3 (1u << 24)
+#define DXIL_IR_TYPE_F64X4 (1u << 25)
+
+/* IR::Attribute, the ones named here */
+#define DXIL_IR_ATTRIBUTE_RENDER_TARGET0 0u /* to 7 */
+#define DXIL_IR_ATTRIBUTE_POSITION0 12u
+#define DXIL_IR_ATTRIBUTE_PARAM0 32u /* to 63 */
+#define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
+#define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
+#define DXIL_IR_ATTRIBUTE_FRAG_COORD 78u
+
+/* An operand: an instruction's result (type OPAQUE, @payload the instruction's place in the
+ * program's instructions), or a value of its own (@payload its bits: a float's as it is
+ * stored, an attribute's number). In a phi, where a value comes from is given as a value too:
+ * type VOID, @payload the block. */
+typedef struct dxil_ir_value {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t payload;
+} dxil_ir_value_t;
+
+typedef struct dxil_ir_inst {
+    uint16_t opcode;    /* enum dxil_ir_opcode */
+    uint16_t arg_count; /* a phi's: a block and a value for each way in */
+    uint32_t type;      /* what it gives, with a phi's worked out from what goes in */
+    uint32_t first_arg; /* its operands' place in the program's operands */
+    uint32_t flags;     /* the instruction's flags word, as the IR has it */
+} dxil_ir_inst_t;
+
+typedef struct dxil_ir_block {
+    uint32_t first_inst;
+    uint32_t inst_count;
+} dxil_ir_block_t;
+
+/* IR::AbstractSyntaxNode::Type */
+enum dxil_ir_node_type {
+    DXIL_IR_NODE_BLOCK = 0,
+    DXIL_IR_NODE_IF = 1,
+    DXIL_IR_NODE_END_IF = 2,
+    DXIL_IR_NODE_LOOP = 3,
+    DXIL_IR_NODE_REPEAT = 4,
+    DXIL_IR_NODE_BREAK = 5,
+    DXIL_IR_NODE_RETURN = 6,
+    DXIL_IR_NODE_UNREACHABLE = 7
+};
+
+/* A node of the program's structure, in order. The blocks each kind names:
+ *   BLOCK    @block: its instructions run here
+ *   IF       @block the body, @merge where both ways meet again; @condition
+ *   END_IF   @merge
+ *   LOOP     @block the body, @other the block that continues, @merge the way out
+ *   REPEAT   @block the loop's header, @merge the way out; @condition to go round again
+ *   BREAK    @merge the way out, @other where to go on; @condition to leave */
+typedef struct dxil_ir_node {
+    uint32_t type; /* enum dxil_ir_node_type */
+    uint32_t block;
+    uint32_t merge;
+    uint32_t other;
+    dxil_ir_value_t condition;
+} dxil_ir_node_t;
+
+typedef struct dxil_ir_program {
+    enum dxil_shader_kind stage;
+    const dxil_ir_node_t* nodes;
+    uint32_t node_count;
+    const dxil_ir_block_t* blocks;
+    uint32_t block_count;
+    const dxil_ir_inst_t* insts;
+    uint32_t inst_count;
+    const dxil_ir_value_t* args;
+    uint32_t arg_count;
+} dxil_ir_program_t;
+
+RETRO_END_DECLS
+
+#endif

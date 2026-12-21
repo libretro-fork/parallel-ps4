@@ -87,8 +87,31 @@ the held/busy protocol do not change.
    rasterizer: their shared logic moves down in step 7.
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
    frontend. A blank frame and the overlays, no guest draws.
-6. The IR to DXIL: control flow and scalar arithmetic; buffers, constants and attributes; images
-   and samplers; then tessellation, geometry shaders and the rest.
+6. The IR to DXIL. **In the tree, a first part** (`dxil_ir.h`, `dxil_emit.c`): the flat C
+   view of a program (blocks, instructions, operands and the structure's nodes, with the IR's
+   own numbers; the opcodes as C are generated from `opcodes.inc` and checked against it), and
+   the translator for: the structure (blocks, if, loop, break, repeat, return) and phis;
+   vectors, which DXIL does not have, as their components, so that making, taking apart and
+   shuffling one is no instruction; integer and float arithmetic, bit operations, shifts,
+   comparisons, selects, the logical operations, the conversions between 32-bit integers,
+   floats and doubles and the bit casts; the float functions DXIL has as one operation (abs,
+   saturate, sqrt, reciprocal sqrt, sin, cos, exp2, log2, fract, the four roundings, min,
+   max, is-NaN, is-infinite) and integer min and max; discard; and reading and writing the
+   stage's attributes for vertex and pixel shaders (parameters, position, targets, the
+   vertex's and instance's numbers), from which the signatures are made. The position is in
+   register 0, parameter n in n + 1, target n in n, the same in the stage that writes and
+   the one that reads. Anything else is refused with the instruction named, so that a shader
+   is never half translated. Float arithmetic carries no fast-math flags: it is exact, as
+   the SPIR-V is where it is marked no-contraction. **To do**, in this order: filling the
+   flat view from a game's program (`recompiler.cpp`) and running real shaders through it;
+   the loop budget; 8, 16 and 64-bit values; the rest of the float and integer operations
+   with their NaN and range rules matched to the SPIR-V backend's; the pack and unpack
+   operations; the other attributes and stages; then buffers and constants; images and
+   samplers; then tessellation, geometry shaders and the rest.
+
+   The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
+   can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5
+   can: no Direct3D 12 runs there, and the distribution's wine does not start in it.
 7. The caches and the rasterizer, each piece of shared logic moved down before it is used twice.
 8. The host passes in DXIL.
 

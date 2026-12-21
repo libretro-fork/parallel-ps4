@@ -1,0 +1,48 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* A shader's IR to DXIL: the flat program (dxil_ir.h) into a module, with the shader's
+ * description for the container's parts. DXIL has no vectors: a vector of the IR is its
+ * components, each a value of its own, and making, taking apart and shuffling one costs no
+ * instruction. Plain C89, nothing allocated: the working memory is the caller's.
+ *
+ * What is translated so far is said in docs/d3d12_renderer.md; a program with anything else in
+ * it is refused, with the instruction that stopped it. */
+
+#ifndef SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_EMIT_H
+#define SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_EMIT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <retro_common_api.h>
+
+#include "shader_recompiler/backend/dxil/dxil_ir.h"
+#include "shader_recompiler/backend/dxil/dxil_module.h"
+#include "shader_recompiler/backend/dxil/dxil_parts.h"
+
+RETRO_BEGIN_DECLS
+
+typedef struct dxil_emit_result {
+    /* The shader, for dxil_shader_write: its signatures are the two arrays below */
+    dxil_validation_t shader;
+    dxil_signature_element_t inputs[DXIL_SIGNATURE_ELEMENTS_MAX];
+    dxil_signature_element_t outputs[DXIL_SIGNATURE_ELEMENTS_MAX];
+    /* When it is refused: the instruction (its place in the program) and its opcode, or
+     * DXIL_IR_OP_COUNT when it was not an instruction that stopped it */
+    uint32_t refused_inst;
+    uint32_t refused_opcode;
+} dxil_emit_result_t;
+
+/* The bytes of working memory translating @program takes */
+size_t dxil_emit_scratch_size(const dxil_ir_program_t* program);
+
+/* Translates @program into @module (empty, with room for it), metadata and all: the module is
+ * then ready for dxil_shader_write with @result->shader. Returns 0 if the program is refused
+ * or the module has no room; @result says which instruction when it was one. */
+int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scratch,
+              size_t scratch_size, dxil_emit_result_t* result);
+
+RETRO_END_DECLS
+
+#endif
