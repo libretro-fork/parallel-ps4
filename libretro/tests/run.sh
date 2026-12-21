@@ -155,6 +155,15 @@ for san in address,undefined thread; do
         libretro/tests/dxil_container_test.c src/shader_recompiler/backend/dxil/dxil_bitstream.c \
         src/shader_recompiler/backend/dxil/dxil_container.c -o "$OUT/$name"
     "$OUT/$name"
+    # The seam between the emulated GPU and its renderer: every entry reached with its
+    # arguments in order, called by name (one renderer) and through the table (Windows)
+    for how in "" -DGPU_BACKEND_DISPATCH; do
+        name=gpu_backend_test$how-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -fno-omit-frame-pointer -fsanitize=$san $how -Isrc -I$L/include \
+            libretro/tests/gpu_backend_test.c -o "$OUT/$name"
+        "$OUT/$name"
+    done
     # DXIL: the signature and validation parts of the container, byte for byte
     name=dxil_parts_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
@@ -904,3 +913,12 @@ for san in address,undefined thread; do
         -o "$OUT/ovl_invdialog_test" -lm -lpthread
     "$OUT/ovl_invdialog_test"
 done
+# The seam holds: outside its own folder nothing names the Vulkan rasterizer or takes its
+# header (video_core/gpu_backend.h is how it is reached)
+if grep -rnE 'Vulkan::Rasterizer|renderer_vulkan/vk_rasterizer\.h' src libretro \
+    --include='*.h' --include='*.c' --include='*.cpp' |
+    grep -v '^src/video_core/renderer_vulkan/'; then
+    echo "gpu_backend: the Vulkan rasterizer is named outside the Vulkan renderer"
+    exit 1
+fi
+echo "gpu_backend: nothing outside the Vulkan renderer names its rasterizer"

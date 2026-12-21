@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/elf_info.h"
@@ -10,7 +11,7 @@
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/process.h"
 #include "core/memory.h"
-#include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/gpu_backend.h"
 
 namespace Core {
 
@@ -190,7 +191,7 @@ void MemoryManager::PublishMappedRuns(VAddr lo, VAddr hi) {
 void MemoryManager::SetPrtArea(u32 id, VAddr address, u64 size) {
     PrtArea& area = prt_areas[id];
     if (area.mapped) {
-        rasterizer->UnmapMemory(area.start, area.end - area.start);
+        gpu_rasterizer_unmap_memory(rasterizer, area.start, area.end - area.start);
     }
 
     area.start = address;
@@ -199,7 +200,7 @@ void MemoryManager::SetPrtArea(u32 id, VAddr address, u64 size) {
 
     // Pretend the entire PRT area is mapped to avoid GPU tracking errors.
     // The caches will use CopySparseMemory to fetch data which avoids unmapped areas.
-    rasterizer->MapMemory(address, size);
+    gpu_rasterizer_map_memory(rasterizer, address, size);
 }
 
 void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
@@ -430,7 +431,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
         // Early unmap from GPU to avoid deadlocking.
         for (auto& [addr, unmap_size] : remove_list) {
             if (IsValidGpuMapping(addr, unmap_size)) {
-                rasterizer->UnmapMemory(addr, unmap_size);
+                gpu_rasterizer_unmap_memory(rasterizer, addr, unmap_size);
             }
         }
 
@@ -542,7 +543,7 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
 
             // Perform an address space mapping for each physical area
             void* out_addr = impl.Map(current_addr, size_to_map, new_dmem_area.base);
-            rasterizer->RegisterMemory(current_addr, size_to_map);
+            gpu_rasterizer_register_memory(rasterizer, current_addr, size_to_map);
 
             handle = MergeAdjacent(dmem_map, new_dmem_handle);
             current_addr += size_to_map;
@@ -559,7 +560,7 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
 #endif
         change.Publish();
         if (IsValidGpuMapping(mapped_addr, size)) {
-            rasterizer->MapMemory(mapped_addr, size);
+            gpu_rasterizer_map_memory(rasterizer, mapped_addr, size);
         }
 
         return ORBIS_OK;
@@ -685,7 +686,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
         // there went when it was unmapped. Unreal Engine's allocator maps 16 KiB pages into
         // reserved space by the thousand while a level streams in
         if (IsValidGpuMapping(virtual_addr, size) && !HoldsNoMemory(virtual_addr, size)) {
-            rasterizer->UnmapMemory(virtual_addr, size);
+            gpu_rasterizer_unmap_memory(rasterizer, virtual_addr, size);
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
@@ -730,7 +731,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
 
                 // Perform an address space mapping for each physical area
                 void* out_addr = impl.Map(current_addr, size_to_map, new_fmem_area.base, is_exec);
-                rasterizer->RegisterMemory(current_addr, size_to_map);
+                gpu_rasterizer_register_memory(rasterizer, current_addr, size_to_map);
 
                 // Merge this handle with adjacent areas
                 handle = MergeAdjacent(fmem_map, new_fmem_handle);
@@ -786,7 +787,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
             // Flexible address space mappings were performed while finding direct memory areas.
             if (type != VMAType::Flexible) {
                 impl.Map(mapped_addr, size, phys_addr, is_exec);
-                rasterizer->RegisterMemory(mapped_addr, size);
+                gpu_rasterizer_register_memory(rasterizer, mapped_addr, size);
             }
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
@@ -796,7 +797,7 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
 
             // If this is not a reservation, then map to GPU and address space
             if (IsValidGpuMapping(mapped_addr, size)) {
-                rasterizer->MapMemory(mapped_addr, size);
+                gpu_rasterizer_map_memory(rasterizer, mapped_addr, size);
             }
         }
 
@@ -885,7 +886,7 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
         // there went when it was unmapped. Unreal Engine's allocator maps 16 KiB pages into
         // reserved space by the thousand while a level streams in
         if (IsValidGpuMapping(virtual_addr, size) && !HoldsNoMemory(virtual_addr, size)) {
-            rasterizer->UnmapMemory(virtual_addr, size);
+            gpu_rasterizer_unmap_memory(rasterizer, virtual_addr, size);
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
@@ -932,7 +933,7 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
                           std::bit_cast<u32>(prot), map_ctx);
         if (prot != Core::MemoryProt::CpuRead) {
             // read-only mappings cannot be registered with userfaultfd in writeprotect mode
-            rasterizer->RegisterMemory(mapped_addr, size);
+            gpu_rasterizer_register_memory(rasterizer, mapped_addr, size);
         }
 
         *out_addr = std::bit_cast<void*>(mapped_addr);
@@ -957,7 +958,7 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
 
         // Perform early GPU unmap to avoid potential deadlocks
         if (IsValidGpuMapping(virtual_addr, size)) {
-            rasterizer->UnmapMemory(virtual_addr, size);
+            gpu_rasterizer_unmap_memory(rasterizer, virtual_addr, size);
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
@@ -1021,7 +1022,7 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
         // Unmap from address space
         u64 size_to_unmap = size;
         VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
-        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+        gpu_rasterizer_register_memory(rasterizer, unmapped_addr, size_to_unmap);
 
         return ORBIS_OK;
     });
@@ -1045,7 +1046,7 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
 
         // If the requested range has GPU access, unmap from GPU.
         if (IsValidGpuMapping(virtual_addr, size)) {
-            rasterizer->UnmapMemory(virtual_addr, size);
+            gpu_rasterizer_unmap_memory(rasterizer, virtual_addr, size);
         }
 
         // The maps change from here; the GPU thread's runs are published when this ends
@@ -1121,7 +1122,7 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
         // Unmap the memory region.
         u64 size_to_unmap = size_in_vma;
         VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
-        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
+        gpu_rasterizer_register_memory(rasterizer, unmapped_addr, size_to_unmap);
     }
     return size_in_vma;
 }
@@ -1653,12 +1654,12 @@ s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPool
 
 void MemoryManager::InvalidateMemory(const VAddr addr, const u64 size) const {
     if (rasterizer) {
-        rasterizer->InvalidateMemory(addr, size);
+        gpu_rasterizer_invalidate_memory(rasterizer, addr, size, 0);
     }
 }
 
 bool MemoryManager::TouchesGpuMemory(const VAddr addr, const u64 size) const {
-    return rasterizer && rasterizer->TouchesMapped(addr, size);
+    return rasterizer && gpu_rasterizer_touches_mapped(rasterizer, addr, size);
 }
 
 VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {

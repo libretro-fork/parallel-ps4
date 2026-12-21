@@ -18,9 +18,7 @@
 #include "core/memory_map_generation.h"
 #endif
 
-namespace Vulkan {
-class Rasterizer;
-}
+struct gpu_rasterizer;
 
 namespace Libraries::Kernel {
 struct OrbisQueryInfo;
@@ -183,7 +181,7 @@ public:
     explicit MemoryManager();
     ~MemoryManager();
 
-    void SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
+    void SetRasterizer(gpu_rasterizer* rasterizer_) {
         rasterizer = rasterizer_;
     }
 
@@ -422,8 +420,8 @@ private:
     u32 search_hint_next = 0;
     /// Everything that reads or changes the maps runs here, one at a time, from the game's
     /// threads (a Combiner: no lock, no thread parked on another's lock). The GPU thread, which
-    /// a change may be waiting on (rasterizer->UnmapMemory), never comes here: it writes through
-    /// the backing page table (TryWriteBacking) and looks up mapped_runs (ClampRangeSize).
+    /// a change may be waiting on (gpu_rasterizer_unmap_memory), never comes here: it writes
+    /// through the backing page table (TryWriteBacking) and looks up mapped_runs (ClampRangeSize).
     Common::Combiner maps;
     /// The runs of mapped memory, published at the end of every change (MapsChange)
     static constexpr unsigned MaxMappedRuns = 16384;
@@ -459,7 +457,7 @@ private:
     u64 flexible_usage{};
     u64 pool_budget{};
     s32 sdk_version{};
-    Vulkan::Rasterizer* rasterizer{};
+    gpu_rasterizer* rasterizer{};
 
     struct PrtArea {
         VAddr start;

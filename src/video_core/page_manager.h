@@ -8,9 +8,7 @@
 #include "common/types.h"
 #include "video_core/buffer_cache/region_definitions.h"
 
-namespace Vulkan {
-class Rasterizer;
-}
+struct gpu_rasterizer;
 
 namespace VideoCore {
 
@@ -28,7 +26,7 @@ class PageManager {
     static constexpr size_t PM_PAGE_SIZE = 1ULL << PM_PAGE_BITS;
 
 public:
-    explicit PageManager(Vulkan::Rasterizer* rasterizer);
+    explicit PageManager(gpu_rasterizer* rasterizer);
     ~PageManager();
 
     /// Register a range of mapped gpu memory.

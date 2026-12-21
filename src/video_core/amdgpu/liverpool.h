@@ -23,9 +23,7 @@
 #include "video_core/amdgpu/reg_blocks.h"
 #include "video_core/amdgpu/regs.h"
 
-namespace Vulkan {
-class Rasterizer;
-}
+struct gpu_rasterizer;
 
 struct VideoOutPort;
 
@@ -142,7 +140,7 @@ public:
     /// What the GPU is at, as text for a stall report (gnm_gpu_describe)
     void Describe(char* buf, size_t size) const;
 
-    void BindRasterizer(Vulkan::Rasterizer* rasterizer_) {
+    void BindRasterizer(gpu_rasterizer* rasterizer_) {
         rasterizer = rasterizer_;
     }
 
@@ -340,7 +338,7 @@ private:
     };
     /// A command taken from the stack runs, and its sender is told (or it is deleted)
     void RunCommand(Command* command);
-    /// The same on the thread that records, in order (Rasterizer::InOrder): *@data the
+    /// The same on the thread that records, in order (gpu_rasterizer_in_order): *@data the
     /// Command*
     static void RunCommandInOrder(void* ctx, const u32* data, u32 words);
 
@@ -392,7 +390,7 @@ private:
         static u8 constants_heap[48_KB];
     } cblock{};
 
-    Vulkan::Rasterizer* rasterizer{};
+    gpu_rasterizer* rasterizer{};
     VideoOutPort* vo_port{};
     const bool guest_markers_enabled;
     stop_thread_t process_thread = STOP_THREAD_INIT;

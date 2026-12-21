@@ -68,6 +68,16 @@ the held/busy protocol do not change.
    back. The one thing that can say the runtime takes what is written here. **In the tree;
    not run yet.** Each new kind of shader gets its case added here as it is written.
 4. The seam (`gpu_backend.h`), with the Vulkan renderer installed through it and unchanged.
+   **In the tree:** the rasterizer's half. The command processor, the memory manager and the
+   page tracker hold a `gpu_rasterizer_t` and call `gpu_rasterizer_<name>`; none of them
+   names the Vulkan rasterizer any more (run.sh checks). The entry points are one list in the
+   header, from which the table, the declarations and the callers' functions are all made.
+   Where there is one renderer the call is the Vulkan function by name, a direct call as
+   before; on Windows it goes through the rasterizer's table. The state callers read on their
+   own (the occlusion counts, whether the draw pipe runs, its frame count, whether markers
+   are wanted) lives in the `gpu_rasterizer_t` itself, inside the renderer's object, and is
+   read without a call as before. **To do:** the presenter's half, and choosing the renderer
+   (`gnm_gpu_create`).
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
    frontend. A blank frame and the overlays, no guest draws.
 6. The IR to DXIL: control flow and scalar arithmetic; buffers, constants and attributes; images

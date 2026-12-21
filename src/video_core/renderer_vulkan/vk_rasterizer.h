@@ -12,14 +12,15 @@
 #include <rthreads/retro_eventcount.h>
 
 #include "common/interval_set.h"
+#include "common/published.h"
 #include "common/target_addrs.h"
 #include "video_core/amdgpu/draw_ring.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_labels.h"
 #include "video_core/amdgpu/pending_writes.h"
-#include "video_core/buffer_cache/const_ring.h"
-#include "common/published.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/buffer_cache/const_ring.h"
+#include "video_core/gpu_backend.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -43,6 +44,13 @@ class Runtime;
 
 class Rasterizer {
 public:
+    /// What the rest of the core holds of the rasterizer (video_core/gpu_backend.h): the entry
+    /// points, and the state read without a call. First of the members, and its entry points
+    /// set as it is made: the page tracker is given it before the constructor's body runs
+    gpu_rasterizer_t gpu{&gpu_vk_rasterizer_ops};
+    static Rasterizer* FromGpu(gpu_rasterizer_t* r);
+    static const Rasterizer* FromGpu(const gpu_rasterizer_t* r);
+
     /// The draw pipe's, the read backs' and the occlusion queries' progress, as text for a
     /// stall report (Liverpool::Describe). Any thread; the numbers may be a moment apart.
     void DescribeProgress(char* buf, size_t size) const;
@@ -73,37 +81,6 @@ public:
 
     void DispatchDirect();
     void DispatchIndirect(VAddr address, u32 offset, u32 size);
-
-    /// @func inside a scope marker named for the command at @address: @format holds one
-    /// 0x%llx for it (and before it a %u for @queue). Named only when host markers are on.
-    template <typename Func>
-    void ScopeMarker(const char* format, const void* address, Func&& func) {
-        if (host_markers_enabled) {
-            char text[MarkerBytes];
-            const int n =
-                snprintf(text, sizeof(text), format,
-                         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address)));
-            ScopeMarkerBegin(MarkerText(text, n > 0 ? static_cast<size_t>(n) : 0));
-            func();
-            ScopeMarkerEnd();
-        } else {
-            func();
-        }
-    }
-    template <typename Func>
-    void ScopeMarker(const char* format, u32 queue, const void* address, Func&& func) {
-        if (host_markers_enabled) {
-            char text[MarkerBytes];
-            const int n =
-                snprintf(text, sizeof(text), format, queue,
-                         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address)));
-            ScopeMarkerBegin(MarkerText(text, n > 0 ? static_cast<size_t>(n) : 0));
-            func();
-            ScopeMarkerEnd();
-        } else {
-            func();
-        }
-    }
 
     /// A host marker's label made only when host markers are on, on the stack
     void HostMarkerBegin(const char* format, ...) SHAD_PRINTF(2, 3);
@@ -147,9 +124,7 @@ public:
     /// A) decodes, keeps the registers and picks each draw's pipeline, and a thread of the
     /// rasterizer's own (stage B) records it, and does everything else the GPU thread asks
     /// of the rasterizer, in the order asked. Null without it.
-    [[nodiscard]] bool PipeOn() const noexcept {
-        return pipe != nullptr;
-    }
+    /// Whether it runs is gpu.pipe_on.
     /// Whether this thread is the draw pipe's first (the GPU thread, with the pipe on)
     /// Stage A, the draw pipe on: the label (a fence's value) the packet just sent writes;
     /// @bytes 0: a write there whose value is not known now
@@ -171,19 +146,6 @@ public:
     /// on the thread that records: false when the host's occlusion queries are not to be had
     /// (the counters are then made up as before). See occlusion_book.h.
     bool OcclusionDump(VAddr addr, u32 pairs);
-    /// The occlusion results still to be written to the game's memory, and how many have been
-    /// (a count that wraps): any thread
-    int OcclusionPending() const {
-        return retro_atomic_load_acquire_int(&occlusion_pending);
-    }
-    u32 OcclusionDone() const {
-        return static_cast<u32>(retro_atomic_load_acquire_int(&occlusion_done));
-    }
-
-    /// Stage A passed on a flip of the game's: its count of the frames (target_addrs.h)
-    void OnFlipSent() {
-        ++pipe_frame;
-    }
     /// Before the GPU thread reads the game's memory where a write earlier in the stream may
     /// land (CondExec): with the draw pipe, waits until stage B has done those writes
     void BeforeMemoryRead();
@@ -219,8 +181,7 @@ private:
     VkQueryPool occlusion_pool{};
     occ_book_t* occlusion_book{};
     bool occlusion_precise{};
-    retro_atomic_int_t occlusion_pending{};
-    retro_atomic_int_t occlusion_done{};
+    /// (gpu.occlusion_pending and gpu.occlusion_done: read through the seam)
     retro_eventcount_t occlusion_ec{};
     /// Before and after a draw: counted in a slot if a window is open
     bool OcclusionBegin(VkCommandBuffer cmdbuf, u32* slot);
@@ -447,7 +408,8 @@ private:
                            u32 num_written);
     AmdGpu::Regs* pipe_regs{};
     target_addrs_t* pipe_targets{};
-    u32 pipe_frame{1};
+    /// Stage A's count of the game's frames is gpu.pipe_frame (target_addrs.h): a flip sent
+    /// counts one
     /// The targets stage A marked last, and in which frame: marked again only when they change
     u64 pipe_marked[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
     u32 pipe_marked_frame{};

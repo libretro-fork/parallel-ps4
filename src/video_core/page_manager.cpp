@@ -12,8 +12,8 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "core/signals.h"
+#include "video_core/gpu_backend.h"
 #include "video_core/page_manager.h"
-#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 #ifndef _WIN64
 #include <sys/mman.h>
@@ -87,7 +87,7 @@ struct PageManager::Impl {
     static constexpr size_t ADDRESS_BITS = 40;
     static constexpr size_t NUM_ADDRESS_PAGES = 1ULL << (40 - PM_PAGE_BITS);
     static constexpr size_t NUM_ADDRESS_LOCKS = NUM_ADDRESS_PAGES / NUM_REGION_PAGES;
-    inline static Vulkan::Rasterizer* rasterizer;
+    inline static gpu_rasterizer* rasterizer;
 
     Impl() = default;
     virtual ~Impl() = default;
@@ -147,7 +147,7 @@ struct PageManager::Impl {
         // Iterate requested pages
         const u64 aligned_addr = page_start << PM_PAGE_BITS;
         const u64 aligned_end = page_end << PM_PAGE_BITS;
-        if (!rasterizer->IsMapped(aligned_addr, aligned_end - aligned_addr)) {
+        if (!gpu_rasterizer_is_mapped(rasterizer, aligned_addr, aligned_end - aligned_addr)) {
             LOG_WARNING(Render,
                         "Tracking memory region 0x%" PRIx64 " - 0x%" PRIx64
                         " which is not fully GPU mapped.",
@@ -266,7 +266,7 @@ private:
     bool started = false;
 
 public:
-    UffdImpl(Vulkan::Rasterizer* rasterizer_) : Impl() {
+    UffdImpl(gpu_rasterizer* rasterizer_) : Impl() {
         rasterizer = rasterizer_;
         uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
         if (uffd == -1) {
@@ -392,8 +392,8 @@ public:
             // Notify rasterizer about the fault.
             const VAddr addr = msg.arg.pagefault.address;
             const unsigned int ptid = msg.arg.pagefault.feat.ptid;
-            rasterizer->OnWriteFault(addr, 1,
-                                     ptid == rasterizer->GetGpuCommandProcessorThreadId());
+            gpu_rasterizer_on_write_fault(rasterizer, addr, 1,
+                                          ptid == gpu_rasterizer_gpu_thread_id(rasterizer));
 
             // Some calls to InvalidateMemory never reach the UFFDIO_WRITEPROTECT ioctl in
             // ::Protect, therefore we use MODE_DONTWAKE and wake the thread with UFFDIO_WAKE here
@@ -409,7 +409,7 @@ public:
 #endif // __linux__
 
 struct SignalImpl : public PageManager::Impl {
-    SignalImpl(Vulkan::Rasterizer* rasterizer_) : Impl() {
+    SignalImpl(gpu_rasterizer* rasterizer_) : Impl() {
         rasterizer = rasterizer_;
 
         // Should be called first.
@@ -430,17 +430,17 @@ struct SignalImpl : public PageManager::Impl {
         const VAddr addr = reinterpret_cast<VAddr>(fault_address);
         const u64 size = Common::Min<u64>(8, PageManager::GetNextPageAddr(addr) - addr);
         const bool is_gpu_thread =
-            sthread_get_current_thread_id() == rasterizer->GetGpuCommandProcessorThread();
+            sthread_get_current_thread_id() == gpu_rasterizer_gpu_thread(rasterizer);
         if (Common::IsWriteError(context)) {
-            return rasterizer->OnWriteFault(addr, size, is_gpu_thread);
+            return gpu_rasterizer_on_write_fault(rasterizer, addr, size, is_gpu_thread);
         } else {
-            return rasterizer->ReadMemory(addr, size, is_gpu_thread);
+            return gpu_rasterizer_read_memory(rasterizer, addr, size, is_gpu_thread);
         }
         return false;
     }
 };
 
-PageManager::PageManager(Vulkan::Rasterizer* rasterizer_) {
+PageManager::PageManager(gpu_rasterizer* rasterizer_) {
 #ifdef __linux__
     if (emu_settings_get_userfaultfd()) {
         UffdImpl* const uffd_impl = new UffdImpl(rasterizer_);

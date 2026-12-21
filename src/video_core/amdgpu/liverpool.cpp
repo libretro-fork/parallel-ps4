@@ -19,10 +19,52 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
+#include "video_core/gpu_backend.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
-#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 namespace {
+
+/// @func inside a scope marker named for the command at @address: @format holds one 0x%llx
+/// for it (and before it a %u for @queue). Named only when the renderer's markers are on.
+constexpr size_t MarkerBytes = 256;
+
+template <typename Func>
+void ScopeMarkerText(gpu_rasterizer* r, char* text, int n, Func&& func) {
+    const size_t size = n > 0 ? static_cast<size_t>(n) : 0;
+    text[size < MarkerBytes - 1 ? size : MarkerBytes - 1] = '\0';
+    gpu_rasterizer_marker_begin(r, text, 0);
+    func();
+    gpu_rasterizer_marker_end(r, 0);
+}
+
+template <typename Func>
+void ScopeMarker(gpu_rasterizer* r, const char* format, const void* address, Func&& func) {
+    if (r->host_markers) {
+        char text[MarkerBytes];
+        ScopeMarkerText(
+            r, text,
+            snprintf(text, sizeof(text), format,
+                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address))),
+            func);
+    } else {
+        func();
+    }
+}
+
+template <typename Func>
+void ScopeMarker(gpu_rasterizer* r, const char* format, u32 queue, const void* address,
+                 Func&& func) {
+    if (r->host_markers) {
+        char text[MarkerBytes];
+        ScopeMarkerText(
+            r, text,
+            snprintf(text, sizeof(text), format, queue,
+                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address))),
+            func);
+    } else {
+        func();
+    }
+}
 
 /// A GPU queue's wait that goes on for long in the game's time: said once in the log with what
 /// it waits on, to find what a game that stops getting its frames' end events is stuck on
@@ -50,42 +92,43 @@ void TellWaitRegMem(const char* queue, u32 id, const AmdGpu::PM4CmdWaitRegMem* w
 }
 
 /// A WAIT_REG_MEM on memory met by a label the draw pipe's stage B has yet to write
-/// (Rasterizer::PipeLabel): what follows the wait runs there after the write, in stream order
-bool PendingLabelMeets(const Vulkan::Rasterizer* rasterizer, const AmdGpu::PM4CmdWaitRegMem* w) {
+/// (gpu_rasterizer_pipe_label): what follows the wait runs there after the write, in stream order
+bool PendingLabelMeets(const gpu_rasterizer* rasterizer, const AmdGpu::PM4CmdWaitRegMem* w) {
     if (!rasterizer ||
         w->mem_space.Value() != AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory) {
         return false;
     }
     u32 value;
-    return rasterizer->PipeLabel(w->Address<VAddr>(), &value) && w->TestValue(value);
+    return gpu_rasterizer_pipe_label(rasterizer, w->Address<VAddr>(), &value) &&
+           w->TestValue(value);
 }
 
 /// Stage A's note of a WRITE_DATA sent to stage B: its words, any of which may be a label
 /// (the first 16; one beyond is not kept, as an older note there would be stale only if a
 /// wait looked at it before stage B wrote it)
-void NoteWriteDataLabels(Vulkan::Rasterizer* rasterizer, const AmdGpu::PM4CmdWriteData* w) {
+void NoteWriteDataLabels(gpu_rasterizer* rasterizer, const AmdGpu::PM4CmdWriteData* w) {
     if (!rasterizer) {
         return;
     }
     const u32 words = w->header.count.Value() - 2;
     const VAddr addr = w->Address<VAddr>();
     for (u32 i = 0; i < words && i < 16; ++i) {
-        rasterizer->PipeNoteLabel(addr + i * 4, w->data[i], sizeof(u32));
+        gpu_rasterizer_pipe_note_label(rasterizer, addr + i * 4, w->data[i], sizeof(u32));
     }
 }
 
 /// Stage A's note of a fence's label sent to stage B: its value where it is known now
-void NoteFenceLabel(Vulkan::Rasterizer* rasterizer, VAddr addr, AmdGpu::DataSelect sel, u32 lo,
+void NoteFenceLabel(gpu_rasterizer* rasterizer, VAddr addr, AmdGpu::DataSelect sel, u32 lo,
                     u64 qword) {
     if (!rasterizer) {
         return;
     }
     if (sel == AmdGpu::DataSelect::Data32Low) {
-        rasterizer->PipeNoteLabel(addr, lo, sizeof(u32));
+        gpu_rasterizer_pipe_note_label(rasterizer, addr, lo, sizeof(u32));
     } else if (sel == AmdGpu::DataSelect::Data64) {
-        rasterizer->PipeNoteLabel(addr, qword, sizeof(u64));
+        gpu_rasterizer_pipe_note_label(rasterizer, addr, qword, sizeof(u64));
     } else if (sel != AmdGpu::DataSelect::None) {
-        rasterizer->PipeNoteLabel(addr, 0, 0);
+        gpu_rasterizer_pipe_note_label(rasterizer, addr, 0, 0);
     }
 }
 
@@ -169,7 +212,7 @@ Liverpool::~Liverpool() {
 }
 
 void Liverpool::SubmitFinished() {
-    if (rasterizer && rasterizer->PipeOn()) {
+    if (rasterizer && gpu_rasterizer_pipe_on(rasterizer)) {
         // Idle once the draw pipe's second thread has recorded it too
         retro_atomic_fetch_add_int(&pipe_submits, 1);
         InOrder(SubmitRecordedInOrder, nullptr, 0);
@@ -200,7 +243,7 @@ void Liverpool::GpuIdleInOrder(void*, const u32*, u32) {
 void Liverpool::InOrder(InOrderFn fn, const void* data, u32 words, VAddr write_addr,
                         u64 write_size) {
     if (rasterizer) {
-        rasterizer->InOrder(fn, this, data, words, write_addr, write_size);
+        gpu_rasterizer_in_order(rasterizer, fn, this, data, words, write_addr, write_size);
     } else {
         fn(this, static_cast<const u32*>(data), words);
     }
@@ -218,7 +261,7 @@ void Liverpool::RunCommand(Command* command) {
 }
 
 bool Liverpool::SendToRecorder(Command* command) {
-    if (!rasterizer || !rasterizer->PipeOnStageA()) {
+    if (!rasterizer || !gpu_rasterizer_pipe_on_stage_a(rasterizer)) {
         return false;
     }
     InOrder(RunCommandInOrder, &command, sizeof(command) / sizeof(u32));
@@ -255,10 +298,10 @@ void Liverpool::ProcessCommands() {
         while (node) {
             AmdGpu::Liverpool::Command* command = reinterpret_cast<Command*>(node);
             node = node->next;
-            if (rasterizer && rasterizer->PipeOn()) {
+            if (rasterizer && gpu_rasterizer_pipe_on(rasterizer)) {
                 // Run by the draw pipe's second thread, in order with the draws before it
                 if (command->is_flip) {
-                    rasterizer->OnFlipSent();
+                    gpu_rasterizer_on_flip_sent(rasterizer);
                 }
                 retro_atomic_fetch_sub_int(&num_commands, 1);
                 InOrder(RunCommandInOrder, &command, sizeof(command) / sizeof(u32));
@@ -337,8 +380,8 @@ void Liverpool::Process() {
 
         if (retro_atomic_exchange_int(&submit_done, 0) != 0) {
             if (rasterizer) {
-                rasterizer->OnSubmit();
-                rasterizer->Flush();
+                gpu_rasterizer_on_submit(rasterizer);
+                gpu_rasterizer_flush(rasterizer);
             }
         }
 
@@ -493,8 +536,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 case PM4CmdNop::PayloadType::DebugMarkerPush: {
                     if (guest_markers_enabled) {
                         // The guest's label, ended by a NUL within its words
-                        rasterizer->ScopeMarkerBegin(
-                            reinterpret_cast<const char*>(&nop->data_block[1]), true);
+                        gpu_rasterizer_marker_begin(
+                            rasterizer, reinterpret_cast<const char*>(&nop->data_block[1]), true);
                     }
                     break;
                 }
@@ -505,13 +548,13 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                             reinterpret_cast<const char*>(&nop->data_block[1]);
                         const u32 color = *reinterpret_cast<const u32*>(
                             reinterpret_cast<const u8*>(&nop->data_block[1]) + marker_sz);
-                        rasterizer->ScopedMarkerInsertColor(label, color, true);
+                        gpu_rasterizer_marker_insert_color(rasterizer, label, color, true);
                     }
                     break;
                 }
                 case PM4CmdNop::PayloadType::DebugMarkerPop: {
                     if (guest_markers_enabled) {
-                        rasterizer->ScopeMarkerEnd(true);
+                        gpu_rasterizer_marker_end(rasterizer, true);
                     }
                     break;
                 }
@@ -672,8 +715,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker("gfx:0x%llx:DrawIndex2", cmd_address,
-                                        [&] { rasterizer->Draw(true); });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndex2", cmd_address,
+                            [&] { gpu_rasterizer_draw(rasterizer, true, 0); });
                 break;
             }
             case PM4ItOpcode::DrawIndexMultiInst: {
@@ -696,8 +739,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 MarkField(regs.draw_initiator);
                 if (rasterizer) {
                     const void* const cmd_address = reinterpret_cast<const void*>(header);
-                    rasterizer->ScopeMarker("gfx:0x%llx:DrawIndexMultiInst", cmd_address,
-                                            [&] { rasterizer->Draw(true); });
+                    ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexMultiInst", cmd_address,
+                                [&] { gpu_rasterizer_draw(rasterizer, true, 0); });
                 }
                 regs.num_instances.num_instances = instances_before;
                 MarkField(regs.num_instances);
@@ -716,8 +759,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker("gfx:0x%llx:DrawIndexOffset2", cmd_address, [&] {
-                    rasterizer->Draw(true, draw_index_off->index_offset);
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexOffset2", cmd_address, [&] {
+                    gpu_rasterizer_draw(rasterizer, true, draw_index_off->index_offset);
                 });
                 break;
             }
@@ -732,8 +775,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker("gfx:0x%llx:DrawIndexAuto", cmd_address,
-                                        [&] { rasterizer->Draw(false); });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexAuto", cmd_address,
+                            [&] { gpu_rasterizer_draw(rasterizer, false, 0); });
                 break;
             }
             case PM4ItOpcode::DrawIndirect: {
@@ -745,12 +788,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndirect", cmd_address, [&] {
-                        rasterizer->DrawIndirect(false, indirect_args_addr, offset, stride, 1, 0,
-                                                 draw_indirect->base_vtx_loc,
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirect", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(rasterizer, false, indirect_args_addr, offset,
+                                                 stride, 1, 0, draw_indirect->base_vtx_loc,
                                                  draw_indirect->start_inst_loc);
-                    });
+                });
                 break;
             }
             case PM4ItOpcode::DrawIndirectCountMulti: {
@@ -762,13 +804,12 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndirectCountMulti", cmd_address, [&] {
-                        rasterizer->DrawIndirect(
-                            false, indirect_args_addr, offset, draw_indirect->stride,
-                            draw_indirect->count, draw_indirect->count_addr,
-                            draw_indirect->base_vtx_loc, draw_indirect->start_inst_loc);
-                    });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirectCountMulti", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(
+                        rasterizer, false, indirect_args_addr, offset, draw_indirect->stride,
+                        draw_indirect->count, draw_indirect->count_addr,
+                        draw_indirect->base_vtx_loc, draw_indirect->start_inst_loc);
+                });
                 break;
             }
             case PM4ItOpcode::DrawIndirectMulti: {
@@ -779,13 +820,12 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndirectMulti", cmd_address, [&] {
-                        rasterizer->DrawIndirect(false, indirect_args_addr, offset,
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirectMulti", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(rasterizer, false, indirect_args_addr, offset,
                                                  draw_indirect->stride, draw_indirect->count, 0,
                                                  draw_indirect->base_vtx_loc,
                                                  draw_indirect->start_inst_loc);
-                    });
+                });
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirect: {
@@ -799,12 +839,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndexIndirect", cmd_address, [&] {
-                        rasterizer->DrawIndirect(true, indirect_args_addr, offset, stride, 1, 0,
-                                                 draw_index_indirect->base_vtx_loc,
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirect", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(rasterizer, true, indirect_args_addr, offset,
+                                                 stride, 1, 0, draw_index_indirect->base_vtx_loc,
                                                  draw_index_indirect->start_inst_loc);
-                    });
+                });
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirectMulti: {
@@ -817,13 +856,12 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndexIndirectMulti", cmd_address, [&] {
-                        rasterizer->DrawIndirect(
-                            true, indirect_args_addr, offset, draw_index_indirect->stride,
-                            draw_index_indirect->count, 0, draw_index_indirect->base_vtx_loc,
-                            draw_index_indirect->start_inst_loc);
-                    });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirectMulti", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(
+                        rasterizer, true, indirect_args_addr, offset, draw_index_indirect->stride,
+                        draw_index_indirect->count, 0, draw_index_indirect->base_vtx_loc,
+                        draw_index_indirect->start_inst_loc);
+                });
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirectCountMulti: {
@@ -836,16 +874,15 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker(
-                    "gfx:0x%llx:DrawIndexIndirectCountMulti", cmd_address, [&] {
-                        rasterizer->DrawIndirect(
-                            true, indirect_args_addr, offset, draw_index_indirect->stride,
-                            draw_index_indirect->count,
-                            draw_index_indirect->count_indirect_enable.Value()
-                                ? draw_index_indirect->count_addr
-                                : 0,
-                            draw_index_indirect->base_vtx_loc, draw_index_indirect->start_inst_loc);
-                    });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirectCountMulti", cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(
+                        rasterizer, true, indirect_args_addr, offset, draw_index_indirect->stride,
+                        draw_index_indirect->count,
+                        draw_index_indirect->count_indirect_enable.Value()
+                            ? draw_index_indirect->count_addr
+                            : 0,
+                        draw_index_indirect->base_vtx_loc, draw_index_indirect->start_inst_loc);
+                });
                 break;
             }
             case PM4ItOpcode::DispatchDirect: {
@@ -860,8 +897,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker("gfx:0x%llx:DispatchDirect", cmd_address,
-                                        [&] { rasterizer->DispatchDirect(); });
+                ScopeMarker(rasterizer, "gfx:0x%llx:DispatchDirect", cmd_address,
+                            [&] { gpu_rasterizer_dispatch_direct(rasterizer); });
                 break;
             }
             case PM4ItOpcode::DispatchIndirect: {
@@ -874,8 +911,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                rasterizer->ScopeMarker("gfx:0x%llx:DispatchIndirect", cmd_address, [&] {
-                    rasterizer->DispatchIndirect(indirect_args_addr, offset, size);
+                ScopeMarker(rasterizer, "gfx:0x%llx:DispatchIndirect", cmd_address, [&] {
+                    gpu_rasterizer_dispatch_indirect(rasterizer, indirect_args_addr, offset, size);
                 });
                 break;
             }
@@ -941,8 +978,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 if (rasterizer) {
                     const bool fence =
                         eos->command.Value() == PM4CmdEventWriteEos::Command::SignalFence;
-                    rasterizer->PipeNoteLabel(addr, fence ? eos->DataDWord() : 0,
-                                              fence ? sizeof(u32) : 0);
+                    gpu_rasterizer_pipe_note_label(rasterizer, addr, fence ? eos->DataDWord() : 0,
+                                                   fence ? sizeof(u32) : 0);
                 }
                 break;
             }
@@ -962,30 +999,32 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 }
                 ASSERT(dma_data->command.das == 0);
                 if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
-                    rasterizer->FillBuffer(dma_data->dst_addr_lo, dma_data->NumBytes(),
-                                           dma_data->data, true);
+                    gpu_rasterizer_fill_buffer(rasterizer, dma_data->dst_addr_lo,
+                                               dma_data->NumBytes(), dma_data->data, true);
                 } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
                             dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
                            dma_data->dst_sel == DmaDataDst::Gds) {
-                    rasterizer->CopyBuffer(dma_data->dst_addr_lo, dma_data->SrcAddress<VAddr>(),
-                                           dma_data->NumBytes(), true, false);
+                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->dst_addr_lo,
+                                               dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
+                                               true, false);
                 } else if (dma_data->src_sel == DmaDataSrc::Data &&
                            (dma_data->dst_sel == DmaDataDst::Memory ||
                             dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    rasterizer->FillBuffer(dma_data->DstAddress<VAddr>(), dma_data->NumBytes(),
-                                           dma_data->data, false);
+                    gpu_rasterizer_fill_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
+                                               dma_data->NumBytes(), dma_data->data, false);
                 } else if (dma_data->src_sel == DmaDataSrc::Gds &&
                            (dma_data->dst_sel == DmaDataDst::Memory ||
                             dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->src_addr_lo,
-                                           dma_data->NumBytes(), false, true);
+                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
+                                               dma_data->src_addr_lo, dma_data->NumBytes(), false,
+                                               true);
                 } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
                             dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
                            (dma_data->dst_sel == DmaDataDst::Memory ||
                             dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(),
-                                           dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
-                                           false, false);
+                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
+                                               dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
+                                               false, false);
                 } else {
                     UNREACHABLE_MSG("WriteData src_sel = %u, dst_sel = %u", u32(dma_data->src_sel),
                                     u32(dma_data->dst_sel));
@@ -1166,7 +1205,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     LOG_WARNING(Render, "IT_COND_EXEC used a reserved command");
                 }
                 if (rasterizer) {
-                    rasterizer->BeforeMemoryRead();
+                    gpu_rasterizer_before_memory_read(rasterizer);
                 }
                 const bool skip = *cond_exec->Address() == false;
                 if (skip) {
@@ -1283,23 +1322,25 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             }
             ASSERT(dma_data->command.das == 0);
             if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
-                rasterizer->FillBuffer(dma_data->dst_addr_lo, dma_data->NumBytes(), dma_data->data,
-                                       true);
+                gpu_rasterizer_fill_buffer(rasterizer, dma_data->dst_addr_lo, dma_data->NumBytes(),
+                                           dma_data->data, true);
             } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
                         dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
                        dma_data->dst_sel == DmaDataDst::Gds) {
-                rasterizer->CopyBuffer(dma_data->dst_addr_lo, dma_data->SrcAddress<VAddr>(),
-                                       dma_data->NumBytes(), true, false);
+                gpu_rasterizer_copy_buffer(rasterizer, dma_data->dst_addr_lo,
+                                           dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
+                                           true, false);
             } else if (dma_data->src_sel == DmaDataSrc::Data &&
                        (dma_data->dst_sel == DmaDataDst::Memory ||
                         dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                rasterizer->FillBuffer(dma_data->DstAddress<VAddr>(), dma_data->NumBytes(),
-                                       dma_data->data, false);
+                gpu_rasterizer_fill_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
+                                           dma_data->NumBytes(), dma_data->data, false);
             } else if (dma_data->src_sel == DmaDataSrc::Gds &&
                        (dma_data->dst_sel == DmaDataDst::Memory ||
                         dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                rasterizer->CopyBuffer(dma_data->DstAddress<VAddr>(), dma_data->src_addr_lo,
-                                       dma_data->NumBytes(), false, true);
+                gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
+                                           dma_data->src_addr_lo, dma_data->NumBytes(), false,
+                                           true);
             } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
                         dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
                        (dma_data->dst_sel == DmaDataDst::Memory ||
@@ -1314,7 +1355,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                     header->type == 3 && header->type3.opcode == PM4ItOpcode::DispatchDirect) {
                     indirect_patches.emplace_back(header, src_addr);
                 } else {
-                    rasterizer->CopyBuffer(dst_addr, src_addr, num_bytes, false, false);
+                    gpu_rasterizer_copy_buffer(rasterizer, dst_addr, src_addr, num_bytes, false,
+                                               false);
                 }
             } else {
                 UNREACHABLE_MSG("WriteData src_sel = %u, dst_sel = %u", u32(dma_data->src_sel),
@@ -1376,7 +1418,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             }
             if (patch) {
                 const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
-                rasterizer->DispatchIndirect(patch->indirect_addr, 0, size);
+                gpu_rasterizer_dispatch_indirect(rasterizer, patch->indirect_addr, 0, size);
                 break;
             }
             AmdGpu::ComputeProgram& cs_program = GetCsRegs();
@@ -1388,8 +1430,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 break;
             }
             const void* const cmd_address = reinterpret_cast<const void*>(header);
-            rasterizer->ScopeMarker("asc[%u]:0x%llx:DispatchDirect", vqid, cmd_address,
-                                    [&] { rasterizer->DispatchDirect(); });
+            ScopeMarker(rasterizer, "asc[%u]:0x%llx:DispatchDirect", vqid, cmd_address,
+                        [&] { gpu_rasterizer_dispatch_direct(rasterizer); });
             break;
         }
         case PM4ItOpcode::DispatchIndirect: {
@@ -1402,8 +1444,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 break;
             }
             const void* const cmd_address = reinterpret_cast<const void*>(header);
-            rasterizer->ScopeMarker("asc[%u]:0x%llx:DispatchIndirect", vqid, cmd_address,
-                                    [&] { rasterizer->DispatchIndirect(ib_address, 0, size); });
+            ScopeMarker(rasterizer, "asc[%u]:0x%llx:DispatchIndirect", vqid, cmd_address,
+                        [&] { gpu_rasterizer_dispatch_indirect(rasterizer, ib_address, 0, size); });
             break;
         }
         case PM4ItOpcode::WriteData: {
@@ -1493,7 +1535,7 @@ void Liverpool::EventEosInOrder(void* ctx, const u32* data, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
     const PM4CmdEventWriteEos* event_eos = reinterpret_cast<const PM4CmdEventWriteEos*>(data);
     if (self->rasterizer) {
-        self->rasterizer->OnFence();
+        gpu_rasterizer_on_fence(self->rasterizer);
     }
     event_eos->SignalFence([](void* address, u64 value, u32 num_bytes) {
         Core::MemoryManager* memory = Core::Memory::Instance();
@@ -1502,8 +1544,9 @@ void Liverpool::EventEosInOrder(void* ctx, const u32* data, u32) {
     if (event_eos->command == PM4CmdEventWriteEos::Command::GdsStore) {
         ASSERT(event_eos->size == 1);
         if (self->rasterizer) {
-            self->rasterizer->Finish();
-            const u32 value = self->rasterizer->ReadDataFromGds(event_eos->gds_index);
+            gpu_rasterizer_finish(self->rasterizer);
+            const u32 value =
+                gpu_rasterizer_read_data_from_gds(self->rasterizer, event_eos->gds_index);
             *event_eos->Address() = value;
         }
     }
@@ -1513,7 +1556,7 @@ void Liverpool::EventEopInOrder(void* ctx, const u32* data, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
     const PM4CmdEventWriteEop* event_eop = reinterpret_cast<const PM4CmdEventWriteEop*>(data);
     if (self->rasterizer) {
-        self->rasterizer->OnFence();
+        gpu_rasterizer_on_fence(self->rasterizer);
     }
     event_eop->SignalFence(
         [](void* address, u64 value, u32 num_bytes) {
@@ -1529,7 +1572,7 @@ void Liverpool::WriteDataInOrder(void* ctx, const u32* data, u32) {
     const PM4Header* header = reinterpret_cast<const PM4Header*>(data);
     const u32 data_size = (header->type3.count.Value() - 2) * 4;
     if (self->rasterizer) {
-        self->rasterizer->OnFence();
+        gpu_rasterizer_on_fence(self->rasterizer);
     }
     memcpy(write_data->Address<void*>(), write_data->data, data_size);
 }
@@ -1563,8 +1606,8 @@ void Liverpool::OcclusionInOrder(void* ctx, const u32* data, u32) {
     u64 occlusion[3];
     memcpy(occlusion, data, sizeof(occlusion));
     // The host's occlusion queries, where it has them: the pixels the draws let through
-    if (self->rasterizer &&
-        self->rasterizer->OcclusionDump(occlusion[0], static_cast<u32>(occlusion[2]))) {
+    if (self->rasterizer && gpu_rasterizer_occlusion_dump(self->rasterizer, occlusion[0],
+                                                          static_cast<u32>(occlusion[2]))) {
         return;
     }
     u64* results = reinterpret_cast<u64*>(occlusion[0]);
@@ -1578,14 +1621,15 @@ void Liverpool::ReleaseMemInOrder(void* ctx, const u32* data, u32) {
     const u32 pipe_id = data[0];
     const PM4CmdReleaseMem* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(data + 1);
     if (self->rasterizer) {
-        self->rasterizer->OnFence();
+        gpu_rasterizer_on_fence(self->rasterizer);
     }
     release_mem->SignalFence(
         [pipe_id] {
             Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
         },
         [self](VAddr dst, u16 gds_index, u16 num_dwords) {
-            self->rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
+            gpu_rasterizer_copy_buffer(self->rasterizer, dst, gds_index, num_dwords * sizeof(u32),
+                                       false, true);
         });
 }
 
@@ -1694,8 +1738,8 @@ extern "C" bool gnm_gpu_busy(u32* progress, u32* submitted) {
 bool AmdGpu::Liverpool::Busy(u32* progress, u32* submitted) const {
     const u32 made = static_cast<u32>(retro_atomic_load_acquire_int(&submit_seq));
     const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&retire_seq));
-    const int results = rasterizer ? rasterizer->OcclusionPending() : 0;
-    *progress = done + (rasterizer ? rasterizer->OcclusionDone() : 0);
+    const int results = rasterizer ? gpu_rasterizer_occlusion_pending(rasterizer) : 0;
+    *progress = done + (rasterizer ? gpu_rasterizer_occlusion_done(rasterizer) : 0);
     *submitted = made;
     // A queue waiting on the game's memory needs the game: not work that goes on by itself
     if (retro_atomic_load_acquire_int(&game_waits) > 0) {
@@ -1729,7 +1773,7 @@ extern "C" bool gnm_gpu_wait_caught_up(u32 stamp, retro_atomic_int_t* stop) {
 void AmdGpu::Liverpool::Describe(char* buf, size_t size) const {
     char raster[256] = "";
     if (rasterizer) {
-        rasterizer->DescribeProgress(raster, sizeof(raster));
+        gpu_rasterizer_describe_progress(rasterizer, raster, sizeof(raster));
     }
     const u32 asc = static_cast<u32>(retro_atomic_load_relaxed_int(&asc_at));
     snprintf(buf, size,

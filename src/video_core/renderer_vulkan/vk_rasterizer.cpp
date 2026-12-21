@@ -64,7 +64,7 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
 
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
                        AmdGpu::Liverpool* liverpool_)
-    : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, page_manager{this},
+    : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, page_manager{&gpu},
       buffer_cache{instance, scheduler, runtime, liverpool_, texture_cache, page_manager},
       texture_cache{instance, scheduler, runtime, liverpool_, buffer_cache, page_manager},
       liverpool{liverpool_}, memory{Core::Memory::Instance()},
@@ -73,6 +73,8 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       guest_markers_enabled{emu_settings_get_vkguest_markers()},
       early_flush{emu_settings_get_readbacks_mode() == EMU_READBACKS_PRECISE &&
                   instance_.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY} {
+    gpu.pipe_frame = 1;
+    gpu.host_markers = host_markers_enabled;
     regs_view = &liverpool->regs;
     cb_extent_view = liverpool->last_cb_extent;
     db_extent_view = &liverpool->last_db_extent;
@@ -81,9 +83,9 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         if (emu_settings_get_draw_pipe()) {
             PipeStart();
         }
-        liverpool->BindRasterizer(this);
+        liverpool->BindRasterizer(&gpu);
     }
-    memory->SetRasterizer(this);
+    memory->SetRasterizer(&gpu);
 
     scheduler.SetSubmitCallback([this](Vulkan::SubmitInfo& info) {
         runtime.FlushBarriers();
@@ -106,8 +108,8 @@ constexpr u64 OcclusionUnknown = 0x2FFFFFFULL;
 } // namespace
 
 void Rasterizer::OcclusionStart() {
-    retro_atomic_int_init(&occlusion_pending, 0);
-    retro_atomic_int_init(&occlusion_done, 0);
+    retro_atomic_int_init(&gpu.occlusion_pending, 0);
+    retro_atomic_int_init(&gpu.occlusion_done, 0);
     if (emu_settings_get_null_gpu() || !instance.IsHostQueryResetSupported()) {
         return;
     }
@@ -134,7 +136,7 @@ void Rasterizer::OcclusionStop() {
     // done): they read the pool
     for (;;) {
         const int key = retro_eventcount_prepare_wait(&occlusion_ec);
-        if (retro_atomic_load_acquire_int(&occlusion_pending) == 0) {
+        if (retro_atomic_load_acquire_int(&gpu.occlusion_pending) == 0) {
             retro_eventcount_cancel_wait(&occlusion_ec);
             break;
         }
@@ -189,7 +191,7 @@ bool Rasterizer::OcclusionDump(VAddr addr, u32 pairs) {
     for (u32 i = 0; i < pairs; ++i) {
         counters[i * 2] = 0;
     }
-    retro_atomic_fetch_add_int(&occlusion_pending, 1);
+    retro_atomic_fetch_add_int(&gpu.occlusion_pending, 1);
     scheduler.DeferPriorityOperation([this, addr, pairs, first, end, bound, overflow] {
         OcclusionResult(addr, pairs, first, end, bound, overflow != 0);
     });
@@ -246,8 +248,8 @@ void Rasterizer::OcclusionResult(VAddr end_addr, u32 pairs, u32 first, u32 end, 
         }
         occ_book_set_freed(occlusion_book, bound);
     }
-    retro_atomic_fetch_add_int(&occlusion_done, 1);
-    retro_atomic_fetch_sub_int(&occlusion_pending, 1);
+    retro_atomic_fetch_add_int(&gpu.occlusion_done, 1);
+    retro_atomic_fetch_sub_int(&gpu.occlusion_pending, 1);
     retro_eventcount_notify(&occlusion_ec);
     // A result in the game's memory is progress a game's thread may be waiting for
     // (gnm_gpu_busy)
@@ -258,8 +260,7 @@ void Rasterizer::DescribeProgress(char* buf, size_t size) const {
     snprintf(buf, size,
              "draw pipe sent %u, done %u; read backs landing %d; occlusion results pending %d",
              pipe_sent, static_cast<u32>(retro_atomic_load_relaxed_int(&pipe_done)),
-             buffer_cache.WritebacksLive(),
-             retro_atomic_load_relaxed_int(&occlusion_pending));
+             buffer_cache.WritebacksLive(), retro_atomic_load_relaxed_int(&gpu.occlusion_pending));
 }
 
 void Rasterizer::OnFlip() {
@@ -3137,6 +3138,7 @@ bool Rasterizer::OnStageA() const {
 
 void Rasterizer::PipeStart() {
     pipe = draw_ring_new(PipeRingBytes);
+    gpu.pipe_on = pipe != nullptr;
     if (!pipe) {
         LOG_WARNING(Render_Vulkan, "Draw pipe: no ring to be had, off");
         return;
@@ -3146,6 +3148,7 @@ void Rasterizer::PipeStart() {
         LOG_WARNING(Render_Vulkan, "Draw pipe: no lock-free wait to be had, off");
         draw_ring_free(pipe);
         pipe = nullptr;
+        gpu.pipe_on = 0;
         return;
     }
     pipe_regs = new AmdGpu::Regs{};
@@ -3170,6 +3173,7 @@ void Rasterizer::PipeStart() {
         LOG_WARNING(Render_Vulkan, "Draw pipe: no thread to be had, off");
         draw_ring_free(pipe);
         pipe = nullptr;
+        gpu.pipe_on = 0;
         retro_eventcount_free(&pipe_done_ec);
         delete pipe_regs;
         pipe_regs = nullptr;
@@ -3204,6 +3208,7 @@ void Rasterizer::PipeStop() {
              static_cast<unsigned long long>(pipe_consts_left));
     draw_ring_free(pipe);
     pipe = nullptr;
+    gpu.pipe_on = 0;
     retro_eventcount_free(&pipe_done_ec);
     liverpool->track_reg_writes = false;
     pipeline_cache.SetDeferSink(nullptr, nullptr);
@@ -3417,18 +3422,18 @@ bool Rasterizer::PipeMaySkip(void* arg) {
             if (col_buf && regs.color_target_mask.GetMask(cb)) {
                 any = true;
                 all &= target_addrs_recurring_draw(self->pipe_targets, col_buf.Address(),
-                                                   self->pipe_frame) != 0;
+                                                   self->gpu.pipe_frame) != 0;
             }
         }
     }
     if (regs.depth_buffer.DepthValid()) {
         any = true;
         all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.DepthAddress(),
-                                           self->pipe_frame) != 0;
+                                           self->gpu.pipe_frame) != 0;
     } else if (regs.depth_buffer.StencilValid()) {
         any = true;
         all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.StencilAddress(),
-                                           self->pipe_frame) != 0;
+                                           self->gpu.pipe_frame) != 0;
     }
     return any && all;
 }
@@ -3449,16 +3454,16 @@ void Rasterizer::PipeMarkTargets() {
     } else if (regs.depth_buffer.StencilValid()) {
         addrs[AmdGpu::NUM_COLOR_BUFFERS] = regs.depth_buffer.StencilAddress();
     }
-    if (pipe_marked_frame == pipe_frame && memcmp(addrs, pipe_marked, sizeof(addrs)) == 0) {
+    if (pipe_marked_frame == gpu.pipe_frame && memcmp(addrs, pipe_marked, sizeof(addrs)) == 0) {
         return;
     }
     for (const u64 addr : addrs) {
         if (addr) {
-            target_addrs_draw(pipe_targets, addr, pipe_frame);
+            target_addrs_draw(pipe_targets, addr, gpu.pipe_frame);
         }
     }
     memcpy(pipe_marked, addrs, sizeof(addrs));
-    pipe_marked_frame = pipe_frame;
+    pipe_marked_frame = gpu.pipe_frame;
 }
 
 bool Rasterizer::PipeReached(u32 seq) const {
@@ -3810,5 +3815,176 @@ void Rasterizer::PipeRunWork(Rasterizer* self, const u32* p, u32) {
     Shader::num_ud_views = 0;
 }
 
+Rasterizer* Rasterizer::FromGpu(gpu_rasterizer_t* r) {
+    return reinterpret_cast<Rasterizer*>(reinterpret_cast<char*>(r) - offsetof(Rasterizer, gpu));
+}
+
+const Rasterizer* Rasterizer::FromGpu(const gpu_rasterizer_t* r) {
+    return reinterpret_cast<const Rasterizer*>(reinterpret_cast<const char*>(r) -
+                                               offsetof(Rasterizer, gpu));
+}
 
 } // namespace Vulkan
+
+// The rasterizer as the rest of the core calls it (video_core/gpu_backend.h): each entry
+// point is the method of the same name
+
+using Vulkan::Rasterizer;
+
+extern "C" {
+
+void gpu_vk_rasterizer_describe_progress(const gpu_rasterizer_t* r, char* text, size_t size) {
+    Rasterizer::FromGpu(r)->DescribeProgress(text, size);
+}
+
+void gpu_vk_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
+    Rasterizer::FromGpu(r)->Draw(is_indexed != 0, index_offset);
+}
+
+void gpu_vk_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_indexed, uint64_t arg_address,
+                                     uint32_t offset, uint32_t size, uint32_t max_count,
+                                     uint64_t count_address, uint16_t vertex_sgpr_offset,
+                                     uint16_t instance_sgpr_offset) {
+    Rasterizer::FromGpu(r)->DrawIndirect(is_indexed != 0, arg_address, offset, size, max_count,
+                                         count_address, vertex_sgpr_offset, instance_sgpr_offset);
+}
+
+void gpu_vk_rasterizer_dispatch_direct(gpu_rasterizer_t* r) {
+    Rasterizer::FromGpu(r)->DispatchDirect();
+}
+
+void gpu_vk_rasterizer_dispatch_indirect(gpu_rasterizer_t* r, uint64_t address, uint32_t offset,
+                                         uint32_t size) {
+    Rasterizer::FromGpu(r)->DispatchIndirect(address, offset, size);
+}
+
+void gpu_vk_rasterizer_marker_begin(gpu_rasterizer_t* r, const char* text, int from_guest) {
+    Rasterizer::FromGpu(r)->ScopeMarkerBegin(text, from_guest != 0);
+}
+
+void gpu_vk_rasterizer_marker_end(gpu_rasterizer_t* r, int from_guest) {
+    Rasterizer::FromGpu(r)->ScopeMarkerEnd(from_guest != 0);
+}
+
+void gpu_vk_rasterizer_marker_insert_color(gpu_rasterizer_t* r, const char* text, uint32_t color,
+                                           int from_guest) {
+    Rasterizer::FromGpu(r)->ScopedMarkerInsertColor(text, color, from_guest != 0);
+}
+
+void gpu_vk_rasterizer_fill_buffer(gpu_rasterizer_t* r, uint64_t address, uint32_t num_bytes,
+                                   uint32_t value, int is_gds) {
+    Rasterizer::FromGpu(r)->FillBuffer(address, num_bytes, value, is_gds != 0);
+}
+
+void gpu_vk_rasterizer_copy_buffer(gpu_rasterizer_t* r, uint64_t dst, uint64_t src,
+                                   uint32_t num_bytes, int dst_gds, int src_gds) {
+    Rasterizer::FromGpu(r)->CopyBuffer(dst, src, num_bytes, dst_gds != 0, src_gds != 0);
+}
+
+void gpu_vk_rasterizer_map_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    Rasterizer::FromGpu(r)->MapMemory(address, size);
+}
+
+void gpu_vk_rasterizer_register_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    Rasterizer::FromGpu(r)->RegisterMemory(address, size);
+}
+
+void gpu_vk_rasterizer_unmap_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    Rasterizer::FromGpu(r)->UnmapMemory(address, size);
+}
+
+void gpu_vk_rasterizer_finish(gpu_rasterizer_t* r) {
+    Rasterizer::FromGpu(r)->Finish();
+}
+
+void gpu_vk_rasterizer_on_submit(gpu_rasterizer_t* r) {
+    Rasterizer::FromGpu(r)->OnSubmit();
+}
+
+void gpu_vk_rasterizer_on_fence(gpu_rasterizer_t* r) {
+    Rasterizer::FromGpu(r)->OnFence();
+}
+
+void gpu_vk_rasterizer_before_memory_read(gpu_rasterizer_t* r) {
+    Rasterizer::FromGpu(r)->BeforeMemoryRead();
+}
+
+void gpu_vk_rasterizer_pipe_note_label(gpu_rasterizer_t* r, uint64_t address, uint64_t value,
+                                       uint32_t bytes) {
+    Rasterizer::FromGpu(r)->PipeNoteLabel(address, value, bytes);
+}
+
+void gpu_vk_rasterizer_in_order(gpu_rasterizer_t* r, gpu_in_order_fn fn, void* ctx,
+                                const void* data, uint32_t words, uint64_t write_address,
+                                uint64_t write_size) {
+    Rasterizer::FromGpu(r)->InOrder(fn, ctx, data, words, write_address, write_size);
+}
+
+uint32_t gpu_vk_rasterizer_read_data_from_gds(gpu_rasterizer_t* r, uint32_t gds_offset) {
+    return Rasterizer::FromGpu(r)->ReadDataFromGds(gds_offset);
+}
+
+int gpu_vk_rasterizer_invalidate_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                        int assume_locks) {
+    return Rasterizer::FromGpu(r)->InvalidateMemory(address, size, assume_locks != 0);
+}
+
+int gpu_vk_rasterizer_on_write_fault(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                     int assume_locks) {
+    return Rasterizer::FromGpu(r)->OnWriteFault(address, size, assume_locks != 0);
+}
+
+int gpu_vk_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                  int assume_locks) {
+    return Rasterizer::FromGpu(r)->ReadMemory(address, size, assume_locks != 0);
+}
+
+int gpu_vk_rasterizer_is_mapped(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    return Rasterizer::FromGpu(r)->IsMapped(address, size);
+}
+
+int gpu_vk_rasterizer_touches_mapped(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    return Rasterizer::FromGpu(r)->TouchesMapped(address, size);
+}
+
+uint64_t gpu_vk_rasterizer_flush(gpu_rasterizer_t* r) {
+    return Rasterizer::FromGpu(r)->Flush();
+}
+
+int gpu_vk_rasterizer_pipe_label(const gpu_rasterizer_t* r, uint64_t address, uint32_t* value) {
+    return Rasterizer::FromGpu(r)->PipeLabel(address, value);
+}
+
+int gpu_vk_rasterizer_pipe_on_stage_a(const gpu_rasterizer_t* r) {
+    return Rasterizer::FromGpu(r)->PipeOnStageA();
+}
+
+int gpu_vk_rasterizer_occlusion_dump(gpu_rasterizer_t* r, uint64_t address, uint32_t pairs) {
+    return Rasterizer::FromGpu(r)->OcclusionDump(address, pairs);
+}
+
+uintptr_t gpu_vk_rasterizer_gpu_thread(gpu_rasterizer_t* r) {
+    return Rasterizer::FromGpu(r)->GetGpuCommandProcessorThread();
+}
+
+uint32_t gpu_vk_rasterizer_gpu_thread_id(gpu_rasterizer_t* r) {
+#ifdef __linux__
+    return Rasterizer::FromGpu(r)->GetGpuCommandProcessorThreadId();
+#else
+    (void)r;
+    return 0;
+#endif
+}
+
+#define GPU_VK_RASTERIZER_ENTRY_VOID(name, parameters, arguments) gpu_vk_rasterizer_##name,
+#define GPU_VK_RASTERIZER_ENTRY(result, name, parameters, arguments) gpu_vk_rasterizer_##name,
+// clang-format off
+const gpu_rasterizer_ops_t gpu_vk_rasterizer_ops = {
+    GPU_RASTERIZER_VOID_ENTRIES(GPU_VK_RASTERIZER_ENTRY_VOID)
+    GPU_RASTERIZER_VALUE_ENTRIES(GPU_VK_RASTERIZER_ENTRY)
+};
+// clang-format on
+#undef GPU_VK_RASTERIZER_ENTRY_VOID
+#undef GPU_VK_RASTERIZER_ENTRY
+
+} // extern "C"

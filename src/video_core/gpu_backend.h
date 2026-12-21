@@ -1,0 +1,191 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The seam between the emulated GPU and the renderer that draws for it. Everything outside a
+ * renderer's own folder (the command processor, the memory manager, the page tracker) reaches
+ * the rasterizer through this and through nothing else, so that a second renderer can stand
+ * where the Vulkan one does. See docs/d3d12_renderer.md.
+ *
+ * A rasterizer is a gpu_rasterizer_t that the renderer keeps inside its own object: its entry
+ * points, and the few words of state that callers read on their own without a call. On a
+ * platform with one renderer the entry points are called by name, directly, as before the
+ * seam; where there are two (Windows), through the rasterizer's table.
+ *
+ * Plain C89, usable from C and C++. */
+
+#ifndef SHADPS4_VIDEO_CORE_GPU_BACKEND_H
+#define SHADPS4_VIDEO_CORE_GPU_BACKEND_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <retro_atomic.h>
+#include <retro_common_api.h>
+#include <retro_inline.h>
+
+RETRO_BEGIN_DECLS
+
+typedef struct gpu_rasterizer gpu_rasterizer_t;
+
+/* What gpu_rasterizer_in_order runs, in order with the draws: *@data the @words words that
+ * were given, kept for it */
+typedef void (*gpu_in_order_fn)(void* ctx, const uint32_t* data, uint32_t words);
+
+/* The entry points, each once: X(result, name, parameters, arguments). The ones that return
+ * nothing are listed apart, C having no way to return the result of one. Addresses are the
+ * game's. A flag is an int, 0 or 1. */
+#define GPU_RASTERIZER_VOID_ENTRIES(X)                                                         \
+    /* What it is doing, for the log when the GPU seems stuck */                              \
+    X(describe_progress, (const gpu_rasterizer_t* r, char* text, size_t size),                \
+      (r, text, size))                                                                         \
+    /* The draws and dispatches of the registers as they stand */                             \
+    X(draw, (gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset),                     \
+      (r, is_indexed, index_offset))                                                           \
+    X(draw_indirect,                                                                           \
+      (gpu_rasterizer_t* r, int is_indexed, uint64_t arg_address, uint32_t offset,            \
+       uint32_t size, uint32_t max_count, uint64_t count_address,                             \
+       uint16_t vertex_sgpr_offset, uint16_t instance_sgpr_offset),                           \
+      (r, is_indexed, arg_address, offset, size, max_count, count_address,                    \
+       vertex_sgpr_offset, instance_sgpr_offset))                                              \
+    X(dispatch_direct, (gpu_rasterizer_t* r), (r))                                            \
+    X(dispatch_indirect,                                                                       \
+      (gpu_rasterizer_t* r, uint64_t address, uint32_t offset, uint32_t size),                \
+      (r, address, offset, size))                                                              \
+    /* Markers for a graphics debugger: only when r->host_markers */                          \
+    X(marker_begin, (gpu_rasterizer_t* r, const char* text, int from_guest),                  \
+      (r, text, from_guest))                                                                   \
+    X(marker_end, (gpu_rasterizer_t* r, int from_guest), (r, from_guest))                     \
+    X(marker_insert_color,                                                                     \
+      (gpu_rasterizer_t* r, const char* text, uint32_t color, int from_guest),                \
+      (r, text, color, from_guest))                                                            \
+    /* The GPU's own writes to memory */                                                      \
+    X(fill_buffer,                                                                             \
+      (gpu_rasterizer_t* r, uint64_t address, uint32_t num_bytes, uint32_t value,             \
+       int is_gds),                                                                            \
+      (r, address, num_bytes, value, is_gds))                                                  \
+    X(copy_buffer,                                                                             \
+      (gpu_rasterizer_t* r, uint64_t dst, uint64_t src, uint32_t num_bytes, int dst_gds,      \
+       int src_gds),                                                                           \
+      (r, dst, src, num_bytes, dst_gds, src_gds))                                              \
+    /* The game's memory as it comes, is given to the GPU, and goes */                        \
+    X(map_memory, (gpu_rasterizer_t* r, uint64_t address, uint64_t size), (r, address, size)) \
+    X(register_memory, (gpu_rasterizer_t* r, uint64_t address, uint64_t size),                \
+      (r, address, size))                                                                      \
+    X(unmap_memory, (gpu_rasterizer_t* r, uint64_t address, uint64_t size),                   \
+      (r, address, size))                                                                      \
+    /* The command processor's steps */                                                       \
+    X(finish, (gpu_rasterizer_t* r), (r))                                                     \
+    X(on_submit, (gpu_rasterizer_t* r), (r))                                                  \
+    X(on_fence, (gpu_rasterizer_t* r), (r))                                                   \
+    X(before_memory_read, (gpu_rasterizer_t* r), (r))                                         \
+    /* The draw pipe: a label written in order, and work done in order with the draws */      \
+    X(pipe_note_label,                                                                         \
+      (gpu_rasterizer_t* r, uint64_t address, uint64_t value, uint32_t bytes),                \
+      (r, address, value, bytes))                                                              \
+    X(in_order,                                                                                \
+      (gpu_rasterizer_t* r, gpu_in_order_fn fn, void* ctx, const void* data, uint32_t words,  \
+       uint64_t write_address, uint64_t write_size),                                           \
+      (r, fn, ctx, data, words, write_address, write_size))
+
+#define GPU_RASTERIZER_VALUE_ENTRIES(X)                                                        \
+    X(uint32_t, read_data_from_gds, (gpu_rasterizer_t* r, uint32_t gds_offset),               \
+      (r, gds_offset))                                                                         \
+    /* Memory the CPU wrote, a write fault, a read fault: whether it was the GPU's */         \
+    X(int, invalidate_memory,                                                                  \
+      (gpu_rasterizer_t* r, uint64_t address, uint64_t size, int assume_locks),               \
+      (r, address, size, assume_locks))                                                        \
+    X(int, on_write_fault,                                                                     \
+      (gpu_rasterizer_t* r, uint64_t address, uint64_t size, int assume_locks),               \
+      (r, address, size, assume_locks))                                                        \
+    X(int, read_memory,                                                                        \
+      (gpu_rasterizer_t* r, uint64_t address, uint64_t size, int assume_locks),               \
+      (r, address, size, assume_locks))                                                        \
+    X(int, is_mapped, (gpu_rasterizer_t* r, uint64_t address, uint64_t size),                 \
+      (r, address, size))                                                                      \
+    X(int, touches_mapped, (gpu_rasterizer_t* r, uint64_t address, uint64_t size),            \
+      (r, address, size))                                                                      \
+    X(uint64_t, flush, (gpu_rasterizer_t* r), (r))                                            \
+    X(int, pipe_label, (const gpu_rasterizer_t* r, uint64_t address, uint32_t* value),        \
+      (r, address, value))                                                                     \
+    X(int, pipe_on_stage_a, (const gpu_rasterizer_t* r), (r))                                 \
+    X(int, occlusion_dump, (gpu_rasterizer_t* r, uint64_t address, uint32_t pairs),           \
+      (r, address, pairs))                                                                     \
+    /* The thread that processes the GPU's commands, and on Linux its id (0 elsewhere) */     \
+    X(uintptr_t, gpu_thread, (gpu_rasterizer_t* r), (r))                                      \
+    X(uint32_t, gpu_thread_id, (gpu_rasterizer_t* r), (r))
+
+typedef struct gpu_rasterizer_ops {
+#define GPU_RASTERIZER_MEMBER_VOID(name, parameters, arguments) void(*name) parameters;
+#define GPU_RASTERIZER_MEMBER(result, name, parameters, arguments) result(*name) parameters;
+    GPU_RASTERIZER_VOID_ENTRIES(GPU_RASTERIZER_MEMBER_VOID)
+    GPU_RASTERIZER_VALUE_ENTRIES(GPU_RASTERIZER_MEMBER)
+#undef GPU_RASTERIZER_MEMBER_VOID
+#undef GPU_RASTERIZER_MEMBER
+} gpu_rasterizer_ops_t;
+
+struct gpu_rasterizer {
+    const gpu_rasterizer_ops_t* ops;
+    /* Occlusion results the game waits on that are not written yet, and how many have been:
+     * read by any thread */
+    retro_atomic_int_t occlusion_pending;
+    retro_atomic_int_t occlusion_done;
+    uint32_t pipe_on;      /* the draw pipe runs: draws are recorded on a second thread */
+    uint32_t pipe_frame;   /* the frame being decoded, counted from 1: the GPU thread's */
+    uint32_t host_markers; /* markers are wanted */
+};
+
+/* The Vulkan renderer's entry points, by name */
+#define GPU_RASTERIZER_DECLARE_VOID(name, parameters, arguments)                              \
+    void gpu_vk_rasterizer_##name parameters;
+#define GPU_RASTERIZER_DECLARE(result, name, parameters, arguments)                           \
+    result gpu_vk_rasterizer_##name parameters;
+GPU_RASTERIZER_VOID_ENTRIES(GPU_RASTERIZER_DECLARE_VOID)
+GPU_RASTERIZER_VALUE_ENTRIES(GPU_RASTERIZER_DECLARE)
+#undef GPU_RASTERIZER_DECLARE_VOID
+#undef GPU_RASTERIZER_DECLARE
+/* And as a table, which the Vulkan rasterizer's ops points at */
+extern const gpu_rasterizer_ops_t gpu_vk_rasterizer_ops;
+
+/* gpu_rasterizer_<name>(r, ...): what callers use. Windows is where a second renderer can be
+ * chosen, so there the call goes through the rasterizer's table; elsewhere it is the Vulkan
+ * renderer's function itself. (GPU_BACKEND_DISPATCH asks for the table anywhere: the test of
+ * this header does.) */
+#if defined(_WIN32) || defined(GPU_BACKEND_DISPATCH)
+#define GPU_RASTERIZER_TARGET(name) r->ops->name
+#else
+#define GPU_RASTERIZER_TARGET(name) gpu_vk_rasterizer_##name
+#endif
+#define GPU_RASTERIZER_CALL_VOID(name, parameters, arguments)                                 \
+    static INLINE void gpu_rasterizer_##name parameters {                                     \
+        GPU_RASTERIZER_TARGET(name) arguments;                                                \
+    }
+#define GPU_RASTERIZER_CALL(result, name, parameters, arguments)                              \
+    static INLINE result gpu_rasterizer_##name parameters {                                   \
+        return GPU_RASTERIZER_TARGET(name) arguments;                                         \
+    }
+GPU_RASTERIZER_VOID_ENTRIES(GPU_RASTERIZER_CALL_VOID)
+GPU_RASTERIZER_VALUE_ENTRIES(GPU_RASTERIZER_CALL)
+#undef GPU_RASTERIZER_CALL_VOID
+#undef GPU_RASTERIZER_CALL
+
+/* What needs no call */
+static INLINE int gpu_rasterizer_pipe_on(const gpu_rasterizer_t* r) {
+    return r->pipe_on != 0;
+}
+
+static INLINE int gpu_rasterizer_occlusion_pending(const gpu_rasterizer_t* r) {
+    return retro_atomic_load_acquire_int(&r->occlusion_pending);
+}
+
+static INLINE uint32_t gpu_rasterizer_occlusion_done(const gpu_rasterizer_t* r) {
+    return (uint32_t)retro_atomic_load_acquire_int(&r->occlusion_done);
+}
+
+/* A flip has been sent: the next frame's commands follow */
+static INLINE void gpu_rasterizer_on_flip_sent(gpu_rasterizer_t* r) {
+    ++r->pipe_frame;
+}
+
+RETRO_END_DECLS
+
+#endif
