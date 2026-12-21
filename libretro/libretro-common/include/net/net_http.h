@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include <retro_common_api.h>
+#include <vfs/vfs_span.h>
 
 RETRO_BEGIN_DECLS
 
@@ -126,15 +127,17 @@ typedef bool (*net_http_sink_t)(void *userdata, const void *data, size_t len);
 void net_http_connection_set_sink(struct http_connection_t *conn,
       net_http_sink_t cb, void *userdata);
 
+/* As set_sink, but stream only a 206 response. A server ignoring
+ * Range returns a normal buffered body through net_http_data(). */
+void net_http_connection_set_range_sink(struct http_connection_t *conn,
+      net_http_sink_t cb, void *userdata);
+
 /* The most runs a spans sink is handed in one call */
 #define NET_HTTP_SINK_SPANS_MAX 16
 
-/* One run of decoded body bytes, in the receive buffer */
-struct net_http_span
-{
-   const void *data;
-   size_t      len;
-};
+/* Keep the original struct tag spelling for callers. HTTP runs and
+ * VFS write vectors must share a type to pass the array without a copy. */
+#define net_http_span retro_vfs_span
 
 /**
  * net_http_sink_spans_t:
@@ -158,6 +161,14 @@ typedef bool (*net_http_sink_spans_t)(void *userdata,
  **/
 void net_http_connection_set_sink_spans(struct http_connection_t *conn,
       net_http_sink_spans_t cb, void *userdata);
+
+/* Like the spans sink, with the sum of the run lengths already
+ * computed by the decoder. All spans are borrowed for this call only.
+ * Setting any sink replaces the previous one. */
+typedef bool (*net_http_sink_spans_sized_t)(void *userdata,
+      const struct net_http_span *spans, size_t count, size_t total);
+void net_http_connection_set_sink_spans_sized(struct http_connection_t *conn,
+      net_http_sink_spans_sized_t cb, void *userdata);
 
 void net_http_connection_set_content(struct http_connection_t *conn, const char *content_type,
       size_t content_length, const void *content);
@@ -203,6 +214,10 @@ const char* net_http_connection_method(struct http_connection_t* conn);
 
 /* Takes @conn's headers and body; free @conn afterwards, it cannot
  * start a second transfer. */
+/* For a synchronous consumer on its own thread. Resolves inline and
+ * owns its sockets independently of the task thread's DNS and socket pools. */
+struct http_t *net_http_new_isolated(struct http_connection_t *conn);
+
 struct http_t *net_http_new(struct http_connection_t *conn);
 
 /**

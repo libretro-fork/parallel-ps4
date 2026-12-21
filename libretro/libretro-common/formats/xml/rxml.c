@@ -171,6 +171,7 @@ struct rxml_frame
 struct rxml_parser
 {
    const unsigned char *p;   /* cursor into NUL-terminated input */
+   char acc_local[128];
    char *acc;                /* text / attribute value accumulator */
    size_t acc_len;
    size_t acc_cap;
@@ -216,12 +217,16 @@ RXML_COLD static int rxml_acc_reserve(struct rxml_parser *ps, size_t extra)
    char *na;
    if (need <= ps->acc_cap)
       return 1;
-   cap = ps->acc_cap;
+   cap = ps->acc == ps->acc_local ? 4096 : ps->acc_cap;
    while (cap < need)
       cap <<= 1;
-   na = (char*)realloc(ps->acc, cap);
+   /* Short decoded runs stay with the parser. Only the first growth
+    * moves bytes out of local storage. */
+   na = (char*)realloc(ps->acc == ps->acc_local ? NULL : ps->acc, cap);
    if (!na)
       return 0;
+   if (ps->acc == ps->acc_local)
+      memcpy(na, ps->acc_local, ps->acc_len);
    ps->acc     = na;
    ps->acc_cap = cap;
    return 1;
@@ -1642,17 +1647,16 @@ static rxml_document_t *rxml_parse_owned(char *buf, size_t len,
    ps.opts       = opts;
    ps.p          = (const unsigned char*)buf;
    ps.stop       = (const unsigned char*)buf + len + 1;
-   ps.acc_cap    = 4096;
-   ps.acc        = (char*)malloc(ps.acc_cap);
+   ps.acc_cap    = sizeof(ps.acc_local);
+   ps.acc        = ps.acc_local;
    ps.frames_cap = 32;
    ps.frames     = (struct rxml_frame*)malloc(ps.frames_cap * sizeof(*ps.frames));
    ps.doc        = (rxml_document_t*)malloc(sizeof(*ps.doc));
 
-   if (!ps.acc || !ps.frames || !ps.doc)
+   if (!ps.frames || !ps.doc)
    {
       if (err)
          rxml_error_position(buf, 0, err);
-      free(ps.acc);
       free(ps.frames);
       free(ps.doc);
       free(buf);
@@ -1674,7 +1678,8 @@ static rxml_document_t *rxml_parse_owned(char *buf, size_t len,
       r = rxml_parse_document(&ps);
    }
 
-   free(ps.acc);
+   if (ps.acc != ps.acc_local)
+      free(ps.acc);
    free(ps.frames);
 
    /* r > 0: fully parsed; r < 0: input ended mid-construct, which the
@@ -1733,16 +1738,15 @@ rxml_parse_t *rxml_parse_begin_owned(char *buf, size_t len, unsigned opts)
    parse->len           = len;
    parse->ps.opts       = opts;
    parse->ps.p          = (const unsigned char*)buf;
-   parse->ps.acc_cap    = 4096;
-   parse->ps.acc        = (char*)malloc(parse->ps.acc_cap);
+   parse->ps.acc_cap    = sizeof(parse->ps.acc_local);
+   parse->ps.acc        = parse->ps.acc_local;
    parse->ps.frames_cap = 32;
    parse->ps.frames     = (struct rxml_frame*)malloc(
          parse->ps.frames_cap * sizeof(*parse->ps.frames));
    parse->ps.doc        = (rxml_document_t*)malloc(sizeof(*parse->ps.doc));
 
-   if (!parse->ps.acc || !parse->ps.frames || !parse->ps.doc)
+   if (!parse->ps.frames || !parse->ps.doc)
    {
-      free(parse->ps.acc);
       free(parse->ps.frames);
       free(parse->ps.doc);
       free(buf);
@@ -1809,7 +1813,8 @@ rxml_document_t *rxml_parse_end(rxml_parse_t *parse)
    else if (parse->ps.doc)
       rxml_free_document(parse->ps.doc);   /* unfinished or failed */
 
-   free(parse->ps.acc);
+   if (parse->ps.acc != parse->ps.acc_local)
+      free(parse->ps.acc);
    free(parse->ps.frames);
    free(parse);
    return doc;
@@ -1821,7 +1826,8 @@ void rxml_parse_abort(rxml_parse_t *parse)
       return;
    if (parse->ps.doc)
       rxml_free_document(parse->ps.doc);
-   free(parse->ps.acc);
+   if (parse->ps.acc != parse->ps.acc_local)
+      free(parse->ps.acc);
    free(parse->ps.frames);
    free(parse);
 }
@@ -1932,6 +1938,8 @@ struct rxml_writer_frame
 
 struct rxml_writer
 {
+   char local_buf[256];
+   struct rxml_writer_frame local_frames[8];
    char *buf;
    size_t len;
    size_t cap;
@@ -1960,8 +1968,11 @@ RXML_COLD static int rxml_w_grow(rxml_writer_t *w, size_t extra)
       }
       cap *= 2;
    }
-   if (!(buf = (char*)realloc(w->buf, cap)))
+   buf = (char*)realloc(w->buf == w->local_buf ? NULL : w->buf, cap);
+   if (!buf)
       return 0;
+   if (w->buf == w->local_buf)
+      memcpy(buf, w->local_buf, w->len);
    w->buf = buf;
    w->cap = cap;
    return 1;
@@ -1971,7 +1982,8 @@ static void rxml_w_put(rxml_writer_t *w, const char *s, size_t n)
 {
    if (w->error)
       return;
-   if (w->len + n + 1 > w->cap && !rxml_w_grow(w, n))
+   /* Subtract before comparing so overflow reaches the checked grow path. */
+   if (n >= w->cap - w->len && !rxml_w_grow(w, n))
    {
       w->error = 1;
       return;
@@ -1991,8 +2003,9 @@ static void rxml_w_newline(rxml_writer_t *w, size_t depth)
    if (!w->pretty)
       return;
    rxml_w_put(w, "\n", 1);
-   while (depth--)
-      rxml_w_put(w, w->indent, w->indent_len);
+   if (w->indent_len)
+      while (depth--)
+         rxml_w_put(w, w->indent, w->indent_len);
 }
 
 /* @s escaped for character data, or for a double-quoted attribute
@@ -2081,21 +2094,23 @@ static int rxml_w_name_ok(const char *name)
 
 rxml_writer_t *rxml_writer_new(const char *indent)
 {
-   rxml_writer_t *w = (rxml_writer_t*)calloc(1, sizeof(*w));
+   size_t n = indent ? strlen(indent) : 0;
+   rxml_writer_t *w;
+   /* The indent is a counted span owned for the writer's lifetime. */
+   if (n > (size_t)-1 - sizeof(*w))
+      return NULL;
+   w = (rxml_writer_t*)calloc(1, sizeof(*w) + n);
    if (!w)
       return NULL;
-   if (indent)
-   {
-      size_t n = strlen(indent);
-      if (!(w->indent = (char*)malloc(n + 1)))
-      {
-         free(w);
-         return NULL;
-      }
-      memcpy(w->indent, indent, n + 1);
-      w->indent_len = n;
-      w->pretty     = 1;
-   }
+   w->buf        = w->local_buf;
+   w->cap        = sizeof(w->local_buf);
+   w->frames     = w->local_frames;
+   w->frames_cap = sizeof(w->local_frames) / sizeof(*w->frames);
+   w->pretty     = indent != NULL;
+   w->indent_len = n;
+   w->indent     = (char*)(w + 1);
+   if (n)
+      memcpy(w->indent, indent, n);
    return w;
 }
 
@@ -2103,9 +2118,10 @@ void rxml_writer_free(rxml_writer_t *w)
 {
    if (!w)
       return;
-   free(w->buf);
-   free(w->frames);
-   free(w->indent);
+   if (w->buf != w->local_buf)
+      free(w->buf);
+   if (w->frames != w->local_frames)
+      free(w->frames);
    free(w);
 }
 
@@ -2134,15 +2150,24 @@ void rxml_write_open(rxml_writer_t *w, const char *name)
    }
    if (w->depth == w->frames_cap)
    {
-      size_t cap = w->frames_cap ? w->frames_cap * 2 : 16;
+      size_t cap;
       struct rxml_writer_frame *frames;
+      if (w->frames_cap > (size_t)-1 / sizeof(*frames) / 2)
+      {
+         w->error = 1;
+         return;
+      }
+      cap = w->frames_cap ? w->frames_cap * 2 : 16;
       if (cap > (size_t)-1 / sizeof(*frames) || !(frames =
-               (struct rxml_writer_frame*)realloc(w->frames,
+               (struct rxml_writer_frame*)realloc(
+                  w->frames == w->local_frames ? NULL : w->frames,
                   cap * sizeof(*frames))))
       {
          w->error = 1;
          return;
       }
+      if (w->frames == w->local_frames)
+         memcpy(frames, w->local_frames, sizeof(w->local_frames));
       w->frames     = frames;
       w->frames_cap = cap;
    }
@@ -2217,7 +2242,8 @@ void rxml_write_close(rxml_writer_t *w)
          rxml_w_newline(w, w->depth - 1);
       rxml_w_put(w, "</", 2);
       /* reserve before copying from the buffer into itself */
-      if (!w->error && w->len + n + 2 > w->cap && !rxml_w_grow(w, n + 1))
+      if (!w->error && (n == (size_t)-1 ||
+               (n + 1 >= w->cap - w->len && !rxml_w_grow(w, n + 1))))
          w->error = 1;
       rxml_w_put(w, w->buf + off, n);
       rxml_w_put(w, ">", 1);

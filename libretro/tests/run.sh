@@ -747,7 +747,8 @@ OVL="src/video_core/overlay/ovl_draw.c src/video_core/overlay/ovl_font.c \
      src/video_core/overlay/ovl_splash.c src/video_core/overlay/ovl_tex.c \
      src/video_core/overlay/ovl_trophy.c \
      src/video_core/overlay/ovl_ttf.c src/video_core/overlay/ovl_ui.c \
-     $L/formats/png/rpng.c $L/streams/trans_stream.c $L/streams/trans_stream_deflate.c \
+     $L/formats/png/rpng.c $L/formats/image/image_cms.c $L/streams/trans_stream.c \
+     $L/streams/trans_stream_deflate.c \
      $L/streams/trans_stream_pipe.c $L/encodings/encoding_deflate.c \
      $L/encodings/encoding_crc32.c $L/features/features_cpu.c $L/rthreads/rthreads.c \
      $L/rthreads/retro_eventcount.c"

@@ -28,6 +28,10 @@
 #include <unistd.h>
 #endif
 
+// The stream's own structure, for the descriptor or handle under it (Descriptor, below): after
+// the platform's headers, whose types it names
+#include <vfs/vfs_implementation_file.h>
+
 #ifdef _MSC_VER
 #define fileno _fileno
 #endif

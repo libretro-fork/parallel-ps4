@@ -61,11 +61,15 @@
 #include <retro_inline.h> /* INLINE - was reached transitively
                             * through the stream headers before the
                             * I/O adapters moved out */
+#include <compat/intrinsics.h> /* compat_ctz */
+#include <retro_endianness.h> /* LSB_FIRST */
 #include <formats/rjson.h>
 #include <string/rstrtod.h>
 #include <compat/posix_string.h>
 
 struct _rjson_stack { enum rjson_type type; size_t count; };
+
+enum { RJSON_INPUT_BLOCK_SIZE = 512 };
 
 struct rjson
 {
@@ -93,8 +97,8 @@ struct rjson
    char error_text[80];
    char inline_string[512];
 
-   /* Must be at the end of the struct, can be allocated with custom size */
-   unsigned char input_buf[512];
+   /* Only refillable readers need a writable input block. */
+   unsigned char *input_buf;
 };
 
 enum _rjson_token
@@ -160,12 +164,14 @@ typedef unsigned int _rjson_char_t;
 #undef rjson_next
 #undef RJSON_BORROWED
 
-void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data, int input_len)
+static void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data,
+      unsigned char *input_buf, int input_len)
 {
    json->io                  = io;
    json->user_data           = user_data;
+   json->input_buf           = input_buf;
    json->input_len           = input_len;
-   json->input_p             = json->input_end = json->input_buf + input_len;
+   json->input_p             = json->input_end = input_buf ? input_buf + input_len : NULL;
 
    json->stack               = json->inline_stack;
    json->stack_top           = json->stack;
@@ -184,6 +190,15 @@ void _rjson_setup(rjson_t *json, rjson_io_t io, void *user_data, int input_len)
    json->option_flags        = 0;
 }
 
+/* Reads @data where it lies, with no io; user_data keeps its start. */
+static void _rjson_setup_borrowed(rjson_t *json, const char *data, size_t length)
+{
+   _rjson_setup(json, NULL, (void*)data, NULL, 0);
+   json->input_p         = (const unsigned char *)data;
+   json->input_end       = json->input_p + length;
+   json->source_column_p = json->input_p;
+}
+
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size)
 {
    rjson_t* json;
@@ -193,9 +208,9 @@ rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size)
       io_block_size = 16;
    else if ((size_t)io_block_size > _RJSON_MAX_SIZE)
       io_block_size = (int)_RJSON_MAX_SIZE;
-   json = (rjson_t*)malloc(
-         sizeof(rjson_t) - sizeof(((rjson_t*)0)->input_buf) + io_block_size);
-   if (json) _rjson_setup(json, io, user_data, io_block_size);
+   json = (rjson_t*)malloc(sizeof(*json) + io_block_size);
+   if (json)
+      _rjson_setup(json, io, user_data, (unsigned char*)(json + 1), io_block_size);
    return json;
 }
 
@@ -210,19 +225,32 @@ static int _rjson_buffer_io(void* buf, int len, void *user)
 
 rjson_t *rjson_open_buffer(const void *buffer, size_t len)
 {
-   rjson_t *json   = (rjson_t *)malloc(sizeof(rjson_t) + sizeof(const char *)*2);
-   const char **ud = (const char **)(json + 1);
+   /* One allocation for the reader, two aligned cursors and refill bytes. */
+   rjson_t *json = (rjson_t*)malloc(sizeof(*json) + 2 * sizeof(const char*)
+         + RJSON_INPUT_BLOCK_SIZE);
+   const char **ud;
    if (!json)
       return NULL;
+   ud    = (const char **)(json + 1);
    ud[0] = (const char *)buffer;
    ud[1] = ud[0] + len;
-   _rjson_setup(json, _rjson_buffer_io, (void*)ud, sizeof(json->input_buf));
+   _rjson_setup(json, _rjson_buffer_io, (void*)ud,
+         (unsigned char*)(ud + 2), RJSON_INPUT_BLOCK_SIZE);
    return json;
 }
 
 rjson_t *rjson_open_string(const char *string, size_t len)
 {
    return rjson_open_buffer(string, len);
+}
+
+rjson_t *rjson_open_lent(void *buffer, size_t len)
+{
+   /* No refill block for in-place input. */
+   rjson_t *json = (rjson_t *)malloc(sizeof(rjson_t));
+   if (json)
+      _rjson_setup_borrowed(json, (const char *)buffer, len);
+   return json;
 }
 
 void rjson_set_options(rjson_t *json, char rjson_option_flags)
@@ -282,23 +310,38 @@ size_t rjson_get_source_column(rjson_t *json)
          json->input_p - json->source_column_p);
 }
 
+/* Up to 256 bytes either side of the read position, within what is
+ * in memory: the last block read, or all of a lent buffer. */
+static unsigned char *_rjson_context(rjson_t *json,
+      const unsigned char **end)
+{
+   unsigned char *from = (json->io ? json->input_buf
+         : (unsigned char *)json->user_data);
+   const unsigned char *p = json->input_p;
+   *end = ((size_t)(json->input_end - p) > 256 ? p + 256 : json->input_end);
+   return ((size_t)(p - from) > 256 ? (unsigned char *)p - 256 : from);
+}
+
 int rjson_get_source_context_len(rjson_t *json)
 {
-   const unsigned char *from = json->input_buf, *to = json->input_end, *p = json->input_p;
-   return (int)(((p + 256 < to ? p + 256 : to) - (p > from + 256 ? p - 256 : from)));
+   const unsigned char *end;
+   const unsigned char *from = _rjson_context(json, &end);
+   return (int)(end - from);
 }
 
 const char* rjson_get_source_context_buf(rjson_t *json)
 {
-   /* inside the input buffer, some " may have been replaced with \0. */
-   const unsigned char *p = json->input_p, *from = json->input_buf;
-   unsigned char *i = json->input_buf;
-   for (; i != json->input_end; i++)
+   /* a string's closing " may have been replaced with \0 */
+   const unsigned char *end;
+   unsigned char *from = _rjson_context(json, &end), *i;
+   if (json->io)
+      end = json->input_end;
+   for (i = from; i != end; i++)
    {
       if (*i == '\0')
          *i = '"';
    }
-   return (const char*)(p > from + 256 ? p - 256 : from);
+   return (const char*)from;
 }
 
 bool rjson_check_context(rjson_t *json, unsigned int depth, ...)
@@ -357,14 +400,6 @@ void rjson_free(rjson_t *json)
    free(json);
 }
 
-
-static void _rjson_setup_borrowed(rjson_t *json, const char *data, size_t length)
-{
-   _rjson_setup(json, NULL, NULL, 0);
-   json->input_p = (const unsigned char *)data;
-   json->input_end = json->input_p + length;
-   json->source_column_p = json->input_p;
-}
 
 static enum rjson_type _rjson_next_span(rjson_t *json, rjson_span_t *span)
 {
@@ -721,10 +756,12 @@ bool rjson_parse_quick(const char *string, size_t len, void* context, char optio
       void (*error_handler        )(void *context, int line, int col, const char* error))
 {
    const char *user_data[2];
+   unsigned char input_buf[RJSON_INPUT_BLOCK_SIZE];
    rjson_t json;
    user_data[0] = string;
    user_data[1] = string + len;
-   _rjson_setup(&json, _rjson_buffer_io, (void*)user_data, sizeof(json.input_buf));
+   _rjson_setup(&json, _rjson_buffer_io, (void*)user_data,
+         input_buf, sizeof(input_buf));
    rjson_set_options(&json, option_flags);
    if (rjson_parse(&json, context,
          object_member_handler, string_handler, number_handler,
@@ -766,6 +803,8 @@ struct rjsonwriter
    const char* error_text;
    char option_flags, decimal_sep;
    bool buf_is_output, final_flush;
+   /* buf is the caller's, of fixed size */
+   bool buf_is_lent;
 
    char inline_buf[1024];
 };
@@ -783,11 +822,62 @@ rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data)
    writer->error_text    = NULL;
    writer->option_flags  = writer->decimal_sep = 0;
    writer->buf_is_output = writer->final_flush = false;
+   writer->buf_is_lent   = false;
 
    writer->io            = io;
    writer->user_data     = user_data;
 
    return writer;
+}
+
+/* The output is already in place; only an append from elsewhere,
+ * which raw() turns away first, would need room. */
+static int _rjsonwriter_lent_io(const void* buf, int len, void *user)
+{
+   return (buf == ((rjsonwriter_t *)user)->buf) ? len : 0;
+}
+
+bool rjsonwriter_lend(rjsonwriter_t *writer, void *buf, int len)
+{
+   if (!writer->buf_is_lent || !buf || len < 1)
+      return false;
+   writer->buf          = (char*)buf;
+   writer->buf_num      = 0;
+   /* one byte kept for the terminator */
+   writer->buf_cap      = len - 1;
+   writer->buf[0]       = '\0';
+   writer->error_text   = NULL;
+   writer->final_flush  = false;
+   return true;
+}
+
+rjsonwriter_t *rjsonwriter_open_lent(void *buf, int len)
+{
+   rjsonwriter_t *writer;
+   if (!buf || len < 1)
+      return NULL;
+   if (!(writer = rjsonwriter_open_user(_rjsonwriter_lent_io, NULL)))
+      return NULL;
+   writer->user_data     = writer;
+   writer->buf_is_output = true;
+   writer->buf_is_lent   = true;
+   rjsonwriter_lend(writer, buf, len);
+   return writer;
+}
+
+/* Move the inline prefix once. Subsequent growth can extend the
+ * allocation in place. The caller has already checked the size. */
+static bool _rjsonwriter_resize(rjsonwriter_t *writer, int cap)
+{
+   bool local = writer->buf == writer->inline_buf;
+   char *buf = local ? (char*)malloc(cap) : (char*)realloc(writer->buf, cap);
+   if (!buf)
+      return false;
+   if (local && writer->buf_num)
+      memcpy(buf, writer->buf, writer->buf_num);
+   writer->buf = buf;
+   writer->buf_cap = cap;
+   return true;
 }
 
 static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
@@ -803,8 +893,8 @@ static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
     * past the existing allocation on a post-overflow buffer that
     * hadn't been grown.  Do the arithmetic in size_t and cap at
     * _RJSON_MAX_SIZE (which also fits comfortably in int). */
-   if (len < 0 || (size_t)writer->buf_num > _RJSON_MAX_SIZE - append_len
-                                           - 512)
+   if (len < 0 || append_len > _RJSON_MAX_SIZE - 512
+         || (size_t)writer->buf_num > _RJSON_MAX_SIZE - 512 - append_len)
    {
       if (!writer->error_text)
          writer->error_text = "output buffer too large";
@@ -820,19 +910,13 @@ static int _rjsonwriter_memory_io(const void* buf, int len, void *user)
    new_cap = (int)target;
    if (!writer->final_flush && (is_append || new_cap > writer->buf_cap))
    {
-      bool can_realloc   = (writer->buf != writer->inline_buf);
-      char* new_buf      = (char*)(can_realloc ? realloc(writer->buf, new_cap) : malloc(new_cap));
-      if (!new_buf)
+      if (!_rjsonwriter_resize(writer, new_cap))
          return 0;
-      if (!can_realloc)
-         memcpy(new_buf, writer->buf, writer->buf_num);
       if (is_append)
       {
-         memcpy(new_buf + writer->buf_num, buf, len);
+         memcpy(writer->buf + writer->buf_num, buf, len);
          writer->buf_num += len;
       }
-      writer->buf        = new_buf;
-      writer->buf_cap    = new_cap;
    }
    return len;
 }
@@ -849,7 +933,7 @@ rjsonwriter_t *rjsonwriter_open_memory(void)
 
 char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len)
 {
-   if (writer->io != _rjsonwriter_memory_io || writer->error_text)
+   if (!writer->buf_is_output || writer->error_text)
       return NULL;
    if (writer->buf_num == writer->buf_cap)
       rjsonwriter_flush(writer);
@@ -862,8 +946,10 @@ char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len)
 char* rjsonwriter_take_memory_buffer(rjsonwriter_t *writer, int* len)
 {
    int   num;
-   char *out = rjsonwriter_get_memory_buffer(writer, &num);
-   if (!out)
+   char *out;
+   if (writer->buf_is_lent)
+      return NULL;
+   if (!(out = rjsonwriter_get_memory_buffer(writer, &num)))
       return NULL;
    /* only the inline buffer is copied: it is the writer's own */
    if (out == writer->inline_buf)
@@ -896,7 +982,7 @@ bool rjsonwriter_free(rjsonwriter_t *writer)
    bool res;
    writer->final_flush = true;
    res = rjsonwriter_flush(writer);
-   if (writer->buf != writer->inline_buf)
+   if (writer->buf != writer->inline_buf && !writer->buf_is_lent)
       free(writer->buf);
    free(writer);
    return res;
@@ -928,10 +1014,43 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
     * overflow.  A caller that somehow passes a huge len would
     * pre-patch compute a negative sum, skip the flush, then memcpy
     * past the existing buffer below. */
-   if (len < 0)
+   if (len <= 0 || writer->error_text)
       return;
-   if ((size_t)writer->buf_num + (size_t)len > (size_t)writer->buf_cap)
-      rjsonwriter_flush(writer);
+   if (writer->buf_is_lent && len > writer->buf_cap - writer->buf_num)
+   {
+      writer->error_text = "output buffer too large";
+      return;
+   }
+   if (writer->buf_is_output)
+   {
+      if ((size_t)len > _RJSON_MAX_SIZE - (size_t)writer->buf_num)
+      {
+         writer->error_text = "output buffer too large";
+         return;
+      }
+      if (len > 1 && len > writer->buf_cap - writer->buf_num
+            && (uintptr_t)buf - (uintptr_t)writer->buf >= (size_t)writer->buf_cap)
+      {
+         /* Append external input in one growth/copy instead of first
+          * filling the old stage and moving that partial output. Keep
+          * the existing path for a view into our own allocation. */
+         if (writer->io(buf, len, writer->user_data) != len && !writer->error_text)
+            writer->error_text = "output error";
+         return;
+      }
+   }
+   if (!writer->buf_is_output && len >= writer->buf_cap)
+   {
+      /* The sink borrows this span only for its synchronous call.
+       * Memory writers still copy into their retained output buffer. */
+      if (rjsonwriter_flush(writer)
+            && writer->io(buf, len, writer->user_data) != len)
+         writer->error_text = "output error";
+      return;
+   }
+   if ((size_t)writer->buf_num + (size_t)len > (size_t)writer->buf_cap
+         && !rjsonwriter_flush(writer))
+      return;
    if (len == 1)
    {
       if (buf[0] > ' ' ||
@@ -947,10 +1066,11 @@ void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len)
       writer->buf_num += add;
       if (len == add)
          return;
-      rjsonwriter_flush(writer);
+      if (!rjsonwriter_flush(writer))
+         return;
       len -= add;
       buf += add;
-      if (writer->buf_num + len <= writer->buf_cap)
+      if ((size_t)writer->buf_num + (size_t)len <= (size_t)writer->buf_cap)
       {
          memcpy(writer->buf + writer->buf_num, buf, len);
          writer->buf_num += len;
@@ -964,8 +1084,11 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
 {
    int available, need;
    va_list ap, ap2;
-   if (writer->buf_num >= writer->buf_cap - 16)
-      rjsonwriter_flush(writer);
+   if (writer->error_text)
+      return;
+   if (!writer->buf_is_output && writer->buf_num >= writer->buf_cap - 16
+         && !rjsonwriter_flush(writer))
+      return;
    available = (writer->buf_cap - writer->buf_num);
    va_start(ap, fmt);
    need = vsnprintf(writer->buf + writer->buf_num, available, fmt, ap);
@@ -977,7 +1100,16 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
       writer->buf_num += need;
       return;
    }
-   rjsonwriter_flush(writer);
+   if (writer->buf_is_lent)
+   {
+      writer->buf[writer->buf_num] = '\0';
+      writer->error_text = "output buffer too large";
+      return;
+   }
+   /* A memory flush would grow without knowing the formatted size,
+    * potentially moving the entire prefix twice. */
+   if (!writer->buf_is_output && !rjsonwriter_flush(writer))
+      return;
    /* Guard signed-int overflow on newcap: buf_num + need + 1 could
     * wrap past INT_MAX for a single very large formatted value. */
    if ((size_t)writer->buf_num + (size_t)need + 1 > _RJSON_MAX_SIZE)
@@ -988,20 +1120,15 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...)
    }
    if (writer->buf_num + need >= writer->buf_cap)
    {
-      int newcap   = writer->buf_num + need + 1;
-      char* newbuf = (char*)malloc(newcap);
-      if (!newbuf)
+      int cap = writer->buf_num + need + 1;
+      if (writer->buf_is_output && cap < writer->buf_cap * 2)
+         cap = writer->buf_cap > (int)_RJSON_MAX_SIZE / 2
+             ? (int)_RJSON_MAX_SIZE : writer->buf_cap * 2;
+      if (!_rjsonwriter_resize(writer, cap))
       {
-         if (!writer->error_text)
-            writer->error_text = "out of memory";
+         writer->error_text = "out of memory";
          return;
       }
-      if (writer->buf_num)
-         memcpy(newbuf, writer->buf, writer->buf_num);
-      if (writer->buf != writer->inline_buf)
-         free(writer->buf);
-      writer->buf = newbuf;
-      writer->buf_cap = newcap;
    }
    va_start(ap2, fmt);
    vsnprintf(writer->buf + writer->buf_num, writer->buf_cap - writer->buf_num, fmt, ap2);

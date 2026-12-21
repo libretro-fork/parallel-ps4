@@ -31,15 +31,24 @@
  * 4x4 and 8x8 integer transforms with scaling matrices and the Hadamard
  * DC transforms; dequantisation with correct chroma-QP derivation; the
  * in-loop deblocking filter; and picture order count types 0, 1 and 2
- * with display-order output.  Reconstruction is 8-bit 4:2:0 and 4:2:2,
- * which covers the baseline, main and high profiles as commonly emitted.
+ * with display-order output.  Reconstruction supports monochrome, 4:2:0, 4:2:2 and
+ * 4:4:4 at depths of 8 to 14 bits, including lossless transform bypass.
+ * Separate colour planes all use the signalled luma depth. Monochrome output
+ * provides neutral U and V. Jointly coded colour pictures also support unequal
+ * component depths at 8 to 14 bits. rh264_video_native_plane
+ * borrows the unscaled samples. rh264_video_plane expands a narrower plane
+ * on demand to the common depth reported by rh264_video_bit_depth.
  *
  * Out-of-scope streams are refused at the parameter-set or slice level
- * rather than decoded wrongly: 4:4:4, monochrome, high bit depths and
- * lossless transform bypass; SP/SI switching slices; FMO/ASO and
+ * rather than decoded wrongly: SP/SI switching slices; FMO/ASO and
  * redundant pictures; field-coded B and CABAC pictures and field-coded
- * macroblock pairs (frame-coded MBAFF pairs decode; field pictures
- * decode for CAVLC I/P).
+ * macroblock pairs outside CAVLC I pictures
+ * (mixed pictures allow filtering within uniform-mode slices; a slice
+ * mixing field and frame pairs requires disabled deblocking). Prediction
+ * may cross a mode switch when neighbouring pairs from earlier runs
+ * are PCM or Intra16 with uniform per-plane AC counts within each pair.
+ * Otherwise the current pair must use PCM. Frame-coded
+ * MBAFF pairs decode, as do CAVLC I/P field pictures.
  *
  * The CAVLC VLC tables are extracted verbatim from the encoder tables in
  * libopenh264 (verified prefix-free); no table is hand-transcribed.
@@ -102,7 +111,7 @@ int rh264_video_restart_hw(rh264_video **video);
 int rh264_video_set_extradata(rh264_video *v, const uint8_t *avcc, size_t len);
 
 /* Decode one access unit (one coded picture worth of NAL units) to internal
- * I420 planes. Accepts Annex-B or length-prefixed AVCC data. IDR pictures and
+ * Y, U and V planes. Accepts Annex-B or length-prefixed AVCC data. The
  * decoded picture leaves in display order, which with B pictures is not
  * decode order: returns 1 when a picture is ready through rh264_video_plane,
  * 0 when the data was consumed but the picture is still held for reordering,
@@ -201,7 +210,19 @@ int rh264_video_jobs_at_once(void);
 int rh264_video_bit_depth(const rh264_video *v);
 unsigned rh264_video_reorder_depth(const rh264_video *v);
 
+/* The native component values, without upshifting a narrower component.
+ * Storage uses bytes if rh264_video_bit_depth() is 8, uint16_t otherwise.
+ * Stride counts samples and depth reports the returned component's precision. */
+const uint8_t *rh264_video_native_plane(const rh264_video *v, int plane,
+      int *stride, int *width, int *height, int *depth);
+
 /* Borrow a decoded plane (0=Y, 1=U, 2=V). Valid until the next decode call. */
+/* Retain the current software picture's plane block on the decode owner.
+ * The opaque token survives further decode, seek and decoder free. Release
+ * it once, on any thread. NULL for hardware/readback or absent output. */
+void *rh264_video_retain_planes(const rh264_video *v);
+void rh264_video_release_planes(void *owner);
+
 const uint8_t *rh264_video_plane(const rh264_video *v, int plane,
       int *stride, int *width, int *height);
 
@@ -280,6 +301,8 @@ typedef struct rh264_hw_pic
    unsigned num_slices;
    int slot;          /* the slot the picture is decoded into */
    int frame_num, idr_pic_id;
+   /* Any slice modifies either reference list. */
+   int ref_list_modifications;
    int poc[2];
    int idr, reference, intra;
    /* Stored as a long-term reference under @long_term_idx once

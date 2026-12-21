@@ -99,6 +99,11 @@ bool rjson_string_equal(const char *data, size_t length, const char *text);
 /* Create a new parser instance from various sources */
 rjson_t *rjson_open_buffer(const void *buffer, size_t len);
 rjson_t *rjson_open_string(const char *string, size_t len);
+
+/* Parses @buffer in place, copying none of it. It stays lent to the
+ * parser until rjson_free, which writes into it (string terminators),
+ * so it is the caller's to discard afterwards, not to parse again. */
+rjson_t *rjson_open_lent(void *buffer, size_t len);
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size);
 
 /* Free the parser instance created with rjson_open_* */
@@ -207,8 +212,10 @@ enum rjsonwriter_option
    RJSONWRITER_OPTION_SKIP_WHITESPACE = (1<<0)
 };
 
-/* Custom data output callback
- * Should return len on success and < len on a write error. */
+/* Custom data output callback. The span is borrowed only for this
+ * synchronous call and must be consumed before returning. Large spans
+ * may bypass staging. Return len on success and < len on a write error;
+ * the writer makes no further output calls after a write error. */
 typedef int (*rjsonwriter_io_t)(const void* buf, int len, void *user_data);
 typedef struct rjsonwriter rjsonwriter_t;
 
@@ -216,7 +223,18 @@ typedef struct rjsonwriter rjsonwriter_t;
 rjsonwriter_t *rjsonwriter_open_memory(void);
 rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data);
 
-/* When opened with rjsonwriter_open_memory, will return the generated JSON.
+/* Writes straight into @buf, lent to the writer until it is freed or
+ * lent another: nothing is staged or allocated for the output. Output
+ * past @len - 1 bytes is an error and stops the writer. Read the
+ * result with rjsonwriter_get_memory_buffer or _count_memory_buffer;
+ * it is null-terminated. */
+rjsonwriter_t *rjsonwriter_open_lent(void *buf, int len);
+
+/* Points a writer from rjsonwriter_open_lent at a new buffer and
+ * clears its output and error, so one writer serves many documents. */
+bool rjsonwriter_lend(rjsonwriter_t *writer, void *buf, int len);
+
+/* When opened with rjsonwriter_open_memory or _open_lent, will return the generated JSON.
  * Result is always null-terminated. Passed len can be NULL if not needed,
  * otherwise returned len will be string length without null-terminator.
  * Returns NULL if writing ran out of memory or not opened from memory.
@@ -230,7 +248,7 @@ char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len);
  * rjsonwriter_free. NULL where get_memory_buffer would give NULL. */
 char* rjsonwriter_take_memory_buffer(rjsonwriter_t *writer, int* len);
 
-/* When opened with rjsonwriter_open_memory, will return current length */
+/* When opened with rjsonwriter_open_memory or _open_lent, will return current length */
 int rjsonwriter_count_memory_buffer(rjsonwriter_t *writer);
 
 /* When opened with rjsonwriter_open_memory, will clear the buffer.
@@ -248,15 +266,16 @@ void rjsonwriter_set_options(rjsonwriter_t *writer, int rjsonwriter_option_flags
 
 /* Flush any buffered output data to the output stream.
  * Returns true if the data was successfully written. Once writing fails once,
- * no more data will be written and flush will always returns false */
+ * no more data will be written and flush will always return false */
 bool rjsonwriter_flush(rjsonwriter_t *writer);
 
 /* Returns a string describing an error or "" if there was none.
- * The only error possible is "output error" after the io function failed.
- * If rjsonwriter_rawf were used manually, "out of memory" is also possible. */
+ * Reports output callback failures, allocation failures or an output
+ * buffer exceeding the memory-writer limit. */
 const char *rjsonwriter_get_error(rjsonwriter_t *writer);
 
-/* Used by the inline functions below to append raw data */
+/* Used by the inline functions below to append raw data. Memory writers
+ * reject requests exceeding their output limit before reading the span. */
 void rjsonwriter_raw(rjsonwriter_t *writer, const char *buf, int len);
 void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...);
 

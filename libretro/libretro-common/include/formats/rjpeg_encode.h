@@ -23,19 +23,17 @@
 #ifndef __LIBRETRO_SDK_FORMAT_RJPEG_ENCODE_H__
 #define __LIBRETRO_SDK_FORMAT_RJPEG_ENCODE_H__
 
-/* Baseline JPEG encoder (ITU-T T.81): the frames of motion JPEG, and
+/* Baseline and progressive JPEG encoder (ITU-T T.81): the frames of motion JPEG, and
  * still pictures.
  *
  * Takes 4:2:0 or 4:2:2 planes in JFIF's full-range BT.601 YCbCr, read
  * where they lie, and writes a complete JFIF file - SOI to EOI, the
  * quantisation tables of T.81 Annex K scaled to a quality as the IJG
- * encoder scales them, Annex K's Huffman tables - into the caller's
- * buffer. Nothing is allocated: the tables live in an rjpeg_encoder_t
- * the caller keeps, prepared once for a quality, and the output buffer
- * is the caller's, rjpeg_encode_bound() bytes being always enough. Any
- * size up to 65535 x 65535; partial blocks at the right and bottom edges
- * repeat the last column and row. The stack frame stays well inside the
- * 2 KiB tools/stack_budget.py allows. */
+ * encoder scales them, standard or image-specific Huffman tables - into
+ * the caller's buffer. The caller owns the quality tables, output and
+ * optional optimization workspace. No heap allocation is required.
+ * Pictures up to 65535 x 65535 are supported. Partial blocks at the
+ * right and bottom edges repeat the last column and row. */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -122,6 +120,41 @@ struct rjpeg_encode_source
  */
 size_t rjpeg_encode_blocks(const rjpeg_encoder_t *e, uint8_t *dst, size_t cap,
       unsigned width, unsigned height, const struct rjpeg_encode_source *src);
+
+/* SOF2 spectral selection. Same limits and output contract as the
+ * baseline calls. The block callback must supply identical samples
+ * when revisited for the AC scan. No frame-sized scratch is needed. */
+size_t rjpeg_encode_progressive_blocks(const rjpeg_encoder_t *e,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      const struct rjpeg_encode_source *src);
+size_t rjpeg_encode_progressive(const rjpeg_encoder_t *e, uint8_t *dst,
+      size_t cap, unsigned width, unsigned height, enum rjpeg_encode_sampling sampling,
+      const uint8_t *y, size_t y_stride, const uint8_t *cb, size_t cb_stride,
+      const uint8_t *cr, size_t cr_stride);
+
+/* Reusable scratch for the two-pass encoders. Keep it off small stacks.
+ * One workspace per concurrent encode, no initialization required. */
+typedef struct
+{
+   rjpeg_encoder_t tables;
+   uint32_t count[4][257];
+   uint8_t bits[4][16], vals[4][256];
+} rjpeg_huffman_workspace_t;
+
+/* Build length-limited Huffman tables for this picture. The quality
+ * tables in e stay unchanged. Set progressive to zero for baseline, or
+ * nonzero for SOF2. Input must be identical on every visit, including
+ * repeated calls to the block source. Same capacity and return contract
+ * as the corresponding standard-table encoders. */
+size_t rjpeg_encode_optimized(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      enum rjpeg_encode_sampling sampling, const uint8_t *y, size_t y_stride,
+      const uint8_t *cb, size_t cb_stride, const uint8_t *cr, size_t cr_stride);
+size_t rjpeg_encode_optimized_blocks(const rjpeg_encoder_t *e,
+      rjpeg_huffman_workspace_t *work, unsigned progressive,
+      uint8_t *dst, size_t cap, unsigned width, unsigned height,
+      const struct rjpeg_encode_source *src);
 
 RETRO_END_DECLS
 
