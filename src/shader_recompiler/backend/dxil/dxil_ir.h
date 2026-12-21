@@ -19,6 +19,7 @@
 
 #include "shader_recompiler/backend/dxil/dxil_container.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_opcodes.h"
+#include "shader_recompiler/backend/dxil/dxil_parts.h"
 
 RETRO_BEGIN_DECLS
 
@@ -107,6 +108,15 @@ typedef struct dxil_ir_node {
     dxil_ir_value_t condition;
 } dxil_ir_node_t;
 
+/* An image the program names by its place here: what kind it is (enum dxil_resource_kind's
+ * textures) and what its texels are read as (enum dxil_signature_type). A sampling
+ * instruction's first operand is an image's place in its low 16 bits and a sampler's above. */
+typedef struct dxil_ir_image {
+    uint8_t kind;
+    uint8_t component;
+    uint8_t reserved[2];
+} dxil_ir_image_t;
+
 typedef struct dxil_ir_program {
     enum dxil_shader_kind stage;
     const dxil_ir_node_t* nodes;
@@ -117,6 +127,8 @@ typedef struct dxil_ir_program {
     uint32_t inst_count;
     const dxil_ir_value_t* args;
     uint32_t arg_count;
+    const dxil_ir_image_t* images;
+    uint32_t image_count;
 } dxil_ir_program_t;
 
 RETRO_END_DECLS

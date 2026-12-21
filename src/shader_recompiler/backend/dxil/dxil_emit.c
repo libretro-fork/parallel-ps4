@@ -36,7 +36,9 @@
 
 #define EMIT_ATTRIBUTES 104u /* IR::Attribute::Max and a little */
 #define EMIT_NO_ELEMENT 0xffu
-#define EMIT_BUFFERS 32u
+#define EMIT_BUFFERS DXIL_EMIT_BUFFERS_MAX
+#define EMIT_IMAGES DXIL_EMIT_IMAGES_MAX
+#define EMIT_SAMPLERS DXIL_EMIT_SAMPLERS_MAX
 
 /* The dx.op functions, each declared the first time it is wanted */
 enum emit_function {
@@ -70,6 +72,9 @@ typedef struct emit_context {
     /* The buffers read, by the number the program has them under: each one's handle, made
      * in the function's first block */
     dxil_value_t buffers[EMIT_BUFFERS];
+    /* And the images and samplers it samples with */
+    dxil_value_t images[EMIT_IMAGES];
+    dxil_value_t samplers[EMIT_SAMPLERS];
     dxil_type_t type_two_i32;
     /* A pixel shader that reads the barycentric weights reads its parameters as they are at
      * each vertex and interpolates them itself */
@@ -582,6 +587,8 @@ static int emit_signatures(emit_context_t* ctx) {
     unsigned resources = 0;
     unsigned weights = 0;
     uint32_t buffers_read = 0;
+    uint32_t images_read = 0;
+    uint32_t samplers_read = 0;
     unsigned attribute;
     unsigned component;
     uint32_t i;
@@ -632,6 +639,18 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             buffers_read |= 1u << component;
             break;
+        case DXIL_IR_OP_ImageSampleImplicitLod:
+        case DXIL_IR_OP_ImageSampleExplicitLod:
+            /* The image in the low half of the first operand, the sampler in the high */
+            if (inst->arg_count != 4 || args[0].type != DXIL_IR_TYPE_U32 ||
+                (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
+                (args[0].payload & 0xffffu) >= program->image_count ||
+                (args[0].payload >> 16) >= EMIT_SAMPLERS) {
+                return emit_refuse(ctx, i);
+            }
+            images_read |= 1u << (args[0].payload & 0xffffu);
+            samplers_read |= 1u << (args[0].payload >> 16);
+            break;
         default:
             break;
         }
@@ -646,10 +665,42 @@ static int emit_signatures(emit_context_t* ctx) {
             resource->upper = i;
             resource->kind = DXIL_RESOURCE_KIND_RAW_BUFFER;
             resource->flags = 0;
+            resource->component = 0;
             /* Kept for emit_handles: which of the resources it is */
             ctx->buffers[i] = resources++;
         } else {
             ctx->buffers[i] = DXIL_NONE;
+        }
+    }
+    /* An image is a texture in the register of its place, in a space of the images' own */
+    for (i = 0; i < EMIT_IMAGES; i++) {
+        if (images_read & (1u << i)) {
+            dxil_resource_binding_t* const resource = &result->resources[resources];
+            resource->type = DXIL_RESOURCE_SRV_TYPED;
+            resource->space = 1;
+            resource->lower = i;
+            resource->upper = i;
+            resource->kind = program->images[i].kind;
+            resource->flags = 0;
+            resource->component = program->images[i].component;
+            ctx->images[i] = resources++;
+        } else {
+            ctx->images[i] = DXIL_NONE;
+        }
+    }
+    for (i = 0; i < EMIT_SAMPLERS; i++) {
+        if (samplers_read & (1u << i)) {
+            dxil_resource_binding_t* const resource = &result->resources[resources];
+            resource->type = DXIL_RESOURCE_SAMPLER;
+            resource->space = 0;
+            resource->lower = i;
+            resource->upper = i;
+            resource->kind = DXIL_RESOURCE_KIND_SAMPLER;
+            resource->flags = 0;
+            resource->component = 0;
+            ctx->samplers[i] = resources++;
+        } else {
+            ctx->samplers[i] = DXIL_NONE;
         }
     }
     for (attribute = 0; attribute < EMIT_ATTRIBUTES; attribute++) {
@@ -700,14 +751,89 @@ static int emit_signatures(emit_context_t* ctx) {
 }
 
 /* The handles of the resources, in the function's first block, which every other follows */
+static dxil_value_t emit_handle(emit_context_t* ctx, uint32_t resource) {
+    const dxil_validation_t* const shader = &ctx->result->shader;
+    return dxil_shader_create_handle(
+        ctx->module, &ctx->ops, dxil_shader_resource_class(&shader->resources[resource]),
+        dxil_shader_resource_range(shader, resource), shader->resources[resource].lower);
+}
+
 static void emit_handles(emit_context_t* ctx) {
     unsigned i;
     for (i = 0; i < EMIT_BUFFERS; i++) {
         if (ctx->buffers[i] != DXIL_NONE) {
-            ctx->buffers[i] = dxil_shader_create_handle(
-                ctx->module, &ctx->ops, DXIL_RESOURCE_CLASS_SRV, ctx->buffers[i], i);
+            ctx->buffers[i] = emit_handle(ctx, ctx->buffers[i]);
         }
     }
+    for (i = 0; i < EMIT_IMAGES; i++) {
+        if (ctx->images[i] != DXIL_NONE) {
+            ctx->images[i] = emit_handle(ctx, ctx->images[i]);
+        }
+    }
+    for (i = 0; i < EMIT_SAMPLERS; i++) {
+        if (ctx->samplers[i] != DXIL_NONE) {
+            ctx->samplers[i] = emit_handle(ctx, ctx->samplers[i]);
+        }
+    }
+}
+
+/* How many coordinates a texture of this kind is sampled at, with an array's layer, and of
+ * how many of them a sample can be moved by whole texels; 0 coordinates: not one sampled */
+static unsigned emit_image_coordinates(unsigned kind, unsigned* offsets) {
+    switch (kind) {
+    case DXIL_RESOURCE_KIND_TEXTURE_1D:
+        *offsets = 1;
+        return 1;
+    case DXIL_RESOURCE_KIND_TEXTURE_1D_ARRAY:
+        *offsets = 1;
+        return 2;
+    case DXIL_RESOURCE_KIND_TEXTURE_2D:
+        *offsets = 2;
+        return 2;
+    case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+        *offsets = 2;
+        return 3;
+    case DXIL_RESOURCE_KIND_TEXTURE_3D:
+        *offsets = 3;
+        return 3;
+    case DXIL_RESOURCE_KIND_TEXTURE_CUBE:
+        *offsets = 0;
+        return 3;
+    case DXIL_RESOURCE_KIND_TEXTURE_CUBE_ARRAY:
+        *offsets = 0;
+        return 4;
+    default:
+        *offsets = 0;
+        return 0;
+    }
+}
+
+/* A sample's offset in whole texels, when it is constants: a number of its own, or a vector
+ * made of numbers. Anything else is no offset, as it is for the SPIR-V. */
+static const dxil_ir_value_t* emit_constant_offset(const emit_context_t* ctx,
+                                                   const dxil_ir_value_t* value,
+                                                   unsigned* count) {
+    if (value->type == DXIL_IR_TYPE_U32) {
+        *count = 1;
+        return value;
+    }
+    if (value->type == DXIL_IR_TYPE_OPAQUE && value->payload < ctx->program->inst_count) {
+        const dxil_ir_inst_t* const inst = &ctx->program->insts[value->payload];
+        const dxil_ir_value_t* const args = ctx->program->args + inst->first_arg;
+        unsigned i;
+        if (inst->opcode != DXIL_IR_OP_CompositeConstructU32x2 &&
+            inst->opcode != DXIL_IR_OP_CompositeConstructU32x3) {
+            return NULL;
+        }
+        for (i = 0; i < inst->arg_count; i++) {
+            if (args[i].type != DXIL_IR_TYPE_U32) {
+                return NULL;
+            }
+        }
+        *count = inst->arg_count;
+        return args;
+    }
+    return NULL;
 }
 
 /* One instruction. Its components' values go into ctx->values. */
@@ -897,6 +1023,70 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             out[i] = dxil_inst_extract(m, c, i);
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+
+    /* A texture sampled: (image and sampler, coordinates, a bias or the level, an offset) */
+    case DXIL_IR_OP_ImageSampleImplicitLod:
+    case DXIL_IR_OP_ImageSampleExplicitLod: {
+        const unsigned image = (unsigned)(args[0].payload & 0xffffu);
+        const unsigned sampler = (unsigned)(args[0].payload >> 16);
+        const dxil_ir_image_t* const described = &ctx->program->images[image];
+        const dxil_ir_value_t* constant;
+        dxil_value_t coordinates[4];
+        dxil_value_t offsets[3];
+        dxil_value_t extra = DXIL_NONE;
+        enum dxil_sample how;
+        unsigned coordinate_count;
+        unsigned offset_count;
+        unsigned given = 0;
+        coordinate_count = emit_image_coordinates(described->kind, &offset_count);
+        /* A texture of integers is not sampled in Direct3D: not translated yet */
+        if (coordinate_count == 0 || described->component != DXIL_SIGNATURE_FLOAT32 ||
+            components != 4) {
+            return emit_refuse(ctx, index);
+        }
+        for (i = 0; i < 4; i++) {
+            coordinates[i] = i < coordinate_count ? emit_operand(ctx, &args[1], i) : DXIL_NONE;
+            if (i < coordinate_count && coordinates[i] == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+        }
+        if (opcode == DXIL_IR_OP_ImageSampleExplicitLod) {
+            how = DXIL_SAMPLE_LEVEL;
+            extra = emit_operand(ctx, &args[2], 0);
+            if (extra == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+        } else {
+            /* The level from how the coordinates change between pixels: a pixel shader's */
+            if (ctx->program->stage != DXIL_SHADER_PIXEL) {
+                return emit_refuse(ctx, index);
+            }
+            how = DXIL_SAMPLE;
+            if (args[2].type != DXIL_IR_TYPE_VOID) {
+                how = DXIL_SAMPLE_BIAS;
+                extra = emit_operand(ctx, &args[2], 0);
+                if (extra == DXIL_NONE) {
+                    return emit_refuse(ctx, index);
+                }
+            }
+        }
+        constant = emit_constant_offset(ctx, &args[3], &given);
+        for (i = 0; i < 3; i++) {
+            if (i >= offset_count) {
+                offsets[i] = DXIL_NONE;
+            } else if (constant && i < given) {
+                offsets[i] = dxil_const_int(m, ctx->ops.type_i32, constant[i].payload);
+            } else {
+                offsets[i] = dxil_const_int(m, ctx->ops.type_i32, 0);
+            }
+        }
+        a = dxil_shader_sample(m, &ctx->ops, how, ctx->images[image], ctx->samplers[sampler],
+                               coordinates, offsets, extra);
+        for (i = 0; i < 4; i++) {
+            out[i] = dxil_inst_extract(m, a, i);
+        }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
 
     case DXIL_IR_OP_Discard:
     case DXIL_IR_OP_DiscardCond: {

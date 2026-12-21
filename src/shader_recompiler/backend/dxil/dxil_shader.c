@@ -10,6 +10,7 @@
 #define DXIL_OP_STORE_OUTPUT 5u
 #define DXIL_OP_CREATE_HANDLE 57u
 #define DXIL_OP_RAW_BUFFER_LOAD 139u
+#define DXIL_OP_SAMPLE 60u /* then with a bias, then at a level */
 
 /* A resource's shape as the metadata numbers it */
 #define DXIL_SHAPE_RAW_BUFFER 11u
@@ -45,6 +46,26 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->raw_buffer_load[0] = DXIL_NONE;
     ops->raw_buffer_load[1] = DXIL_NONE;
     ops->attribute_at_vertex = DXIL_NONE;
+    ops->sample[0] = DXIL_NONE;
+    ops->sample[1] = DXIL_NONE;
+    ops->sample[2] = DXIL_NONE;
+}
+
+/* What a load or a sample gives: four values and a status */
+static dxil_type_t shader_loaded_type(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                      unsigned is_float) {
+    if (ops->type_loaded[is_float] == DXIL_NONE) {
+        const dxil_type_t value = is_float ? ops->type_float : ops->type_i32;
+        dxil_type_t members[5];
+        members[0] = value;
+        members[1] = value;
+        members[2] = value;
+        members[3] = value;
+        members[4] = ops->type_i32;
+        ops->type_loaded[is_float] = dxil_type_struct(
+            module, is_float ? "dx.types.ResRet.f32" : "dx.types.ResRet.i32", members, 5);
+    }
+    return ops->type_loaded[is_float];
 }
 
 static dxil_type_t shader_handle_type(dxil_module_t* module, dxil_shader_ops_t* ops) {
@@ -88,17 +109,7 @@ dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_
     const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
     dxil_value_t arguments[6];
     if (ops->raw_buffer_load[is_float] == DXIL_NONE) {
-        /* What a load gives: four values and a status */
-        const dxil_type_t value = is_float ? ops->type_float : ops->type_i32;
-        dxil_type_t members[5];
         dxil_type_t parameters[6];
-        members[0] = value;
-        members[1] = value;
-        members[2] = value;
-        members[3] = value;
-        members[4] = ops->type_i32;
-        ops->type_loaded[is_float] = dxil_type_struct(
-            module, is_float ? "dx.types.ResRet.f32" : "dx.types.ResRet.i32", members, 5);
         /* The operation, the buffer, the byte to start at, the place in an element (none: a
          * raw buffer has no elements), which values, and how the bytes are aligned */
         parameters[0] = ops->type_i32;
@@ -109,7 +120,9 @@ dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_
         parameters[5] = ops->type_i32;
         ops->raw_buffer_load[is_float] = dxil_function(
             module, is_float ? "dx.op.rawBufferLoad.f32" : "dx.op.rawBufferLoad.i32",
-            dxil_type_function(module, ops->type_loaded[is_float], parameters, 6), 0);
+            dxil_type_function(module, shader_loaded_type(module, ops, is_float), parameters,
+                               6),
+            0);
         dxil_function_attributes(module, ops->raw_buffer_load[is_float],
                                  DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
     }
@@ -262,6 +275,109 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
     return dxil_md_node(module, list, count);
 }
 
+dxil_value_t dxil_shader_sample(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                enum dxil_sample how, dxil_value_t texture,
+                                dxil_value_t sampler, const dxil_value_t* coordinates,
+                                const dxil_value_t* offsets, dxil_value_t extra) {
+    static const char* const names[3] = {"dx.op.sample.f32", "dx.op.sampleBias.f32",
+                                         "dx.op.sampleLevel.f32"};
+    dxil_value_t arguments[12];
+    unsigned count = 0;
+    unsigned i;
+    if (ops->sample[how] == DXIL_NONE) {
+        /* The operation, the texture, the sampler, four coordinates, three offsets, then:
+         * a least level (sample); a bias and a least level (bias); the level (level) */
+        dxil_type_t parameters[12];
+        unsigned n = 0;
+        parameters[n++] = ops->type_i32;
+        parameters[n++] = shader_handle_type(module, ops);
+        parameters[n++] = shader_handle_type(module, ops);
+        for (i = 0; i < 4; i++) {
+            parameters[n++] = ops->type_float;
+        }
+        for (i = 0; i < 3; i++) {
+            parameters[n++] = ops->type_i32;
+        }
+        parameters[n++] = ops->type_float;
+        if (how == DXIL_SAMPLE_BIAS) {
+            parameters[n++] = ops->type_float;
+        }
+        ops->sample[how] = dxil_function(
+            module, names[how],
+            dxil_type_function(module, shader_loaded_type(module, ops, 1), parameters, n), 0);
+        dxil_function_attributes(module, ops->sample[how],
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    arguments[count++] = dxil_const_int(module, ops->type_i32, DXIL_OP_SAMPLE + (unsigned)how);
+    arguments[count++] = texture;
+    arguments[count++] = sampler;
+    for (i = 0; i < 4; i++) {
+        arguments[count++] = coordinates[i] != DXIL_NONE
+                                 ? coordinates[i]
+                                 : dxil_const_undef(module, ops->type_float);
+    }
+    for (i = 0; i < 3; i++) {
+        arguments[count++] =
+            offsets[i] != DXIL_NONE ? offsets[i] : dxil_const_undef(module, ops->type_i32);
+    }
+    if (how != DXIL_SAMPLE) {
+        arguments[count++] = extra;
+    }
+    if (how != DXIL_SAMPLE_LEVEL) {
+        /* No least level */
+        arguments[count++] = dxil_const_undef(module, ops->type_float);
+    }
+    return dxil_inst_call(module, ops->sample[how], arguments, count);
+}
+
+unsigned dxil_shader_resource_class(const dxil_resource_binding_t* resource) {
+    switch (resource->type) {
+    case DXIL_RESOURCE_SAMPLER:
+        return DXIL_RESOURCE_CLASS_SAMPLER;
+    case DXIL_RESOURCE_CBV:
+        return DXIL_RESOURCE_CLASS_CBV;
+    case DXIL_RESOURCE_SRV_TYPED:
+    case DXIL_RESOURCE_SRV_RAW:
+    case DXIL_RESOURCE_SRV_STRUCTURED:
+        return DXIL_RESOURCE_CLASS_SRV;
+    default:
+        return DXIL_RESOURCE_CLASS_UAV;
+    }
+}
+
+unsigned dxil_shader_resource_range(const dxil_validation_t* shader, unsigned index) {
+    const unsigned resource_class = dxil_shader_resource_class(&shader->resources[index]);
+    unsigned range = 0;
+    unsigned i;
+    for (i = 0; i < index; i++) {
+        range += dxil_shader_resource_class(&shader->resources[i]) == resource_class;
+    }
+    return range;
+}
+
+/* The type a texture is declared with: named for its kind and what it holds. Nothing reads
+ * the name; one type a kind and content keeps a module's types apart. */
+static dxil_type_t shader_texture_type(dxil_module_t* module, dxil_type_t* made,
+                                       const dxil_resource_binding_t* resource,
+                                       dxil_type_t type_i32, dxil_type_t type_float) {
+    static const char* const kinds[10] = {
+        "",          "Texture1D",      "Texture2D",      "Texture2DMS",      "Texture3D",
+        "TextureCube", "Texture1DArray", "Texture2DArray", "Texture2DMSArray",
+        "TextureCubeArray"};
+    static const char* const contents[4] = {"", "<uint>", "<int>", "<float>"};
+    const unsigned slot = resource->kind * 4 + resource->component;
+    if (made[slot] == DXIL_NONE) {
+        char name[48];
+        const dxil_type_t member =
+            resource->component == DXIL_SIGNATURE_FLOAT32 ? type_float : type_i32;
+        strcpy(name, "class.");
+        strcat(name, kinds[resource->kind]);
+        strcat(name, contents[resource->component]);
+        made[slot] = dxil_type_pointer(module, dxil_type_struct(module, name, &member, 1));
+    }
+    return made[slot];
+}
+
 /* The resources as metadata: the four classes' lists (shader resources, unordered access,
  * constant buffers, samplers), null where there is none of a class and null altogether where
  * there is no resource. A raw buffer to read is: its place in its class, a pointer of the
@@ -270,33 +386,83 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
  * more. */
 static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
                                   const dxil_validation_t* shader) {
-    dxil_md_t list[64];
+    dxil_md_t list[DXIL_SHADER_RESOURCES_MAX];
     dxil_md_t classes[4];
-    dxil_type_t buffer;
+    dxil_type_t textures[40];
+    dxil_type_t buffer = DXIL_NONE;
+    dxil_type_t sampler = DXIL_NONE;
+    const dxil_type_t type_float = dxil_type_float(module, 32);
+    unsigned resource_class;
     unsigned i;
     if (shader->resource_count == 0) {
         return 0;
     }
-    buffer = dxil_type_pointer(
-        module, dxil_type_struct(module, "struct.ByteAddressBuffer", &type_i32, 1));
-    for (i = 0; i < shader->resource_count; i++) {
-        const dxil_resource_binding_t* const resource = &shader->resources[i];
-        dxil_md_t ops[9];
-        ops[0] = shader_md_int(module, type_i32, i);
-        ops[1] = dxil_md_value(module, dxil_const_undef(module, buffer));
-        ops[2] = dxil_md_string(module, "", 0);
-        ops[3] = shader_md_int(module, type_i32, resource->space);
-        ops[4] = shader_md_int(module, type_i32, resource->lower);
-        ops[5] = shader_md_int(module, type_i32, resource->upper - resource->lower + 1);
-        ops[6] = shader_md_int(module, type_i32, DXIL_SHAPE_RAW_BUFFER);
-        ops[7] = shader_md_int(module, type_i32, 0);
-        ops[8] = 0;
-        list[i] = dxil_md_node(module, ops, 9);
+    for (i = 0; i < 40; i++) {
+        textures[i] = DXIL_NONE;
     }
-    classes[0] = dxil_md_node(module, list, shader->resource_count);
-    classes[1] = 0;
-    classes[2] = 0;
-    classes[3] = 0;
+    for (resource_class = 0; resource_class < 4; resource_class++) {
+        unsigned count = 0;
+        for (i = 0; i < shader->resource_count; i++) {
+            const dxil_resource_binding_t* const resource = &shader->resources[i];
+            dxil_md_t ops[9];
+            unsigned n = 0;
+            if (dxil_shader_resource_class(resource) != resource_class) {
+                continue;
+            }
+            /* Its place in its class, a pointer of its type that points nowhere (a shader
+             * made here has no globals), a name (none), its space, its first register and
+             * how many registers */
+            ops[n++] = shader_md_int(module, type_i32, count);
+            if (resource->type == DXIL_RESOURCE_SAMPLER) {
+                if (sampler == DXIL_NONE) {
+                    sampler = dxil_type_pointer(
+                        module, dxil_type_struct(module, "struct.SamplerState", &type_i32, 1));
+                }
+                ops[n++] = dxil_md_value(module, dxil_const_undef(module, sampler));
+            } else if (resource->type == DXIL_RESOURCE_SRV_RAW) {
+                if (buffer == DXIL_NONE) {
+                    buffer = dxil_type_pointer(
+                        module,
+                        dxil_type_struct(module, "struct.ByteAddressBuffer", &type_i32, 1));
+                }
+                ops[n++] = dxil_md_value(module, dxil_const_undef(module, buffer));
+            } else {
+                ops[n++] = dxil_md_value(
+                    module, dxil_const_undef(module, shader_texture_type(module, textures,
+                                                                         resource, type_i32,
+                                                                         type_float)));
+            }
+            ops[n++] = dxil_md_string(module, "", 0);
+            ops[n++] = shader_md_int(module, type_i32, resource->space);
+            ops[n++] = shader_md_int(module, type_i32, resource->lower);
+            ops[n++] = shader_md_int(module, type_i32, resource->upper - resource->lower + 1);
+            if (resource->type == DXIL_RESOURCE_SAMPLER) {
+                /* A sampler's kind (0: one that filters, not one that compares), and no
+                 * more */
+                ops[n++] = shader_md_int(module, type_i32, 0);
+                ops[n++] = 0;
+            } else {
+                /* Its shape, a sample count (none), and for a texture what it holds: (0)
+                 * the component's type */
+                ops[n++] = shader_md_int(module, type_i32, resource->kind);
+                ops[n++] = shader_md_int(module, type_i32, 0);
+                ops[n] = 0;
+                if (resource->type == DXIL_RESOURCE_SRV_TYPED) {
+                    dxil_md_t holds[2];
+                    holds[0] = shader_md_int(module, type_i32, 0);
+                    holds[1] = shader_md_int(
+                        module, type_i32,
+                        resource->component == DXIL_SIGNATURE_FLOAT32  ? DXIL_COMPONENT_F32
+                        : resource->component == DXIL_SIGNATURE_SINT32 ? DXIL_COMPONENT_I32
+                                                                       : DXIL_COMPONENT_U32);
+                    ops[n] = dxil_md_node(module, holds, 2);
+                }
+                n++;
+            }
+            list[count++] = dxil_md_node(module, ops, n);
+        }
+        classes[resource_class] = count != 0 ? dxil_md_node(module, list, count) : 0;
+    }
     return dxil_md_node(module, classes, 4);
 }
 
@@ -307,6 +473,7 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     const dxil_type_t type_i32 = dxil_type_int(module, 32);
     uint32_t state[2 + DXIL_DEPENDENCY_WORDS_MAX];
     uint64_t flags = 0;
+    int any_buffer = 0;
     unsigned input_components;
     unsigned output_components;
     unsigned words;
@@ -315,13 +482,22 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     dxil_md_t node;
     dxil_md_t empty;
     for (i = 0; i < shader->resource_count; i++) {
-        if (shader->resources[i].type != DXIL_RESOURCE_SRV_RAW ||
-            shader->resources[i].kind != DXIL_RESOURCE_KIND_RAW_BUFFER ||
-            shader->resources[i].upper < shader->resources[i].lower) {
+        const dxil_resource_binding_t* const resource = &shader->resources[i];
+        const int raw = resource->type == DXIL_RESOURCE_SRV_RAW &&
+                        resource->kind == DXIL_RESOURCE_KIND_RAW_BUFFER;
+        const int texture = resource->type == DXIL_RESOURCE_SRV_TYPED &&
+                            resource->kind >= DXIL_RESOURCE_KIND_TEXTURE_1D &&
+                            resource->kind <= DXIL_RESOURCE_KIND_TEXTURE_CUBE_ARRAY &&
+                            resource->component >= DXIL_SIGNATURE_UINT32 &&
+                            resource->component <= DXIL_SIGNATURE_FLOAT32;
+        const int sampler = resource->type == DXIL_RESOURCE_SAMPLER &&
+                            resource->kind == DXIL_RESOURCE_KIND_SAMPLER;
+        if ((!raw && !texture && !sampler) || resource->upper < resource->lower) {
             return 0;
         }
+        any_buffer |= raw;
     }
-    if ((unsigned)shader->kind > DXIL_SHADER_COMPUTE || shader->resource_count > 64 ||
+    if ((unsigned)shader->kind > DXIL_SHADER_COMPUTE || shader->resource_count > DXIL_SHADER_RESOURCES_MAX ||
         shader->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         shader->output_count > DXIL_SIGNATURE_ELEMENTS_MAX) {
         return 0;
@@ -371,6 +547,8 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     if (shader->resource_count != 0) {
         /* The module names its resources too, the same list */
         dxil_md_named(module, "dx.resources", &ops[3], 1);
+    }
+    if (any_buffer) {
         flags |= DXIL_FLAG_RAW_AND_STRUCTURED_BUFFERS;
     }
     if (shader->features & DXIL_SHADER_FEATURE_BARYCENTRICS) {

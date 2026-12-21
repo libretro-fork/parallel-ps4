@@ -252,11 +252,63 @@ static void build_weights(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A pixel shader that samples: a 2D texture with the filter's own level and with a bias, a
+ * layered one at a level with an offset in whole texels, and a cube */
+static dxil_ir_image_t sampled_images[3];
+
+static void build_samples(void) {
+    uint32_t uv, layered, direction, offset, first, second, third, fourth;
+    unsigned c;
+    begin(DXIL_SHADER_PIXEL);
+    sampled_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    sampled_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    sampled_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    sampled_images[1].component = DXIL_SIGNATURE_FLOAT32;
+    sampled_images[2].kind = DXIL_RESOURCE_KIND_TEXTURE_CUBE;
+    sampled_images[2].component = DXIL_SIGNATURE_FLOAT32;
+    program.images = sampled_images;
+    program.image_count = 3;
+    block();
+    uv = add(DXIL_IR_OP_CompositeConstructF32x2, DXIL_IR_TYPE_F32X2, 2,
+             INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(0), U32(0))),
+             INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(1), U32(0))));
+    layered = add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, F32(HALF),
+                  F32(QUARTER), F32(0x40000000u));
+    direction = add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, F32(0),
+                    F32(ONE), F32(0));
+    offset = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, U32(1),
+                 U32(0xffffffffu));
+    /* Image 0 with sampler 0, no bias; then with sampler 1 and a bias */
+    first = add(DXIL_IR_OP_ImageSampleImplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0), INST(uv),
+                FROM(0), FROM(0));
+    second = add(DXIL_IR_OP_ImageSampleImplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0x10000u),
+                 INST(uv), F32(HALF), FROM(0));
+    /* Image 1 at level 2, a texel right and one up; image 2, a cube, at level 0 */
+    third = add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(1), INST(layered),
+                F32(0x40000000u), INST(offset));
+    fourth = add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0x10002u),
+                 INST(direction), F32(0), FROM(0));
+    for (c = 0; c < 4; c++) {
+        static const unsigned takes[4] = {0, 1, 2, 3};
+        const uint32_t from = c == 0 ? first : c == 1 ? second : c == 2 ? third : fourth;
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(from),
+                     U32(takes[c]))),
+            U32(c));
+    }
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 static const dxil_limits_t limits = {32, 64, 16, 128, 128, 256, 8, 128, 512, 16, 1024};
 
 static void translate(const char* dir, const char* file, int pixel, int which) {
     const int buffers = which == 1;
     const int weights = which == 2;
+    const int samples = which == 3;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -285,7 +337,18 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (weights) {
+        if (samples) {
+            /* The three textures in the images' space, then the two samplers */
+            check(result.shader.resource_count == 5 &&
+                      result.resources[0].type == DXIL_RESOURCE_SRV_TYPED &&
+                      result.resources[0].space == 1 &&
+                      result.resources[1].kind == DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY &&
+                      result.resources[1].lower == 1 &&
+                      result.resources[2].kind == DXIL_RESOURCE_KIND_TEXTURE_CUBE &&
+                      result.resources[3].type == DXIL_RESOURCE_SAMPLER &&
+                      result.resources[3].space == 0 && result.resources[4].lower == 1,
+                  "samples: three textures and two samplers");
+        } else if (weights) {
             /* The parameter in its register, not interpolated; the weights in none, numbered
              * in the order of their attributes, the second and third of each used */
             check(result.shader.input_count == 3 && result.inputs[0].row == 2 &&
@@ -395,6 +458,8 @@ int main(int argc, char** argv) {
     translate(dir, "buffers_ps.dxil", 1, 1);
     build_weights();
     translate(dir, "weights_ps.dxil", 1, 2);
+    build_samples();
+    translate(dir, "samples_ps.dxil", 1, 3);
     refusals();
     if (failures) {
         return 1;

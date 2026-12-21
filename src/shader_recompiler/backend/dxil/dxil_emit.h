@@ -23,13 +23,21 @@
 
 RETRO_BEGIN_DECLS
 
+#define DXIL_EMIT_BUFFERS_MAX 32u
+#define DXIL_EMIT_IMAGES_MAX 32u
+#define DXIL_EMIT_SAMPLERS_MAX 16u
+#define DXIL_EMIT_RESOURCES_MAX                                                               \
+    (DXIL_EMIT_BUFFERS_MAX + DXIL_EMIT_IMAGES_MAX + DXIL_EMIT_SAMPLERS_MAX)
+
 typedef struct dxil_emit_result {
     /* The shader, for dxil_shader_write: its signatures are the two arrays below */
     dxil_validation_t shader;
     dxil_signature_element_t inputs[DXIL_SIGNATURE_ELEMENTS_MAX];
     dxil_signature_element_t outputs[DXIL_SIGNATURE_ELEMENTS_MAX];
-    /* and its resources: the buffers it reads, each in the register of its number */
-    dxil_resource_binding_t resources[32];
+    /* and its resources. A buffer it reads is in the register of its number, in space 0; an
+     * image in the register of its place among the program's images, in space 1; a sampler
+     * in the register of its number. */
+    dxil_resource_binding_t resources[DXIL_EMIT_RESOURCES_MAX];
     /* When it is refused: the instruction (its place in the program) and its opcode, or
      * DXIL_IR_OP_COUNT when it was not an instruction that stopped it */
     uint32_t refused_inst;

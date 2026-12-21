@@ -130,8 +130,23 @@ the held/busy protocol do not change.
    the fused multiply-add, reciprocal, the three-way minimum, maximum and median with the
    console's NaN rule, the upper half of a product, and the bit-field extracts. The count
    is then 92 of 482, every one of them accepted by Microsoft's validator; 335 of the rest
-   stop at image sampling, 35 at a boolean attribute (the front face). So next: images and
-   samplers, then the remaining attributes.
+   stop at image sampling, 35 at a boolean attribute (the front face).
+
+   **Then:** textures sampled. The flat view has a table of the program's images (kind, and
+   what its texels are read as); a sampling instruction names an image and a sampler. An
+   image is a texture in the register of its place, in space 1 (buffers are in space 0, and
+   both are `t` registers), a sampler in `s` of its number. Translated: a sample at the
+   filter's own level, with a bias, and at a given level, on 1D, 2D, 3D, cube and layered
+   textures of floats, with constant offsets in whole texels (an offset that is not
+   constants is dropped, as the SPIR-V backend drops it). The validation data lists
+   resources by class (constant buffers, samplers, read, written), whatever order they are
+   given in. The count: 274 of 482, all accepted by the validator and all read by
+   dxil-spirv; the dump's text does not say what kind an image is, so there each was taken
+   for a 2D texture of floats, which counts shapes and not truth. What stops the rest: image
+   reads (88), the unpack operations (67), the front face (35), cube face arithmetic (6).
+   **To do** for images: textures of integers (Direct3D does not sample those: a load),
+   comparison samplers and depth, gradients, gather, reads and writes, sizes, and the real
+   kind of each image, which needs the recompiler to fill the flat view.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5

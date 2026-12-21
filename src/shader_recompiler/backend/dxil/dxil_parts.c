@@ -321,6 +321,7 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     uint32_t size;
     uint32_t at;
     unsigned i;
+    unsigned group;
     if ((validation->kind != DXIL_SHADER_VERTEX && validation->kind != DXIL_SHADER_PIXEL) ||
         validation->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->output_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
@@ -386,14 +387,26 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     if (validation->resource_count != 0) {
         put32(base + at, RESOURCE_BIND_SIZE);
         at += 4;
-        for (i = 0; i < validation->resource_count; i++) {
-            put32(base + at, validation->resources[i].type);
-            put32(base + at + 4, validation->resources[i].space);
-            put32(base + at + 8, validation->resources[i].lower);
-            put32(base + at + 12, validation->resources[i].upper);
-            put32(base + at + 16, validation->resources[i].kind);
-            put32(base + at + 20, validation->resources[i].flags);
-            at += RESOURCE_BIND_SIZE;
+        /* By class, in the order the part has them: constant buffers, samplers, what is
+         * read, what is written; within a class as given */
+        for (group = 0; group < 4; group++) {
+            for (i = 0; i < validation->resource_count; i++) {
+                const dxil_resource_binding_t* const resource = &validation->resources[i];
+                const unsigned of = resource->type == DXIL_RESOURCE_CBV       ? 0u
+                                    : resource->type == DXIL_RESOURCE_SAMPLER ? 1u
+                                    : resource->type <= DXIL_RESOURCE_SRV_STRUCTURED ? 2u
+                                                                                     : 3u;
+                if (of != group) {
+                    continue;
+                }
+                put32(base + at, resource->type);
+                put32(base + at + 4, resource->space);
+                put32(base + at + 8, resource->lower);
+                put32(base + at + 12, resource->upper);
+                put32(base + at + 16, resource->kind);
+                put32(base + at + 20, resource->flags);
+                at += RESOURCE_BIND_SIZE;
+            }
         }
     }
 

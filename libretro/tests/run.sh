@@ -349,6 +349,19 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/weights_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/samples_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/samples_ps.glsl"
+        for line in \
+            'layout(set = 1, binding = 1) uniform texture2DArray' \
+            'layout(set = 1, binding = 2) uniform textureCube' \
+            'layout(set = 0, binding = 1) uniform sampler' \
+            'vec2(TEXCOORD.x, TEXCOORD.y)).x;' \
+            'vec2(TEXCOORD.x, TEXCOORD.y), 0.5).y;' \
+            'vec3(0.5, 0.25, 2.0), 2.0, ivec2(1, -1)).z;' \
+            'vec3(0.0, 1.0, 0.0), 0.0).w;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/samples_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -384,7 +397,8 @@ for san in address,undefined thread; do
         "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
             "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
-            "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
+            "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/samples_ps.dxil" \
+            "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)

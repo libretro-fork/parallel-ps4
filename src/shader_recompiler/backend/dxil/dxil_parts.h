@@ -129,6 +129,9 @@ typedef struct dxil_resource_binding {
     uint32_t upper; /* the last, the same for one resource */
     uint32_t kind;  /* enum dxil_resource_kind */
     uint32_t flags; /* 0: nothing special about it */
+    /* What a texture holds, for the module's metadata (enum dxil_signature_type); the
+     * validation data does not say it */
+    uint32_t component;
 } dxil_resource_binding_t;
 
 /* A shader as the container's parts and the module's metadata describe it. Which outputs

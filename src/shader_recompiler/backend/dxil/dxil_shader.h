@@ -23,6 +23,8 @@ RETRO_BEGIN_DECLS
 /* The shader model the core writes, and the DXIL and validator versions that go with it */
 #define DXIL_SHADER_MODEL_MAJOR 6u
 #define DXIL_SHADER_MODEL_MINOR 2u
+/* The most resources a shader can have described */
+#define DXIL_SHADER_RESOURCES_MAX 96u
 /* The validator whose rules the parts follow (1.7): names kept once, parts padded, the
  * columns a shader uses said, validation data in its second form */
 #define DXIL_SHADER_VALIDATOR_MINOR 7u
@@ -43,6 +45,7 @@ typedef struct dxil_shader_ops {
     dxil_value_t create_handle;
     dxil_value_t raw_buffer_load[2];
     dxil_value_t attribute_at_vertex;
+    dxil_value_t sample[3]; /* enum dxil_sample */
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -84,9 +87,28 @@ dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_
                                          unsigned type, dxil_value_t handle,
                                          dxil_value_t offset, unsigned mask);
 
+/* Which of its class resource @index of @shader is, counted from 0: what
+ * dxil_shader_create_handle takes as @range. The classes are numbered apart, each in the
+ * order of the shader's resources. */
+unsigned dxil_shader_resource_range(const dxil_validation_t* shader, unsigned index);
+unsigned dxil_shader_resource_class(const dxil_resource_binding_t* resource);
+
+/* A texture of floats sampled: with the filter's own choice of level (a pixel shader's
+ * alone, as it takes the level from how the coordinates change between pixels), with that
+ * choice moved by @extra, or at level @extra. @coordinates: four, DXIL_NONE those the
+ * texture's kind has not; @offsets: three, whole texels and constants, DXIL_NONE likewise.
+ * Gives a value of four floats and a status: dxil_inst_extract takes component n as member
+ * n. */
+enum dxil_sample { DXIL_SAMPLE = 0, DXIL_SAMPLE_BIAS = 1, DXIL_SAMPLE_LEVEL = 2 };
+dxil_value_t dxil_shader_sample(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                enum dxil_sample how, dxil_value_t texture,
+                                dxil_value_t sampler, const dxil_value_t* coordinates,
+                                const dxil_value_t* offsets, dxil_value_t extra);
+
 /* The module's metadata for @shader, whose code is @entry (a defined function): the versions,
  * the shader model, the entry point with its signatures and its resources. Returns 0 if it
- * cannot be given, which for now includes a resource that is not a raw buffer to read. */
+ * cannot be given, which for now includes a resource that is not a raw buffer to read, a
+ * texture to read or a sampler. */
 int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
                          const dxil_validation_t* shader);
 

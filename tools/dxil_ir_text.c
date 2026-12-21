@@ -12,8 +12,9 @@
  * stage cannot read or write yet (exit 3), or what it could not read (exit 2).
  *
  * The text is not the whole program: a float is printed to six digits, a value in a phi
- * carries no type (taken from the phi's other values, or from how it is written), and the
- * flags of most instructions are not printed. Good for finding what is not translated and
+ * carries no type (taken from the phi's other values, or from how it is written), the flags
+ * of most instructions are not printed, and nothing says what kind an image is (each is taken
+ * for a 2D texture of floats). Good for finding what is not translated and
  * for giving the validator real shapes; not for comparing results. A checking tool, no part
  * of the core.
  *
@@ -631,6 +632,18 @@ int main(int argc, char** argv) {
         return 2;
     }
     text_program.stage = argv[1][0] == 'v' ? DXIL_SHADER_VERTEX : DXIL_SHADER_PIXEL;
+    /* The text does not say what an image is: every one is taken for a 2D texture of floats,
+     * which is the commonest and enough to see what else stops a shader */
+    {
+        static dxil_ir_image_t images[DXIL_EMIT_IMAGES_MAX];
+        unsigned i;
+        for (i = 0; i < DXIL_EMIT_IMAGES_MAX; i++) {
+            images[i].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+            images[i].component = DXIL_SIGNATURE_FLOAT32;
+        }
+        text_program.images = images;
+        text_program.image_count = DXIL_EMIT_IMAGES_MAX;
+    }
     read_program(read_text(argv[2]));
     type_phis();
     read_structure(read_text(argv[3]));
