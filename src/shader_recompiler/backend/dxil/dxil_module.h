@@ -82,6 +82,15 @@ dxil_type_t dxil_type_function(dxil_module_t* module, dxil_type_t result,
 dxil_value_t dxil_function(dxil_module_t* module, const char* name, dxil_type_t type,
                            int defined);
 
+/* What a function promises, any of these together: a reader may then drop or merge calls to
+ * it. The dx.op functions have theirs given by the operation. */
+enum dxil_function_attribute {
+    DXIL_FUNCTION_NOUNWIND = 1,
+    DXIL_FUNCTION_READNONE = 2, /* reads no memory: its result is its arguments' alone */
+    DXIL_FUNCTION_READONLY = 4  /* writes no memory */
+};
+void dxil_function_attributes(dxil_module_t* module, dxil_value_t function, unsigned attributes);
+
 /* Constants. An integer's @value is its bits, sign-extended to 64 for a negative one. */
 dxil_value_t dxil_const_int(dxil_module_t* module, dxil_type_t type, uint64_t value);
 /* A float's @bits are its IEEE encoding at its own width (16, 32 or 64 bits) */

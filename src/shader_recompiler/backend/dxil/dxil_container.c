@@ -165,7 +165,8 @@ size_t dxil_container_write(void* out, size_t capacity, const dxil_part_t* parts
         put32(base + DXIL_CONTAINER_HEADER_SIZE + i * 4, at);
         put32(base + at, parts[i].fourcc);
         put32(base + at + 4, part);
-        if (parts[i].size != 0) {
+        /* A part written where it goes already is left as it is */
+        if (parts[i].size != 0 && (const uint8_t*)parts[i].data != base + at + 8) {
             memcpy(base + at + 8, parts[i].data, parts[i].size);
         }
         if (part != parts[i].size) {

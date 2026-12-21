@@ -47,14 +47,21 @@ the held/busy protocol do not change.
 1. The DXIL container, its digest and the bitstream writer. **In the tree.**
 2. The DXIL module. **In the tree:** the builder (`dxil_module.c`): types and constants made
    once, declared and defined functions, metadata, bodies with calls, arithmetic, compares,
-   casts, selects, struct members, branches and phis, written as LLVM 3.7 bitcode. **To do:**
-   loads, stores and the rest of the instructions as the IR needs them; function attributes.
+   casts, selects, struct members, branches and phis, and the attributes a function promises
+   (nounwind, readnone, readonly), written as LLVM 3.7 bitcode. **To do:** loads, stores and
+   the rest of the instructions as the IR needs them.
    Also **in the tree:** the container's other parts (`dxil_parts.c`): the input and output
    signatures (ISG1, OSG1) and the pipeline state validation data (PSV0, in the form that goes
    with validator 1.2: runtime info 1, resource bind info 0, signature element 0), for vertex
-   and pixel shaders. **To do:** the other stages' validation data; the feature flags part; the
-   signature metadata in the module; a constant-colour vertex and pixel shader as the first
-   whole program in its container.
+   and pixel shaders. And the whole shader (`dxil_shader.c`): the module's metadata (versions,
+   shader model, entry point, signatures), the input and output operations, and the container
+   written in place: the feature flags, both signatures, the validation data and the module
+   each go straight to where they stay, and nothing is copied. One description of the shader
+   gives the signatures in all three places they are stated. The first whole programs are the
+   renderer's own (`dxil_host.c`): a vertex shader that covers the target with one triangle
+   from the vertex number, and a pixel shader of one colour. **To do:** the other stages'
+   validation data; resources in the metadata; feature flags other than none; outputs that
+   have no register (depth, coverage, stencil).
 3. A check program for Windows (`dxil_d3d12_check.exe`) that makes pipelines from every test
    shader: the one thing that can say the runtime takes what is written here.
 4. The seam (`gpu_backend.h`), with the Vulkan renderer installed through it and unchanged.

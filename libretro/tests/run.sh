@@ -199,6 +199,46 @@ for san in address,undefined thread; do
         done
         echo "dxil_module_test: llvm-dis reads both modules as written"
     fi
+    # DXIL: whole shaders in their containers (the renderer's own vertex and pixel shader),
+    # and their modules as llvm-dis reads them
+    name=dxil_shader_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_shader_test.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_host.c dxil_shader.c \
+            dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) -o "$OUT/$name"
+    rm -rf "$OUT/dxil_shader" && mkdir -p "$OUT/dxil_shader"
+    "$OUT/$name" "$OUT/dxil_shader"
+    if [ -n "$llvm_dis" ]; then
+        "$llvm_dis" -o "$OUT/dxil_shader/vs.ll" "$OUT/dxil_shader/fullscreen_vs.bc"
+        "$llvm_dis" -o "$OUT/dxil_shader/ps.ll" "$OUT/dxil_shader/colour_ps.bc"
+        for line in \
+            '%1 = call i32 @dx.op.loadInput.i32(i32 4, i32 0, i32 0, i8 0, i32 undef)' \
+            '%4 = select i1 %2, float 3.000000e+00, float -1.000000e+00' \
+            'call void @dx.op.storeOutput.f32(i32 5, i32 1, i32 0, i8 1, float %7)' \
+            'declare i32 @dx.op.loadInput.i32(i32, i32, i32, i8, i32) #0' \
+            'declare void @dx.op.storeOutput.f32(i32, i32, i32, i8, float) #1' \
+            'attributes #1 = { nounwind }' \
+            '!dx.valver = !{!0}' \
+            '!1 = !{!"vs", i32 6, i32 2}' \
+            '!4 = !{i32 0, !5, !5}' \
+            '!7 = !{!8, !11, null}' \
+            '!9 = !{i32 0, !"SV_VertexID", i8 5, i8 1, !10, i8 0, i32 1, i8 1, i32 0, i8 0, null}' \
+            '!12 = !{i32 0, !"SV_Position", i8 9, i8 3, !10, i8 4, i32 1, i8 4, i32 0, i8 0, null}' \
+            '!13 = !{i32 1, !"TEXCOORD", i8 9, i8 0, !10, i8 2, i32 1, i8 2, i32 1, i8 0, null}'; do
+            grep -qF -- "$line" "$OUT/dxil_shader/vs.ll" ||
+                { echo "dxil_shader_test: llvm-dis does not give: $line"; exit 1; }
+        done
+        for line in \
+            'call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 2, float 7.500000e-01)' \
+            '!1 = !{!"ps", i32 6, i32 2}' \
+            '!7 = !{null, !8, null}' \
+            '!9 = !{i32 0, !"SV_Target", i8 9, i8 16, !10, i8 0, i32 1, i8 4, i32 0, i8 0, null}'; do
+            grep -qF -- "$line" "$OUT/dxil_shader/ps.ll" ||
+                { echo "dxil_shader_test: llvm-dis does not give: $line"; exit 1; }
+        done
+        echo "dxil_shader_test: llvm-dis reads both shaders as written"
+    fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \

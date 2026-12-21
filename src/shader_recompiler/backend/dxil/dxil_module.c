@@ -59,6 +59,7 @@ typedef struct module_function {
     uint32_t first; /* its instructions */
     uint32_t end;
     uint32_t blocks;
+    uint32_t attributes; /* enum dxil_function_attribute */
 } module_function_t;
 
 typedef struct module_constant {
@@ -119,6 +120,8 @@ struct dxil_module {
     uint32_t body;       /* the function whose body is being given, DXIL_NONE: none */
     uint32_t block_open; /* the block being written has not been ended */
     uint32_t bodies;     /* functions whose body is done: the next has to be at or after it */
+    /* For the writer: the attribute list (from 1) of each combination of attributes in use */
+    uint8_t attribute_lists[8];
     int failed;
 };
 
@@ -375,7 +378,22 @@ dxil_value_t dxil_function(dxil_module_t* module, const char* name, dxil_type_t 
     function->first = 0;
     function->end = 0;
     function->blocks = 0;
+    function->attributes = 0;
     return VALUE_FUNCTION | module->function_count++;
+}
+
+void dxil_function_attributes(dxil_module_t* module, dxil_value_t function, unsigned attributes) {
+    if (module->failed) {
+        return;
+    }
+    if ((function & VALUE_KIND) != VALUE_FUNCTION ||
+        (function & VALUE_INDEX) >= module->function_count || attributes > 7 ||
+        (attributes & (DXIL_FUNCTION_READNONE | DXIL_FUNCTION_READONLY)) ==
+            (DXIL_FUNCTION_READNONE | DXIL_FUNCTION_READONLY)) {
+        fail(module);
+        return;
+    }
+    module->functions[function & VALUE_INDEX].attributes = attributes;
 }
 
 /* Constants */
@@ -964,6 +982,8 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 /* Writing. The numbers are LLVM 3.7's (llvm/Bitcode/LLVMBitCodes.h). */
 
 #define BLOCK_MODULE 8u
+#define BLOCK_PARAMATTR 9u
+#define BLOCK_PARAMATTR_GROUP 10u
 #define BLOCK_CONSTANTS 11u
 #define BLOCK_FUNCTION 12u
 #define BLOCK_VALUE_SYMTAB 14u
@@ -974,6 +994,12 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 #define MODULE_TRIPLE 2u
 #define MODULE_DATALAYOUT 3u
 #define MODULE_FUNCTION 8u
+
+#define PARAMATTR_CODE_ENTRY 2u
+#define PARAMATTR_GRP_CODE_ENTRY 3u
+#define ATTR_KIND_NO_UNWIND 18u
+#define ATTR_KIND_READ_NONE 20u
+#define ATTR_KIND_READ_ONLY 21u
 
 #define TYPE_CODE_NUMENTRY 1u
 #define TYPE_CODE_VOID 2u
@@ -1092,11 +1118,60 @@ static void write_types(const dxil_module_t* module, dxil_bits_t* bits) {
     dxil_bits_exit(bits);
 }
 
+/* The attributes in use, each combination once: a group that says what it holds, and a list
+ * of that one group, which is what a function names. Numbered from 1 in the order the
+ * functions first use them. */
+static void write_attributes(dxil_module_t* module, dxil_bits_t* bits) {
+    uint8_t order[8];
+    uint32_t count = 0;
+    uint32_t i;
+    memset(module->attribute_lists, 0, sizeof(module->attribute_lists));
+    for (i = 0; i < module->function_count; i++) {
+        const uint32_t attributes = module->functions[i].attributes;
+        if (attributes != 0 && module->attribute_lists[attributes] == 0) {
+            order[count] = (uint8_t)attributes;
+            module->attribute_lists[attributes] = (uint8_t)++count;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    dxil_bits_enter(bits, BLOCK_PARAMATTR_GROUP, 3);
+    for (i = 0; i < count; i++) {
+        /* The group, what it is on (the function itself), then each attribute as a kind (0:
+         * one that is only a name) and which */
+        uint64_t ops[8];
+        unsigned n = 0;
+        ops[n++] = i + 1;
+        ops[n++] = 0xffffffffu;
+        if (order[i] & DXIL_FUNCTION_NOUNWIND) {
+            ops[n++] = 0;
+            ops[n++] = ATTR_KIND_NO_UNWIND;
+        }
+        if (order[i] & DXIL_FUNCTION_READNONE) {
+            ops[n++] = 0;
+            ops[n++] = ATTR_KIND_READ_NONE;
+        }
+        if (order[i] & DXIL_FUNCTION_READONLY) {
+            ops[n++] = 0;
+            ops[n++] = ATTR_KIND_READ_ONLY;
+        }
+        dxil_bits_record(bits, PARAMATTR_GRP_CODE_ENTRY, ops, n);
+    }
+    dxil_bits_exit(bits);
+    dxil_bits_enter(bits, BLOCK_PARAMATTR, 3);
+    for (i = 0; i < count; i++) {
+        uint64_t group = i + 1;
+        dxil_bits_record(bits, PARAMATTR_CODE_ENTRY, &group, 1);
+    }
+    dxil_bits_exit(bits);
+}
+
 static void write_functions(const dxil_module_t* module, dxil_bits_t* bits) {
     /* The type, the calling convention (C), whether it is a declaration, the linkage
-     * (external), and then what a shader's functions have none of: attributes, alignment,
-     * section, visibility, GC, unnamed_addr, prologue data, DLL storage class, comdat, prefix
-     * data, personality. A reader wants the fields there. */
+     * (external), its attribute list (0: none), and then what a shader's functions have none
+     * of: alignment, section, visibility, GC, unnamed_addr, prologue data, DLL storage class,
+     * comdat, prefix data, personality. A reader wants the fields there. */
     uint64_t ops[15];
     uint32_t i;
     memset(ops, 0, sizeof(ops));
@@ -1104,6 +1179,7 @@ static void write_functions(const dxil_module_t* module, dxil_bits_t* bits) {
         const module_function_t* const function = &module->functions[i];
         ops[0] = function->type;
         ops[2] = !function->defined;
+        ops[4] = module->attribute_lists[function->attributes];
         dxil_bits_record(bits, MODULE_FUNCTION, ops, 15);
     }
 }
@@ -1381,6 +1457,7 @@ size_t dxil_module_write(dxil_module_t* module, void* out, size_t capacity) {
     dxil_bits_fixed(&bits, 0xdec04342u, 32); /* 'B' 'C' 0xC0DE */
     dxil_bits_enter(&bits, BLOCK_MODULE, 3);
     dxil_bits_record(&bits, MODULE_VERSION, &version, 1);
+    write_attributes(module, &bits);
     write_types(module, &bits);
     dxil_bits_record_text(&bits, MODULE_TRIPLE, module_triple, sizeof(module_triple) - 1);
     dxil_bits_record_text(&bits, MODULE_DATALAYOUT, module_datalayout,

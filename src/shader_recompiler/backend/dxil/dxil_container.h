@@ -66,7 +66,10 @@ void dxil_container_digest(const uint8_t* data, uint32_t size, uint8_t* digest);
 size_t dxil_container_size(const dxil_part_t* parts, unsigned count);
 
 /* Writes the container, digest and all, into @out. Returns its size, or 0 with nothing
- * written when it does not fit @capacity or the parts cannot make one. */
+ * written when it does not fit @capacity or the parts cannot make one. A part whose data is
+ * in @out already, at the place the container has it (8 bytes past where the parts before it
+ * end, the first after the header and one offset a part), is not copied: that is how a
+ * container is built in place. */
 size_t dxil_container_write(void* out, size_t capacity, const dxil_part_t* parts,
                             unsigned count);
 
