@@ -314,6 +314,19 @@ int main(int argc, char** argv) {
                                      DXIL_FUNCTION_NOUNWIND);
             check(!dxil_module_ok(m), "and only a function does");
         }
+        dxil_module_reset(m);
+        {
+            /* The tiny module has room for four operands */
+            static const uint32_t words[5] = {1, 2, 3, 4, 5};
+            const dxil_value_t table = dxil_const_words(m, words, 3);
+            check(table != DXIL_NONE && dxil_module_ok(m), "three words make a constant");
+            check(dxil_md_value(m, table) != 0, "that metadata can carry");
+            check(dxil_const_words(m, words, 2) == DXIL_NONE && !dxil_module_ok(m),
+                  "words past the room for operands are refused");
+            dxil_module_reset(m);
+            check(dxil_const_words(m, words, 0) == DXIL_NONE && !dxil_module_ok(m),
+                  "and so is no words at all");
+        }
     }
     free(storage);
 

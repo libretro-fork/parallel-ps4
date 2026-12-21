@@ -9,8 +9,9 @@
  * buffer. With a directory as argument the two modules are written out for llvm-dis and the two
  * containers for dxil-spirv (the DXIL reader of vkd3d-proton, a second implementation that
  * takes the container whole: parts, signatures, metadata and code): run.sh runs each where it
- * is installed and looks for the lines the shaders have to come out as. Whether Direct3D 12
- * itself takes them is not checked here: that needs Windows. */
+ * is installed and looks for the lines the shaders have to come out as, and gives both
+ * containers to Microsoft's validator where that is to be had (tools/dxil_validate.c).
+ * Whether Direct3D 12 itself takes them is not checked here: that needs Windows. */
 
 #include <stdio.h>
 #include <stdlib.h>

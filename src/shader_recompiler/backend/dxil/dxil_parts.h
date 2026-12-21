@@ -76,8 +76,8 @@ typedef struct dxil_signature_element {
     uint8_t row;           /* the register it is in */
     uint8_t first_column;  /* 0 to 3 */
     uint8_t columns;       /* 1 to 4, first_column + columns at most 4 */
-    uint8_t used;          /* of its columns' bits: an input's the shader always reads, an
-                            * output's the shader writes */
+    uint8_t used;          /* a bit a column, the element's first column bit 0: an input's
+                            * the shader always reads, an output's the shader writes */
 } dxil_signature_element_t;
 
 #define DXIL_SIGNATURE_ELEMENTS_MAX 32u
@@ -101,13 +101,35 @@ enum dxil_resource_type {
     DXIL_RESOURCE_UAV_STRUCTURED_WITH_COUNTER = 9
 };
 
+enum dxil_resource_kind {
+    DXIL_RESOURCE_KIND_TEXTURE_1D = 1,
+    DXIL_RESOURCE_KIND_TEXTURE_2D = 2,
+    DXIL_RESOURCE_KIND_TEXTURE_2D_MS = 3,
+    DXIL_RESOURCE_KIND_TEXTURE_3D = 4,
+    DXIL_RESOURCE_KIND_TEXTURE_CUBE = 5,
+    DXIL_RESOURCE_KIND_TEXTURE_1D_ARRAY = 6,
+    DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY = 7,
+    DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY = 8,
+    DXIL_RESOURCE_KIND_TEXTURE_CUBE_ARRAY = 9,
+    DXIL_RESOURCE_KIND_TYPED_BUFFER = 10,
+    DXIL_RESOURCE_KIND_RAW_BUFFER = 11,
+    DXIL_RESOURCE_KIND_STRUCTURED_BUFFER = 12,
+    DXIL_RESOURCE_KIND_CBUFFER = 13,
+    DXIL_RESOURCE_KIND_SAMPLER = 14
+};
+
 typedef struct dxil_resource_binding {
     uint32_t type; /* enum dxil_resource_type */
     uint32_t space;
     uint32_t lower; /* the first register */
     uint32_t upper; /* the last, the same for one resource */
+    uint32_t kind;  /* enum dxil_resource_kind */
+    uint32_t flags; /* 0: nothing special about it */
 } dxil_resource_binding_t;
 
+/* A shader as the container's parts and the module's metadata describe it. Which outputs
+ * depend on which inputs is stated in both and has to be the same in both:
+ * dxil_validation_dependencies gives it to each. */
 typedef struct dxil_validation {
     enum dxil_shader_kind kind; /* vertex and pixel shaders for now */
     const dxil_signature_element_t* inputs;
@@ -118,11 +140,25 @@ typedef struct dxil_validation {
     unsigned resource_count;
     int depth_output;     /* a pixel shader writes depth */
     int sample_frequency; /* a pixel shader runs per sample */
+    /* For each input component (its row * 4 + its column, through the last row in use), a
+     * mask of the output components (numbered the same way) whose value it goes into: one
+     * word an input component for up to 8 output rows, two up to 16, and so on. NULL: every
+     * component written is taken to depend on every component read. */
+    const uint32_t* dependencies;
 } dxil_validation_t;
 
-/* The bytes of a PSV0 part, into @out. Returns its size, or 0 with nothing written if it does
- * not fit or cannot be made. Which outputs depend on which inputs is given as: every component
- * the shader writes may depend on every component it reads. */
+/* The dependency table of @validation into @table (DXIL_DEPENDENCY_WORDS_MAX words of room),
+ * as dxil_validation_t::dependencies lays it out. Returns its length in words, 0 for a shader
+ * without inputs or without outputs; the components of each side, a multiple of 4, into
+ * @input_components and @output_components. */
+#define DXIL_DEPENDENCY_WORDS_MAX 512u
+unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint32_t* table,
+                                      unsigned* input_components,
+                                      unsigned* output_components);
+
+/* The pipeline state validation part (PSV0), in the form of validator 1.7: runtime info 2,
+ * resource bind info 1, signature element 0. Returns its size, a multiple of 4, or 0 with
+ * nothing written if it does not fit or the shader is not one that can be described yet. */
 size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t* validation);
 
 RETRO_END_DECLS

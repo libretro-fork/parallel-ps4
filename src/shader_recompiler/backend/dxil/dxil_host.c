@@ -34,6 +34,9 @@ static dxil_signature_element_t host_element(const char* name, unsigned semantic
     return element;
 }
 
+/* The vertex's number goes into x and y of the position and into both coordinates */
+static const uint32_t host_fullscreen_dependencies[4] = {0x33u, 0, 0, 0};
+
 size_t dxil_host_fullscreen_vertex(void* out, size_t capacity, void* scratch,
                                    size_t scratch_size) {
     dxil_module_t* const module = dxil_module_init(scratch, scratch_size, &host_limits);
@@ -63,6 +66,7 @@ size_t dxil_host_fullscreen_vertex(void* out, size_t capacity, void* scratch,
     shader.input_count = 1;
     shader.outputs = outputs;
     shader.output_count = 2;
+    shader.dependencies = host_fullscreen_dependencies;
 
     dxil_shader_ops_init(&ops, module);
     entry = dxil_function(module, "main", dxil_type_function(module, ops.type_void, NULL, 0), 1);

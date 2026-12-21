@@ -98,6 +98,9 @@ dxil_value_t dxil_const_float(dxil_module_t* module, dxil_type_t type, uint64_t 
 dxil_value_t dxil_const_undef(dxil_module_t* module, dxil_type_t type);
 /* Zero of any type */
 dxil_value_t dxil_const_null(dxil_module_t* module, dxil_type_t type);
+/* @count 32-bit words as one constant, an array of i32: what metadata carries a table in. The
+ * words are kept, and count against the limit of instruction operands. */
+dxil_value_t dxil_const_words(dxil_module_t* module, const uint32_t* words, uint32_t count);
 
 /* The type of a value; a function's is the pointer to its function type */
 dxil_type_t dxil_value_type(dxil_module_t* module, dxil_value_t value);

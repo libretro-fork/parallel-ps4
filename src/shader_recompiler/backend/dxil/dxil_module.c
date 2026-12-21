@@ -23,7 +23,7 @@ enum type_kind {
     TYPE_FUNCTION
 };
 
-enum constant_kind { CONSTANT_INT, CONSTANT_FLOAT, CONSTANT_UNDEF, CONSTANT_NULL };
+enum constant_kind { CONSTANT_INT, CONSTANT_FLOAT, CONSTANT_UNDEF, CONSTANT_NULL, CONSTANT_WORDS };
 
 enum metadata_kind { METADATA_STRING, METADATA_VALUE, METADATA_NODE };
 
@@ -1019,6 +1019,7 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 #define CONSTANT_CODE_UNDEF 3u
 #define CONSTANT_CODE_INTEGER 4u
 #define CONSTANT_CODE_FLOAT 6u
+#define CONSTANT_CODE_DATA 22u
 
 #define METADATA_CODE_STRING 1u
 #define METADATA_CODE_VALUE 2u
@@ -1192,10 +1193,31 @@ static uint64_t signed_vbr(uint64_t value) {
     return value << 1;
 }
 
+dxil_value_t dxil_const_words(dxil_module_t* module, const uint32_t* words, uint32_t count) {
+    dxil_type_t type;
+    uint32_t first;
+    if (module->failed) {
+        return DXIL_NONE;
+    }
+    if (!words || count == 0 || count > module->limits.operands - module->operand_count) {
+        return fail(module);
+    }
+    type = dxil_type_array(module, dxil_type_int(module, 32), count);
+    if (type == DXIL_NONE) {
+        return DXIL_NONE;
+    }
+    first = module->operand_count;
+    memcpy(module->operands + first, words, (size_t)count * sizeof(uint32_t));
+    module->operand_count += count;
+    /* Where its words are and how many: no two are the same constant */
+    return constant_make(module, type, CONSTANT_WORDS, (uint64_t)first << 32 | count);
+}
+
 static void write_constants(const dxil_module_t* module, dxil_bits_t* bits) {
     uint32_t type = DXIL_NONE;
     uint64_t op;
     uint32_t i;
+    uint32_t j;
     if (module->constant_count == 0) {
         return;
     }
@@ -1220,6 +1242,12 @@ static void write_constants(const dxil_module_t* module, dxil_bits_t* bits) {
             break;
         case CONSTANT_UNDEF:
             dxil_bits_record(bits, CONSTANT_CODE_UNDEF, NULL, 0);
+            break;
+        case CONSTANT_WORDS:
+            record_begin(bits, CONSTANT_CODE_DATA, (uint32_t)constant->value);
+            for (j = 0; j < (uint32_t)constant->value; j++) {
+                record_operand(bits, module->operands[(uint32_t)(constant->value >> 32) + j]);
+            }
             break;
         default:
             dxil_bits_record(bits, CONSTANT_CODE_NULL, NULL, 0);

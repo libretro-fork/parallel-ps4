@@ -228,21 +228,26 @@ for san in address,undefined thread; do
             'declare i32 @dx.op.loadInput.i32(i32, i32, i32, i8, i32) #0' \
             'declare void @dx.op.storeOutput.f32(i32, i32, i32, i8, float) #1' \
             'attributes #1 = { nounwind }' \
-            '!dx.valver = !{!0}' \
-            '!1 = !{!"vs", i32 6, i32 2}' \
-            '!4 = !{i32 0, !5, !5}' \
-            '!7 = !{!8, !11, null}' \
-            '!9 = !{i32 0, !"SV_VertexID", i8 5, i8 1, !10, i8 0, i32 1, i8 1, i32 0, i8 0, null}' \
-            '!12 = !{i32 0, !"SV_Position", i8 9, i8 3, !10, i8 4, i32 1, i8 4, i32 0, i8 0, null}' \
-            '!13 = !{i32 1, !"TEXCOORD", i8 9, i8 0, !10, i8 2, i32 1, i8 2, i32 1, i8 0, null}'; do
+            '!dx.valver = !{!1}' \
+            '!1 = !{i32 1, i32 7}' \
+            '!2 = !{!"vs", i32 6, i32 2}' \
+            '!5 = !{i32 0, !6, !6}' \
+            '!8 = !{!9, !13, null}' \
+            '!10 = !{i32 0, !"SV_VertexID", i8 5, i8 1, !11, i8 0, i32 1, i8 1, i32 0, i8 0, !12}' \
+            '!12 = !{i32 3, i32 1}' \
+            '!14 = !{i32 0, !"SV_Position", i8 9, i8 3, !11, i8 4, i32 1, i8 4, i32 0, i8 0, !15}' \
+            '!16 = !{i32 1, !"TEXCOORD", i8 9, i8 0, !11, i8 2, i32 1, i8 2, i32 1, i8 0, !17}' \
+            '!17 = !{i32 3, i32 3}' \
+            '!18 = !{[6 x i32] [i32 4, i32 8, i32 51, i32 0, i32 0, i32 0]}'; do
             grep -qF -- "$line" "$OUT/dxil_shader/vs.ll" ||
                 { echo "dxil_shader_test: llvm-dis does not give: $line"; exit 1; }
         done
         for line in \
             'call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 2, float 7.500000e-01)' \
-            '!1 = !{!"ps", i32 6, i32 2}' \
-            '!7 = !{null, !8, null}' \
-            '!9 = !{i32 0, !"SV_Target", i8 9, i8 16, !10, i8 0, i32 1, i8 4, i32 0, i8 0, null}'; do
+            '!2 = !{!"ps", i32 6, i32 2}' \
+            '!8 = !{null, !9, null}' \
+            '!10 = !{i32 0, !"SV_Target", i8 9, i8 16, !11, i8 0, i32 1, i8 4, i32 0, i8 0, !12}' \
+            '!13 = !{[2 x i32] [i32 0, i32 4]}'; do
             grep -qF -- "$line" "$OUT/dxil_shader/ps.ll" ||
                 { echo "dxil_shader_test: llvm-dis does not give: $line"; exit 1; }
         done
@@ -277,6 +282,15 @@ for san in address,undefined thread; do
                 { echo "dxil_shader_test: dxil-spirv does not give: $line"; exit 1; }
         done
         echo "dxil_shader_test: dxil-spirv takes both containers and gives the shaders written"
+    fi
+    # And through Microsoft's validator, where DXIL_VALIDATOR names its library (libdxil.so
+    # of DirectXShaderCompiler): the module by DXIL's rules, every part of the container
+    # against the one the validator makes from the module, and the digest against its own
+    if [ -n "${DXIL_VALIDATOR:-}" ]; then
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long tools/dxil_validate.c -o "$OUT/dxil_validate" -ldl
+        "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
+            "$OUT/dxil_shader/colour_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)

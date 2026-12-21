@@ -84,7 +84,7 @@ static dxil_md_t shader_md_int(dxil_module_t* module, dxil_type_t type, uint32_t
 
 /* One signature as metadata: a node of its elements, null if it has none. An element is its
  * id, name, component type, semantic, the semantic's indices (one a row), interpolation, rows,
- * columns, first row and first column, and then properties, of which it has none. */
+ * columns, first row and first column, and then its properties. */
 static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
                                   dxil_type_t type_i32,
                                   const dxil_signature_element_t* elements, unsigned count) {
@@ -98,6 +98,8 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
         dxil_md_t ops[11];
         dxil_md_t index;
         uint32_t component;
+        const uint32_t used =
+            (uint32_t)(element->used & ((1u << element->columns) - 1u));
         switch (element->type) {
         case DXIL_SIGNATURE_UINT32:
             component = DXIL_COMPONENT_U32;
@@ -120,7 +122,15 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
         ops[7] = shader_md_int(module, type_i8, element->columns);
         ops[8] = shader_md_int(module, type_i32, element->row);
         ops[9] = shader_md_int(module, type_i8, element->first_column);
+        /* Its one property, said only when it is not nothing: (3) the columns the shader
+         * reads of an input or writes of an output, counted from the element's first */
         ops[10] = 0;
+        if (used != 0) {
+            dxil_md_t property[2];
+            property[0] = shader_md_int(module, type_i32, 3);
+            property[1] = shader_md_int(module, type_i32, used);
+            ops[10] = dxil_md_node(module, property, 2);
+        }
         list[i] = dxil_md_node(module, ops, 11);
     }
     return dxil_md_node(module, list, count);
@@ -131,6 +141,11 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     static const char models[6][3] = {"ps", "vs", "gs", "hs", "ds", "cs"};
     const dxil_type_t type_i8 = dxil_type_int(module, 8);
     const dxil_type_t type_i32 = dxil_type_int(module, 32);
+    uint32_t state[2 + DXIL_DEPENDENCY_WORDS_MAX];
+    unsigned input_components;
+    unsigned output_components;
+    unsigned words;
+    unsigned i;
     dxil_md_t ops[5];
     dxil_md_t node;
     dxil_md_t empty;
@@ -140,11 +155,14 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
         return 0;
     }
 
-    /* DXIL 1.x and the validator it is written for, x the shader model's minor */
+    /* DXIL 1.x, x the shader model's minor; and the validator whose rules the container's
+     * parts are written to */
     ops[0] = shader_md_int(module, type_i32, 1);
     ops[1] = shader_md_int(module, type_i32, DXIL_SHADER_MODEL_MINOR);
     node = dxil_md_node(module, ops, 2);
     dxil_md_named(module, "dx.version", &node, 1);
+    ops[1] = shader_md_int(module, type_i32, DXIL_SHADER_VALIDATOR_MINOR);
+    node = dxil_md_node(module, ops, 2);
     dxil_md_named(module, "dx.valver", &node, 1);
 
     ops[0] = dxil_md_string(module, models[shader->kind], 2);
@@ -180,6 +198,20 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     ops[4] = 0;
     node = dxil_md_node(module, ops, 5);
     dxil_md_named(module, "dx.entryPoints", &node, 1);
+
+    /* Which outputs depend on which inputs, as the validation part has it: the components
+     * of each side, then the table. Left out when it is all zeros. */
+    words = dxil_validation_dependencies(shader, state + 2, &input_components,
+                                         &output_components);
+    state[0] = input_components;
+    state[1] = output_components;
+    for (i = 0; i < words + 2 && state[i] == 0; i++) {
+    }
+    if (i < words + 2) {
+        node = dxil_md_value(module, dxil_const_words(module, state, words + 2));
+        node = dxil_md_node(module, &node, 1);
+        dxil_md_named(module, "dx.viewIdState", &node, 1);
+    }
     return dxil_module_ok(module);
 }
 

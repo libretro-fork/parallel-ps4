@@ -23,6 +23,9 @@ RETRO_BEGIN_DECLS
 /* The shader model the core writes, and the DXIL and validator versions that go with it */
 #define DXIL_SHADER_MODEL_MAJOR 6u
 #define DXIL_SHADER_MODEL_MINOR 2u
+/* The validator whose rules the parts follow (1.7): names kept once, parts padded, the
+ * columns a shader uses said, validation data in its second form */
+#define DXIL_SHADER_VALIDATOR_MINOR 7u
 
 /* The types and dx.op functions a shader's code uses, each declared in the module the first
  * time it is wanted */

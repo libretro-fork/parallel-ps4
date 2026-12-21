@@ -52,8 +52,11 @@ the held/busy protocol do not change.
    the rest of the instructions as the IR needs them.
    Also **in the tree:** the container's other parts (`dxil_parts.c`): the input and output
    signatures (ISG1, OSG1) and the pipeline state validation data (PSV0, in the form that goes
-   with validator 1.2: runtime info 1, resource bind info 0, signature element 0), for vertex
-   and pixel shaders. And the whole shader (`dxil_shader.c`): the module's metadata (versions,
+   with validator 1.7: runtime info 2, resource bind info 1, signature element 0), for vertex
+   and pixel shaders. The module says validator 1.7 (`dx.valver`), which is what decides the
+   parts' form: names kept once, parts padded, the columns a shader uses stated, and which
+   outputs depend on which inputs stated twice, in the validation data and in the module
+   (`dx.viewIdState`), from one table. And the whole shader (`dxil_shader.c`): the module's metadata (versions,
    shader model, entry point, signatures), the input and output operations, and the container
    written in place: the feature flags, both signatures, the validation data and the module
    each go straight to where they stay, and nothing is copied. One description of the shader
@@ -109,6 +112,15 @@ step. It does not check the digest or the validation data. When the IR is transl
 its SPIR-V is also what a game's shader as DXIL can be drawn with on lavapipe, beside the same
 shader from the SPIR-V backend.
 
-Not there: whether the Direct3D 12 runtime accepts a container (its validation and its digest
-check), whether a pipeline links, what a vendor's DXIL compiler makes of it. Those take Windows
-and step 3's program.
+And where `DXIL_VALIDATOR` names its library: Microsoft's own validator, `libdxil.so` built
+from github.com/microsoft/DirectXShaderCompiler (the `dxildll` target; about 600 files, no
+compiler front end). `tools/dxil_validate.c` loads it and gives it each shader. The validator
+checks the module against DXIL's rules, makes every part of the container again from the
+module and compares it with the one in the container byte for byte, and signs what it accepts:
+the suite fails unless each shader is accepted and already carries the validator's digest.
+This is the check that found the first parts wrong (written to validator 1.2's name but in
+1.7's form, the never-written mask, the dependency table against a module that stated none).
+Every new kind of shader goes through it before it is called written.
+
+Not there: the Direct3D 12 runtime itself making a pipeline, whether two stages link, what a
+vendor's DXIL compiler makes of the code. Those take Windows and step 3's program.
