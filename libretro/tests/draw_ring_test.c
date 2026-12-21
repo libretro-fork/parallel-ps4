@@ -71,7 +71,8 @@ static void reader(void* arg) {
     }
 }
 
-static void run(draw_ring_t* ring, const char* name) {
+/* Every packet through the ring once, the writer here and the reader on its thread */
+static void exchange(draw_ring_t* ring, const char* name) {
     reader_t rd;
     sthread_t* t;
     uint32_t n;
@@ -95,6 +96,19 @@ static void run(draw_ring_t* ring, const char* name) {
     printf("draw_ring %s: %u read, %u bad, the ring full %u times\n", name, rd.read, rd.bad,
            (unsigned)draw_ring_full_waits(ring));
     CHECK(rd.read == PACKETS && rd.bad == 0, "every packet whole and in order");
+}
+
+/* The writer has to have found the ring full and waited at least once, or that path was not
+ * run. Whether it does in one exchange is the scheduler's doing: a reader that happens to
+ * keep pace all the way leaves the ring never full (seen once in many runs, on two cores).
+ * So the exchange is made again, a bounded number of times, until it has. */
+static void run(draw_ring_t* ring, const char* name) {
+    unsigned attempt;
+    for (attempt = 0; attempt < 16; attempt++) {
+        exchange(ring, name);
+        if (draw_ring_full_waits(ring) > 0 || failures)
+            break;
+    }
     CHECK(draw_ring_full_waits(ring) > 0, "the writer found the ring full");
 }
 
