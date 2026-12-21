@@ -85,6 +85,16 @@ makes those parts to compare with. A current LLVM refuses DXIL's data layout (`i
 32 bits), so the copies it is given have that one entry changed; the module the core writes has
 DXIL's.
 
+Also there, where it is installed (`dxil-spirv` on the path, or named by `DXIL_SPIRV`): the
+whole container through a second implementation. dxil-spirv is the DXIL reader of vkd3d-proton,
+which is what runs Direct3D 12 games on Linux; it reads the container's parts, the signatures,
+the metadata and the code, and gives SPIR-V, which it validates. The suite has it turn each
+shader into GLSL and looks for what the shader was written to do. It is built from its source
+(github.com/HansKristian-Work/dxil-spirv, CMake); the build machines do without it and skip the
+step. It does not check the digest or the validation data. When the IR is translated (step 6),
+its SPIR-V is also what a game's shader as DXIL can be drawn with on lavapipe, beside the same
+shader from the SPIR-V backend.
+
 Not there: whether the Direct3D 12 runtime accepts a container (its validation and its digest
 check), whether a pipeline links, what a vendor's DXIL compiler makes of it. Those take Windows
 and step 3's program.

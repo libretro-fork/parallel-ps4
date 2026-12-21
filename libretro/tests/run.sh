@@ -239,6 +239,36 @@ for san in address,undefined thread; do
         done
         echo "dxil_shader_test: llvm-dis reads both shaders as written"
     fi
+    # The containers whole, through a second implementation: dxil-spirv turns each into
+    # SPIR-V, has it validated, and shows it as GLSL
+    dxil_spirv=${DXIL_SPIRV:-$(command -v dxil-spirv || true)}
+    if [ -n "$dxil_spirv" ]; then
+        "$dxil_spirv" "$OUT/dxil_shader/fullscreen_vs.dxil" --glsl --validate \
+            > "$OUT/dxil_shader/vs.glsl"
+        "$dxil_spirv" "$OUT/dxil_shader/colour_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_shader/ps.glsl"
+        for line in \
+            'layout(location = 1) out vec2 TEXCOORD;' \
+            'uint(gl_VertexIndex)' \
+            '? 3.0 : (-1.0);' \
+            'gl_Position.z = 0.0;' \
+            'gl_Position.w = 1.0;' \
+            '? 2.0 : 0.0;' \
+            '? (-1.0) : 1.0;'; do
+            grep -qF -- "$line" "$OUT/dxil_shader/vs.glsl" ||
+                { echo "dxil_shader_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        for line in \
+            'layout(location = 0) out vec4 SV_Target;' \
+            'SV_Target.x = 0.25;' \
+            'SV_Target.y = 0.5;' \
+            'SV_Target.z = 0.75;' \
+            'SV_Target.w = 1.0;'; do
+            grep -qF -- "$line" "$OUT/dxil_shader/ps.glsl" ||
+                { echo "dxil_shader_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        echo "dxil_shader_test: dxil-spirv takes both containers and gives the shaders written"
+    fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \

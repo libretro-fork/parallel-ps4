@@ -6,9 +6,11 @@
  * order the compiler has them, the program header), building it in place gives the same bytes
  * as copying the parts in, the module in it is a bitstream that walks to its end with the
  * blocks expected, and too little room anywhere is refused with nothing written past the
- * buffer. With a directory as argument the two modules are written out for llvm-dis: run.sh
- * looks for the lines they have to come out as. Whether Direct3D 12 itself takes them is not
- * checked here: that needs Windows. */
+ * buffer. With a directory as argument the two modules are written out for llvm-dis and the two
+ * containers for dxil-spirv (the DXIL reader of vkd3d-proton, a second implementation that
+ * takes the container whole: parts, signatures, metadata and code): run.sh runs each where it
+ * is installed and looks for the lines the shaders have to come out as. Whether Direct3D 12
+ * itself takes them is not checked here: that needs Windows. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +52,7 @@ static size_t build(int pixel, void* out, size_t capacity, void* scratch, size_t
     return dxil_host_fullscreen_vertex(out, capacity, scratch, scratch_size);
 }
 
-static void shader(int pixel, const char* dir, const char* file) {
+static void shader(int pixel, const char* dir, const char* file, const char* container) {
     static const unsigned long fourccs[5] = {
         DXIL_PART_FEATURES, DXIL_PART_INPUT_SIGNATURE, DXIL_PART_OUTPUT_SIGNATURE,
         DXIL_PART_VALIDATION, DXIL_PART_DXIL};
@@ -77,6 +79,7 @@ static void shader(int pixel, const char* dir, const char* file) {
     }
     check(out[size] == 0xee, "nothing is written past the container");
     check(dxil_container_valid(out, size), "the container's digest and offsets hold");
+    check(save(dir, container, out, size), "the container is written out for dxil-spirv");
     check(word_at(out, 28) == 5, "five parts");
     for (i = 0; i < 5; i++) {
         const unsigned long at = word_at(out, DXIL_CONTAINER_HEADER_SIZE + i * 4);
@@ -141,8 +144,8 @@ static void shader(int pixel, const char* dir, const char* file) {
 
 int main(int argc, char** argv) {
     const char* const dir = argc > 1 ? argv[1] : NULL;
-    shader(0, dir, "fullscreen_vs.bc");
-    shader(1, dir, "colour_ps.bc");
+    shader(0, dir, "fullscreen_vs.bc", "fullscreen_vs.dxil");
+    shader(1, dir, "colour_ps.bc", "colour_ps.dxil");
     if (failures) {
         return 1;
     }
