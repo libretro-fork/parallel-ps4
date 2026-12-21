@@ -119,3 +119,14 @@ file parallel_ps4_libretro.dll
 # runtime in
 ! llvm-objdump-19 -p parallel_ps4_libretro.dll | grep -i "DLL Name" |
   grep -i -E "libstdc|libgcc|libwinpthread"
+
+# The program that asks Direct3D 12 whether it takes the core's DXIL
+# (tools/dxil_d3d12_check.c): built here so that it keeps building, run on
+# Windows by hand
+DXIL=src/shader_recompiler/backend/dxil
+clang-19 $CROSS -std=gnu89 -O2 -static -Wall -Wextra -Wdeclaration-after-statement \
+  -Isrc -Ilibretro/libretro-common/include tools/dxil_d3d12_check.c \
+  $DXIL/dxil_host.c $DXIL/dxil_shader.c $DXIL/dxil_parts.c $DXIL/dxil_module.c \
+  $DXIL/dxil_container.c $DXIL/dxil_bitstream.c -o dxil_d3d12_check.exe \
+  -ld3d12 -ldxgi -ldxguid
+file dxil_d3d12_check.exe

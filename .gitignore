@@ -430,3 +430,4 @@ result
 *.d
 /build-tests/
 /custom_trophy/
+dxil_d3d12_check.exe

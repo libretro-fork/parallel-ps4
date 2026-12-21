@@ -62,8 +62,11 @@ the held/busy protocol do not change.
    from the vertex number, and a pixel shader of one colour. **To do:** the other stages'
    validation data; resources in the metadata; feature flags other than none; outputs that
    have no register (depth, coverage, stencil).
-3. A check program for Windows (`dxil_d3d12_check.exe`) that makes pipelines from every test
-   shader: the one thing that can say the runtime takes what is written here.
+3. A check program for Windows (`tools/dxil_d3d12_check.c`, built by the Windows cross build
+   as `dxil_d3d12_check.exe`): on the display adapter and on WARP it makes a pipeline of the
+   renderer's own two shaders, draws the triangle over a 64x64 target and reads every pixel
+   back. The one thing that can say the runtime takes what is written here. **In the tree;
+   not run yet.** Each new kind of shader gets its case added here as it is written.
 4. The seam (`gpu_backend.h`), with the Vulkan renderer installed through it and unchanged.
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
    frontend. A blank frame and the overlays, no guest draws.
