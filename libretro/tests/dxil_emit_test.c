@@ -269,8 +269,10 @@ static void refusals(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
     scratch = malloc(dxil_emit_scratch_size(&program));
     check(dxil_emit(&program, module, scratch, dxil_emit_scratch_size(&program), &result) == 0 &&
-              result.refused_opcode == DXIL_IR_OP_COUNT,
-          "a vertex shader writing a render target is refused");
+              result.refused_opcode == DXIL_IR_OP_COUNT &&
+              result.refused_attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET0 &&
+              result.refused_attribute_output == 1,
+          "a vertex shader writing a render target is refused, and the attribute named");
     free(scratch);
 
     /* A block left without an ending */

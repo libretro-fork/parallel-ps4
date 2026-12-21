@@ -15,7 +15,7 @@ cat <<'HEAD'
 
 /* The IR's opcodes for C: made from src/shader_recompiler/ir/opcodes.inc by
  * tools/gen_dxil_ir_opcodes.sh, not written by hand. X(name, result type), in the order of
- * their numbers. */
+ * their numbers; and after it the same list with each opcode's operands. */
 
 #ifndef SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_OPCODES_H
 #define SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_OPCODES_H
@@ -25,6 +25,20 @@ cat <<'HEAD'
 HEAD
 sed -n 's/^OPCODE(\([A-Za-z0-9_]*\), *\([A-Za-z0-9_]*\),.*/    X(\1, \2) \\/p' \
     src/shader_recompiler/ir/opcodes.inc
+cat <<'MIDDLE'
+    /* the end of the list */
+
+/* What each takes: X(name, how many operands, their six types, Void past the last) */
+#define DXIL_IR_OPCODE_OPERANDS(X) \
+MIDDLE
+awk -F'[(),]' '/^OPCODE\(/ {
+    name = $2; gsub(/ /, "", name)
+    n = 0
+    for (i = 4; i <= NF; i++) { g = $i; gsub(/ /, "", g); if (g != "") t[n++] = g }
+    line = "    X(" name ", " n
+    for (i = 0; i < 6; i++) line = line ", " (i < n ? t[i] : "Void")
+    print line ") \\"
+}' src/shader_recompiler/ir/opcodes.inc
 cat <<'TAIL'
     /* the end of the list */
 /* clang-format on */

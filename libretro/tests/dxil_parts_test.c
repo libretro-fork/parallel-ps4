@@ -92,6 +92,23 @@ int main(void) {
     in[1].name = "TEXCOORD";
     in[1].index = 0;
 
+    /* Given out of order, the part has them by register all the same */
+    {
+        dxil_signature_element_t swapped[2];
+        static unsigned char ordered[256];
+        size_t ordered_size;
+        swapped[0] = in[1];
+        swapped[1] = in[0];
+        ordered_size = dxil_signature_write(ordered, sizeof(ordered), in, 2, 0);
+        size = dxil_signature_write(out, sizeof(out), swapped, 2, 0);
+        check(size == ordered_size && word_at(out, 8 + 20) == 0 && word_at(out, 40 + 20) == 1,
+              "elements given out of order are written by register");
+        /* Their names are kept in the order given, so only the names' places differ */
+        check(word_at(out, 8 + 4) == 81 && word_at(out, 40 + 4) == 72 &&
+                  memcmp(out + 72, "TEXCOORD\0POSITION\0\0\0", 20) == 0,
+              "and each still has its own name");
+    }
+
     /* What is not a signature */
     check(dxil_signature_write(out, 91, in, 2, 0) == 0, "too small a buffer is refused");
     check(dxil_signature_write(out, sizeof(out), in, 0, 0) == 8 && word_at(out, 0) == 0,

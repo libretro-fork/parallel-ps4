@@ -512,6 +512,8 @@ static int emit_signatures(emit_context_t* ctx) {
         if (ctx->input_used[attribute] != 0) {
             if (inputs >= DXIL_SIGNATURE_ELEMENTS_MAX ||
                 !emit_element(ctx, attribute, 0, &result->inputs[inputs])) {
+                result->refused_attribute = attribute;
+                result->refused_attribute_output = 0;
                 return emit_refuse(ctx, program->inst_count);
             }
             result->inputs[inputs].used = (uint8_t)(
@@ -521,6 +523,8 @@ static int emit_signatures(emit_context_t* ctx) {
         if (ctx->output_used[attribute] != 0) {
             if (outputs >= DXIL_SIGNATURE_ELEMENTS_MAX ||
                 !emit_element(ctx, attribute, 1, &result->outputs[outputs])) {
+                result->refused_attribute = attribute;
+                result->refused_attribute_output = 1;
                 return emit_refuse(ctx, program->inst_count);
             }
             result->outputs[outputs].used = ctx->output_used[attribute];
@@ -853,6 +857,8 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     uint32_t i;
     result->refused_inst = program->inst_count;
     result->refused_opcode = DXIL_IR_OP_COUNT;
+    result->refused_attribute = DXIL_EMIT_NO_ATTRIBUTE;
+    result->refused_attribute_output = 0;
     if (!scratch || scratch_size < dxil_emit_scratch_size(program) ||
         (program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_PIXEL)) {
         return 0;

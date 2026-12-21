@@ -109,6 +109,17 @@ the held/busy protocol do not change.
    operations; the other attributes and stages; then buffers and constants; images and
    samplers; then tessellation, geometry shaders and the rest.
 
+   **Real shaders.** `tools/dxil_ir_text.c` reads the text the core's Dump Shaders option
+   writes of a program (`.irprogram.txt`, `.asl.txt`) back into the flat view and translates
+   it: a game's whole set of dumped shaders can be run through the translator without the
+   game, to see what is refused most and to give the validator real shapes. The text loses
+   things (floats to six digits, the type of a value in a phi, most instructions' flags), so
+   it is for coverage and not for comparing results. The first count, on one game's 482
+   vertex and pixel shaders: 2 translate; 372 are stopped by the barycentric inputs their
+   pixel shaders interpolate with by hand, 61 by buffer loads, 40 by reads of constants. That
+   is the order of what comes next: constants and buffers (resources), then the barycentric
+   inputs and reading an attribute at a vertex, then images.
+
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5
    can: no Direct3D 12 runs there, and the distribution's wine does not start in it.

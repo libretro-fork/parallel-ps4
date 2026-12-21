@@ -84,7 +84,8 @@ typedef struct dxil_signature_element {
 
 /* The bytes of an ISG1 or OSG1 part for these elements (@output: an output signature), into
  * @out. Returns its size, or 0 with nothing written if it does not fit or an element is not
- * one. No elements is a part too: a header alone. */
+ * one. No elements is a part too: a header alone. The elements can be given in any order:
+ * the part has them by register, and a module's metadata numbers them as they are given. */
 size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_element_t* elements,
                             unsigned count, int output);
 

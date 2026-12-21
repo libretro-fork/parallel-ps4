@@ -93,9 +93,11 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
                             unsigned count, int output) {
     uint8_t* const base = (uint8_t*)out;
     uint32_t name_at[DXIL_SIGNATURE_ELEMENTS_MAX];
+    uint8_t place[DXIL_SIGNATURE_ELEMENTS_MAX];
     uint32_t names = SIGNATURE_HEADER + count * SIGNATURE_ELEMENT;
     uint32_t size;
     unsigned i;
+    unsigned j;
     /* Validate first: nothing is written unless all of it will be */
     if (count > DXIL_SIGNATURE_ELEMENTS_MAX) {
         return 0;
@@ -121,12 +123,24 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
     if (size > capacity) {
         return 0;
     }
+    /* The elements are written in the order of their registers, and of their names' places
+     * where two share one: the place of each is how many come before it */
+    for (i = 0; i < count; i++) {
+        place[i] = 0;
+        for (j = 0; j < count; j++) {
+            if (elements[j].row < elements[i].row ||
+                (elements[j].row == elements[i].row &&
+                 (name_at[j] < name_at[i] || (name_at[j] == name_at[i] && j < i)))) {
+                place[i]++;
+            }
+        }
+    }
     memset(base, 0, size);
     put32(base, count);
     put32(base + 4, SIGNATURE_HEADER);
     for (i = 0; i < count; i++) {
         const dxil_signature_element_t* const element = &elements[i];
-        uint8_t* const at = base + SIGNATURE_HEADER + i * SIGNATURE_ELEMENT;
+        uint8_t* const at = base + SIGNATURE_HEADER + place[i] * SIGNATURE_ELEMENT;
         const uint8_t mask = element_mask(element);
         /* The stream (0), the name, the index, the system value, the type, the register */
         put32(at + 4, name_at[i]);

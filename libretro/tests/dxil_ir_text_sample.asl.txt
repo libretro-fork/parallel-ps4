@@ -1,0 +1,6 @@
+Block: $0
+If: cond = %4, body = $1, merge = $2
+Block: $1
+EndIf: merge = $2
+Block: $2
+Return

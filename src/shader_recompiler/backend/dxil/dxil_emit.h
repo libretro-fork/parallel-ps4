@@ -32,7 +32,13 @@ typedef struct dxil_emit_result {
      * DXIL_IR_OP_COUNT when it was not an instruction that stopped it */
     uint32_t refused_inst;
     uint32_t refused_opcode;
+    /* Or the attribute (IR::Attribute) the stage cannot read or write here yet, and which of
+     * the two; DXIL_EMIT_NO_ATTRIBUTE when it was not that */
+    uint32_t refused_attribute;
+    int refused_attribute_output;
 } dxil_emit_result_t;
+
+#define DXIL_EMIT_NO_ATTRIBUTE 0xffffffffu
 
 /* The bytes of working memory translating @program takes */
 size_t dxil_emit_scratch_size(const dxil_ir_program_t* program);

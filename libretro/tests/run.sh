@@ -325,6 +325,30 @@ for san in address,undefined thread; do
         done
         echo "dxil_emit_test: dxil-spirv gives both translated shaders as written"
     fi
+    # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
+    # the tool a game's dumped shaders are run through), on a sample in the dump's form
+    name=dxil_ir_text-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include tools/dxil_ir_text.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
+            dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) -o "$OUT/$name"
+    ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" fs libretro/tests/dxil_ir_text_sample.irprogram.txt \
+        libretro/tests/dxil_ir_text_sample.asl.txt "$OUT/dxil_emit/text_sample_ps.dxil" |
+        grep -q '^ok ' || { echo "dxil_ir_text: the sample is not translated"; exit 1; }
+    if [ -n "$dxil_spirv" ]; then
+        "$dxil_spirv" "$OUT/dxil_emit/text_sample_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/text_sample_ps.glsl"
+        for line in \
+            'TEXCOORD_1.x * 0.015625;' \
+            '< gl_FragCoord.y)' \
+            ') << 1u);' \
+            '= 2.0;' \
+            'SV_Target.y = TEXCOORD_1.x;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/text_sample_ps.glsl" ||
+                { echo "dxil_ir_text: dxil-spirv does not give: $line"; exit 1; }
+        done
+    fi
+    echo "dxil_ir_text: the sample is read and translated"
     # And through Microsoft's validator, where DXIL_VALIDATOR names its library (libdxil.so
     # of DirectXShaderCompiler): the module by DXIL's rules, every part of the container
     # against the one the validator makes from the module, and the digest against its own
@@ -333,7 +357,7 @@ for san in address,undefined thread; do
             -Wno-long-long tools/dxil_validate.c -o "$OUT/dxil_validate" -ldl
         "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
-            "$OUT/dxil_emit/loop_vs.dxil"
+            "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
