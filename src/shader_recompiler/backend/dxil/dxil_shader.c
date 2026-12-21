@@ -11,6 +11,7 @@
 #define DXIL_OP_CREATE_HANDLE 57u
 #define DXIL_OP_RAW_BUFFER_LOAD 139u
 #define DXIL_OP_SAMPLE 60u /* then with a bias, then at a level */
+#define DXIL_OP_TEXTURE_LOAD 66u
 
 /* A resource's shape as the metadata numbers it */
 #define DXIL_SHAPE_RAW_BUFFER 11u
@@ -49,6 +50,8 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->sample[0] = DXIL_NONE;
     ops->sample[1] = DXIL_NONE;
     ops->sample[2] = DXIL_NONE;
+    ops->texture_load[0] = DXIL_NONE;
+    ops->texture_load[1] = DXIL_NONE;
 }
 
 /* What a load or a sample gives: four values and a status */
@@ -328,6 +331,43 @@ dxil_value_t dxil_shader_sample(dxil_module_t* module, dxil_shader_ops_t* ops,
         arguments[count++] = dxil_const_undef(module, ops->type_float);
     }
     return dxil_inst_call(module, ops->sample[how], arguments, count);
+}
+
+dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                      unsigned type, dxil_value_t texture,
+                                      dxil_value_t level_or_sample,
+                                      const dxil_value_t* coordinates) {
+    const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
+    dxil_value_t arguments[9];
+    unsigned i;
+    if (ops->texture_load[is_float] == DXIL_NONE) {
+        /* The operation, the texture, the level or sample, three coordinates, three
+         * offsets */
+        dxil_type_t parameters[9];
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        for (i = 2; i < 9; i++) {
+            parameters[i] = ops->type_i32;
+        }
+        ops->texture_load[is_float] = dxil_function(
+            module, is_float ? "dx.op.textureLoad.f32" : "dx.op.textureLoad.i32",
+            dxil_type_function(module, shader_loaded_type(module, ops, is_float), parameters,
+                               9),
+            0);
+        dxil_function_attributes(module, ops->texture_load[is_float],
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_TEXTURE_LOAD);
+    arguments[1] = texture;
+    arguments[2] = level_or_sample;
+    for (i = 0; i < 3; i++) {
+        arguments[3 + i] = coordinates[i] != DXIL_NONE
+                               ? coordinates[i]
+                               : dxil_const_undef(module, ops->type_i32);
+        /* No offset */
+        arguments[6 + i] = dxil_const_undef(module, ops->type_i32);
+    }
+    return dxil_inst_call(module, ops->texture_load[is_float], arguments, 9);
 }
 
 unsigned dxil_shader_resource_class(const dxil_resource_binding_t* resource) {

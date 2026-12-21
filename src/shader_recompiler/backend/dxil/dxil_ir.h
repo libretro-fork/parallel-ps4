@@ -54,6 +54,7 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_PARAM0 32u /* to 63 */
 #define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
 #define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
+#define DXIL_IR_ATTRIBUTE_IS_FRONT_FACE 71u
 #define DXIL_IR_ATTRIBUTE_FRAG_COORD 78u
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP 79u /* then its centroid and sample forms */
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH 82u   /* and the same three */
@@ -114,7 +115,8 @@ typedef struct dxil_ir_node {
 typedef struct dxil_ir_image {
     uint8_t kind;
     uint8_t component;
-    uint8_t reserved[2];
+    uint8_t written; /* the program writes it too */
+    uint8_t reserved;
 } dxil_ir_image_t;
 
 typedef struct dxil_ir_program {

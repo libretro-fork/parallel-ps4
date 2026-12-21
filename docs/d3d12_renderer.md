@@ -144,9 +144,24 @@ the held/busy protocol do not change.
    dxil-spirv; the dump's text does not say what kind an image is, so there each was taken
    for a 2D texture of floats, which counts shapes and not truth. What stops the rest: image
    reads (88), the unpack operations (67), the front face (35), cube face arithmetic (6).
-   **To do** for images: textures of integers (Direct3D does not sample those: a load),
-   comparison samplers and depth, gradients, gather, reads and writes, sizes, and the real
-   kind of each image, which needs the recompiler to fill the flat view.
+   **Then:** texels read, words unpacked, the front face, cube faces. A read of one texel
+   by whole coordinates is `textureLoad`, at a level, or of one sample of a multisampled
+   texture; a texture of integers is read as integers and handed on as their bits, as the
+   SPIR-V backend does. Reading an image the program also writes is refused (that is another
+   class of resource, to do with image writes), and so is a cube. The unpack operations
+   (two 16-bit or four 8-bit fields of a word as unsigned or signed integers, as normalized
+   floats, as half floats) are shifts, masks and conversions; a half float is
+   `legacyF16ToF32`. The front face is `SV_IsFrontFace`, which only the pixel shader has:
+   it takes the register after the last one the shader shares with the stage before, so
+   the two stages' signatures still meet. The four cube face operations and the three-way
+   integer minimum, maximum and median are written out as the SPIR-V backend's fallbacks
+   are. The count: 470 of 482, all accepted by the validator and all read by dxil-spirv,
+   with the same caution as before about image kinds. What stops the last twelve: the
+   render target index as an input (5), 16-bit buffer loads (3), the lane number (2),
+   gather (2).
+   **To do** for images: comparison samplers and depth, gradients, gather, writes (and
+   reads of written images), sizes, and the real kind of each image, which needs the
+   recompiler to fill the flat view.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5

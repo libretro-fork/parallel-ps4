@@ -362,6 +362,21 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/samples_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/reads_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/reads_ps.glsl"
+        for line in \
+            'layout(set = 1, binding = 1) uniform utexture2DArray' \
+            'layout(set = 1, binding = 2) uniform texture2DMS' \
+            'texelFetch(_12, ivec3(uvec3(5u, 6u, 2u)), int(0u));' \
+            '(gl_FrontFacing ? 4294967295u : 0u) != 0u) ? texelFetch(_8, ivec2(uvec2(5u, 6u)), int(3u)).y : texelFetch(_15, ivec2(uvec2(5u, 6u)), int(1u)).z;' \
+            'SV_Target.y = unpackHalf2x16(' \
+            '>> int(16u)))) / 32767.0;' \
+            '>> 24u) & 255u) / 255.0;' \
+            '? ((TEXCOORD_3.z < 0.0) ? 5.0 : 4.0) : (' \
+            'SV_Target_2.x = uintBitsToFloat(uint(max(int(uint(min(int('; do
+            grep -qF -- "$line" "$OUT/dxil_emit/reads_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -398,7 +413,7 @@ for san in address,undefined thread; do
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
             "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
             "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/samples_ps.dxil" \
-            "$OUT/dxil_emit/text_sample_ps.dxil"
+            "$OUT/dxil_emit/reads_ps.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)

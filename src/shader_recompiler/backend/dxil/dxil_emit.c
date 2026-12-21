@@ -33,6 +33,7 @@
 #define OP_IBFE 51u
 #define OP_UBFE 52u
 #define OP_DISCARD 82u
+#define OP_F16_TO_F32 131u
 
 #define EMIT_ATTRIBUTES 104u /* IR::Attribute::Max and a little */
 #define EMIT_NO_ELEMENT 0xffu
@@ -50,6 +51,7 @@ enum emit_function {
     EMIT_FN_TERTIARY_F32,
     EMIT_FN_TERTIARY_I32,
     EMIT_FN_TWO_OUTS_I32,
+    EMIT_FN_F16_TO_F32,
     EMIT_FN_COUNT
 };
 
@@ -171,7 +173,7 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
     static const char* const names[EMIT_FN_COUNT] = {
         "dx.op.unary.f32",    "dx.op.binary.f32",   "dx.op.binary.i32",
         "dx.op.isSpecialFloat.f32", "dx.op.discard", "dx.op.tertiary.f32",
-        "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32"};
+        "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32", "dx.op.legacyF16ToF32"};
     dxil_type_t parameters[4];
     dxil_type_t result;
     unsigned count;
@@ -217,6 +219,12 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         parameters[3] = ctx->ops.type_i32;
         result = ctx->ops.type_i32;
         count = 4;
+        break;
+    case EMIT_FN_F16_TO_F32:
+        /* A half float in the low 16 bits of a word, as a float */
+        parameters[1] = ctx->ops.type_i32;
+        result = ctx->ops.type_float;
+        count = 2;
         break;
     case EMIT_FN_TWO_OUTS_I32: {
         /* Two results at once: a product's two halves */
@@ -526,6 +534,16 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         }
         return element->row < 32;
     }
+    if (stage == DXIL_SHADER_PIXEL && !output && attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE) {
+        /* Made for the pixel shader alone: its register is the one after those it shares
+         * with the stage before (emit_signatures) */
+        element->name = "SV_IsFrontFace";
+        element->semantic = DXIL_SEMANTIC_IS_FRONT_FACE;
+        element->type = DXIL_SIGNATURE_UINT32;
+        element->interpolation = DXIL_INTERPOLATION_CONSTANT;
+        element->columns = 1;
+        return 1;
+    }
     if (stage == DXIL_SHADER_PIXEL && !output && emit_barycentric(attribute)) {
         /* The three weights, the first the first vertex's; the program's two are the second
          * and third. */
@@ -586,6 +604,7 @@ static int emit_signatures(emit_context_t* ctx) {
     unsigned outputs = 0;
     unsigned resources = 0;
     unsigned weights = 0;
+    unsigned next_row = 0;
     uint32_t buffers_read = 0;
     uint32_t images_read = 0;
     uint32_t samplers_read = 0;
@@ -604,6 +623,7 @@ static int emit_signatures(emit_context_t* ctx) {
         switch (inst->opcode) {
         case DXIL_IR_OP_GetAttribute:
         case DXIL_IR_OP_GetAttributeU32:
+        case DXIL_IR_OP_GetAttributeU1:
             if (inst->arg_count < 2 || !emit_attribute(ctx, &args[0], &attribute) ||
                 !emit_small(&args[1], 4, &component)) {
                 return emit_refuse(ctx, i);
@@ -650,6 +670,15 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             images_read |= 1u << (args[0].payload & 0xffffu);
             samplers_read |= 1u << (args[0].payload >> 16);
+            break;
+        case DXIL_IR_OP_ImageRead:
+            /* An image alone: no sampler */
+            if (inst->arg_count != 4 || args[0].type != DXIL_IR_TYPE_U32 ||
+                (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
+                (args[0].payload & 0xffffu) >= program->image_count) {
+                return emit_refuse(ctx, i);
+            }
+            images_read |= 1u << (args[0].payload & 0xffffu);
             break;
         default:
             break;
@@ -715,6 +744,20 @@ static int emit_signatures(emit_context_t* ctx) {
              * their order */
             if (program->stage == DXIL_SHADER_VERTEX) {
                 result->inputs[inputs].row = (uint8_t)inputs;
+            }
+            /* What is made for the pixel shader alone goes in the register after the last
+             * it shares: the attributes come in rising order, and this one's number is past
+             * the parameters' */
+            if (attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE) {
+                if (next_row > 31) {
+                    result->refused_attribute = attribute;
+                    return emit_refuse(ctx, program->inst_count);
+                }
+                result->inputs[inputs].row = (uint8_t)next_row;
+            }
+            if (!result->inputs[inputs].no_register &&
+                (unsigned)result->inputs[inputs].row + 1 > next_row) {
+                next_row = (unsigned)result->inputs[inputs].row + 1;
             }
             /* Direct3D has two sets of weights at most, the first and the second */
             if (emit_barycentric(attribute)) {
@@ -955,6 +998,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
     /* The stage's inputs and outputs */
     case DXIL_IR_OP_GetAttribute:
     case DXIL_IR_OP_GetAttributeU32:
+    case DXIL_IR_OP_GetAttributeU1:
         if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[1], 4, &component) ||
             ctx->input_of[attribute] == EMIT_NO_ELEMENT ||
             component >= ctx->result->inputs[ctx->input_of[attribute]].columns) {
@@ -976,6 +1020,12 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             out[0] = dxil_shader_load_input(m, &ctx->ops,
                                             ctx->result->inputs[ctx->input_of[attribute]].type,
                                             ctx->input_of[attribute], 0, component);
+        }
+        /* A truth is read as a number: not zero */
+        if (out[0] != DXIL_NONE && opcode == DXIL_IR_OP_GetAttributeU1) {
+            out[0] = dxil_inst_compare(m, DXIL_ICMP_NE, out[0],
+                                       dxil_const_int(m, ctx->ops.type_i32, 0));
+            return out[0] != DXIL_NONE || emit_refuse(ctx, index);
         }
         /* A number asked for as a float, or the other way round, is its bits */
         if (out[0] != DXIL_NONE &&
@@ -1023,6 +1073,130 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             out[i] = dxil_inst_extract(m, c, i);
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+
+    /* One texel read: (image, whole coordinates, the level, the sample) */
+    case DXIL_IR_OP_ImageRead: {
+        const unsigned image = (unsigned)(args[0].payload & 0xffffu);
+        const dxil_ir_image_t* const described = &ctx->program->images[image];
+        const int multisampled = described->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS ||
+                                 described->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
+        const int is_float = described->component == DXIL_SIGNATURE_FLOAT32;
+        dxil_value_t coordinates[3];
+        dxil_value_t level;
+        unsigned coordinate_count;
+        switch (described->kind) {
+        case DXIL_RESOURCE_KIND_TEXTURE_1D:
+            coordinate_count = 1;
+            break;
+        case DXIL_RESOURCE_KIND_TEXTURE_1D_ARRAY:
+        case DXIL_RESOURCE_KIND_TEXTURE_2D:
+        case DXIL_RESOURCE_KIND_TEXTURE_2D_MS:
+            coordinate_count = 2;
+            break;
+        case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+        case DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY:
+        case DXIL_RESOURCE_KIND_TEXTURE_3D:
+            coordinate_count = 3;
+            break;
+        default:
+            /* A cube has no texels to read by whole coordinates in Direct3D */
+            coordinate_count = 0;
+            break;
+        }
+        /* An image the program also writes is another kind of resource: not yet */
+        if (coordinate_count == 0 || described->written || components != 4) {
+            return emit_refuse(ctx, index);
+        }
+        for (i = 0; i < 3; i++) {
+            coordinates[i] = i < coordinate_count ? emit_operand(ctx, &args[1], i) : DXIL_NONE;
+            if (i < coordinate_count && coordinates[i] == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+        }
+        /* The level of a texture with levels (the first when none is said), the sample of
+         * one with samples */
+        level = emit_operand(ctx, &args[multisampled ? 3 : 2], 0);
+        if (level == DXIL_NONE) {
+            if (args[multisampled ? 3 : 2].type != DXIL_IR_TYPE_VOID) {
+                return emit_refuse(ctx, index);
+            }
+            level = dxil_const_int(m, ctx->ops.type_i32, 0);
+        }
+        a = dxil_shader_texture_load(m, &ctx->ops,
+                                     is_float ? DXIL_SIGNATURE_FLOAT32 : DXIL_SIGNATURE_UINT32,
+                                     ctx->images[image], level, coordinates);
+        for (i = 0; i < 4; i++) {
+            /* The program has every texel as floats: an integer's is its bits */
+            out[i] = dxil_inst_extract(m, a, i);
+            if (!is_float) {
+                out[i] = dxil_inst_cast(m, DXIL_BITCAST, out[i], ctx->ops.type_float);
+            }
+        }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
+
+    /* Words taken apart into the numbers packed in them */
+    case DXIL_IR_OP_UnpackUnorm2x16:
+    case DXIL_IR_OP_UnpackSnorm2x16:
+    case DXIL_IR_OP_UnpackUint2x16:
+    case DXIL_IR_OP_UnpackSint2x16:
+    case DXIL_IR_OP_UnpackHalf2x16:
+    case DXIL_IR_OP_UnpackUnorm4x8:
+    case DXIL_IR_OP_UnpackSnorm4x8:
+    case DXIL_IR_OP_UnpackUint4x8:
+    case DXIL_IR_OP_UnpackSint4x8: {
+        const unsigned bits = components == 2 ? 16u : 8u;
+        const int is_signed = opcode == DXIL_IR_OP_UnpackSnorm2x16 ||
+                              opcode == DXIL_IR_OP_UnpackSint2x16 ||
+                              opcode == DXIL_IR_OP_UnpackSnorm4x8 ||
+                              opcode == DXIL_IR_OP_UnpackSint4x8;
+        const int normalized = opcode == DXIL_IR_OP_UnpackUnorm2x16 ||
+                               opcode == DXIL_IR_OP_UnpackSnorm2x16 ||
+                               opcode == DXIL_IR_OP_UnpackUnorm4x8 ||
+                               opcode == DXIL_IR_OP_UnpackSnorm4x8;
+        a = emit_operand(ctx, &args[0], 0);
+        if (a == DXIL_NONE || (components != 2 && components != 4) || inst->arg_count != 1) {
+            return emit_refuse(ctx, index);
+        }
+        for (i = 0; i < components; i++) {
+            dxil_value_t field;
+            if (is_signed) {
+                /* The field to the top of the word, then down again with its sign */
+                field = dxil_inst_binop(
+                    m, DXIL_ASHR,
+                    dxil_inst_binop(m, DXIL_SHL, a,
+                                    dxil_const_int(m, ctx->ops.type_i32, 32u - bits * (i + 1))),
+                    dxil_const_int(m, ctx->ops.type_i32, 32u - bits));
+            } else {
+                field = dxil_inst_binop(
+                    m, DXIL_AND,
+                    dxil_inst_binop(m, DXIL_LSHR, a,
+                                    dxil_const_int(m, ctx->ops.type_i32, bits * i)),
+                    dxil_const_int(m, ctx->ops.type_i32, (1u << bits) - 1u));
+            }
+            if (opcode == DXIL_IR_OP_UnpackHalf2x16) {
+                field = emit_op(ctx, EMIT_FN_F16_TO_F32, OP_F16_TO_F32, field, DXIL_NONE);
+            } else if (normalized && is_signed) {
+                /* Over the largest positive value, and no less than -1: the most negative
+                 * value is -1 too */
+                const uint32_t scale = bits == 16 ? 0x46fffe00u : 0x42fe0000u;
+                field = dxil_inst_binop(m, DXIL_SDIV,
+                                        dxil_inst_cast(m, DXIL_SITOFP, field,
+                                                       ctx->ops.type_float),
+                                        dxil_const_float(m, ctx->ops.type_float, scale));
+                field = emit_op(ctx, EMIT_FN_BINARY_F32, OP_FMAX, field,
+                                dxil_const_float(m, ctx->ops.type_float, 0xbf800000u));
+            } else if (normalized) {
+                const uint32_t scale = bits == 16 ? 0x477fff00u : 0x437f0000u;
+                field = dxil_inst_binop(m, DXIL_SDIV,
+                                        dxil_inst_cast(m, DXIL_UITOFP, field,
+                                                       ctx->ops.type_float),
+                                        dxil_const_float(m, ctx->ops.type_float, scale));
+            }
+            out[i] = field;
+        }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
 
     /* A texture sampled: (image and sampler, coordinates, a bias or the level, an offset) */
     case DXIL_IR_OP_ImageSampleImplicitLod:
@@ -1253,6 +1427,83 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             if (inst->arg_count == 2) {
                 out[0] = emit_op(ctx, EMIT_FN_BINARY_F32,
                                  opcode == DXIL_IR_OP_FPMax32 ? OP_FMAX : OP_FMIN, a, b);
+            }
+            break;
+        case DXIL_IR_OP_SMinTri32:
+        case DXIL_IR_OP_UMinTri32:
+        case DXIL_IR_OP_SMaxTri32:
+        case DXIL_IR_OP_UMaxTri32:
+            if (inst->arg_count == 3) {
+                const unsigned op2 = opcode == DXIL_IR_OP_SMinTri32   ? OP_IMIN
+                                     : opcode == DXIL_IR_OP_UMinTri32 ? OP_UMIN
+                                     : opcode == DXIL_IR_OP_SMaxTri32 ? OP_IMAX
+                                                                      : OP_UMAX;
+                out[0] = emit_op(ctx, EMIT_FN_BINARY_I32, op2, a,
+                                 emit_op(ctx, EMIT_FN_BINARY_I32, op2, b, c));
+            }
+            break;
+        case DXIL_IR_OP_SMedTri32:
+        case DXIL_IR_OP_UMedTri32:
+            /* The middle one of three: max(min(a, b), min(max(a, b), c)) */
+            if (inst->arg_count == 3) {
+                const int is_signed = opcode == DXIL_IR_OP_SMedTri32;
+                const unsigned lower = is_signed ? OP_IMIN : OP_UMIN;
+                const unsigned upper = is_signed ? OP_IMAX : OP_UMAX;
+                out[0] = emit_op(ctx, EMIT_FN_BINARY_I32, upper,
+                                 emit_op(ctx, EMIT_FN_BINARY_I32, lower, a, b),
+                                 emit_op(ctx, EMIT_FN_BINARY_I32, lower,
+                                         emit_op(ctx, EMIT_FN_BINARY_I32, upper, a, b), c));
+            }
+            break;
+        /* A direction (x, y, z) as a cube's face and the place on it: the face is the axis
+         * the direction is longest on, z before y before x where they tie, and each of
+         * these gives one number of the three axes' by that choice */
+        case DXIL_IR_OP_CubeFaceIndex:
+        case DXIL_IR_OP_CubeFaceCoordS:
+        case DXIL_IR_OP_CubeFaceCoordT:
+        case DXIL_IR_OP_CubeFaceMajorAxis:
+            if (inst->arg_count == 3) {
+                const dxil_type_t f32 = ctx->ops.type_float;
+                const dxil_value_t zero = dxil_const_float(m, f32, 0);
+                const dxil_value_t minus_zero = dxil_const_float(m, f32, 0x80000000u);
+                const dxil_value_t abs_x = emit_op(ctx, EMIT_FN_UNARY_F32, OP_FABS, a, DXIL_NONE);
+                const dxil_value_t abs_y = emit_op(ctx, EMIT_FN_UNARY_F32, OP_FABS, b, DXIL_NONE);
+                const dxil_value_t abs_z = emit_op(ctx, EMIT_FN_UNARY_F32, OP_FABS, c, DXIL_NONE);
+                const dxil_value_t on_z =
+                    dxil_inst_binop(m, DXIL_AND,
+                                    dxil_inst_compare(m, DXIL_FCMP_OGE, abs_z, abs_x),
+                                    dxil_inst_compare(m, DXIL_FCMP_OGE, abs_z, abs_y));
+                const dxil_value_t on_y = dxil_inst_compare(m, DXIL_FCMP_OGE, abs_y, abs_x);
+                dxil_value_t of_x, of_y, of_z;
+                if (opcode == DXIL_IR_OP_CubeFaceIndex) {
+                    /* 0 and 1 for x and its negative, 2 and 3 for y, 4 and 5 for z */
+                    of_x = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, a, zero),
+                                            dxil_const_float(m, f32, 0x3f800000u), zero);
+                    of_y = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, b, zero),
+                                            dxil_const_float(m, f32, 0x40400000u),
+                                            dxil_const_float(m, f32, 0x40000000u));
+                    of_z = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, c, zero),
+                                            dxil_const_float(m, f32, 0x40a00000u),
+                                            dxil_const_float(m, f32, 0x40800000u));
+                } else if (opcode == DXIL_IR_OP_CubeFaceCoordS) {
+                    of_x = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, a, zero), c,
+                                            dxil_inst_binop(m, DXIL_SUB, minus_zero, c));
+                    of_y = a;
+                    of_z = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, c, zero),
+                                            dxil_inst_binop(m, DXIL_SUB, minus_zero, a), a);
+                } else if (opcode == DXIL_IR_OP_CubeFaceCoordT) {
+                    of_x = dxil_inst_binop(m, DXIL_SUB, minus_zero, b);
+                    of_y = dxil_inst_select(m, dxil_inst_compare(m, DXIL_FCMP_OLT, b, zero),
+                                            dxil_inst_binop(m, DXIL_SUB, minus_zero, c), c);
+                    of_z = of_x;
+                } else {
+                    /* Twice the longest axis, with its sign */
+                    const dxil_value_t two = dxil_const_float(m, f32, 0x40000000u);
+                    of_x = dxil_inst_binop(m, DXIL_MUL, a, two);
+                    of_y = dxil_inst_binop(m, DXIL_MUL, b, two);
+                    of_z = dxil_inst_binop(m, DXIL_MUL, c, two);
+                }
+                out[0] = dxil_inst_select(m, on_z, of_z, dxil_inst_select(m, on_y, of_y, of_x));
             }
             break;
         case DXIL_IR_OP_SMax32:

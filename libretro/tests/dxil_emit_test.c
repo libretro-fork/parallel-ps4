@@ -303,12 +303,95 @@ static void build_samples(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
-static const dxil_limits_t limits = {32, 64, 16, 128, 128, 256, 8, 128, 512, 16, 1024};
+/* A pixel shader that reads texels by whole coordinates (of floats at a level, of integers,
+ * one sample of a multisampled texture), takes packed words apart, and asks which way the
+ * triangle faces */
+static dxil_ir_image_t read_images[3];
+
+static void build_reads(void) {
+    uint32_t at, texel, whole, sample, word, halves, norms, bytes, front, value;
+    uint32_t direction[3];
+    unsigned i;
+    static const uint16_t cube[4] = {DXIL_IR_OP_CubeFaceIndex, DXIL_IR_OP_CubeFaceCoordS,
+                                     DXIL_IR_OP_CubeFaceCoordT, DXIL_IR_OP_CubeFaceMajorAxis};
+    begin(DXIL_SHADER_PIXEL);
+    read_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    read_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    read_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    read_images[1].component = DXIL_SIGNATURE_UINT32;
+    read_images[2].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_MS;
+    read_images[2].component = DXIL_SIGNATURE_FLOAT32;
+    program.images = read_images;
+    program.image_count = 3;
+    block();
+    at = add(DXIL_IR_OP_CompositeConstructU32x3, DXIL_IR_TYPE_U32X3, 3, U32(5), U32(6), U32(2));
+    texel = add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(0), INST(at), U32(3), FROM(0));
+    whole = add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(1), INST(at), FROM(0),
+                FROM(0));
+    sample = add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(2), INST(at), FROM(0),
+                 U32(1));
+    word = add(DXIL_IR_OP_BitCastU32F32, DXIL_IR_TYPE_U32, 1,
+               INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(whole),
+                        U32(0))));
+    halves = add(DXIL_IR_OP_UnpackHalf2x16, DXIL_IR_TYPE_F32X2, 1, INST(word));
+    norms = add(DXIL_IR_OP_UnpackSnorm2x16, DXIL_IR_TYPE_F32X2, 1, INST(word));
+    bytes = add(DXIL_IR_OP_UnpackUnorm4x8, DXIL_IR_TYPE_F32X4, 1, INST(word));
+    front = add(DXIL_IR_OP_GetAttributeU1, DXIL_IR_TYPE_U1, 2,
+                ATTRIBUTE(DXIL_IR_ATTRIBUTE_IS_FRONT_FACE), U32(0));
+    value = add(DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, 3, INST(front),
+                INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(texel),
+                         U32(1))),
+                INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(sample),
+                         U32(2))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(value), U32(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x2, DXIL_IR_TYPE_F32, 2, INST(halves), U32(1))),
+        U32(1));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x2, DXIL_IR_TYPE_F32, 2, INST(norms), U32(0))),
+        U32(2));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(bytes), U32(3))),
+        U32(3));
+    /* A direction as a cube's face and the place on it, and the middle one of three
+     * integers */
+    for (i = 0; i < 3; i++) {
+        direction[i] = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                           ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 3), U32(i), U32(0));
+    }
+    for (i = 0; i < 4; i++) {
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1),
+            INST(add(cube[i], DXIL_IR_TYPE_F32, 3, INST(direction[0]), INST(direction[1]),
+                     INST(direction[2]))),
+            U32(i));
+    }
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 2),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_SMedTri32, DXIL_IR_TYPE_U32, 3, INST(word), U32(5),
+                          U32(9))))),
+        U32(0));
+    /* A parameter too, so that the front face has a register to come after */
+    add(DXIL_IR_OP_DiscardCond, DXIL_IR_TYPE_VOID, 1,
+        INST(add(DXIL_IR_OP_FPIsNan32, DXIL_IR_TYPE_U1, 1,
+                 INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                          ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 3), U32(0), U32(0))))));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+static const dxil_limits_t limits = {48, 128, 32, 192, 256, 512, 8, 256, 1024, 16, 2048};
 
 static void translate(const char* dir, const char* file, int pixel, int which) {
     const int buffers = which == 1;
     const int weights = which == 2;
     const int samples = which == 3;
+    const int reads = which == 4;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -337,7 +420,16 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (samples) {
+        if (reads) {
+            /* Parameter 3 in register 4, and the front face in the one after it */
+            check(result.shader.resource_count == 3 && result.shader.input_count == 2 &&
+                      result.inputs[0].row == 4 &&
+                      result.inputs[1].semantic == DXIL_SEMANTIC_IS_FRONT_FACE &&
+                      result.inputs[1].row == 5 && result.inputs[1].columns == 1 &&
+                      result.resources[1].component == DXIL_SIGNATURE_UINT32 &&
+                      result.resources[2].kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS,
+                  "reads: three textures, and the front face after the parameter");
+        } else if (samples) {
             /* The three textures in the images' space, then the two samplers */
             check(result.shader.resource_count == 5 &&
                       result.resources[0].type == DXIL_RESOURCE_SRV_TYPED &&
@@ -460,6 +552,8 @@ int main(int argc, char** argv) {
     translate(dir, "weights_ps.dxil", 1, 2);
     build_samples();
     translate(dir, "samples_ps.dxil", 1, 3);
+    build_reads();
+    translate(dir, "reads_ps.dxil", 1, 4);
     refusals();
     if (failures) {
         return 1;

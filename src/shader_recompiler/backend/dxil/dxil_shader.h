@@ -46,6 +46,7 @@ typedef struct dxil_shader_ops {
     dxil_value_t raw_buffer_load[2];
     dxil_value_t attribute_at_vertex;
     dxil_value_t sample[3]; /* enum dxil_sample */
+    dxil_value_t texture_load[2];
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -104,6 +105,16 @@ dxil_value_t dxil_shader_sample(dxil_module_t* module, dxil_shader_ops_t* ops,
                                 enum dxil_sample how, dxil_value_t texture,
                                 dxil_value_t sampler, const dxil_value_t* coordinates,
                                 const dxil_value_t* offsets, dxil_value_t extra);
+
+/* One texel of a texture read without a sampler: at whole coordinates (three, DXIL_NONE those
+ * the texture's kind has not; a layered texture's layer is one of them), from level
+ * @level_or_sample of its levels, or sample @level_or_sample of a multisampled texture's
+ * texel. As i32 or as float (@type: enum dxil_signature_type), by what the texture holds.
+ * Gives four values and a status, as a sample does. Outside the texture it reads zeros. */
+dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                      unsigned type, dxil_value_t texture,
+                                      dxil_value_t level_or_sample,
+                                      const dxil_value_t* coordinates);
 
 /* The module's metadata for @shader, whose code is @entry (a defined function): the versions,
  * the shader model, the entry point with its signatures and its resources. Returns 0 if it
