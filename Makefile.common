@@ -263,7 +263,7 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	hmd/hmd.c hmd/hmd_distortion.c hmd/hmd_reprojection.c hmd/hmd_setup_dialog.c \
 	videodec/vdecsw.c videodec/video_utils.c videodec/videodec.c videodec/videodec2.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c)
-CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/dxil/,dxil_bitstream.c dxil_container.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/dxil/,dxil_bitstream.c dxil_container.c dxil_module.c)
 CORE_SOURCES_C += $(addprefix src/core/libraries/np/np_handler/,np_invitation_json.c)
 CORE_SOURCES_C += $(addprefix src/shadnet/,pb_wire.c shadnet_msg.c)
 CORE_SOURCES_C += $(addprefix src/video_core/host_shaders/,host_spirv.c)

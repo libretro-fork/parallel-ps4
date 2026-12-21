@@ -155,6 +155,43 @@ for san in address,undefined thread; do
         libretro/tests/dxil_container_test.c src/shader_recompiler/backend/dxil/dxil_bitstream.c \
         src/shader_recompiler/backend/dxil/dxil_container.c -o "$OUT/$name"
     "$OUT/$name"
+    # DXIL: the module builder, and its bitcode as LLVM's own disassembler reads it, where
+    # that is installed
+    name=dxil_module_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_module_test.c src/shader_recompiler/backend/dxil/dxil_module.c \
+        src/shader_recompiler/backend/dxil/dxil_bitstream.c -o "$OUT/$name"
+    rm -rf "$OUT/dxil_module" && mkdir -p "$OUT/dxil_module"
+    "$OUT/$name" "$OUT/dxil_module"
+    llvm_dis=$(command -v llvm-dis-19 || command -v llvm-dis || true)
+    if [ -n "$llvm_dis" ]; then
+        "$llvm_dis" -o "$OUT/dxil_module/vs.ll" "$OUT/dxil_module/vs.bc"
+        "$llvm_dis" -o "$OUT/dxil_module/flow.ll" "$OUT/dxil_module/flow.bc"
+        for line in \
+            'target triple = "dxil-ms-dx"' \
+            'declare void @dx.op.storeOutput.f32(i32, i32, i32, i8, float)' \
+            'call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 3, float 1.000000e+00)' \
+            '!dx.shaderModel = !{!1}' \
+            '!1 = !{!"vs", i32 6, i32 2}' \
+            '!2 = !{ptr @main, !"main", null, null, null}'; do
+            grep -qF -- "$line" "$OUT/dxil_module/vs.ll" ||
+                { echo "dxil_module_test: llvm-dis does not give: $line"; exit 1; }
+        done
+        for line in \
+            '%pair = type { i32, float }' \
+            '%7 = sub i32 %2, -7' \
+            '%9 = phi i32 [ %5, %4 ], [ %7, %6 ]' \
+            '%12 = fptosi float %11 to i32' \
+            '%13 = select i1 %3, i32 %9, i32 %12' \
+            '%15 = extractvalue %pair %14, 0' \
+            '%2 = phi i32 [ 0, %0 ], [ %3, %1 ]' \
+            'br i1 %4, label %1, label %5'; do
+            grep -qF -- "$line" "$OUT/dxil_module/flow.ll" ||
+                { echo "dxil_module_test: llvm-dis does not give: $line"; exit 1; }
+        done
+        echo "dxil_module_test: llvm-dis reads both modules as written"
+    fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
