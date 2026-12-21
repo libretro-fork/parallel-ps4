@@ -65,6 +65,13 @@ s64 HostFile::Write(const void* src, u64 size) {
     return static_cast<s64>(m_file.WriteRaw<u8>(src, size));
 }
 
+s64 HostFile::Writev(const retro_vfs_span* spans, size_t count) {
+    if (!m_file.IsOpen() || m_read_only) {
+        return -1;
+    }
+    return m_file.Writev(spans, count);
+}
+
 bool HostFile::Seek(s64 offset, Common::FS::SeekOrigin origin) {
     if (!m_file.IsOpen()) {
         return false;

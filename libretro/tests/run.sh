@@ -479,6 +479,15 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     -o "$OUT/frame_notes_test" -lpthread -lm
 rm -rf "$OUT/frame_notes_dir" && mkdir -p "$OUT/frame_notes_dir"
 "$OUT/frame_notes_test" "$OUT/frame_notes_dir"
+# A read at an offset of a stream, positional where the stream has it (common/stream_read_at.h)
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/stream_read_at_test.c \
+    $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+    $L/compat/compat_strl.c $L/compat/compat_strcasestr.c $L/string/stdstring.c $L/string/rstrtod.c \
+    $L/encodings/encoding_utf.c $L/time/rtime.c $L/file/retro_dirent.c $L/features/features_cpu.c \
+    -o "$OUT/stream_read_at_test" -lpthread -lm
+rm -rf "$OUT/stream_read_at_dir" && mkdir -p "$OUT/stream_read_at_dir"
+"$OUT/stream_read_at_test" "$OUT/stream_read_at_dir"
 # Call notes: the code that counts calls to an imported function is run, and a frame's calls
 # are written (core/call_notes.h)
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \

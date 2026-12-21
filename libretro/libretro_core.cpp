@@ -1202,8 +1202,9 @@ bool WriteParts(const std::string& dir) {
         const std::string path = dir + part.name;
         const std::string temporary = path + ".new";
         // Straight from where the core carries it
-        const bool written = filestream_write_file(temporary.c_str(), part.begin,
-                                                   static_cast<s64>(part.end - part.begin));
+        // A staging file: one that fails part way is removed, not left for the rename
+        const bool written = filestream_write_file_staged(
+            temporary.c_str(), part.begin, static_cast<s64>(part.end - part.begin));
         if (!written || chmod(temporary.c_str(), 0755) != 0 ||
             filestream_rename(temporary.c_str(), path.c_str()) != 0) {
             Log(RETRO_LOG_ERROR, "%s could not be written: %s", path.c_str(), std::strerror(errno));

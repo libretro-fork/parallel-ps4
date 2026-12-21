@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <vfs/vfs_span.h>
+
 #include "common/concepts.h"
 #include "common/types.h"
 #include "enum.h"
@@ -152,6 +154,11 @@ public:
 
     /// Asks the OS to start reading [offset, offset + len) ahead of use. Returns at once.
     void Prefetch(u64 offset, u64 len) const;
+
+    /// Writes @count pieces of memory in order, as one call (libretro-common's spans: a
+    /// pointer and a length each, borrowed for the call). Returns the bytes written, short at
+    /// the first piece not written whole, -1 if nothing was.
+    s64 Writev(const retro_vfs_span* spans, size_t count) const;
 
     /// Reads up to @size bytes at @offset without moving the file position (pread). Returns
     /// the bytes read, 0 at the end, -1 where the stream has no positional read: seek and read.

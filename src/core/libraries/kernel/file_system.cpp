@@ -634,6 +634,29 @@ s64 PS4_SYSV_ABI sceKernelReadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt)
     return result;
 }
 
+// The guest's iovecs are libretro-common's spans, field for field: handed over as they are,
+// not gathered into a buffer and not taken one call a piece
+static_assert(sizeof(OrbisKernelIovec) == sizeof(retro_vfs_span) &&
+              offsetof(OrbisKernelIovec, iov_base) == offsetof(retro_vfs_span, data) &&
+              offsetof(OrbisKernelIovec, iov_len) == offsetof(retro_vfs_span, len));
+
+// Writes the pieces at the file's position: as one gathered write where the file's backend has
+// one, else a piece at a time
+static s64 WriteIovecs(Core::FileSys::File* file, const OrbisKernelIovec* iov, s32 iovcnt) {
+    if (iovcnt > 0) {
+        const s64 written = file->Writev(reinterpret_cast<const retro_vfs_span*>(iov),
+                                         static_cast<size_t>(iovcnt));
+        if (written >= 0) {
+            return written;
+        }
+    }
+    s64 total_written = 0;
+    for (s32 i = 0; i < iovcnt; i++) {
+        total_written += file->Write(iov[i].iov_base, iov[i].iov_len);
+    }
+    return total_written;
+}
+
 s64 PS4_SYSV_ABI writev(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt) {
     auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
     auto* file = h->GetFile(fd);
@@ -662,11 +685,7 @@ s64 PS4_SYSV_ABI writev(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt) {
             return -1;
         }
 
-        s64 total_written = 0;
-        for (s32 i = 0; i < iovcnt; i++) {
-            total_written += file->Write(iov[i].iov_base, iov[i].iov_len);
-        }
-        return total_written;
+        return WriteIovecs(file, iov, iovcnt);
     });
 }
 
@@ -2099,11 +2118,7 @@ s64 PS4_SYSV_ABI posix_pwritev(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, 
             *__Error() = POSIX_EIO;
             return -1;
         }
-        s64 total_written = 0;
-        for (s32 i = 0; i < iovcnt; i++) {
-            total_written += file->Write(iov[i].iov_base, iov[i].iov_len);
-        }
-        return total_written;
+        return WriteIovecs(file, iov, iovcnt);
     });
 }
 

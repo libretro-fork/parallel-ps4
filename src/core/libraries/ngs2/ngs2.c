@@ -11,6 +11,7 @@
 #include <streams/file_stream.h>
 
 #include "common/c_bridge.h"
+#include "common/stream_read_at.h"
 #include "core/file_sys/fs_c.h"
 #include "core/guest_call_c.h"
 #include "core/libraries/error_codes.h"
@@ -86,11 +87,11 @@ typedef struct ngs2_file_source {
 
 static int read_file_source(void* user, uint64_t offset, void* dst, size_t size) {
     const ngs2_file_source* source = (const ngs2_file_source*)user;
-    if (filestream_seek(source->file, (s64)(source->base + offset), RETRO_VFS_SEEK_POSITION_START) <
-        0) {
-        return -1;
-    }
-    return filestream_read(source->file, dst, (s64)size) == (s64)size ? 0 : -1;
+    /* One positional read where the stream has it (common/stream_read_at.h) */
+    return stream_read_at(source->file, dst, (s64)size, (s64)(source->base + offset)) ==
+                   (s64)size
+               ? 0
+               : -1;
 }
 
 typedef struct ngs2_user_source {

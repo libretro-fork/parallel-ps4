@@ -190,6 +190,10 @@ struct File {
         return handle ? handle->Write(src, size) : -1;
     }
 
+    s64 Writev(const retro_vfs_span* spans, size_t count) {
+        return handle ? handle->Writev(spans, count) : -1;
+    }
+
     bool Seek(s64 offset, Common::FS::SeekOrigin origin = Common::FS::SeekOrigin::SetOrigin) {
         return handle ? handle->Seek(offset, origin) : false;
     }

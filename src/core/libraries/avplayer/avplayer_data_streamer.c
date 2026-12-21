@@ -5,6 +5,7 @@
 
 #include <streams/file_stream.h>
 
+#include "common/stream_read_at.h"
 #include "core/file_sys/fs_c.h"
 #include "core/libraries/avplayer/avplayer_data_streamer.h"
 
@@ -89,11 +90,8 @@ u64 avplayer_streamer_read_at(avplayer_streamer_t* s, u64 offset, u8* dst, u64 s
         return got > 0 ? (u64)got : 0;
     }
     case AVPLAYER_STREAMER_VFS: {
-        s64 got;
-        if (filestream_seek((RFILE*)s->file, (s64)offset, RETRO_VFS_SEEK_POSITION_START) != 0) {
-            return 0;
-        }
-        got = filestream_read((RFILE*)s->file, dst, size);
+        /* One positional read where the stream has it (common/stream_read_at.h) */
+        const s64 got = stream_read_at((RFILE*)s->file, dst, (s64)size, (s64)offset);
         return got > 0 ? (u64)got : 0;
     }
     default:

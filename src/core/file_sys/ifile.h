@@ -81,6 +81,12 @@ public:
         return -1;
     }
     virtual s64 Write(const void* src, u64 size) = 0;
+    /// Writes @count pieces in order as one call (the guest's writev, its iovecs taken as they
+    /// are); -1 where the backend has no gathered write or nothing was written, for the
+    /// caller to write the pieces one by one instead
+    virtual s64 Writev(const retro_vfs_span* spans, size_t count) {
+        return -1;
+    }
     virtual bool Seek(s64 offset, Common::FS::SeekOrigin origin) = 0;
     virtual u64 Tell() const = 0;
     virtual u64 Size() const = 0;

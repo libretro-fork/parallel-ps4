@@ -373,6 +373,16 @@ void IOFile::Prefetch(u64 offset, u64 len) const {
     }
 }
 
+s64 IOFile::Writev(const retro_vfs_span* spans, size_t count) const {
+    if (!IsOpen()) {
+        return -1;
+    }
+    if (True(file_access_mode & FileAccessMode::Append)) {
+        filestream_seek(file, 0, RETRO_VFS_SEEK_POSITION_END);
+    }
+    return filestream_writev(file, spans, count);
+}
+
 s64 IOFile::ReadAt(void* data, u64 size, u64 offset) const {
     if (!IsOpen()) {
         return -1;
