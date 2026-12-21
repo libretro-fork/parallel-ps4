@@ -426,7 +426,8 @@ build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address
 # Frame notes: the frames written, a run when the game is first shown and after each of two
 # loading screens (video_core/renderer_vulkan/frame_notes.h)
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
-    -Isrc -I$L/include libretro/tests/frame_notes_test.c src/video_core/renderer_vulkan/frame_notes.c \
+    -isystem externals/vulkan-headers/include -Isrc -I$L/include \
+    libretro/tests/frame_notes_test.c src/video_core/renderer_vulkan/frame_notes.c \
     src/common/io_stats.c src/core/call_notes.c \
     $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
     $L/compat/compat_strl.c $L/compat/compat_strcasestr.c $L/string/stdstring.c $L/string/rstrtod.c \
