@@ -1,0 +1,67 @@
+# The Direct3D 12 renderer
+
+A second renderer beside the Vulkan one, for a frontend that runs its Direct3D 12 driver on
+Windows. This file is its plan and its record: what was decided and why, what is in the tree, and
+what has been run where. It is kept true as the work goes: a step that lands moves from "to do" to
+"in the tree" in the commit that lands it.
+
+Nothing here has been run on Windows or on a real GPU yet.
+
+## Decisions
+
+**Shaders are DXIL, written directly.** No HLSL, no SPIR-V taken across. The shader recompiler's
+IR is emitted as DXIL by C89 code of the core's own: an LLVM bitstream writer, the DXIL module (its
+metadata and `dx.op` calls), and the container Direct3D 12 takes it in, with the digest the runtime
+checks. The host's own shaders (blits, detiling, the output pass) are written the same way.
+
+**Shader model 6.2.** It has what the guest's shaders need (raw buffer loads of any type, 16-bit
+values, the denormal mode) and is in every Windows 10 since 1803. What it lacks is switched off in
+the recompiler's profile, as it is for a Vulkan device that lacks it: 64-bit atomics, float atomic
+min/max.
+
+**A tree of its own, and no copied logic.** `src/video_core/renderer_d3d12/` holds every Direct3D
+call, in C89. The texture and buffer caches' device code (images, views, samplers, barriers,
+staging) is Vulkan through and through, and an interface drawn from one implementation would carry
+Vulkan's shapes into the other; so the D3D12 renderer has its own. But what those files decide
+(which images overlap and what becomes of them, what a draw's key is, what is dirty) is not
+Vulkan's, and is not copied: it is first moved into a shared C89 module that the Vulkan code then
+calls, and the D3D12 code calls the same. A decision made twice would be fixed once.
+
+**One seam.** `src/video_core/gpu_backend.h`: two tables of functions, the rasterizer's and the
+presenter's, empty until the renderer in use installs its own. The GPU command processor
+(`amdgpu/liverpool.cpp`), the memory manager and the page manager call through them and name no
+renderer. Generic code never calls into a renderer that is not the one running.
+
+**The renderer follows the frontend.** A Renderer core option: Auto, Vulkan, Direct3D 12 (Windows).
+Auto asks the frontend which hardware context it prefers and takes that. There is no mixing: a
+Vulkan frontend is not handed Direct3D images, nor the other way round.
+
+**Frames are handed over on the GPU, as now.** The emulator's output images are made shareable and
+their handles sent once through the shared memory, as the Vulkan ones are; the core opens them in
+the frontend's device and tells the frontend which to draw (`libretro_d3d12.h`, with its fenced
+call where the frontend has it). The two devices have to be the same adapter. The frame slots and
+the held/busy protocol do not change.
+
+## Order of work
+
+1. The DXIL container, its digest and the bitstream writer. **In the tree.**
+2. The DXIL module: types, constants, functions, metadata, signatures, the validation data and
+   feature flags; a constant-colour vertex and pixel shader as the first whole program.
+3. A check program for Windows (`dxil_d3d12_check.exe`) that makes pipelines from every test
+   shader: the one thing that can say the runtime takes what is written here.
+4. The seam (`gpu_backend.h`), with the Vulkan renderer installed through it and unchanged.
+5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
+   frontend. A blank frame and the overlays, no guest draws.
+6. The IR to DXIL: control flow and scalar arithmetic; buffers, constants and attributes; images
+   and samplers; then tessellation, geometry shaders and the rest.
+7. The caches and the rasterizer, each piece of shared logic moved down before it is used twice.
+8. The host passes in DXIL.
+
+## What can be checked where
+
+On the build machine (Linux, no GPU): the bitstream by LLVM's own reader (`llvm-bcanalyzer`,
+`llvm-dis`), the container's layout byte for byte, the digest's rounds against MD5.
+
+Not there: whether the Direct3D 12 runtime accepts a container (its validation and its digest
+check), whether a pipeline links, what a vendor's DXIL compiler makes of it. Those take Windows
+and step 3's program.

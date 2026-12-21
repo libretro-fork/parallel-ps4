@@ -148,6 +148,13 @@ for san in address,undefined thread; do
         libretro/tests/spv_module_test.c src/shader_recompiler/backend/spirv/spv_module.c \
         -o "$OUT/$name"
     "$OUT/$name" "$OUT"
+    # DXIL: the bitstream writer and the container, its layout and its digest
+    name=dxil_container_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_container_test.c src/shader_recompiler/backend/dxil/dxil_bitstream.c \
+        src/shader_recompiler/backend/dxil/dxil_container.c -o "$OUT/$name"
+    "$OUT/$name"
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
