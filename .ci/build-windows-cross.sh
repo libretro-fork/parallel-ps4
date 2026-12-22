@@ -127,6 +127,8 @@ DXIL=src/shader_recompiler/backend/dxil
 clang-19 $CROSS -std=gnu89 -O2 -static -Wall -Wextra -Wdeclaration-after-statement \
   -Isrc -Ilibretro/libretro-common/include tools/dxil_d3d12_check.c \
   $DXIL/dxil_host.c $DXIL/dxil_shader.c $DXIL/dxil_parts.c $DXIL/dxil_module.c \
-  $DXIL/dxil_container.c $DXIL/dxil_bitstream.c -o dxil_d3d12_check.exe \
+  $DXIL/dxil_container.c $DXIL/dxil_bitstream.c \
+  src/video_core/renderer_d3d12/d3d12_pipeline.c \
+  src/video_core/renderer_d3d12/liverpool_to_d3d12.c -o dxil_d3d12_check.exe \
   -ld3d12 -ldxgi -ldxguid
 file dxil_d3d12_check.exe

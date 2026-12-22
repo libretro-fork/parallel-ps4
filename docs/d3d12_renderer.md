@@ -364,8 +364,30 @@ the held/busy protocol do not change.
    - The registers' values are taken as numbers under C names; `amdgpu/regs.cpp` holds each
      of the 164 to the emulated GPU's own enumeration at compile time, on every platform.
 
-   **To do:** the pipeline's key and its making from the translated shaders; the vertex
-   input layout; the buffer and texture caches; descriptors; the draw itself.
+   **In the tree, a second part** (`d3d12_pipeline.c`, C89): a graphics pipeline.
+   - Its key (`d3d12_pipeline_key_t`): plain data, equal keys equal bytes. Beside what the
+     Vulkan renderer's key holds it has the depth and stencil test, the rasterizer's state
+     and the depth bias, as the registers' own words: Direct3D 12 has them in the pipeline,
+     where Vulkan sets them draw by draw. More pipelines for a game than the Vulkan renderer
+     makes, which the cache to come has to allow for.
+   - Its layout, which is its root signature: each stage's buffers and images in a table
+     of that stage's own, in the order the translated shader lists them (`dxil_emit`'s
+     registers and spaces), and its samplers in another; stages with nothing are denied
+     access. The layout kept with the pipeline is each resource's place in its table, which
+     is all a draw reads. Tables with fixed registers, not one heap indexed by the shader:
+     that needs the translator to index, and is a later step.
+   - Its state (`D3D12_GRAPHICS_PIPELINE_STATE_DESC`) from the key and the shaders: the
+     input layout from the vertex shader's own inputs (what it does not read is left out;
+     what it reads and the key has not is refused), blend per target or one logic
+     operation, the tests and the rasterizer through `liverpool_to_d3d12.c`, and what a
+     draw has to know beside (`d3d12_pipeline_info_t`: its topology, its indices to be made
+     anew, both faces culled, the constant's alpha wanted).
+   - `d3d12_pipeline_create`: all of it, the root signature serialized by the system's
+     own function (loaded with the device's library, not linked).
+
+   **To do:** compute pipelines; the cache of pipelines, with its file and its making
+   ahead of the draws; the vertex input from the fetch shader; the buffer and texture
+   caches; descriptors; the draw itself.
 8. The host passes in DXIL.
 
 ## What can be checked where
@@ -397,7 +419,10 @@ runs the renderer through the seam's tables with a stand-in for the core: frames
 and looked at where the frontend gets them, the picture following the game's size, and the
 emulated GPU's own writes done by the rasterizer that draws nothing; `liverpool_to_d3d12_test`
 walks every table and builds each state from register words made bit by bit (it needs the
-headers alone, and is also compiled against Windows' own); and the emulator's side
+headers alone, and is also compiled against Windows' own); `d3d12_pipeline_test` lays out
+two stages' resources, has vkd3d make the root signature, and reads the state a key comes
+to (no pipeline is made there: vkd3d takes no DXIL; the Windows check program makes one
+from a key with the renderer's own two shaders); and the emulator's side
 of the hand-over (images made when the game's size is known, handles sent once, frames drawn
 into the image said and published with no copy, read back again when the other side gives
 up, each reason not to share said once). The distribution's vkd3d is old: it has no shared

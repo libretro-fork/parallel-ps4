@@ -17,6 +17,8 @@
  *   cc -std=gnu89 -O2 -static -Isrc -Ilibretro/libretro-common/include \
  *      tools/dxil_d3d12_check.c $D/dxil_host.c $D/dxil_shader.c $D/dxil_parts.c \
  *      $D/dxil_module.c $D/dxil_container.c $D/dxil_bitstream.c \
+ *      src/video_core/renderer_d3d12/d3d12_pipeline.c \
+ *      src/video_core/renderer_d3d12/liverpool_to_d3d12.c \
  *      -o dxil_d3d12_check.exe -ld3d12 -ldxgi -ldxguid */
 
 #define COBJMACROS
@@ -33,6 +35,8 @@
 #include <string.h>
 
 #include "shader_recompiler/backend/dxil/dxil_host.h"
+#include "video_core/renderer_d3d12/d3d12_pipeline.h"
+#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 #define CHECK_SIZE 64u
 
@@ -184,6 +188,48 @@ static int check_adapter(IDXGIAdapter1* adapter, const check_shaders_t* shaders)
                                                   &IID_ID3D12PipelineState, (void**)&pipeline));
     say("  ok    the pipeline is made: both shaders are taken\n");
     say_messages(info);
+
+    /* The same pipeline as the renderer makes one (d3d12_pipeline.c): from a key, with the
+     * root signature and the state it describes */
+    {
+        static d3d12_pipeline_layout_scratch_t layout_scratch;
+        d3d12_pipeline_shader_t stage_shaders[D3D12_PIPELINE_STAGES];
+        d3d12_pipeline_t renderer_pipeline;
+        d3d12_pipeline_key_t key;
+        d3d12_device_t renderer_device;
+        int made;
+        memset(&renderer_device, 0, sizeof(renderer_device));
+        renderer_device.device = device;
+        renderer_device.d3d12_module = LoadLibraryA("d3d12.dll");
+        memset(stage_shaders, 0, sizeof(stage_shaders));
+        stage_shaders[D3D12_PIPELINE_STAGE_VERTEX].bytecode = shaders->vertex;
+        stage_shaders[D3D12_PIPELINE_STAGE_VERTEX].bytecode_size = shaders->vertex_size;
+        stage_shaders[D3D12_PIPELINE_STAGE_PIXEL].bytecode = shaders->pixel;
+        stage_shaders[D3D12_PIPELINE_STAGE_PIXEL].bytecode_size = shaders->pixel_size;
+        d3d12_pipeline_key_init(&key);
+        key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = 1;
+        key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = 2;
+        key.target_count = 1;
+        key.target_formats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        key.target_number_formats[0] = LIVERPOOL_NUMBER_UNORM;
+        key.target_write_masks[0] = 0xf;
+        key.sample_count = 1;
+        key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+        key.depth_clip_enable = 1;
+        made = d3d12_pipeline_create(&renderer_pipeline, &renderer_device, &key, stage_shaders, 0,
+                                     &layout_scratch);
+        if (renderer_device.d3d12_module) {
+            FreeLibrary(renderer_device.d3d12_module);
+        }
+        if (made != D3D12_PIPELINE_OK) {
+            say("  FAIL  the pipeline as the renderer makes it, from a key: reason %d\n", made);
+            say_messages(info);
+            goto done;
+        }
+        d3d12_pipeline_destroy(&renderer_pipeline);
+        say("  ok    the pipeline as the renderer makes it, from a key\n");
+        say_messages(info);
+    }
 
     /* The target, and a buffer to read it back into */
     memset(&heap_properties, 0, sizeof(heap_properties));
