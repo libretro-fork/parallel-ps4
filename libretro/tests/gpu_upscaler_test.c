@@ -129,7 +129,8 @@ int main(void) {
           "the first frame starts the upscaler over");
     frame.jitter_x = 0.25f;
     frame.jitter_y = -0.5f;
-    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.flags == RETRO_HW_UPSCALER_DEPTH_INVERTED &&
+    check(gpu_upscaler_submit(&frame) == 1 &&
+              last_inputs.flags == RETRO_HW_UPSCALER_DEPTH_INVERTED &&
               last_inputs.jitter_x == 0.25f && last_inputs.jitter_y == -0.5f,
           "the next follows it");
     {
@@ -205,6 +206,68 @@ int main(void) {
     gpu_upscaler_load(environment);
     check(!gpu_upscaler_active() && gpu_upscaler_poll(&request) == 0 && request.active == 0,
           "a game loaded starts from nothing");
+
+    /* The emulator's side: the size it draws at for a request */
+    {
+        gpu_upscaler_request_t asked;
+        gpu_upscaler_size_t size;
+        memset(&asked, 0, sizeof(asked));
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 0, "no request, no upscaling");
+        asked.active = 1;
+        asked.output_width = 3840;
+        asked.output_height = 2160;
+        asked.render_width = 1280;
+        asked.render_height = 720;
+        asked.min_render_width = 640;
+        asked.min_render_height = 360;
+        asked.max_render_width = 3840;
+        asked.max_render_height = 2160;
+        gpu_upscaler_size(&asked, 0, 0, &size);
+        check(size.upscaled == 0, "a game that has not said its size");
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 1 && size.width == 1280 && size.height == 720,
+              "the size it wants, below the game's own");
+        asked.render_width = 2560;
+        asked.render_height = 1440;
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 1 && size.width == 1920 && size.height == 1080,
+              "no more than the game's own");
+        /* A game of another shape keeps its shape: the height is the game's, scaled */
+        asked.render_width = 1280;
+        gpu_upscaler_size(&asked, 1920, 800, &size);
+        check(size.upscaled == 1 && size.width == 1280 && size.height == 533,
+              "a wide game: its own shape, the height rounded down");
+        /* What the upscaler takes bounds it */
+        asked.render_width = 320;
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 1 && size.width == 640 && size.height == 360,
+              "no narrower than it takes");
+        asked.min_render_height = 400;
+        gpu_upscaler_size(&asked, 1920, 800, &size);
+        check(size.upscaled == 1 && size.width == 960 && size.height == 400,
+              "no lower than it takes, for a wide game");
+        asked.min_render_height = 360;
+        asked.render_width = 1920;
+        asked.max_render_width = 1600;
+        asked.max_render_height = 1200;
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 1 && size.width == 1600 && size.height == 900,
+              "no wider than it takes");
+        asked.max_render_height = 720;
+        gpu_upscaler_size(&asked, 1920, 1080, &size);
+        check(size.upscaled == 1 && size.width == 1280 && size.height == 720,
+              "no higher than it takes");
+        /* A game smaller than the least it takes cannot be fed to it */
+        asked.max_render_width = 3840;
+        asked.max_render_height = 2160;
+        asked.min_render_width = 1280;
+        asked.min_render_height = 720;
+        gpu_upscaler_size(&asked, 960, 540, &size);
+        check(size.upscaled == 0, "a game below the least it takes is shown as it is");
+        gpu_upscaler_size(&asked, 1280, 544, &size);
+        check(size.upscaled == 0, "so is one wide enough and not high enough");
+    }
 
     if (failures) {
         return 1;

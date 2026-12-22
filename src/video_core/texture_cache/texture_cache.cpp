@@ -1544,7 +1544,35 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
+void TextureCache::RescaleTargets() {
+    const u32 width = static_cast<u32>(retro_atomic_load_seq_cst_int(&render_width));
+    if (width == render_width_applied) {
+        return;
+    }
+    render_width_applied = width;
+    const Extent3D frame = frame_extent;
+    u32 freed = 0;
+    image_lru_cache.ForEachItemBelow(gc_tick, [&](Image& image) {
+        bool stale;
+        if (image.IsScaled()) {
+            // Made smaller for a frame as wide as its own: for another width now, or none
+            stale = width == 0 || width >= image.info.size.width || image.scale_num != width;
+        } else {
+            // Made at the frame's own size, which is to be smaller now
+            stale = width != 0 && width < frame.width && image.info.size == frame &&
+                    image.info.resources.levels == 1 && image.info.resources.layers == 1 &&
+                    (image.usage.render_target || image.usage.depth_target);
+        }
+        if (stale) {
+            FreeImage(slot_images.GetSlotId(image));
+            ++freed;
+        }
+    });
+    LOG_INFO(Render_Vulkan, "Render width %u: %u targets of another scale let go", width, freed);
+}
+
 void TextureCache::RunGarbageCollector() {
+    RescaleTargets();
     GarbageCollectImages();
     GarbageCollectSamplers();
     ++gc_tick;

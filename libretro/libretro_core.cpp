@@ -1371,12 +1371,24 @@ void StopEmulator() {
 // told. The emulator reads it without waiting (SharedState::upscaler_serial).
 void PollUpscaler() {
     static SharedState* told = nullptr;
+    static gpu_upscaler_request_t passed;
     gpu_upscaler_request_t request;
-    const bool changed = gpu_upscaler_poll(&request) != 0;
-    if (!shared || (!changed && told == shared)) {
+    // Read every frame, as the interface asks, whatever becomes of the answer
+    (void)gpu_upscaler_poll(&request);
+    if (!shared) {
         return;
     }
+    // Passed on only to an emulator whose renderer feeds an upscaler (upscaler_ready)
+    if (retro_atomic_load_seq_cst_int(&shared->upscaler_ready) == 0) {
+        std::memset(&request, 0, sizeof(request));
+    }
+    const bool first = told != shared;
+    if (!first && std::memcmp(&request, &passed, sizeof(request)) == 0) {
+        return;
+    }
+    const bool changed = !first || request.active != 0;
     told = shared;
+    passed = request;
     (void)retro_atomic_fetch_add_seq_cst_int(&shared->upscaler_serial, 1);
     shared->upscaler.active = request.active;
     shared->upscaler.output_width = request.output_width;

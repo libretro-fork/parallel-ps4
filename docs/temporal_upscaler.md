@@ -71,8 +71,20 @@ Three ways of getting motion vectors were weighed, each read against the code.
    whenever frames do not follow one another (a new size, a frame shown without inputs, a
    context made again). Its test plays the frontend. **Nothing reads the request yet and no
    inputs are handed over: every frame is shown as it was, at the size it was.**
-2. The emulator takes the request: the output and the game's targets at the render size,
-   changed while the game runs (targets of the old size let go).
+2. **In the tree: the emulator takes the request** (`libretro/host.cpp`, for both
+   renderers; `TextureCache::RescaleTargets` for the Vulkan one). Once a frame, on the
+   presenter's thread, the request is read from the shared memory without waiting; when it
+   or the game's size is other than it was, the size to draw at is worked out
+   (`gpu_upscaler_size`: the width the upscaler wants, no more than the game's own, within
+   what it takes, at the game's shape). While frames are made for the upscaler the picture
+   is that size and the game's frame-sized targets are scaled to it the way the Resolution
+   option scales them; targets made at another scale are freed at the next frame's end and
+   made again when the game draws into them, so the scale changes while the game runs.
+   When the upscaler stops, both go back to what the options say.
+   **Held back:** the core passes a request on only once the emulator says its renderer
+   feeds an upscaler (`SharedState::upscaler_ready`), which nothing sets until steps 3 to 6
+   are in: a smaller picture with nothing to upscale it by would only be worse. So this is
+   in the tree and does not run yet. The size rule has its test; the rest is not run.
 3. Two more shared images a frame slot, depth and motion vectors, and what a frame says of
    itself (flags, frame time) beside its size; the core hands them over. Motion vectors
    nought and the upscaler told to start over at every frame, until they are real.

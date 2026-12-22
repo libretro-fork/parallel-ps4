@@ -41,6 +41,7 @@
 #include "core/emulator_settings.h"
 #include "core/file_sys/fs.h"
 #include "core/libraries/gnmdriver/gnm_gpu_c.h"
+#include "core/libraries/kernel/kernel_c.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/system/userservice.h"
@@ -48,14 +49,14 @@
 #include "core/user_manager.h"
 #include "emulator.h"
 #include "frame_slots.h"
+#include "gpu_upscaler.h"
 #include "input/controller.h"
 #include "libretro.h"
 #include "libretro_bridge.h"
-#include "vblank_c.h"
 #include "pixel_order.h"
 #include "shared_state.h"
 #include "touch_track.h"
-#include "core/libraries/kernel/kernel_c.h"
+#include "vblank_c.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_vertex_capture.h"
@@ -86,6 +87,9 @@ retro_atomic_int_t gpu_frames_active{0};
 // whether the presenter has taken it
 retro_atomic_int_t game_size{0};
 retro_atomic_int_t game_size_new{0};
+// The size the game last said, packed the same way, whatever the Resolution option is: what
+// the frontend's temporal upscaler is asked to scale (UpscalerRefresh)
+retro_atomic_int_t game_size_said{0};
 frame_images_t emulator_frame_images;
 // The picture read back into the shared memory: the slots a frame is being
 // written into
@@ -499,18 +503,97 @@ int RunEmulator(const char* argument) {
 namespace Libretro {
 
 void SetGameSize(std::uint32_t width, std::uint32_t height) {
-    if (!shared || shared->options.follow_game_size == 0 || width == 0 || height == 0) {
+    if (!shared || width == 0 || height == 0) {
         return;
     }
     width = std::min(width, MAX_WIDTH);
     height = std::min(height, MAX_HEIGHT);
     const std::uint32_t packed = width << 16 | height;
+    (void)retro_atomic_exchange_int(&game_size_said, packed);
+    if (shared->options.follow_game_size == 0) {
+        return;
+    }
     if (static_cast<std::uint32_t>(retro_atomic_exchange_int(&game_size, packed)) != packed) {
         (void)retro_atomic_exchange_int(&game_size_new, 1);
     }
 }
 
+// The frontend's temporal upscaler (libretro/gpu_upscaler.h), on the presenter's thread once
+// a frame: when what it asks for, or the game's size, is other than it was, the size the
+// picture and the game's targets are made at is worked out again. While frames are made for
+// the upscaler the picture is the size it is fed, and the game's targets are scaled to it as
+// the Resolution option scales them; when it stops, both go back to what the options say.
+static void UpscalerRefresh() {
+    static gpu_upscaler_request_t request{};
+    static std::uint32_t serial_seen = 0;
+    static std::uint32_t said_seen = 0;
+    static std::uint32_t wanted = 0; // the picture's size while upscaled, packed; else 0
+    const std::uint32_t serial =
+        static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->upscaler_serial));
+    const std::uint32_t said =
+        static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&game_size_said));
+    if (serial != serial_seen && (serial & 1u) == 0) {
+        // Written by the core under the serial: taken only if the serial stood still
+        gpu_upscaler_request_t read{};
+        read.active = shared->upscaler.active;
+        read.output_width = shared->upscaler.output_width;
+        read.output_height = shared->upscaler.output_height;
+        read.render_width = shared->upscaler.render_width;
+        read.render_height = shared->upscaler.render_height;
+        read.min_render_width = shared->upscaler.min_render_width;
+        read.min_render_height = shared->upscaler.min_render_height;
+        read.max_render_width = shared->upscaler.max_render_width;
+        read.max_render_height = shared->upscaler.max_render_height;
+        read.mip_bias = shared->upscaler.mip_bias;
+        if (static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->upscaler_serial)) ==
+            serial) {
+            request = read;
+            serial_seen = serial;
+            said_seen = ~said; // worked out again below
+        }
+    }
+    if (said != said_seen) {
+        said_seen = said;
+        gpu_upscaler_size_t size;
+        gpu_upscaler_size(&request, said >> 16, said & 0xFFFF, &size);
+        const std::uint32_t now = size.upscaled ? size.width << 16 | size.height : 0;
+        if (now != wanted) {
+            const bool was = wanted != 0;
+            wanted = now;
+            if (now != 0) {
+                LOG_INFO(Render, "The picture is made %ux%u for the frontend's upscaler",
+                         size.width, size.height);
+                (void)retro_atomic_exchange_int(&VideoCore::render_width,
+                                                static_cast<int>(size.width));
+            } else if (was) {
+                // As the options have it again
+                LOG_INFO(Render, "The picture is no longer made for the frontend's upscaler");
+                (void)retro_atomic_exchange_int(&VideoCore::render_width,
+                                                static_cast<int>(shared->options.render_width));
+                const std::uint32_t back =
+                    shared->options.follow_game_size != 0
+                        ? said
+                        : shared->options.width << 16 | shared->options.height;
+                if (back != 0 && static_cast<std::uint32_t>(
+                                     retro_atomic_exchange_int(&game_size, back)) != back) {
+                    (void)retro_atomic_exchange_int(&game_size_new, 1);
+                }
+            }
+        }
+    }
+    // The game's thread writes the game's own size when it says one (SetGameSize): the
+    // upscaler's is put back over it
+    if (wanted != 0 &&
+        static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&game_size)) != wanted) {
+        (void)retro_atomic_exchange_int(&game_size, wanted);
+        (void)retro_atomic_exchange_int(&game_size_new, 1);
+    }
+}
+
 bool TakeGameSize(std::uint32_t& width, std::uint32_t& height) {
+    if (shared) {
+        UpscalerRefresh();
+    }
     if (retro_atomic_exchange_int(&game_size_new, 0) == 0) {
         return false;
     }

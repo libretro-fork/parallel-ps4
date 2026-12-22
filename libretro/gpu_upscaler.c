@@ -114,3 +114,50 @@ int gpu_upscaler_submit(const gpu_upscaler_frame_t* frame) {
     gpu_upscaler.reset_pending = 0;
     return 1;
 }
+
+/* @width's height at the game's shape, as a target of the game's is scaled */
+static uint32_t gpu_upscaler_height(uint32_t width, uint32_t game_width, uint32_t game_height) {
+    return (uint32_t)(((uint64_t)game_height * width) / game_width);
+}
+
+void gpu_upscaler_size(const gpu_upscaler_request_t* request, uint32_t game_width,
+                       uint32_t game_height, gpu_upscaler_size_t* out) {
+    uint32_t width;
+    uint32_t height;
+    uint32_t most;
+    memset(out, 0, sizeof(*out));
+    if (!request || !request->active || game_width == 0 || game_height == 0) {
+        return;
+    }
+    /* The widest picture of the game's shape there can be: the game's own, or the widest
+     * the upscaler takes, or the one as high as the highest it takes */
+    most = game_width;
+    if (most > request->max_render_width) {
+        most = request->max_render_width;
+    }
+    if (gpu_upscaler_height(most, game_width, game_height) > request->max_render_height) {
+        most = (uint32_t)(((uint64_t)request->max_render_height * game_width) / game_height);
+    }
+    width = request->render_width < most ? request->render_width : most;
+    /* No narrower, and no lower, than it takes */
+    if (width < request->min_render_width) {
+        width = request->min_render_width;
+    }
+    while (width <= most &&
+           gpu_upscaler_height(width, game_width, game_height) < request->min_render_height) {
+        const uint32_t needed =
+            (uint32_t)(((uint64_t)request->min_render_height * game_width + game_height - 1u) /
+                       game_height);
+        width = needed > width ? needed : width + 1u;
+    }
+    if (width == 0 || width > most) {
+        return;
+    }
+    height = gpu_upscaler_height(width, game_width, game_height);
+    if (height == 0 || height > request->max_render_height) {
+        return;
+    }
+    out->upscaled = 1;
+    out->width = width;
+    out->height = height;
+}

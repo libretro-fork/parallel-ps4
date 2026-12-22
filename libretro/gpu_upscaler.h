@@ -77,6 +77,26 @@ void gpu_upscaler_reset(void);
  * inputs were handed over. */
 int gpu_upscaler_submit(const gpu_upscaler_frame_t* frame);
 
+/* --- The emulator's side: what it draws for a request --- */
+
+/* The picture the emulator makes for the upscaler */
+typedef struct gpu_upscaler_size {
+    /* 1: frames are made for the upscaler, at the size below. 0: the request cannot be
+     * met with this game (or there is none), and frames are made as without one. */
+    uint32_t upscaled;
+    uint32_t width;
+    uint32_t height;
+} gpu_upscaler_size_t;
+
+/* The size to draw a game of @game_width x @game_height at for @request: the width the
+ * upscaler wants to be fed, but no more than the game's own (a game is not drawn above
+ * its own size) and within what the upscaler takes, at the game's shape; the height is
+ * the game's scaled by as much, rounded down, which is how the game's targets are scaled.
+ * Not upscaled when there is no request, the game has not said its size, or no size of the
+ * game's shape is one the upscaler takes. */
+void gpu_upscaler_size(const gpu_upscaler_request_t* request, uint32_t game_width,
+                       uint32_t game_height, gpu_upscaler_size_t* out);
+
 RETRO_END_DECLS
 
 #endif

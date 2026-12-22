@@ -31,7 +31,9 @@ namespace VideoCore {
 
 // The libretro core's Resolution, as a width: when it is below the game's frame size (that
 // of its video out buffers), the render targets of that size are made that much smaller on
-// the GPU. 0 for the game's own, as elsewhere.
+// the GPU. 0 for the game's own, as elsewhere. While the frontend's temporal upscaler takes
+// the frames it is the width that is fed, and changes as the game runs: the targets made at
+// another scale are let go of once a frame (TextureCache::RescaleTargets).
 inline retro_atomic_int_t render_width{0};
 
 class BufferCache;
@@ -316,6 +318,10 @@ public:
 
     /// Runs the garbage collector.
     void RunGarbageCollector();
+    /// When render_width is other than it was: the targets made at another scale are freed,
+    /// to be made again at this one when the game next draws into them. What they held is
+    /// gone.
+    void RescaleTargets();
 
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
@@ -445,6 +451,8 @@ private:
     Common::SlotVector<Image> slot_images;
     // The size of the game's video out buffers, which render_width scales targets of
     Extent3D frame_extent{};
+    // render_width as RescaleTargets last saw it
+    u32 render_width_applied{};
     // The images FindImage found as an exact match, by what it was asked for: valid while no
     // image has been registered or unregistered since (the generation is the same), as the
     // images in a region and their order change only then.

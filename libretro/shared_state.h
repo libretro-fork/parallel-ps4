@@ -303,6 +303,11 @@ struct SharedState {
     /// another. active is 0 when no upscaler takes the frames, which is how
     /// this memory starts.
     retro_atomic_int_t upscaler_serial;
+    /// Set by the emulator once its renderer hands over, with each frame, what an upscaler
+    /// needs beside the picture (depth and motion vectors). Until then the core passes on no
+    /// request: frames made smaller for an upscaler that is then given nothing to upscale
+    /// them with would only be worse.
+    retro_atomic_int_t upscaler_ready;
     struct {
         std::uint32_t active;
         std::uint32_t output_width;
