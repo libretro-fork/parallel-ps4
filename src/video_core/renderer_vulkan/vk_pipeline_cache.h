@@ -51,6 +51,9 @@ struct ShaderFrontDevice {
     bool mixed_any_samples;
     bool mixed_depth_samples;
     bool depth_clip_control;
+    /// Viewports have y running up and no other way: the vertex shader turns it over for one
+    /// that has not (HwVertexRuntimeInfo::turn_y)
+    bool viewport_y_up;
     /// The vertex input's formats are set with the draw, not made part of the pipeline
     bool vertex_input_dynamic;
     /// By the base 2 logarithm of the sample count (2, 4, 8): the side of the pixel block a

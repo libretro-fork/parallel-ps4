@@ -105,6 +105,9 @@ struct HwVertexRuntimeInfo {
     /// Each vertex's position is stored for the motion vectors (spv_positions.h): in what was
     /// padding, nought in every shader kept before there was one
     bool store_positions{};
+    /// y is turned over for a viewport that has it running down, for a renderer without such
+    /// viewports (ShaderFrontDevice::viewport_y_up)
+    bool turn_y{};
     u32 user_clip_plane_mask{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;

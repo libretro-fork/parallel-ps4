@@ -79,6 +79,9 @@ typedef struct d3d12_draw {
     uint32_t stencil_clear_value;
     amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];
     uint32_t viewport_count;
+    /* The vertex shader turns y over (DXIL_IR_POSITION_TURN_Y): right for viewports that all
+     * have y running down, and for no others */
+    uint32_t turns_y;
     float blend_constants[4];
     uint32_t stencil_ref;
     /* The indices, this many of @index_size bytes (2 or 4); NULL for a draw without */
@@ -96,19 +99,17 @@ typedef struct d3d12_draw {
 #define D3D12_DRAW_NOTHING 1         /* it draws nothing: no vertices, every face culled */
 #define D3D12_DRAW_PIPELINE_WAITED 2 /* its pipeline is being made */
 #define D3D12_DRAW_PIPELINE_FAILED 3
-#define D3D12_DRAW_WRITES 4           /* its shaders write buffers or images */
-#define D3D12_DRAW_TURNED 5           /* its viewport is the other way up (d3d12_draw_state.h) */
-#define D3D12_DRAW_RECTANGLES 6       /* rectangles want a stage the pipeline has not yet */
-#define D3D12_DRAW_NO_TARGET 7        /* the device makes none of its targets */
-#define D3D12_DRAW_TOO_LARGE 8        /* it reads more than the upload buffer holds */
-#define D3D12_DRAW_LOST 9             /* the device gives no list */
-#define D3D12_DRAW_INSTANCE_NUMBER 10 /* it reads an instance's number, with an offset */
-#define D3D12_DRAW_SPECIAL 11         /* it only resolves, copies or decompresses a target */
-#define D3D12_DRAW_SHADER_WAITED 12   /* a shader of its is being translated */
-#define D3D12_DRAW_SHADER_REFUSED 13  /* the translator does not take one */
-#define D3D12_DRAW_STAGES 14          /* it has stages the renderer has not */
-#define D3D12_DRAW_CLIP_SPACE 15      /* its positions are pixels, or its depth from -w */
-#define D3D12_DRAW_RESULTS 16
+#define D3D12_DRAW_WRITES 4          /* its shaders write buffers or images */
+#define D3D12_DRAW_TURNED 5          /* its viewports are not all the way up its shader draws */
+#define D3D12_DRAW_NO_TARGET 6       /* the device makes none of its targets */
+#define D3D12_DRAW_TOO_LARGE 7       /* it reads more than the upload buffer holds */
+#define D3D12_DRAW_LOST 8            /* the device gives no list */
+#define D3D12_DRAW_INSTANCE_NUMBER 9 /* it reads an instance's number, with an offset */
+#define D3D12_DRAW_SPECIAL 10        /* it only resolves, copies or decompresses a target */
+#define D3D12_DRAW_SHADER_WAITED 11  /* a shader of its is being translated */
+#define D3D12_DRAW_SHADER_REFUSED 12 /* the translator does not take one */
+#define D3D12_DRAW_STAGES 13         /* it has stages the renderer has not */
+#define D3D12_DRAW_RESULTS 14
 
 #define D3D12_DRAWS_TARGETS 256u
 

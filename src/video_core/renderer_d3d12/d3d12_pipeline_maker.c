@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "shader_recompiler/backend/dxil/dxil_rect.h"
+#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
+
 typedef struct d3d12_pipeline_job {
     mpsc_stack_node_t node; /* first: a node is its job */
     d3d12_pipeline_cache_entry_t* entry;
@@ -15,14 +18,58 @@ typedef struct d3d12_pipeline_job {
     int result;
 } d3d12_pipeline_job_t;
 
+/* The parameters (TEXCOORD<n>) among @elements, a bit each */
+static uint32_t d3d12_pipeline_maker_parameters(const dxil_signature_element_t* elements,
+                                                uint32_t count) {
+    uint32_t bits = 0;
+    uint32_t i;
+    for (i = 0; i < count; i++) {
+        if (elements[i].semantic == DXIL_SEMANTIC_ARBITRARY && elements[i].index < 32) {
+            bits |= 1u << elements[i].index;
+        }
+    }
+    return bits;
+}
+
 static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipeline_job_t* job) {
     d3d12_pipeline_shader_t shaders[D3D12_PIPELINE_STAGES];
+    const d3d12_shader_t* const vertex = job->shaders[D3D12_PIPELINE_STAGE_VERTEX];
+    const d3d12_shader_t* const pixel = job->shaders[D3D12_PIPELINE_STAGE_PIXEL];
+    void* between = NULL;
     unsigned i;
     for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
         d3d12_shader_stage(job->shaders[i], &shaders[i]);
     }
+    if (vertex && !job->shaders[D3D12_PIPELINE_STAGE_GEOMETRY] &&
+        !job->shaders[D3D12_PIPELINE_STAGE_HULL]) {
+        /* What Direct3D has not between the two is made here (dxil_rect.h) */
+        const int rectangle = job->key.primitive_type == LIVERPOOL_PRIMITIVE_RECT_LIST;
+        const uint32_t written =
+            d3d12_pipeline_maker_parameters(vertex->outputs, vertex->output_count);
+        const uint32_t read =
+            pixel ? d3d12_pipeline_maker_parameters(pixel->inputs, pixel->input_count) : 0;
+        const int triangles = liverpool_d3d12_topology_type(job->key.primitive_type) ==
+                                  D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE &&
+                              job->key.primitive_type != LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_LIST &&
+                              job->key.primitive_type != LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_STRIP;
+        if (rectangle || (triangles && (read & ~written) != 0)) {
+            size_t size = 0;
+            between = malloc(DXIL_RECT_ROOM);
+            if (between) {
+                size = dxil_rect_geometry(between, DXIL_RECT_ROOM, rectangle, written, read);
+            }
+            if (size == 0) {
+                free(between);
+                job->result = D3D12_PIPELINE_REFUSED;
+                return;
+            }
+            shaders[D3D12_PIPELINE_STAGE_GEOMETRY].bytecode = between;
+            shaders[D3D12_PIPELINE_STAGE_GEOMETRY].bytecode_size = size;
+        }
+    }
     job->result = d3d12_pipeline_create(&job->pipeline, maker->device, &job->key, shaders, 0, NULL,
                                         &maker->scratch);
+    free(between);
 }
 
 static void d3d12_pipeline_maker_run(void* arg) {

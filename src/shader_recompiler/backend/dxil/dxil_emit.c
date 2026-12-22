@@ -103,6 +103,10 @@ typedef struct emit_context {
     /* The components of the position a vertex or geometry shader writes that the program
      * never does: Direct3D wants all four written, so those are given a value */
     unsigned position_missing;
+    /* A vertex shader's position that is changed before it is written (dxil_ir.h): the
+     * components the block being written has set so far */
+    dxil_value_t position[4];
+    unsigned position_set;
     int block_open; /* the block being written has no ending yet */
 } emit_context_t;
 
@@ -609,6 +613,9 @@ static int emit_thread_function(unsigned attribute, unsigned* function) {
  * that a vertex with only some of it said is still a point */
 static void emit_position_fill(emit_context_t* ctx) {
     unsigned component;
+    if (ctx->program->stage == DXIL_SHADER_VERTEX && ctx->program->position_changes != 0) {
+        return; /* written with the others (emit_position_changed) */
+    }
     for (component = 0; component < 4; component++) {
         if (ctx->position_missing & (1u << component)) {
             dxil_shader_store_output(
@@ -618,6 +625,49 @@ static void emit_position_fill(emit_context_t* ctx) {
                                  component == 3 ? 0x3f800000u : 0u));
         }
     }
+}
+
+/* The position written as the rasterizer is to have it, once the program has set the whole of
+ * it: each change takes more than one of its components, and an output cannot be read back */
+static int emit_position_changed(emit_context_t* ctx) {
+    dxil_module_t* const m = ctx->module;
+    const unsigned changes = ctx->program->position_changes;
+    dxil_value_t* const position = ctx->position;
+    unsigned component;
+    for (component = 0; component < 4; component++) {
+        if (ctx->position_missing & (1u << component)) {
+            position[component] = dxil_const_float(m, ctx->ops.type_float,
+                                                   component == 3 ? 0x3f800000u : 0u);
+        }
+    }
+    if (changes & DXIL_IR_POSITION_DEPTH_FROM_MINUS_W) {
+        position[2] = dxil_inst_binop(m, DXIL_MUL,
+                                      dxil_inst_binop(m, DXIL_ADD, position[2], position[3]),
+                                      dxil_const_float(m, ctx->ops.type_float, 0x3f000000u));
+    }
+    if (changes & DXIL_IR_POSITION_WINDOW) {
+        const dxil_value_t words = dxil_shader_raw_buffer_load(
+            m, &ctx->ops, DXIL_SIGNATURE_FLOAT32, ctx->buffers[ctx->program->position_buffer],
+            dxil_const_int(m, ctx->ops.type_i32, 0), 0xfu);
+        for (component = 0; component < 2; component++) {
+            const dxil_value_t scaled = dxil_inst_binop(m, DXIL_MUL, position[component],
+                                                        dxil_inst_extract(m, words, component * 2));
+            const dxil_value_t moved = dxil_inst_binop(
+                m, DXIL_MUL, position[3], dxil_inst_extract(m, words, component * 2 + 1));
+            position[component] = dxil_inst_binop(m, DXIL_ADD, scaled, moved);
+        }
+    }
+    if (changes & DXIL_IR_POSITION_TURN_Y) {
+        position[1] = dxil_inst_binop(
+            m, DXIL_SUB, dxil_const_float(m, ctx->ops.type_float, 0x80000000u), position[1]);
+    }
+    for (component = 0; component < 4; component++) {
+        dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                 ctx->output_of[DXIL_IR_ATTRIBUTE_POSITION0], 0, component,
+                                 position[component]);
+    }
+    ctx->position_set = 0;
+    return dxil_module_ok(m);
 }
 
 /* The number of the lane this run of the shader is */
@@ -758,6 +808,14 @@ static int emit_signatures(emit_context_t* ctx) {
     memset(ctx->output_used, 0, sizeof(ctx->output_used));
     ctx->per_vertex = 0;
     ctx->position_missing = 0;
+    ctx->position_set = 0;
+    if (program->stage == DXIL_SHADER_VERTEX &&
+        (program->position_changes & DXIL_IR_POSITION_WINDOW)) {
+        if (program->position_buffer >= EMIT_BUFFERS) {
+            return emit_refuse(ctx, program->inst_count);
+        }
+        buffers_read |= 1u << program->position_buffer;
+    }
     for (i = 0; i < program->inst_count; i++) {
         const dxil_ir_inst_t* const inst = &program->insts[i];
         const dxil_ir_value_t* const args = program->args + inst->first_arg;
@@ -799,6 +857,9 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->refused_attribute = attribute;
                 result->refused_attribute_output = 1;
                 return emit_refuse(ctx, program->inst_count);
+            }
+            if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE) {
+                break; /* Direct3D's points are a pixel */
             }
             ctx->output_used[attribute] |= (uint8_t)(1u << component);
             break;
@@ -1471,13 +1532,25 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
     case DXIL_IR_OP_SetAttribute:
-        if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[2], 4, &component) ||
-            ctx->output_of[attribute] == EMIT_NO_ELEMENT) {
+        if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[2], 4, &component)) {
+            return emit_refuse(ctx, index);
+        }
+        if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE) {
+            return 1;
+        }
+        if (ctx->output_of[attribute] == EMIT_NO_ELEMENT) {
             return emit_refuse(ctx, index);
         }
         a = emit_operand(ctx, &args[1], 0);
         if (a == DXIL_NONE) {
             return emit_refuse(ctx, index);
+        }
+        if (attribute == DXIL_IR_ATTRIBUTE_POSITION0 && ctx->program->stage == DXIL_SHADER_VERTEX &&
+            ctx->program->position_changes != 0) {
+            ctx->position[component] = a;
+            ctx->position_set |= 1u << component;
+            return (ctx->position_set | ctx->position_missing) != 0xfu ||
+                   emit_position_changed(ctx) || emit_refuse(ctx, index);
         }
         /* The program's value is a float: an output of integers takes its bits */
         if (ctx->result->outputs[ctx->output_of[attribute]].type != DXIL_SIGNATURE_FLOAT32 &&
@@ -2853,6 +2926,10 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
                     }
                     return 0;
                 }
+            }
+            if (ctx.position_set != 0) {
+                /* A position set in parts, some of them in another block */
+                return emit_refuse(&ctx, program->inst_count);
             }
             break;
         }

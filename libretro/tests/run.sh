@@ -294,6 +294,16 @@ for san in address,undefined thread; do
         -o "$OUT/$name"
     rm -rf "$OUT/dxil_emit" && mkdir -p "$OUT/dxil_emit"
     "$OUT/$name" "$OUT/dxil_emit"
+    # What stands between the console's drawing and Direct3D's: rectangles, positions
+    name=dxil_rect_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/dxil_rect_test.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c dxil_rect.c \
+            dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+        -o "$OUT/$name"
+    rm -rf "$OUT/dxil_rect" && mkdir -p "$OUT/dxil_rect"
+    "$OUT/$name" "$OUT/dxil_rect"
     if [ -n "$dxil_spirv" ]; then
         "$dxil_spirv" "$OUT/dxil_emit/branch_ps.dxil" --glsl --validate \
             > "$OUT/dxil_emit/branch_ps.glsl"
@@ -527,7 +537,7 @@ for san in address,undefined thread; do
                 d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
-                dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
+                dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
@@ -591,7 +601,7 @@ for san in address,undefined thread; do
                 d3d12_draw_state.c d3d12_draws.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
-                dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
+                dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
@@ -696,6 +706,9 @@ for san in address,undefined thread; do
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
             -Wno-long-long tools/dxil_validate.c -o "$OUT/dxil_validate" -ldl
         "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_shader/fullscreen_vs.dxil" \
+            "$OUT/dxil_rect/rect_gs.dxil" "$OUT/dxil_rect/missing_gs.dxil" \
+            "$OUT/dxil_rect/position_gs.dxil" "$OUT/dxil_rect/changed_vs.dxil" \
+            "$OUT/dxil_rect/changed_part_vs.dxil" \
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
             "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
             "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/samples_ps.dxil" \

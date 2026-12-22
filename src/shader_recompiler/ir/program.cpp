@@ -302,6 +302,20 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
         flat.view.geometry_max_vertices = gs.output_vertices;
         flat.view.geometry_instances = gs.num_invocations;
     }
+    // What the SPIR-V backend does to the position as the shader ends (EmitEpilogue); the
+    // window's scale is in a buffer after the program's own
+    flat.view.position_changes = 0;
+    flat.view.position_buffer = 0;
+    if (runtime_info && info.hw_stage == HwStage::Vertex) {
+        const HwVertexRuntimeInfo& vs = runtime_info->hw.vs;
+        flat.view.position_changes =
+            (vs.emulate_depth_negative_one_to_one ? DXIL_IR_POSITION_DEPTH_FROM_MINUS_W : 0u) |
+            (vs.clip_disable ? DXIL_IR_POSITION_WINDOW : 0u) |
+            (vs.turn_y ? DXIL_IR_POSITION_TURN_Y : 0u);
+        if (vs.clip_disable) {
+            flat.view.position_buffer = static_cast<u32>(info.buffers.size());
+        }
+    }
     flat.view.stage = FlatStage(info.hw_stage);
     for (u32 i = 0; i < 3; ++i) {
         flat.view.group_size[i] = runtime_info && info.hw_stage == HwStage::Compute

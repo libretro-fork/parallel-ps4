@@ -97,13 +97,16 @@ static void set(unsigned attribute, dxil_ir_value_t value, unsigned component) {
 
 /* The position: attribute 0's two floats, x moved by attribute 2's first, the depth the
  * second word of the shader's buffer 0. The colour, attribute 1's four floats, handed on;
- * with @numbered, its red is the vertex's number. */
-static void build_vertex_program(int numbered) {
+ * with @numbered, its red is the vertex's number. @changes: what is done to the position
+ * (DXIL_IR_POSITION_*). */
+static void build_vertex_program(int numbered, uint32_t changes) {
     dxil_ir_value_t x;
     dxil_ir_value_t y;
     dxil_ir_value_t z;
     unsigned i;
     program_begin(DXIL_SHADER_VERTEX);
+    program.position_changes = changes;
+    program.position_buffer = 1;
     x = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, get(DXIL_IR_ATTRIBUTE_PARAM0, 0),
                  get(DXIL_IR_ATTRIBUTE_PARAM0 + 2, 0)));
     y = get(DXIL_IR_ATTRIBUTE_PARAM0, 1);
@@ -124,8 +127,9 @@ static void build_vertex_program(int numbered) {
     }
 }
 
-/* The colour handed on, its blue the last word of the shader's buffer 0 */
-static void build_pixel_program(uint32_t last_word) {
+/* The colour handed on, its blue the last word of the shader's buffer 0; @reads_more: its
+ * green with a parameter added that no vertex shader here writes */
+static void build_pixel_program(uint32_t last_word, int reads_more) {
     unsigned i;
     program_begin(DXIL_SHADER_PIXEL);
     for (i = 0; i < 4; i++) {
@@ -134,6 +138,10 @@ static void build_pixel_program(uint32_t last_word) {
             part =
                 INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(0), U32(last_word)));
             part = INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, part));
+        }
+        if (reads_more && i == 1) {
+            part = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, part,
+                            get(DXIL_IR_ATTRIBUTE_PARAM0 + 5, 2)));
         }
         set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, part, i);
     }
@@ -221,7 +229,9 @@ static void put_quarter(uint32_t first, unsigned quarter, float red) {
 }
 
 static d3d12_draws_t draws;
-static d3d12_draw_buffer_t vertex_buffers[1];
+static d3d12_draw_buffer_t vertex_buffers[2];
+/* Pixels to the clip space of a window as large as the target */
+static const float window_constants[4] = {2.0f / TARGET_SIZE, -1.0f, 2.0f / TARGET_SIZE, -1.0f};
 static d3d12_draw_buffer_t pixel_buffers[1];
 static d3d12_vertex_attribute_t attributes[3];
 
@@ -246,7 +256,10 @@ static void describe(d3d12_draw_t* draw, const d3d12_shader_t* vertex, const d3d
     draw->key.depth_clip_enable = 1;
     draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader = vertex;
     draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffers = vertex_buffers;
-    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 1;
+    vertex_buffers[1].data = window_constants;
+    vertex_buffers[1].bytes = sizeof(window_constants);
+    vertex_buffers[1].is_host = 1;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 2;
     draw->stages[D3D12_PIPELINE_STAGE_PIXEL].shader = pixel;
     draw->stages[D3D12_PIPELINE_STAGE_PIXEL].buffers = pixel_buffers;
     draw->stages[D3D12_PIPELINE_STAGE_PIXEL].buffer_count = 1;
@@ -459,6 +472,97 @@ static void expect_numbers(uint64_t address, ID3D12Resource* readback, unsigned 
     }
 }
 
+/* The rectangle from @left, @top to @right, @bottom is of the red given and the rest is not
+ * drawn into */
+static void expect_box(uint64_t address, ID3D12Resource* readback, uint32_t left, uint32_t top,
+                       uint32_t right, uint32_t bottom, float red, const char* what) {
+    d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    const uint8_t* const pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    check(pixels != NULL, what);
+    for (y = 0; pixels && y < TARGET_SIZE; y++) {
+        for (x = 0; x < TARGET_SIZE; x++) {
+            const int in = x >= left && x < right && y >= top && y < bottom;
+            float pixel[4];
+            memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
+            if (pixel[0] != (in ? red : 0.0f) || pixel[1] != (in ? 0.5f : 0.0f) ||
+                pixel[2] != (in ? 0.75f : 0.0f)) {
+                if (!wrong) {
+                    printf("d3d12_draws_test: %s: pixel %u,%u is %g %g %g\n", what, x, y, pixel[0],
+                           pixel[1], pixel[2]);
+                }
+                wrong++;
+            }
+        }
+    }
+    check(wrong == 0, what);
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+}
+
+/* Rectangles of three vertices, in pixels with clipping off; viewports with y running down;
+ * depths from -w; a pixel shader's parameter that no vertex shader writes */
+static void draw_changed(d3d12_shader_t* const* vertex, const d3d12_shader_t* const* pixel,
+                         ID3D12Resource* readback) {
+    /* A rectangle's corners as they go round, x and y; each three of them one after another */
+    static const float box[4][2] = {{4.0f, 2.0f}, {12.0f, 2.0f}, {12.0f, 9.0f}, {4.0f, 9.0f}};
+    d3d12_draw_t draw;
+    unsigned first;
+    unsigned i;
+    for (first = 0; first < 4; first++) {
+        const uint64_t address = COLOUR_ADDRESS + 0x100000u * (first + 1u);
+        for (i = 0; i < 3; i++) {
+            /* The corner first, second or last among the three */
+            const unsigned from = (first + (i + first) % 3u) % 4u;
+            test_vertex_t* const at = &vertex_memory[6000 + first * 3 + i];
+            at->position[0] = box[from][0];
+            at->position[1] = box[from][1];
+            at->colour[0] = 0.25f;
+            at->colour[1] = 0.5f;
+            at->colour[3] = 1.0f;
+        }
+        describe(&draw, vertex[2], pixel[first & 1u], address);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_RECT_LIST;
+        draw.turns_y = 1;
+        draw.viewports[0].y = 0.0f;
+        draw.viewports[0].height = (float)TARGET_SIZE;
+        draw.vertex_count = 3;
+        draw.vertex_offset = 6000 + first * 3;
+        draw_it(&draw, "a rectangle in pixels");
+        expect_box(address, readback, 4, 2, 12, 9, 0.25f, "a rectangle of three vertices");
+    }
+    /* The top half in a clip space whose y runs down, and a depth of -0.5, which is a quarter
+     * of the way */
+    for (i = 0; i < 4; i++) {
+        test_vertex_t* const at = &vertex_memory[6100 + i];
+        at->position[0] = (i >> 1) ? 0.0f : -1.0f;
+        at->position[1] = (i & 1) ? 0.0f : -1.0f;
+        at->colour[0] = 0.125f;
+        at->colour[1] = 0.5f;
+        at->colour[3] = 1.0f;
+    }
+    describe(&draw, vertex[3], pixel[0], COLOUR_ADDRESS + 0x500000u);
+    draw.turns_y = 1;
+    draw.viewports[0].y = 0.0f;
+    draw.viewports[0].height = (float)TARGET_SIZE;
+    draw.vertex_offset = 6100;
+    vertex_constants[1] = -0.5f;
+    draw_it(&draw, "y down, depth from -w");
+    vertex_constants[1] = 0.5f;
+    expect_box(COLOUR_ADDRESS + 0x500000u, readback, 0, 0, 8, 8, 0.125f, "y down, depth from -w");
+    /* Triangles, with a pixel shader that reads a parameter more than there is */
+    put_quarter(6200, 1, 0.5f);
+    describe(&draw, vertex[0], pixel[1], COLOUR_ADDRESS + 0x600000u);
+    draw.vertex_offset = 6200;
+    draw_it(&draw, "a parameter that is not written");
+    expect_box(COLOUR_ADDRESS + 0x600000u, readback, 4, 0, 8, TARGET_SIZE, 0.5f,
+               "a parameter that is not written reads as nought");
+}
+
 static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
                       ID3D12Resource* readback, d3d12_device_t* device) {
     static const uint16_t numbered[9] = {10, 11, 12, 13, 0xffff, 10, 11, 12, 13};
@@ -591,7 +695,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     d3d12_image_destroy(&shown);
 
     /* Frames go by: what is not drawn into any more is let go */
-    check(draws.target_count == 8, "a target for each address drawn into");
+    check(draws.target_count == 14, "a target for each address drawn into");
     for (i = 0; i < 700; i++) {
         d3d12_draws_frame(&draws);
     }
@@ -600,8 +704,10 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
 
 int main(void) {
     d3d12_device_t device;
-    d3d12_shader_t* vertex[2];
+    d3d12_shader_t* vertex[4];
     d3d12_shader_t* pixel;
+    const d3d12_shader_t* pixels[2];
+    d3d12_shader_t* reading;
     ID3D12Resource* readback;
     uint32_t i;
     char why[96];
@@ -621,14 +727,23 @@ int main(void) {
         return 0;
 #endif
     }
-    build_vertex_program(0);
+    build_vertex_program(0, 0);
     vertex[0] = translate();
-    build_vertex_program(1);
+    build_vertex_program(1, 0);
     vertex[1] = translate();
-    build_pixel_program(PIXEL_WORDS - 1u);
+    build_vertex_program(0, DXIL_IR_POSITION_WINDOW | DXIL_IR_POSITION_TURN_Y);
+    vertex[2] = translate();
+    build_vertex_program(0, DXIL_IR_POSITION_DEPTH_FROM_MINUS_W | DXIL_IR_POSITION_TURN_Y);
+    vertex[3] = translate();
+    build_pixel_program(PIXEL_WORDS - 1u, 0);
     pixel = translate();
+    build_pixel_program(PIXEL_WORDS - 1u, 1);
+    reading = translate();
+    pixels[0] = pixel;
+    pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
-    check(vertex[0] && vertex[1] && pixel && readback, "the shaders translated, memory to read");
+    check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && readback,
+          "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
             /* Out of the picture: a vertex read wrongly is seen */
@@ -639,6 +754,7 @@ int main(void) {
         pixel_constants[PIXEL_WORDS - 1u] = 0.75f;
         make_attributes();
         draw_all(vertex, pixel, readback);
+        draw_changed(vertex, pixels, readback);
         draw_rest(vertex, pixel, readback, &device);
     }
     d3d12_draws_destroy(&draws);
@@ -647,6 +763,9 @@ int main(void) {
     }
     d3d12_shader_free(vertex[0]);
     d3d12_shader_free(vertex[1]);
+    d3d12_shader_free(vertex[2]);
+    d3d12_shader_free(vertex[3]);
+    d3d12_shader_free(reading);
     d3d12_shader_free(pixel);
     d3d12_device_destroy(&device);
     if (failures) {

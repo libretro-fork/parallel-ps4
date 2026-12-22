@@ -275,6 +275,11 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             !front.depth_clip_control &&
             regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
         info.hw.vs.clip_disable = regs.IsClipDisabled();
+        // As amdgpu_viewports has them: with clipping off the viewport is the whole window
+        info.hw.vs.turn_y =
+            front.viewport_y_up &&
+            (info.hw.vs.clip_disable ||
+             (regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f) > 0.f);
         info.hw.vs.store_positions = store_positions && l_stage == SwStage::Vertex;
         break;
     }

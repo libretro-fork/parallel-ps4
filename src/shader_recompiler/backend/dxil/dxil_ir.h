@@ -54,6 +54,7 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_POSITION0 12u
 #define DXIL_IR_ATTRIBUTE_PARAM0 32u /* to 63 */
 #define DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX 66u
+#define DXIL_IR_ATTRIBUTE_POINT_SIZE 93u
 #define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
 #define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
 #define DXIL_IR_ATTRIBUTE_IS_FRONT_FACE 71u
@@ -165,7 +166,20 @@ typedef struct dxil_ir_program {
     uint32_t geometry_output;
     uint32_t geometry_max_vertices;
     uint32_t geometry_instances;
+    /* What is done to a vertex shader's position before the rasterizer has it
+     * (DXIL_IR_POSITION_*, in the order of their bits), and for DXIL_IR_POSITION_WINDOW the
+     * buffer that holds four floats: x's scale and offset, then y's */
+    uint32_t position_changes;
+    uint32_t position_buffer;
 } dxil_ir_program_t;
+
+/* The program's depths run from -w to w: made nought to w, which is all Direct3D has */
+#define DXIL_IR_POSITION_DEPTH_FROM_MINUS_W 1u
+/* Its x and y are not in clip space (clipping off): each times its scale, plus w times its
+ * offset */
+#define DXIL_IR_POSITION_WINDOW 2u
+/* Its viewport has y running down, which Direct3D has no viewport for: y turned over */
+#define DXIL_IR_POSITION_TURN_Y 4u
 
 #define DXIL_IR_NO_BUFFER 0xffffffffu
 

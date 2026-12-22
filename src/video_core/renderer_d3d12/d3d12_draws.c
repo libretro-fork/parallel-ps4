@@ -624,9 +624,17 @@ typedef struct d3d12_draws_vertices {
     int indexed;
 } d3d12_draws_vertices_t;
 
+/* How the draw's indices are made anew. A rectangle's are the game's: its fourth vertex is made
+ * on the GPU (d3d12_pipeline_maker.c). */
+static int d3d12_draws_rewrite(const d3d12_pipeline_t* pipeline) {
+    return pipeline->info.rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST
+               ? LIVERPOOL_D3D12_REWRITE_NONE
+               : (int)pipeline->info.rewrite;
+}
+
 static int d3d12_draws_find_vertices(const d3d12_draw_t* draw, const d3d12_pipeline_t* pipeline,
                                      d3d12_draws_vertices_t* out) {
-    const int rewrite = pipeline->info.rewrite;
+    const int rewrite = d3d12_draws_rewrite(pipeline);
     uint32_t lowest = 0;
     uint32_t vertices = draw->vertex_count;
     memset(out, 0, sizeof(*out));
@@ -710,7 +718,7 @@ static int d3d12_draws_put_vertices(d3d12_draws_t* draws, const d3d12_draw_t* dr
 static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                    const d3d12_pipeline_t* pipeline,
                                    const d3d12_draws_vertices_t* vertices, int* needs_submit) {
-    const int made = pipeline->info.rewrite != LIVERPOOL_D3D12_REWRITE_NONE ||
+    const int made = d3d12_draws_rewrite(pipeline) != LIVERPOOL_D3D12_REWRITE_NONE ||
                      vertices->index_add != 0 || !draw->indices;
     const uint32_t index_size = made ? 4u : draw->index_size;
     const uint64_t bytes = (uint64_t)vertices->index_count * index_size;
@@ -726,9 +734,9 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
     } else {
         uint32_t* const out = (uint32_t*)to;
         uint32_t i;
-        if (pipeline->info.rewrite != LIVERPOOL_D3D12_REWRITE_NONE) {
-            liverpool_d3d12_rewrite_indices(pipeline->info.rewrite, draw->indices, draw->index_size,
-                                            draw->vertex_count, out);
+        if (d3d12_draws_rewrite(pipeline) != LIVERPOOL_D3D12_REWRITE_NONE) {
+            liverpool_d3d12_rewrite_indices(d3d12_draws_rewrite(pipeline), draw->indices,
+                                            draw->index_size, draw->vertex_count, out);
         } else if (!draw->indices) {
             for (i = 0; i < vertices->index_count; i++) {
                 out[i] = i;
@@ -969,9 +977,6 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     if (result != D3D12_DRAWN) {
         return result;
     }
-    if (pipeline->info.rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST) {
-        return D3D12_DRAW_RECTANGLES;
-    }
     if (pipeline->info.culls_everything || !d3d12_draws_find_vertices(draw, pipeline, &vertices)) {
         return D3D12_DRAW_NOTHING;
     }
@@ -979,7 +984,8 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
         return D3D12_DRAW_LOST;
     }
     d3d12_draw_state_viewports(&draws->state, draw->viewports, draw->viewport_count);
-    if (draws->state.viewports_y_turned != 0) {
+    if (draws->state.viewports_y_turned !=
+        (draw->turns_y && draw->viewport_count ? (1u << draw->viewport_count) - 1u : 0u)) {
         return D3D12_DRAW_TURNED;
     }
     /* What a draw takes of the rings it takes whole in one batch: when the batch has had all
@@ -1034,12 +1040,9 @@ int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address) {
 
 void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
     static const char* const names[D3D12_DRAW_RESULTS] = {
-        "drawn",         "nothing to draw", "pipeline being made",
-        "no pipeline",   "writes memory",   "turned over",
-        "rectangles",    "no target",       "too large",
-        "no list",       "instance number", "special",
-        "shader waited", "shader refused",  "stages",
-        "clip space"};
+        "drawn",       "nothing to draw", "pipeline being made", "no pipeline", "writes memory",
+        "turned over", "no target",       "too large",           "no list",     "instance number",
+        "special",     "shader waited",   "shader refused",      "stages"};
     size_t at = 0;
     unsigned i;
     if (size == 0) {

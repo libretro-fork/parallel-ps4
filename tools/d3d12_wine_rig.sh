@@ -52,7 +52,7 @@ renderer="$R/d3d12_image.c $R/d3d12_stream_buffer.c $R/d3d12_descriptors.c $R/d3
     $R/d3d12_guids.c src/video_core/amdgpu/viewports.c src/video_core/amdgpu/index_range.c
     src/common/stop_thread.c $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c
     src/common/u64_map.c $L/encodings/encoding_xxh3.c $L/features/features_cpu.c $L/time/rtime.c"
-translator="$D/dxil_emit.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_shader.c $D/dxil_parts.c
+translator="$D/dxil_emit.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_rect.c $D/dxil_shader.c $D/dxil_parts.c
     $D/dxil_module.c $D/dxil_container.c $D/dxil_bitstream.c"
 tests="liverpool_to_d3d12_test d3d12_pipeline_cache_test d3d12_device_test d3d12_resources_test
     d3d12_image_test d3d12_pipeline_test d3d12_presenter_test d3d12_draw_state_test

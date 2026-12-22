@@ -571,8 +571,7 @@ the held/busy protocol do not change.
    every pixel.
 
    What it does not do: textures (a shader reads nought from one), written buffers and
-   images, rectangle lists, viewports the other way up, and an instance's number with an
-   offset. Such draws are left out, but for the textures, and counted by reason. Two targets
+   images, and an instance's number with an offset. Such draws are left out, but for the textures, and counted by reason. Two targets
    of different sizes or formats at one address are two images with nothing shared.
 
    **In the tree, a game's draws described.** The front is made for this renderer when its
@@ -595,15 +594,24 @@ the held/busy protocol do not change.
    rig, with a stand-in for the description; the C++ that makes the description is built and
    has not been run.
 
-   Also left out, and counted: positions given in pixels (clipping off) and depth from -w to
-   w, which the translator does not turn round; the console's own passes over its targets
-   (resolves, decompressions, copies). Most games end a frame with a rectangle that samples
-   what was drawn, so **with these left out the picture shown stays black in such a game**,
-   whatever was drawn before: rectangles and textures are what comes next.
+   **In the tree, what Direct3D has not.** A rectangle is drawn from its three vertices by a
+   geometry shader (`dxil_rect.c`) made with the pipeline, on the thread that makes it: the
+   corner is found among the three and the fourth vertex worked out across from it, as the
+   Vulkan renderer's tessellation stage does. The same shader, handing its triangle on,
+   stands in where a pixel shader reads a parameter the vertex shader does not write, of which
+   Direct3D makes no pipeline. The position is changed as the vertex shader writes it
+   (`DXIL_IR_POSITION_*`): pixels to clip space with clipping off, depth from -w to w, y
+   turned over for a viewport that has it running down. Which are made is part of the
+   shader's permutation (`HwVertexRuntimeInfo`), so a shader that needs none has nothing
+   added. A point's size is not written: Direct3D's points are a pixel.
 
-   **To do, in that order:** rectangles; textures, those drawn into first; clip space and
-   viewports the other way up in the translator; written buffers and dispatches; the warm-up
-   from the records; the buffer arenas.
+   Also left out, and counted: the console's own passes over its targets (resolves,
+   decompressions, copies). Most games end a frame with a rectangle that samples what was
+   drawn: it is drawn now, and reads nought until there are textures, so **the picture shown
+   stays black in such a game**.
+
+   **To do, in that order:** textures, those drawn into first; written buffers and dispatches;
+   the warm-up from the records; the buffer arenas.
 8. The host passes in DXIL.
 
 ## What can be checked where

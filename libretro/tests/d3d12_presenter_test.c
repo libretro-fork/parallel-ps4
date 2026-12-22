@@ -376,11 +376,11 @@ static void run_drawing(void) {
     /* A dispatch that writes where the tiles are described clears it at the next draw; a draw
      * left out draws nothing, and is counted */
     gpu_rasterizer_dispatch_direct(rasterizer);
-    describe_result = D3D12_DRAW_CLIP_SPACE;
+    describe_result = D3D12_DRAW_SPECIAL;
     gpu_rasterizer_draw(rasterizer, 0, 0);
     describe_result = D3D12_DRAWN;
     gpu_rasterizer_describe_progress(rasterizer, progress, sizeof(progress));
-    check(strstr(progress, "drawn 20") && strstr(progress, "clip space 1"),
+    check(strstr(progress, "drawn 20") && strstr(progress, "special 1"),
           "what was drawn and what was left out, as text");
     gpu_rasterizer_draw(rasterizer, 0, 0);
     gpu_presenter_present(presenter,

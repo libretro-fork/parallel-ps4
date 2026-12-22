@@ -20,7 +20,7 @@ typedef struct dxil_ir_file_header {
     uint32_t group_size[3];
     uint32_t user_data_buffer;
     uint32_t geometry[4]; /* input, output, the most vertices, instances */
-    uint32_t reserved;
+    uint32_t position; /* what is done to it, and from bit 8 the buffer it is done with */
 } dxil_ir_file_header_t;
 
 /* The file is the structures as the compiler lays them out: these are the sizes it has to
@@ -83,7 +83,7 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->geometry[1] = program->geometry_output;
     header->geometry[2] = program->geometry_max_vertices;
     header->geometry[3] = program->geometry_instances;
-    header->reserved = 0;
+    header->position = program->position_changes | program->position_buffer << 8;
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -155,6 +155,8 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->geometry_output = header.geometry[1];
     program->geometry_max_vertices = header.geometry[2];
     program->geometry_instances = header.geometry[3];
+    program->position_changes = header.position & 0xffu;
+    program->position_buffer = header.position >> 8;
     program->nodes = (const dxil_ir_node_t*)(const void*)at;
     program->node_count = header.node_count;
     at += sizes[0];

@@ -1816,6 +1816,7 @@ static struct D3D12Front {
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
     d3d12_draw_buffer_t buffers[2][D3D12StageBuffers];
     d3d12_vertex_attribute_t attributes[D3D12_PIPELINE_VERTEX_INPUTS];
+    float window[4]; ///< x's scale and offset, and y's (DXIL_IR_POSITION_WINDOW)
     /// Modules the front let go of: a pipeline may be in the making of one, so they stay until
     /// none is made any more
     std::vector<d3d12_shader_t*> let_go;
@@ -1846,6 +1847,7 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     const d3d12_device_caps_t& caps = device->caps;
     Vulkan::ShaderFrontDevice front{};
     front.vertex_input_dynamic = true;
+    front.viewport_y_up = true;
     front.free_module = [](void*, void* module) {
         if (module) {
             d3d12_front.let_go.push_back(static_cast<d3d12_shader_t*>(module));
@@ -2034,12 +2036,6 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     if (D3D12SpecialDraw(regs)) {
         return D3D12_DRAW_SPECIAL;
     }
-    if (regs.primitive_type == AmdGpu::PrimitiveType::RectList) {
-        return D3D12_DRAW_RECTANGLES;
-    }
-    if (regs.IsClipDisabled() || regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW) {
-        return D3D12_DRAW_CLIP_SPACE;
-    }
     if (regs.clipper_control.dx_rasterization_kill) {
         return D3D12_DRAW_NOTHING;
     }
@@ -2078,6 +2074,26 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     const Shader::Info* const vs_info = front.StageInfo(static_cast<u32>(Shader::SwStage::Vertex));
     if (!vs_info) {
         return D3D12_DRAW_NOTHING;
+    }
+    const Shader::HwVertexRuntimeInfo& vs_runtime =
+        front.StageRuntimeInfo(static_cast<u32>(Shader::SwStage::Vertex)).hw.vs;
+    draw->turns_y = vs_runtime.turn_y;
+    if (vs_runtime.clip_disable) {
+        // Pixels to the clip space of the whole window, which is then the viewport
+        // (amdgpu_viewports): the Vulkan renderer's push constants, in a buffer
+        d3d12_draw_stage_t& stage = draw->stages[D3D12_PIPELINE_STAGE_VERTEX];
+        if (stage.buffer_count == D3D12StageBuffers) {
+            return D3D12_DRAW_SHADER_REFUSED;
+        }
+        static constexpr float half_window = 8192.f;
+        const AmdGpu::ViewportControl& control = regs.viewport_control;
+        const auto& viewport = regs.viewports[0];
+        float* const window = d3d12_front.window;
+        window[0] = (control.xscale_enable ? viewport.xscale : 1.f) / half_window;
+        window[1] = (control.xoffset_enable ? viewport.xoffset : 0.f) / half_window - 1.f;
+        window[2] = (control.yscale_enable ? viewport.yscale : 1.f) / half_window;
+        window[3] = (control.yoffset_enable ? viewport.yoffset : 0.f) / half_window - 1.f;
+        d3d12_front.buffers[0][stage.buffer_count++] = {window, sizeof(d3d12_front.window), 1};
     }
 
     D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
@@ -2156,6 +2172,10 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     viewports.max_viewport_width = D3D12_VIEWPORT_BOUNDS_MAX;
     viewports.max_viewport_height = D3D12_VIEWPORT_BOUNDS_MAX;
     draw->viewport_count = amdgpu_viewports(&viewports, draw->viewports);
+    if (vs_runtime.clip_disable && draw->viewport_count > 1) {
+        // One window's scale is what the shader has: as the Vulkan renderer's
+        draw->viewport_count = 1;
+    }
     return D3D12_DRAWN;
 }
 
