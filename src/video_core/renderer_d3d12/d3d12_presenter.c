@@ -626,6 +626,10 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
     return &presenter->gpu;
 }
 
+void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid) {
+    memcpy(adapter_luid, d3d12_presenter_of(p)->device.adapter_luid, 8);
+}
+
 gpu_rasterizer_t* gpu_d3d12_presenter_rasterizer(gpu_presenter_t* p) {
     return &d3d12_presenter_of(p)->rasterizer;
 }

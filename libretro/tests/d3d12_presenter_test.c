@@ -18,6 +18,7 @@
 #define GPU_BACKEND_DISPATCH
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/libraries/videoout/buffer.h"
@@ -77,8 +78,12 @@ static int host_frames_wanted(void) {
     return frames_wanted;
 }
 
+/* The adapter the stand-in frontend is on: the one the first presenter's device was made
+ * on (through vkd3d there is no telling adapters apart, and it is zeros) */
+static uint8_t frontend_luid[8];
+
 static int host_frontend_adapter(uint8_t* luid) {
-    memset(luid, 0, 8);
+    memcpy(luid, frontend_luid, 8);
     return adapter_known;
 }
 
@@ -212,6 +217,7 @@ int main(void) {
         printf("d3d12_presenter_test: skipped, %s\n", why);
         return 0;
     }
+    gpu_d3d12_presenter_adapter(presenter, frontend_luid);
     check(gpu_presenter_prepare_last_frame(presenter) == NULL, "no frame shown yet, none to repeat");
     check(!gpu_presenter_is_hdr_supported(presenter), "no HDR until the output pass is written");
 
@@ -290,6 +296,15 @@ int main(void) {
     gpu_presenter_destroy(presenter);
     check(released == 0, "no place was taken and not used");
     check(shares == 0 && images_pushed == 0, "no frame was handed over that was not asked for");
+    if (getenv("D3D12_TEST_NO_SHARED_IMAGES")) {
+        /* A driver with no memory another device opens (the software one, under
+         * vkd3d-proton): the hand-over is not run there */
+        if (failures) {
+            return 1;
+        }
+        printf("d3d12_presenter_test: ok\n");
+        return 0;
+    }
 
     /* Frames handed over on the GPU: the frontend has a device for them, and the game has
      * not said its size yet */

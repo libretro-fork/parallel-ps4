@@ -525,6 +525,21 @@ for san in address,undefined thread; do
                 d3d12_commands.c d3d12_output_images.c d3d12_guids.c) -o "$OUT/$name" \
             -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
+        # A draw with a translated shader, end to end. This vkd3d takes no DXIL, so here it
+        # is built, gets as far as the pipeline and says so; the wine rig below draws it.
+        name=d3d12_draw_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_draw_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
+                d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
+                d3d12_pipeline.c liverpool_to_d3d12.c d3d12_guids.c) \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+                dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
+                dxil_bitstream.c) $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A pipeline: its layout, its root signature made by vkd3d, its state described
         name=d3d12_pipeline_test-$(echo $san | tr , -)
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
@@ -662,6 +677,14 @@ for san in address,undefined thread; do
         $L/features/features_cpu.c -o "$OUT/$name"
     "$OUT/$name"
 done
+# The Direct3D 12 renderer's tests as Windows programs, on a Direct3D 12 that takes DXIL:
+# vkd3d-proton under wine (tools/d3d12_wine_rig.sh). Where a vkd3d-proton release and the
+# Windows sysroot are named; a machine without them skips it.
+if [ -n "$VKD3D_PROTON_DIR" ] && [ -n "$SHAD_CROSS_TOOLS" ]; then
+    tools/d3d12_wine_rig.sh "$OUT/d3d12_wine_rig"
+else
+    echo "d3d12_wine_rig: skipped, VKD3D_PROTON_DIR and SHAD_CROSS_TOOLS are not both set"
+fi
 # The heap on a real device (lavapipe where there is no GPU), with the validation layer when
 # it is installed; skipped with no Vulkan
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \

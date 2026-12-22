@@ -295,6 +295,8 @@ typedef struct gpu_d3d12_host {
 gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* why,
                                             size_t why_size);
 gpu_rasterizer_t* gpu_d3d12_presenter_rasterizer(gpu_presenter_t* p);
+/* The adapter its device is on, 8 bytes (a LUID; zeros where there is no telling) */
+void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid);
 
 /* gpu_presenter_<name>(p, ...) */
 #if defined(_WIN32) || defined(GPU_BACKEND_DISPATCH)

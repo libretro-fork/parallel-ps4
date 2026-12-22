@@ -441,9 +441,24 @@ the held/busy protocol do not change.
      for depth sampled while it is tested against), written by shaders; 1D, 2D, arrays,
      cubes and volumes, and multisampled ones.
 
-   On the build machine wine runs the Windows check program (`dxil_d3d12_check.exe`) when
-   it is given an environment of its own and a virtual display, but wine's own Direct3D 12
-   offers shader model 5.1 and takes no DXIL, so the check stops at its first step there.
+   **Run on a Direct3D 12 that takes DXIL** (`tools/d3d12_wine_rig.sh`): the renderer's
+   tests and the check program, built as Windows programs and run on vkd3d-proton under
+   wine, over the software Vulkan driver. There:
+   - `dxil_d3d12_check.exe` passes: the renderer's own two shaders are taken, the pipeline
+     is made (also from a key, and again from the driver's blob), the triangle is drawn and
+     every pixel read back is the shader's colour;
+   - `d3d12_draw_test` passes: a pixel shader translated from a program of the IR reads two
+     buffers through the table the pipeline's layout describes, out of the upload buffer,
+     and every pixel drawn is what the buffers hold;
+   - the Windows branches of the device, the upload buffer, the descriptors, the images, the
+     pipelines and the presenter run (the libraries loaded and not linked, the system's
+     root signature serializer).
+   It found one fault: the device was asked for at feature level 12, which this driver has
+   not; nothing the renderer uses is of that level, and it is now asked for at the least
+   level Direct3D 12 has, with shader model 6.2 as the real requirement.
+   Not shown there: images shared between two devices (the software driver has no memory
+   another device opens, so the hand-over to the frontend is still unrun), and anything a
+   real GPU's driver does differently.
 
    **To do:** the compiler thread's jobs for this renderer and the warm-up from the records
    at the game's start (both shared with the Vulkan renderer's, to be moved down); the
@@ -483,7 +498,8 @@ walks every table and builds each state from register words made bit by bit (it 
 headers alone, and is also compiled against Windows' own); `d3d12_pipeline_test` lays out
 two stages' resources, has vkd3d make the root signature, and reads the state a key comes
 to (no pipeline is made there: vkd3d takes no DXIL; the Windows check program makes one
-from a key with the renderer's own two shaders, and again from the driver's blob);
+from a key with the renderer's own two shaders, and again from the driver's blob, and
+`d3d12_draw_test` draws with a translated one: both on the wine rig);
 `d3d12_pipeline_cache_test` fills the table to its last entry and reads records back whole,
 cut short, and on another adapter; `d3d12_ring_test` hands out a circle 200000 times at
 random against a record of who holds every unit of it; `d3d12_resources_test` writes into

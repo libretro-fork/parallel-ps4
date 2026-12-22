@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Runs the Direct3D 12 renderer's tests as Windows programs, on a Direct3D 12 that takes
+# DXIL: vkd3d-proton under wine, over whatever Vulkan driver the machine has (the software
+# one on a build machine). What the distribution's vkd3d cannot show is shown here: the
+# Windows branches of the renderer's code (the libraries loaded, not linked; the system's
+# own root signature serializer), pipelines made of the translated shaders, and a draw
+# with one, read back.
+#
+#   tools/d3d12_wine_rig.sh <folder to build and run in>
+#
+# It needs, and says which is missing:
+#   VKD3D_PROTON_DIR  the x64 folder of a vkd3d-proton release (d3d12.dll, d3d12core.dll;
+#                     github.com/HansKristian-Work/vkd3d-proton/releases)
+#   SHAD_CROSS_TOOLS  the Windows sysroot .ci/build-windows-cross.sh builds with
+#   wine64, xvfb-run and clang-19 (CC names another) installed
+#
+# wine is given an environment of its own (it does not start with some allocator settings
+# in it) and a display that is none. vkd3d-proton is told to offer shader model 6.2
+# whatever the driver has of the later models' optional features; the tests use none.
+# Images shared between two devices are left out (D3D12_TEST_NO_SHARED_IMAGES): the
+# software driver has no memory another device can open.
+set -e
+
+out=${1:?the folder to build and run in}
+[ -n "$VKD3D_PROTON_DIR" ] && [ -f "$VKD3D_PROTON_DIR/d3d12core.dll" ] ||
+    { echo "d3d12_wine_rig: VKD3D_PROTON_DIR is not a vkd3d-proton x64 folder"; exit 2; }
+[ -n "$SHAD_CROSS_TOOLS" ] && [ -d "$SHAD_CROSS_TOOLS/ucrt64" ] ||
+    { echo "d3d12_wine_rig: SHAD_CROSS_TOOLS is not the Windows sysroot"; exit 2; }
+wine=$(command -v wine64 || true)
+[ -n "$wine" ] || [ ! -x /usr/lib/wine/wine64 ] || wine=/usr/lib/wine/wine64
+[ -n "$wine" ] || { echo "d3d12_wine_rig: no wine64"; exit 2; }
+command -v xvfb-run >/dev/null || { echo "d3d12_wine_rig: no xvfb-run"; exit 2; }
+
+CC=${CC:-clang-19}
+CROSS="--target=x86_64-w64-mingw32 --sysroot=$SHAD_CROSS_TOOLS/ucrt64 -fuse-ld=lld"
+R=src/video_core/renderer_d3d12
+D=src/shader_recompiler/backend/dxil
+L=libretro/libretro-common
+renderer="$R/d3d12_image.c $R/d3d12_stream_buffer.c $R/d3d12_descriptors.c $R/d3d12_ring.c
+    $R/d3d12_commands.c $R/d3d12_device.c $R/d3d12_output_images.c $R/d3d12_presenter.c
+    $R/d3d12_pipeline.c $R/d3d12_pipeline_cache.c $R/liverpool_to_d3d12.c $R/d3d12_guids.c
+    src/common/u64_map.c $L/encodings/encoding_xxh3.c $L/features/features_cpu.c $L/time/rtime.c"
+translator="$D/dxil_emit.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_shader.c $D/dxil_parts.c
+    $D/dxil_module.c $D/dxil_container.c $D/dxil_bitstream.c"
+tests="liverpool_to_d3d12_test d3d12_pipeline_cache_test d3d12_device_test d3d12_resources_test
+    d3d12_image_test d3d12_pipeline_test d3d12_presenter_test d3d12_draw_test"
+
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cp "$VKD3D_PROTON_DIR/d3d12.dll" "$VKD3D_PROTON_DIR/d3d12core.dll" "$out/"
+for t in $tests; do
+    # No warnings asked for: the suite builds the same files with them, for the machine
+    # it runs on
+    $CC $CROSS -std=gnu89 -O1 -g -static -w \
+        -ffunction-sections -Wl,--gc-sections -Isrc -I$L/include libretro/tests/$t.c \
+        $renderer $translator -o "$out/$t.exe" -ldxguid
+done
+$CC $CROSS -std=gnu89 -O1 -static -w \
+    -Isrc -I$L/include tools/dxil_d3d12_check.c $translator $R/d3d12_pipeline.c \
+    $R/liverpool_to_d3d12.c -o "$out/dxil_d3d12_check.exe" -ld3d12 -ldxgi -ldxguid
+
+run() {
+    ( cd "$out" && env -i HOME="$out/home" PATH=/usr/bin:/bin WINEPREFIX="$out/wineprefix" \
+        WINEDEBUG=-all WINEDLLOVERRIDES="d3d12,d3d12core=n" \
+        VK_ICD_FILENAMES="$VK_ICD_FILENAMES" VKD3D_DEBUG=none VKD3D_SHADER_MODEL=6_2 \
+        D3D12_TEST_NO_SHARED_IMAGES=1 \
+        timeout 600 xvfb-run -a "$wine" "$1" 2>/dev/null |
+        grep -v -e "^wine: " -e "^X connection" )
+}
+mkdir -p "$out/home"
+failed=0
+for t in $tests; do
+    result=$(run "$t.exe" | tr -d '\r') || true
+    echo "$result" | sed 's/^/wine: /'
+    case "$result" in
+    *"$t: ok"*) ;;
+    *) echo "d3d12_wine_rig: $t did not pass"; failed=1 ;;
+    esac
+done
+result=$(run dxil_d3d12_check.exe | tr -d '\r') || true
+echo "$result" | grep -E "^  (ok|FAIL|note)|adapters passed" | sed 's/^/wine: /'
+case "$result" in
+*"1 of 1 adapters passed"*) ;;
+*) echo "d3d12_wine_rig: dxil_d3d12_check did not pass"; failed=1 ;;
+esac
+exit $failed

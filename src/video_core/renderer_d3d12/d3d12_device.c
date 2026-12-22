@@ -113,7 +113,9 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
         /* The one asked for; or, none asked for, the first that is hardware and will do */
         if (adapter_luid ? memcmp(&desc.AdapterLuid, adapter_luid, 8) == 0
                          : !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-            hr = create_device((IUnknown*)adapter, D3D_FEATURE_LEVEL_12_0, &IID_ID3D12Device,
+            /* The least level Direct3D 12 has. What the renderer needs past it is shader
+             * model 6.2, asked of the device below; nothing of level 12's own. */
+            hr = create_device((IUnknown*)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device,
                                (void**)&device->device);
             if (SUCCEEDED(hr)) {
                 memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
