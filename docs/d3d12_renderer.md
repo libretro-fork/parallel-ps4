@@ -196,6 +196,19 @@ the held/busy protocol do not change.
    device's typed-load feature), and the shader's flags and the container's feature part
    say what the validator works out for itself: that feature where such a texture is read,
    written resources outside pixel and compute shaders, and more than eight of them.
+   **Then:** the other widths. A byte, a 16-bit value and a half float are kept in 32 bits
+   with nothing above them (a shader that computes in narrower values asks more of a
+   device, and nothing here needs it): a byte or a 16-bit value read from a buffer is the
+   32-bit word it is in, moved down to it; widening is nothing, narrowing a mask, with its
+   sign a pair of shifts; a half float is its bits, converted with `legacyF16ToF32` and
+   `legacyF32ToF16`. A 64-bit value read from a buffer is two words, and is made of and
+   taken apart into two. A shader has to say of itself that it computes with 64-bit
+   integers or with doubles; that was missing (the validator said so on the first shader
+   that did), and is now read off the finished code by `dxil_module_computes`, into the
+   flags and the feature part both. The count: 475 of 482; the last seven stop at the render
+   target index as an input (5) and the lane number (2). Two of the game's shaders also
+   showed a mistake in the unpack operations of the step before, corrected here: the forms
+   that give integers have to hand them on as a float's bits, as the program has them.
    **To do** for images: the atomic operations, textures of integers sampled, a compared
    sample with a bias or at a level past the first, writes at other levels.
 

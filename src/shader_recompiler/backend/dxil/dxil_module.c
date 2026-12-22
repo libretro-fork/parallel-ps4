@@ -516,6 +516,75 @@ dxil_type_t dxil_value_type(dxil_module_t* module, dxil_value_t value) {
     }
 }
 
+static unsigned type_wide(const dxil_module_t* module, uint32_t type) {
+    if (type == DXIL_NONE || type >= module->type_count) {
+        return 0;
+    }
+    if (module->types[type].kind == TYPE_INT && module->types[type].a == 64) {
+        return DXIL_MODULE_COMPUTES_INT64;
+    }
+    if (module->types[type].kind == TYPE_FLOAT && module->types[type].a == 64) {
+        return DXIL_MODULE_COMPUTES_DOUBLE;
+    }
+    return 0;
+}
+
+unsigned dxil_module_computes(const dxil_module_t* module) {
+    unsigned computes = 0;
+    uint32_t i;
+    uint32_t n;
+    for (i = 0; i < module->inst_count; i++) {
+        const module_inst_t* const inst = &module->insts[i];
+        unsigned wide = type_wide(module, inst->type);
+        /* The operands that are values: of a call all after the function, of a phi every
+         * other one, of an extract and a conditional branch the first, of a branch none */
+        uint32_t first = 0;
+        uint32_t count = inst->count;
+        uint32_t step = 1;
+        switch (inst->kind) {
+        case INST_CALL:
+            first = 1;
+            break;
+        case INST_PHI:
+            step = 2;
+            break;
+        case INST_EXTRACT:
+        case INST_BRANCH_IF:
+            count = 1;
+            break;
+        case INST_BRANCH:
+        case INST_UNREACHABLE:
+            count = 0;
+            break;
+        default:
+            break;
+        }
+        for (n = first; n < count; n += step) {
+            const uint32_t value = module->operands[inst->first + n];
+            const uint32_t index = value & VALUE_INDEX;
+            if (value == DXIL_NONE) {
+                continue;
+            }
+            if ((value & VALUE_KIND) == VALUE_CONSTANT) {
+                if (index < module->constant_count) {
+                    wide |= type_wide(module, module->constants[index].type);
+                }
+            } else if ((value & VALUE_KIND) != VALUE_FUNCTION && index < module->inst_count) {
+                wide |= type_wide(module, module->insts[index].type);
+            }
+        }
+        computes |= wide;
+        if ((wide & DXIL_MODULE_COMPUTES_DOUBLE) &&
+            ((inst->kind == INST_BINOP && inst->sub == (uint32_t)DXIL_SDIV) ||
+             (inst->kind == INST_CAST &&
+              (inst->sub == (uint32_t)DXIL_FPTOUI || inst->sub == (uint32_t)DXIL_FPTOSI ||
+               inst->sub == (uint32_t)DXIL_UITOFP || inst->sub == (uint32_t)DXIL_SITOFP)))) {
+            computes |= DXIL_MODULE_COMPUTES_DOUBLE_EXTENSION;
+        }
+    }
+    return computes;
+}
+
 /* Metadata */
 
 static dxil_md_t metadata_make(dxil_module_t* module, uint32_t kind, uint32_t a, uint32_t b) {

@@ -107,6 +107,14 @@ dxil_value_t dxil_const_words(dxil_module_t* module, const uint32_t* words, uint
 /* The type of a value; a function's is the pointer to its function type */
 dxil_type_t dxil_value_type(dxil_module_t* module, dxil_value_t value);
 
+/* What the code written so far computes with beyond 32 bits, which a shader has to say of
+ * itself: an instruction that gives or takes a 64-bit integer, one that gives or takes a
+ * double, and of those with doubles one that divides or converts to or from an integer. */
+#define DXIL_MODULE_COMPUTES_INT64 1u
+#define DXIL_MODULE_COMPUTES_DOUBLE 2u
+#define DXIL_MODULE_COMPUTES_DOUBLE_EXTENSION 4u
+unsigned dxil_module_computes(const dxil_module_t* module);
+
 /* Metadata */
 dxil_md_t dxil_md_string(dxil_module_t* module, const char* text, size_t length);
 dxil_md_t dxil_md_value(dxil_module_t* module, dxil_value_t value); /* a function or constant */

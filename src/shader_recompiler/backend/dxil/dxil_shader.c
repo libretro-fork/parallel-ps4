@@ -24,6 +24,9 @@
 
 /* The shader's flags, in the entry point's properties (tag 0) */
 #define DXIL_FLAG_RAW_AND_STRUCTURED_BUFFERS ((uint64_t)1 << 4)
+#define DXIL_FLAG_DOUBLES ((uint64_t)1 << 2)
+#define DXIL_FLAG_DOUBLE_EXTENSIONS ((uint64_t)1 << 6)
+#define DXIL_FLAG_INT64 ((uint64_t)1 << 20)
 #define DXIL_FLAG_TYPED_UAV_LOAD ((uint64_t)1 << 13)
 #define DXIL_FLAG_UAVS_AT_EVERY_STAGE ((uint64_t)1 << 16)
 #define DXIL_FLAG_64_UAVS ((uint64_t)1 << 15)
@@ -31,6 +34,9 @@
 
 /* The features a device has to have, in the container's feature part */
 #define DXIL_FEATURE_BARYCENTRICS 0x20000u
+#define DXIL_FEATURE_DOUBLES 0x1u
+#define DXIL_FEATURE_DOUBLE_EXTENSIONS 0x20u
+#define DXIL_FEATURE_INT64 0x8000u
 #define DXIL_FEATURE_UAVS_AT_EVERY_STAGE 0x4u
 #define DXIL_FEATURE_64_UAVS 0x8u
 #define DXIL_FEATURE_TYPED_UAV_LOAD 0x800u
@@ -915,6 +921,19 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     if (shader->features & DXIL_SHADER_FEATURE_TYPED_UAV_LOAD) {
         flags |= DXIL_FLAG_TYPED_UAV_LOAD;
     }
+    /* What the code computes with beyond 32 bits: read off the code itself */
+    {
+        const unsigned computes = dxil_module_computes(module);
+        if (computes & DXIL_MODULE_COMPUTES_INT64) {
+            flags |= DXIL_FLAG_INT64;
+        }
+        if (computes & DXIL_MODULE_COMPUTES_DOUBLE) {
+            flags |= DXIL_FLAG_DOUBLES;
+        }
+        if (computes & DXIL_MODULE_COMPUTES_DOUBLE_EXTENSION) {
+            flags |= DXIL_FLAG_DOUBLE_EXTENSIONS;
+        }
+    }
     if (shader_written_count(shader) > DXIL_SMALL_UAV_COUNT) {
         flags |= DXIL_FLAG_64_UAVS;
     }
@@ -985,6 +1004,18 @@ size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* sh
                 }
                 if (shader->features & DXIL_SHADER_FEATURE_TYPED_UAV_LOAD) {
                     data[1] |= (uint8_t)(DXIL_FEATURE_TYPED_UAV_LOAD >> 8);
+                }
+                {
+                    const unsigned computes = dxil_module_computes(module);
+                    if (computes & DXIL_MODULE_COMPUTES_INT64) {
+                        data[1] |= (uint8_t)(DXIL_FEATURE_INT64 >> 8);
+                    }
+                    if (computes & DXIL_MODULE_COMPUTES_DOUBLE) {
+                        data[0] |= (uint8_t)DXIL_FEATURE_DOUBLES;
+                    }
+                    if (computes & DXIL_MODULE_COMPUTES_DOUBLE_EXTENSION) {
+                        data[0] |= (uint8_t)DXIL_FEATURE_DOUBLE_EXTENSIONS;
+                    }
                 }
                 if (shader_written_count(shader) > DXIL_SMALL_UAV_COUNT) {
                     data[0] |= (uint8_t)DXIL_FEATURE_64_UAVS;

@@ -33,6 +33,7 @@
 #define OP_IBFE 51u
 #define OP_UBFE 52u
 #define OP_DISCARD 82u
+#define OP_F32_TO_F16 130u
 #define OP_F16_TO_F32 131u
 
 #define EMIT_ATTRIBUTES 104u /* IR::Attribute::Max and a little */
@@ -52,6 +53,7 @@ enum emit_function {
     EMIT_FN_TERTIARY_I32,
     EMIT_FN_TWO_OUTS_I32,
     EMIT_FN_F16_TO_F32,
+    EMIT_FN_F32_TO_F16,
     EMIT_FN_COUNT
 };
 
@@ -98,8 +100,11 @@ static int emit_refuse(emit_context_t* ctx, uint32_t inst) {
 static unsigned emit_components(uint32_t type) {
     switch (type) {
     case DXIL_IR_TYPE_U1:
+    case DXIL_IR_TYPE_U8:
+    case DXIL_IR_TYPE_U16:
     case DXIL_IR_TYPE_U32:
     case DXIL_IR_TYPE_U64:
+    case DXIL_IR_TYPE_F16:
     case DXIL_IR_TYPE_F32:
     case DXIL_IR_TYPE_F64:
         return 1;
@@ -125,6 +130,12 @@ static dxil_type_t emit_scalar_type(const emit_context_t* ctx, uint32_t type) {
     switch (type) {
     case DXIL_IR_TYPE_U1:
         return ctx->type_i1;
+    /* The 8 and 16-bit integers are kept in 32 bits with nothing above them, and a half
+     * float as its 16 bits the same way: a shader with narrower values than 32 bits asks
+     * more of a device, for nothing here */
+    case DXIL_IR_TYPE_U8:
+    case DXIL_IR_TYPE_U16:
+    case DXIL_IR_TYPE_F16:
     case DXIL_IR_TYPE_U32:
     case DXIL_IR_TYPE_U32X2:
     case DXIL_IR_TYPE_U32X3:
@@ -159,6 +170,10 @@ static dxil_value_t emit_operand(emit_context_t* ctx, const dxil_ir_value_t* val
         return ctx->values[value->payload * 4 + component];
     case DXIL_IR_TYPE_U1:
         return dxil_const_int(ctx->module, ctx->type_i1, value->payload & 1);
+    case DXIL_IR_TYPE_U8:
+        return dxil_const_int(ctx->module, ctx->ops.type_i32, value->payload & 0xffu);
+    case DXIL_IR_TYPE_U16:
+        return dxil_const_int(ctx->module, ctx->ops.type_i32, value->payload & 0xffffu);
     case DXIL_IR_TYPE_U32:
         return dxil_const_int(ctx->module, ctx->ops.type_i32, value->payload);
     case DXIL_IR_TYPE_U64:
@@ -176,7 +191,8 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
     static const char* const names[EMIT_FN_COUNT] = {
         "dx.op.unary.f32",    "dx.op.binary.f32",   "dx.op.binary.i32",
         "dx.op.isSpecialFloat.f32", "dx.op.discard", "dx.op.tertiary.f32",
-        "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32", "dx.op.legacyF16ToF32"};
+        "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32", "dx.op.legacyF16ToF32",
+        "dx.op.legacyF32ToF16"};
     dxil_type_t parameters[4];
     dxil_type_t result;
     unsigned count;
@@ -227,6 +243,12 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         /* A half float in the low 16 bits of a word, as a float */
         parameters[1] = ctx->ops.type_i32;
         result = ctx->ops.type_float;
+        count = 2;
+        break;
+    case EMIT_FN_F32_TO_F16:
+        /* And a float as a half float, in the low 16 bits of a word */
+        parameters[1] = ctx->ops.type_float;
+        result = ctx->ops.type_i32;
         count = 2;
         break;
     case EMIT_FN_TWO_OUTS_I32: {
@@ -658,6 +680,9 @@ static int emit_signatures(emit_context_t* ctx) {
         case DXIL_IR_OP_LoadBufferF32x2:
         case DXIL_IR_OP_LoadBufferF32x3:
         case DXIL_IR_OP_LoadBufferF32x4:
+        case DXIL_IR_OP_LoadBufferU8:
+        case DXIL_IR_OP_LoadBufferU16:
+        case DXIL_IR_OP_LoadBufferU64:
             if (inst->arg_count != 2 || !emit_small(&args[0], EMIT_BUFFERS, &component)) {
                 return emit_refuse(ctx, i);
             }
@@ -1054,6 +1079,8 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         out[0] = emit_operand(ctx, &args[0], 0);
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
     case DXIL_IR_OP_UndefU1:
+    case DXIL_IR_OP_UndefU8:
+    case DXIL_IR_OP_UndefU16:
     case DXIL_IR_OP_UndefU32:
     case DXIL_IR_OP_UndefU32x2:
     case DXIL_IR_OP_UndefU32x3:
@@ -1211,6 +1238,81 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         for (i = 0; i < components; i++) {
             out[i] = dxil_inst_extract(m, c, i);
         }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+
+    /* Reads of other widths, from the same raw buffers. The place is counted in values of
+     * the width read. A buffer is read a 32-bit word at a time, so a byte or a 16-bit value
+     * is the word it is in, moved down to it. */
+    case DXIL_IR_OP_LoadBufferU8:
+    case DXIL_IR_OP_LoadBufferU16: {
+        const unsigned narrow = opcode == DXIL_IR_OP_LoadBufferU8 ? 0u : 1u;
+        const dxil_type_t i32 = ctx->ops.type_i32;
+        if (!emit_buffer(ctx, &args[0], &a)) {
+            return emit_refuse(ctx, index);
+        }
+        b = emit_operand(ctx, &args[1], 0);
+        if (b == DXIL_NONE) {
+            return emit_refuse(ctx, index);
+        }
+        /* The place in bytes, the word's place in it, and how many bits into the word */
+        if (narrow) {
+            b = dxil_inst_binop(m, DXIL_SHL, b, dxil_const_int(m, i32, 1));
+        }
+        c = dxil_shader_raw_buffer_load(
+            m, &ctx->ops, DXIL_SIGNATURE_UINT32, a,
+            dxil_inst_binop(m, DXIL_AND, b, dxil_const_int(m, i32, 0xfffffffcu)), 1u);
+        out[0] = dxil_inst_binop(
+            m, DXIL_AND,
+            dxil_inst_binop(
+                m, DXIL_LSHR, dxil_inst_extract(m, c, 0),
+                dxil_inst_binop(m, DXIL_SHL,
+                                dxil_inst_binop(m, DXIL_AND, b, dxil_const_int(m, i32, 3)),
+                                dxil_const_int(m, i32, 3))),
+            dxil_const_int(m, i32, narrow ? 0xffffu : 0xffu));
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
+    case DXIL_IR_OP_LoadBufferU64:
+        /* Two words, the lower first */
+        if (!emit_buffer(ctx, &args[0], &a)) {
+            return emit_refuse(ctx, index);
+        }
+        b = emit_operand(ctx, &args[1], 0);
+        if (b == DXIL_NONE) {
+            return emit_refuse(ctx, index);
+        }
+        c = dxil_shader_raw_buffer_load(
+            m, &ctx->ops, DXIL_SIGNATURE_UINT32, a,
+            dxil_inst_binop(m, DXIL_SHL, b, dxil_const_int(m, ctx->ops.type_i32, 3)), 3u);
+        out[0] = dxil_inst_binop(
+            m, DXIL_OR, dxil_inst_cast(m, DXIL_ZEXT, dxil_inst_extract(m, c, 0), ctx->type_i64),
+            dxil_inst_binop(
+                m, DXIL_SHL,
+                dxil_inst_cast(m, DXIL_ZEXT, dxil_inst_extract(m, c, 1), ctx->type_i64),
+                dxil_const_int(m, ctx->type_i64, 32)));
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+
+    /* A 64-bit value made of two words (the lower first), and taken apart */
+    case DXIL_IR_OP_PackUint2x32:
+        a = emit_operand(ctx, &args[0], 0);
+        b = emit_operand(ctx, &args[0], 1);
+        if (a == DXIL_NONE || b == DXIL_NONE || inst->arg_count != 1) {
+            return emit_refuse(ctx, index);
+        }
+        out[0] = dxil_inst_binop(
+            m, DXIL_OR, dxil_inst_cast(m, DXIL_ZEXT, a, ctx->type_i64),
+            dxil_inst_binop(m, DXIL_SHL, dxil_inst_cast(m, DXIL_ZEXT, b, ctx->type_i64),
+                            dxil_const_int(m, ctx->type_i64, 32)));
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    case DXIL_IR_OP_UnpackUint2x32:
+        a = emit_operand(ctx, &args[0], 0);
+        if (a == DXIL_NONE || inst->arg_count != 1 || components != 2) {
+            return emit_refuse(ctx, index);
+        }
+        out[0] = dxil_inst_cast(m, DXIL_TRUNC, a, ctx->ops.type_i32);
+        out[1] = dxil_inst_cast(
+            m, DXIL_TRUNC,
+            dxil_inst_binop(m, DXIL_LSHR, a, dxil_const_int(m, ctx->type_i64, 32)),
+            ctx->ops.type_i32);
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
 
     /* One texel read: (image, whole coordinates, the level, the sample) */
@@ -1387,6 +1489,10 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
                                         dxil_inst_cast(m, DXIL_UITOFP, field,
                                                        ctx->ops.type_float),
                                         dxil_const_float(m, ctx->ops.type_float, scale));
+            } else {
+                /* The integers are handed on as a float's bits, as every value of this
+                 * family is a float to the program */
+                field = dxil_inst_cast(m, DXIL_BITCAST, field, ctx->ops.type_float);
             }
             out[i] = field;
         }
@@ -1773,6 +1879,39 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             break;
         case DXIL_IR_OP_INeg32:
             out[0] = dxil_inst_binop(m, DXIL_SUB, dxil_const_int(m, ctx->ops.type_i32, 0), a);
+            break;
+        /* Between the widths: a narrow value is in 32 bits with nothing above it, so
+         * widening one without its sign is nothing to do, and narrowing cuts */
+        case DXIL_IR_OP_ConvertU32U8:
+        case DXIL_IR_OP_ConvertU32U16:
+        case DXIL_IR_OP_BitCastU16F16:
+        case DXIL_IR_OP_BitCastF16U16:
+            out[0] = a;
+            break;
+        case DXIL_IR_OP_ConvertU8U32:
+            out[0] = dxil_inst_binop(m, DXIL_AND, a, dxil_const_int(m, ctx->ops.type_i32, 0xffu));
+            break;
+        case DXIL_IR_OP_ConvertU16U32:
+            out[0] =
+                dxil_inst_binop(m, DXIL_AND, a, dxil_const_int(m, ctx->ops.type_i32, 0xffffu));
+            break;
+        case DXIL_IR_OP_ConvertS32S8:
+        case DXIL_IR_OP_ConvertS32S16: {
+            /* With its sign: up to the top of the word and down again */
+            const dxil_value_t by = dxil_const_int(
+                m, ctx->ops.type_i32, opcode == DXIL_IR_OP_ConvertS32S8 ? 24u : 16u);
+            out[0] = dxil_inst_binop(m, DXIL_ASHR, dxil_inst_binop(m, DXIL_SHL, a, by), by);
+            break;
+        }
+        case DXIL_IR_OP_ConvertF32U16:
+            out[0] = dxil_inst_cast(m, DXIL_UITOFP, a, ctx->ops.type_float);
+            break;
+        /* A half float is its 16 bits */
+        case DXIL_IR_OP_ConvertF32F16:
+            out[0] = emit_op(ctx, EMIT_FN_F16_TO_F32, OP_F16_TO_F32, a, DXIL_NONE);
+            break;
+        case DXIL_IR_OP_ConvertF16F32:
+            out[0] = emit_op(ctx, EMIT_FN_F32_TO_F16, OP_F32_TO_F16, a, DXIL_NONE);
             break;
         case DXIL_IR_OP_INeg64:
             out[0] = dxil_inst_binop(m, DXIL_SUB, dxil_const_int(m, ctx->type_i64, 0), a);

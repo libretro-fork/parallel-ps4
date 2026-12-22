@@ -579,6 +579,55 @@ static void build_written(int pixel) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* Values narrower and wider than 32 bits: a byte, a 16-bit value and a 64-bit one read from
+ * a buffer, the conversions between the widths, and a half float there and back */
+static void build_widths(void) {
+    uint32_t place, byte, narrow, wide, halves, half;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    place = add(DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, 1,
+                INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                         ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(0), U32(0))));
+    byte = add(DXIL_IR_OP_LoadBufferU8, DXIL_IR_TYPE_U8, 2, U32(2), INST(place));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_ConvertF32S32, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_ConvertS32S8, DXIL_IR_TYPE_U32, 1, INST(byte))))),
+        U32(0));
+    narrow = add(DXIL_IR_OP_LoadBufferU16, DXIL_IR_TYPE_U16, 2, U32(2), INST(place));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_ConvertF32U16, DXIL_IR_TYPE_F32, 1, INST(narrow))), U32(1));
+    wide = add(DXIL_IR_OP_LoadBufferU64, DXIL_IR_TYPE_U64, 2, U32(2), INST(place));
+    halves = add(DXIL_IR_OP_UnpackUint2x32, DXIL_IR_TYPE_U32X2, 1, INST(wide));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_CompositeExtractU32x2, DXIL_IR_TYPE_U32, 2, INST(halves),
+                          U32(1))))),
+        U32(2));
+    /* A 16-bit value's two bytes as integers: floats to the program, holding their bits */
+    add(DXIL_IR_OP_DiscardCond, DXIL_IR_TYPE_VOID, 1,
+        INST(add(DXIL_IR_OP_FPIsNan32, DXIL_IR_TYPE_U1, 1,
+                 INST(add(DXIL_IR_OP_CompositeExtractF32x2, DXIL_IR_TYPE_F32, 2,
+                          INST(add(DXIL_IR_OP_UnpackUint2x16, DXIL_IR_TYPE_F32X2, 1,
+                                   INST(add(DXIL_IR_OP_ConvertU32U16, DXIL_IR_TYPE_U32, 1,
+                                            INST(narrow))))),
+                          U32(1))))));
+    /* A float as a half float, cut to 16 bits (which it is already), and back */
+    half = add(DXIL_IR_OP_ConvertF16F32, DXIL_IR_TYPE_F16, 1, F32(HALF));
+    half = add(DXIL_IR_OP_ConvertU16U32, DXIL_IR_TYPE_U16, 1,
+               INST(add(DXIL_IR_OP_ConvertU32U16, DXIL_IR_TYPE_U32, 1,
+                        INST(add(DXIL_IR_OP_BitCastU16F16, DXIL_IR_TYPE_U16, 1, INST(half))))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_ConvertF32F16, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_BitCastF16U16, DXIL_IR_TYPE_F16, 1, INST(half))))),
+        U32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -673,6 +722,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int lowered = which == 5;
     const int asked = which == 6;
     const int written = which == 7;
+    const int widths = which == 8;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -701,7 +751,12 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (written) {
+        if (widths) {
+            check(result.shader.resource_count == 1 &&
+                      result.resources[0].type == DXIL_RESOURCE_SRV_RAW &&
+                      result.resources[0].lower == 2,
+                  "widths: every width read from the one raw buffer");
+        } else if (written) {
             /* Both in what is written; reading one of four values a texel is a feature */
             check(result.shader.resource_count == 2 &&
                       result.resources[0].type == DXIL_RESOURCE_UAV_TYPED &&
@@ -872,6 +927,8 @@ int main(int argc, char** argv) {
     translate(dir, "written_ps.dxil", 1, 7);
     build_written(0);
     translate(dir, "written_vs.dxil", 0, 7);
+    build_widths();
+    translate(dir, "widths_ps.dxil", 1, 8);
     refusals();
     if (failures) {
         return 1;
