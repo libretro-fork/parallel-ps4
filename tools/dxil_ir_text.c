@@ -680,21 +680,11 @@ int main(int argc, char** argv) {
     }
 
     /* Room by the program's size */
-    limits.types = 64;
-    limits.type_members = 256;
-    limits.functions = 64;
-    limits.constants = text_program.inst_count * 4 + text_program.arg_count + 256;
-    limits.metadata = 1024;
-    limits.metadata_operands = 4096;
-    limits.named = 16;
-    limits.instructions = text_program.inst_count * 8 + 256;
-    limits.operands = text_program.inst_count * 40 + text_program.arg_count * 8 + 2048;
-    limits.labels = text_program.block_count + 16;
-    limits.text = 4096;
+    dxil_emit_limits(&text_program, &limits);
     storage_size = dxil_module_storage(&limits);
     storage = malloc(storage_size);
     scratch = malloc(dxil_emit_scratch_size(&text_program) + 1);
-    capacity = (size_t)text_program.inst_count * 256 + 65536;
+    capacity = dxil_emit_container_room(&text_program);
     out = (unsigned char*)malloc(capacity);
     module = storage ? dxil_module_init(storage, storage_size, &limits) : NULL;
     if (!module || !scratch || !out) {

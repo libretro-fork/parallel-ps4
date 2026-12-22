@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,7 +13,9 @@
 #include "common/path_util.h"
 #include "common/string_util.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/backend/dxil/dxil_emit.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_file.h"
+#include "shader_recompiler/backend/dxil/dxil_shader.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/value.h"
@@ -311,6 +314,63 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
             const Common::FS::IOFile flat_file =
                 IOFile{dump_dir / flat_filename, FileAccessMode::Create};
             flat_file.WriteRaw<u8>(bytes.data(), size);
+        }
+
+        // And what the DXIL translator makes of it: the shader as a container, or one line
+        // saying what stopped it. The translator is not used for drawing yet; a dump is
+        // where it first meets a game's own programs, on every renderer.
+        dxil_limits_t limits;
+        dxil_emit_limits(&flat.view, &limits);
+        const size_t storage_size = dxil_module_storage(&limits);
+        const size_t scratch_size = dxil_emit_scratch_size(&flat.view);
+        std::vector<u64> storage((storage_size + 7) / 8);
+        std::vector<u64> scratch((scratch_size + 7) / 8 + 1);
+        std::vector<u8> container(dxil_emit_container_room(&flat.view));
+        dxil_module_t* const module = dxil_module_init(storage.data(), storage_size, &limits);
+        // Too big for the stack
+        const auto result_storage = std::make_unique<dxil_emit_result_t>();
+        dxil_emit_result_t& result = *result_storage;
+        std::string refused;
+        size_t container_size = 0;
+        if (!dxil_ir_file_check(&flat.view)) {
+            // A value or a block the program's own lists do not hold
+            refused = "refused NotAProgram";
+        } else if (!module) {
+            refused = "refused NoRoomInModule";
+        } else if (!dxil_emit(&flat.view, module, scratch.data(), scratch_size, &result)) {
+            if (result.refused_opcode < DXIL_IR_OP_COUNT) {
+                const std::string_view name = NameOf(static_cast<Opcode>(result.refused_opcode));
+                refused = Common::StringFromFormat("refused %.*s at instruction %u",
+                                                   static_cast<int>(name.size()), name.data(),
+                                                   result.refused_inst);
+            } else if (result.refused_attribute != DXIL_EMIT_NO_ATTRIBUTE) {
+                refused = Common::StringFromFormat(
+                    "refused %s attribute %u", result.refused_attribute_output ? "output" : "input",
+                    result.refused_attribute);
+            } else if (flat.view.stage != DXIL_SHADER_VERTEX &&
+                       flat.view.stage != DXIL_SHADER_PIXEL) {
+                refused = "refused Stage";
+            } else if (!dxil_module_ok(module)) {
+                refused = "refused NoRoomInModule";
+            } else {
+                refused = "refused Structure";
+            }
+        } else {
+            container_size =
+                dxil_shader_write(container.data(), container.size(), &result.shader, module);
+            if (container_size == 0) {
+                refused = "refused Container";
+            }
+        }
+        const std::string dxil_filename = Common::StringFromFormat(
+            "%s_0x%016" PRIx64 "%s", Shader::NameOf(info.hw_stage), info.pgm_hash,
+            container_size != 0 ? ".dxil" : ".dxil.refused.txt");
+        const Common::FS::IOFile dxil_file =
+            IOFile{dump_dir / dxil_filename, FileAccessMode::Create};
+        if (container_size != 0) {
+            dxil_file.WriteRaw<u8>(container.data(), container_size);
+        } else {
+            dxil_file.WriteString(refused + '\n');
         }
     }
 }

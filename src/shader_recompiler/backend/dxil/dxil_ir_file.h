@@ -38,6 +38,10 @@ size_t dxil_ir_file_write(const dxil_ir_program_t* program, void* out, size_t ca
  * a program. */
 int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program);
 
+/* The same check of a program that was not read from a file: 1 if every place an entry
+ * names is inside its array. */
+int dxil_ir_file_check(const dxil_ir_program_t* program);
+
 RETRO_END_DECLS
 
 #endif

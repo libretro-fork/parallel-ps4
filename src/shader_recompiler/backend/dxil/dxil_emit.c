@@ -2324,6 +2324,26 @@ static int emit_phis(emit_context_t* ctx) {
     return 1;
 }
 
+void dxil_emit_limits(const dxil_ir_program_t* program, dxil_limits_t* limits) {
+    /* An instruction of the program is a handful of DXIL's at most (four components, each
+     * a call with its operands), and its constants are its operands' */
+    limits->types = 64;
+    limits->type_members = 256;
+    limits->functions = 64;
+    limits->constants = program->inst_count * 4 + program->arg_count + 256;
+    limits->metadata = 1024;
+    limits->metadata_operands = 4096;
+    limits->named = 16;
+    limits->instructions = program->inst_count * 8 + 256;
+    limits->operands = program->inst_count * 40 + program->arg_count * 8 + 2048;
+    limits->labels = program->block_count + 16;
+    limits->text = 4096;
+}
+
+size_t dxil_emit_container_room(const dxil_ir_program_t* program) {
+    return (size_t)program->inst_count * 256 + 65536;
+}
+
 size_t dxil_emit_scratch_size(const dxil_ir_program_t* program) {
     return (size_t)program->inst_count * 4 * sizeof(dxil_value_t) +
            (size_t)program->block_count * sizeof(dxil_label_t);

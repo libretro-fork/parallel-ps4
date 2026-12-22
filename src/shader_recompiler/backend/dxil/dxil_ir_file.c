@@ -125,8 +125,6 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     const uint8_t* at = (const uint8_t*)bytes;
     dxil_ir_file_header_t header;
     size_t sizes[6];
-    uint32_t i;
-    uint32_t n;
     if (!bytes || size < sizeof(header) || ((size_t)at & 7u) != 0) {
         return 0;
     }
@@ -152,7 +150,15 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     at += sizes[3];
     program->images = (const dxil_ir_image_t*)(const void*)at;
     program->image_count = header.image_count;
+    return dxil_ir_file_check(program);
+}
 
+int dxil_ir_file_check(const dxil_ir_program_t* program) {
+    uint32_t i;
+    uint32_t n;
+    if ((unsigned)program->stage > (unsigned)DXIL_SHADER_COMPUTE) {
+        return 0;
+    }
     for (i = 0; i < program->block_count; i++) {
         const dxil_ir_block_t* const block = &program->blocks[i];
         if (block->first_inst > program->inst_count ||

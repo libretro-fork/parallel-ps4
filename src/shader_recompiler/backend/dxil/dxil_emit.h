@@ -53,6 +53,12 @@ typedef struct dxil_emit_result {
 /* The bytes of working memory translating @program takes */
 size_t dxil_emit_scratch_size(const dxil_ir_program_t* program);
 
+/* Room in a module that is enough for @program whatever it holds (dxil_module_storage of
+ * these is what to give dxil_module_init), and room for the container the module then
+ * makes. Generous: for sizing memory once, ahead of translating. */
+void dxil_emit_limits(const dxil_ir_program_t* program, dxil_limits_t* limits);
+size_t dxil_emit_container_room(const dxil_ir_program_t* program);
+
 /* Translates @program into @module (empty, with room for it), metadata and all: the module is
  * then ready for dxil_shader_write with @result->shader. Returns 0 if the program is refused
  * or the module has no room; @result says which instruction when it was one. */

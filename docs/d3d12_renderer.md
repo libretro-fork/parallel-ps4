@@ -229,6 +229,17 @@ the held/busy protocol do not change.
    `rawBufferStore`, a vector in one store, a 64-bit value as its two words. Stores of
    bytes and 16-bit values are refused: a raw buffer is written a 32-bit word at a time,
    so one would be a read and a write that another pixel's could fall between.
+   **Then:** the translator meets a game's own programs. With Dump Shaders on, each
+   finished vertex and pixel program is also put through the translator there and then, on
+   whatever renderer is drawing, and the dump gains `<stage>_<hash>.dxil` (the shader) or
+   `<stage>_<hash>.dxil.refused.txt` (one line: the instruction, the attribute or the stage
+   that stopped it). So one play with the option on says, for that game, what is left to
+   translate, and gives the validator real shaders with real image kinds. Nothing is drawn
+   with them. The room a module needs for a program is now worked out in one place
+   (`dxil_emit_limits`, `dxil_emit_container_room`), the tool's and the core's the same,
+   and a program is checked (`dxil_ir_file_check`) before it is translated, as one read
+   from a file is. This path is compiled on both systems and has not run: nothing on the
+   build machine makes a game's program.
    **To do** for buffers: those narrow stores, the atomic operations, the memory compute
    shaders share.
    **To do** for images: the atomic operations, textures of integers sampled, a compared
