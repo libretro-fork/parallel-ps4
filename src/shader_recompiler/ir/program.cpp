@@ -320,6 +320,29 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
     flat.view.image_count = static_cast<u32>(flat.images.size());
 }
 
+size_t TranslateToDxil(DxilTranslation& translation) {
+    const dxil_ir_program_t* const view = &translation.flat.view;
+    dxil_limits_t limits;
+    dxil_emit_limits(view, &limits);
+    const size_t storage_size = dxil_module_storage(&limits);
+    const size_t scratch_size = dxil_emit_scratch_size(view);
+    translation.storage.resize((storage_size + 7) / 8);
+    translation.scratch.resize((scratch_size + 7) / 8 + 1);
+    translation.container.resize(dxil_emit_container_room(view));
+    if (!translation.result) {
+        translation.result = std::make_unique<dxil_emit_result_t>();
+    }
+    dxil_module_t* const module =
+        dxil_module_init(translation.storage.data(), storage_size, &limits);
+    translation.module = module;
+    if (!module || !dxil_emit(view, module, translation.scratch.data(), scratch_size,
+                              translation.result.get())) {
+        return 0;
+    }
+    return dxil_shader_write(translation.container.data(), translation.container.size(),
+                             &translation.result->shader, module);
+}
+
 void DumpProgram(const Program& program, const Info& info, const std::string& type,
                  const RuntimeInfo* runtime_info) {
     using namespace Common::FS;
@@ -365,7 +388,8 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
     // kinds: what tools/dxil_ir_text.c reads to put a game's shaders through a backend
     // without the game. The earlier dumps are of a program not yet in its final structure.
     if (type.empty()) {
-        FlatProgram flat;
+        DxilTranslation translation;
+        FlatProgram& flat = translation.flat;
         FlattenProgram(program, info, flat, runtime_info);
         // 8 bytes a word, so that the file's arrays sit where they must
         std::vector<u64> bytes((dxil_ir_file_size(&flat.view) + 7) / 8);
@@ -382,25 +406,18 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
         // And what the DXIL translator makes of it: the shader as a container, or one line
         // saying what stopped it. The translator is not used for drawing yet; a dump is
         // where it first meets a game's own programs, on every renderer.
-        dxil_limits_t limits;
-        dxil_emit_limits(&flat.view, &limits);
-        const size_t storage_size = dxil_module_storage(&limits);
-        const size_t scratch_size = dxil_emit_scratch_size(&flat.view);
-        std::vector<u64> storage((storage_size + 7) / 8);
-        std::vector<u64> scratch((scratch_size + 7) / 8 + 1);
-        std::vector<u8> container(dxil_emit_container_room(&flat.view));
-        dxil_module_t* const module = dxil_module_init(storage.data(), storage_size, &limits);
-        // Too big for the stack
-        const auto result_storage = std::make_unique<dxil_emit_result_t>();
-        dxil_emit_result_t& result = *result_storage;
+        const bool is_program = dxil_ir_file_check(&flat.view) != 0;
+        const size_t container_size = is_program ? TranslateToDxil(translation) : 0;
+        const std::vector<u8>& container = translation.container;
+        const dxil_module_t* const module = translation.module;
         std::string refused;
-        size_t container_size = 0;
-        if (!dxil_ir_file_check(&flat.view)) {
+        if (!is_program) {
             // A value or a block the program's own lists do not hold
             refused = "refused NotAProgram";
         } else if (!module) {
             refused = "refused NoRoomInModule";
-        } else if (!dxil_emit(&flat.view, module, scratch.data(), scratch_size, &result)) {
+        } else if (container_size == 0) {
+            const dxil_emit_result_t& result = *translation.result;
             if (result.refused_opcode < DXIL_IR_OP_COUNT) {
                 const std::string_view name = NameOf(static_cast<Opcode>(result.refused_opcode));
                 refused = Common::StringFromFormat("refused %.*s at instruction %u",
@@ -439,13 +456,7 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
             } else if (!dxil_module_ok(module)) {
                 refused = "refused NoRoomInModule";
             } else {
-                refused = "refused Structure";
-            }
-        } else {
-            container_size =
-                dxil_shader_write(container.data(), container.size(), &result.shader, module);
-            if (container_size == 0) {
-                refused = "refused Container";
+                refused = "refused Structure or Container";
             }
         }
         const std::string dxil_filename = Common::StringFromFormat(

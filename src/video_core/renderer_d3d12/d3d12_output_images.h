@@ -68,6 +68,13 @@ D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_target(const d3d12_output_images
 void d3d12_output_images_blank(const d3d12_output_images_t* images,
                                ID3D12GraphicsCommandList* list, const float* rgba);
 
+/* Records the copy of a picture into the image taken, after a blank: @picture is @width by
+ * @height, of the images' format and in the state to be copied from. What does not fit is
+ * cut off; where it is smaller the rest stays blank. Leaves the image in the common state. */
+void d3d12_output_images_copy(const d3d12_output_images_t* images,
+                              ID3D12GraphicsCommandList* list, ID3D12Resource* picture,
+                              uint32_t width, uint32_t height);
+
 /* Waits for the GPU and lets everything go. */
 void d3d12_output_images_destroy(d3d12_output_images_t* images, d3d12_device_t* device);
 

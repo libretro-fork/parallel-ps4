@@ -4,14 +4,19 @@
 /* The Direct3D 12 renderer behind the seam (video_core/gpu_backend.h): its presenter, which
  * owns the device, and its rasterizer.
  *
- * So far it draws nothing. The rasterizer takes every draw and dispatch and does none of
- * them; what the emulated GPU does to the game's memory by itself (fills, copies, work kept
- * in order with the draws, occlusion counters) it still does, on the CPU, so that a game
- * runs. The presenter shows a black frame for each frame the game shows, read back into the
- * memory shared with the frontend. Guest draws, the overlays and frames handed over on the
- * GPU come with the next steps (docs/d3d12_renderer.md).
+ * The rasterizer has each draw described by the core's C++ (gpu_d3d12_host_t) and makes it
+ * (d3d12_draws.c): geometry with its shaders, constants and depth, no textures yet.
+ * Dispatches are not done, but for those that only clear a target's metadata, which clear
+ * the target. What the emulated GPU does to the game's memory by itself (fills, copies, work
+ * kept in order with the draws, occlusion counters) it does on the CPU. The presenter shows
+ * what was drawn into the buffer the game shows, black when nothing was; the overlays come
+ * with the next steps (docs/d3d12_renderer.md).
  *
- * The device is used by the thread that presents, and by no other. */
+ * Two threads: the one that processes the GPU's commands draws, and copies the picture a
+ * frame shows into an image of the frame's own; the one that presents copies that into the
+ * image the frontend gets. Each has its view of the device (d3d12_device_share). A frame is
+ * given to the second only once the first has given its copy to the queue, so the GPU has
+ * them in order. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +25,7 @@
 #include "video_core/gpu_backend.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_device.h"
+#include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/d3d12_output_images.h"
 
 /* The memory the emulated GPU keeps small results in (its global data store) */
@@ -30,7 +36,15 @@
 /* A frame as libSceVideoOut holds one between preparing and presenting it: to it a handle */
 struct videoout_frame {
     uint32_t presenter_frame_id;
+    int has_picture;       /* the game's, in @picture; else the frame is black */
+    d3d12_image_t picture; /* ready to be copied from, between the two threads */
+    uint32_t picture_view;
 };
+
+/* Pictures made for another size stay until the end: the presenting thread may be about to
+ * copy one. As many changes of size as there are places; then a frame is black. */
+#define D3D12_PRESENTER_OLD_PICTURES (D3D12_OUTPUT_IMAGES_MAX * 8u)
+#define D3D12_PRESENTER_PICTURE_FORMAT DXGI_FORMAT_B8G8R8A8_UNORM
 
 #define D3D12_PRESENTER_NOT_SHARED 0
 #define D3D12_PRESENTER_SHARE_PENDING 1
@@ -57,6 +71,13 @@ typedef struct d3d12_presenter {
     const char* why_not_shared;
     int told_not_shared;
     uint8_t gds[D3D12_PRESENTER_GDS_BYTES];
+    /* The game's draws; NULL when none are made */
+    d3d12_draws_t* draws;
+    d3d12_draw_t draw;
+    int drew; /* since the last submission */
+    d3d12_descriptor_pool_t picture_views;
+    ID3D12Resource* old_pictures[D3D12_PRESENTER_OLD_PICTURES];
+    uint32_t old_picture_count;
 } d3d12_presenter_t;
 
 static d3d12_presenter_t* d3d12_presenter_of(gpu_presenter_t* p) {
@@ -67,12 +88,18 @@ static d3d12_presenter_t* d3d12_presenter_of_rasterizer(gpu_rasterizer_t* r) {
     return (d3d12_presenter_t*)(void*)((char*)r - offsetof(d3d12_presenter_t, rasterizer));
 }
 
-/* The rasterizer: nothing drawn */
+/* The rasterizer */
 
 static void gpu_d3d12_rasterizer_describe_progress(const gpu_rasterizer_t* r, char* text,
                                                    size_t size) {
-    static const char progress[] = "Direct3D 12: draws nothing yet";
-    (void)r;
+    static const char progress[] = "Direct3D 12: draws nothing";
+    const d3d12_presenter_t* const presenter =
+        (const d3d12_presenter_t*)(const void*)((const char*)r -
+                                                offsetof(d3d12_presenter_t, rasterizer));
+    if (presenter->draws) {
+        d3d12_draws_describe(presenter->draws, text, size);
+        return;
+    }
     if (size != 0) {
         const size_t length = sizeof(progress) - 1 < size - 1 ? sizeof(progress) - 1 : size - 1;
         memcpy(text, progress, length);
@@ -80,11 +107,21 @@ static void gpu_d3d12_rasterizer_describe_progress(const gpu_rasterizer_t* r, ch
     }
 }
 
-static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed,
-                                      uint32_t index_offset) {
-    (void)r;
-    (void)is_indexed;
-    (void)index_offset;
+static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    int result;
+    if (!presenter->draws) {
+        return;
+    }
+    memset(&presenter->draw, 0, sizeof(presenter->draw));
+    d3d12_pipeline_key_init(&presenter->draw.key);
+    result = presenter->host->describe_draw(&presenter->draw, is_indexed, index_offset);
+    if (result != D3D12_DRAWN) {
+        d3d12_draws_left_out(presenter->draws, result);
+        return;
+    }
+    d3d12_draws_draw(presenter->draws, &presenter->draw);
+    presenter->drew = 1;
 }
 
 static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_indexed,
@@ -104,8 +141,23 @@ static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_index
     (void)instance_sgpr_offset;
 }
 
+static int d3d12_presenter_is_meta(void* ctx, uint64_t address) {
+    return d3d12_draws_is_meta((const d3d12_draws_t*)ctx, address);
+}
+
+/* Of the dispatches those that clear a target by what the console keeps of its tiles */
 static void gpu_d3d12_rasterizer_dispatch_direct(gpu_rasterizer_t* r) {
-    (void)r;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    uint64_t addresses[8];
+    uint32_t count;
+    uint32_t i;
+    if (!presenter->draws) {
+        return;
+    }
+    count = presenter->host->describe_fill(addresses, 8, d3d12_presenter_is_meta, presenter->draws);
+    for (i = 0; i < count; i++) {
+        d3d12_draws_written(presenter->draws, addresses[i]);
+    }
 }
 
 static void gpu_d3d12_rasterizer_dispatch_indirect(gpu_rasterizer_t* r, uint64_t address,
@@ -151,6 +203,9 @@ static void gpu_d3d12_rasterizer_fill_buffer(gpu_rasterizer_t* r, uint64_t addre
             memcpy(presenter->gds + address + i, &value, 4);
         }
         return;
+    }
+    if (presenter->draws) {
+        d3d12_draws_written(presenter->draws, address);
     }
     for (i = 0; i + 4 <= num_bytes; i += 4) {
         memcpy((void*)(uintptr_t)(address + i), &value, 4);
@@ -198,16 +253,24 @@ static void gpu_d3d12_rasterizer_unmap_memory(gpu_rasterizer_t* r, uint64_t addr
     (void)size;
 }
 
+/* What has been recorded is given to the GPU: it draws while the game goes on */
+static void d3d12_presenter_submit(d3d12_presenter_t* presenter) {
+    if (presenter->drew) {
+        presenter->drew = 0;
+        d3d12_draws_submit(presenter->draws);
+    }
+}
+
 static void gpu_d3d12_rasterizer_finish(gpu_rasterizer_t* r) {
-    (void)r;
+    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
 }
 
 static void gpu_d3d12_rasterizer_on_submit(gpu_rasterizer_t* r) {
-    (void)r;
+    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
 }
 
 static void gpu_d3d12_rasterizer_on_fence(gpu_rasterizer_t* r) {
-    (void)r;
+    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
 }
 
 static void gpu_d3d12_rasterizer_before_memory_read(gpu_rasterizer_t* r) {
@@ -287,7 +350,7 @@ static int gpu_d3d12_rasterizer_touches_mapped(gpu_rasterizer_t* r, uint64_t add
 }
 
 static uint64_t gpu_d3d12_rasterizer_flush(gpu_rasterizer_t* r) {
-    (void)r;
+    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
     return 0;
 }
 
@@ -304,13 +367,16 @@ static int gpu_d3d12_rasterizer_pipe_on_stage_a(const gpu_rasterizer_t* r) {
     return 0;
 }
 
-/* The counters of an occlusion query written out: nothing was drawn, so each holds a result
- * of no pixels, at once */
+/* The counters of an occlusion query written out. With nothing drawn each holds a result of no
+ * pixels, at once. Draws made are not counted yet: the caller then writes counters that say
+ * every query saw some, so that a game hides nothing for want of a count. */
 static int gpu_d3d12_rasterizer_occlusion_dump(gpu_rasterizer_t* r, uint64_t address,
                                                uint32_t pairs) {
     const uint64_t result = D3D12_PRESENTER_OCCLUSION_VALID;
     uint32_t i;
-    (void)r;
+    if (d3d12_presenter_of_rasterizer(r)->draws) {
+        return 0;
+    }
     for (i = 0; i < pairs; i++) {
         memcpy((void*)(uintptr_t)(address + (uint64_t)i * 16u), &result, sizeof(result));
     }
@@ -341,6 +407,23 @@ static const gpu_rasterizer_ops_t gpu_d3d12_rasterizer_ops = {
 
 static void gpu_d3d12_presenter_destroy(gpu_presenter_t* p) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of(p);
+    if (presenter->draws) {
+        uint32_t i;
+        /* The presenting thread's work reads the frames' pictures */
+        d3d12_device_wait(&presenter->device, presenter->device.fence_submitted);
+        d3d12_draws_destroy(presenter->draws);
+        free(presenter->draws);
+        for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+            if (presenter->frames[i].picture.resource) {
+                d3d12_image_destroy(&presenter->frames[i].picture);
+            }
+        }
+        for (i = 0; i < presenter->old_picture_count; i++) {
+            ID3D12Resource_Release(presenter->old_pictures[i]);
+        }
+        d3d12_descriptor_pool_destroy(&presenter->picture_views);
+        presenter->host->draws_stop();
+    }
     if (presenter->device.device) {
         d3d12_readback_destroy(&presenter->readback);
         d3d12_output_images_destroy(&presenter->images, &presenter->device);
@@ -364,17 +447,83 @@ static void gpu_d3d12_presenter_register_surface(gpu_presenter_t* p,
 static struct videoout_frame* d3d12_presenter_frame(d3d12_presenter_t* presenter) {
     struct videoout_frame* const frame = &presenter->frames[presenter->frame_next];
     presenter->frame_next = (presenter->frame_next + 1u) % D3D12_OUTPUT_IMAGES_MAX;
+    frame->has_picture = 0;
     return frame;
+}
+
+/* The frame's own image, @width by @height. Returns 0 if there is none to be had. */
+static int d3d12_presenter_picture(d3d12_presenter_t* presenter, struct videoout_frame* frame,
+                                   uint32_t width, uint32_t height) {
+    d3d12_image_desc_t desc;
+    d3d12_image_view_desc_t view;
+    if (frame->picture.resource) {
+        if (frame->picture.desc.width == width && frame->picture.desc.height == height) {
+            return 1;
+        }
+        if (presenter->old_picture_count == D3D12_PRESENTER_OLD_PICTURES) {
+            return 0;
+        }
+        presenter->old_pictures[presenter->old_picture_count++] = frame->picture.resource;
+        memset(&frame->picture, 0, sizeof(frame->picture));
+    } else {
+        frame->picture_view = d3d12_descriptor_pool_take(&presenter->picture_views);
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.format = D3D12_PRESENTER_PICTURE_FORMAT;
+    desc.dimensions = 2;
+    desc.sample_count = 1;
+    desc.mip_count = 1;
+    desc.usage = D3D12_IMAGE_TARGET;
+    desc.depth_or_layers = 1;
+    desc.width = width;
+    desc.height = height;
+    if (!d3d12_image_create(&frame->picture, &presenter->draws->device, &desc)) {
+        memset(&frame->picture, 0, sizeof(frame->picture));
+        return 0;
+    }
+    memset(&view, 0, sizeof(view));
+    view.view_kind = D3D12_IMAGE_VIEW_2D;
+    view.mip_count = 1;
+    view.layer_count = 1;
+    d3d12_image_view_target(
+        &frame->picture, &presenter->draws->device, &view,
+        d3d12_descriptor_pool_handle(&presenter->picture_views, frame->picture_view));
+    return 1;
 }
 
 static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     gpu_presenter_t* p, const struct BufferAttributeGroup* group, uint64_t address,
     int game_hdr) {
-    (void)group;
-    (void)address;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of(p);
+    struct videoout_frame* const frame = d3d12_presenter_frame(presenter);
+    d3d12_drawn_target_t* target;
+    ID3D12GraphicsCommandList* list;
     (void)game_hdr;
-    /* The game's buffer has nothing drawn into it by this renderer yet: black, as a blank */
-    return d3d12_presenter_frame(d3d12_presenter_of(p));
+    if (!presenter->draws) {
+        return frame;
+    }
+    /* The game's buffer, when it has been drawn into: copied now, before the game draws the
+     * next frame there */
+    target = d3d12_draws_target_at(presenter->draws, address);
+    if (target &&
+        d3d12_presenter_picture(presenter, frame, group->attrib.width, group->attrib.height)) {
+        list = d3d12_draws_list(presenter->draws);
+        if (list) {
+            d3d12_image_transition(&frame->picture, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            frame->has_picture = d3d12_draws_show(
+                presenter->draws, target,
+                d3d12_descriptor_pool_handle(&presenter->picture_views, frame->picture_view),
+                group->attrib.width, group->attrib.height);
+        }
+        list = d3d12_draws_list(presenter->draws);
+        if (list) {
+            d3d12_image_transition(&frame->picture, list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        }
+    }
+    presenter->drew = 0;
+    d3d12_draws_submit(presenter->draws);
+    d3d12_draws_frame(presenter->draws);
+    return frame;
 }
 
 static struct videoout_frame* gpu_d3d12_presenter_prepare_blank_frame(gpu_presenter_t* p,
@@ -505,6 +654,10 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
         return;
     }
     d3d12_output_images_blank(&presenter->images, list, black);
+    if (frame && frame->has_picture) {
+        d3d12_output_images_copy(&presenter->images, list, frame->picture.resource,
+                                 frame->picture.desc.width, frame->picture.desc.height);
+    }
     if (shared) {
         /* No copy and nothing read back: the frame is the frontend's where it was drawn.
          * It is the frontend's once the GPU has drawn it, which is waited for on the
@@ -578,6 +731,29 @@ static const gpu_presenter_ops_t gpu_d3d12_presenter_ops = {
 #undef GPU_D3D12_PRESENTER_ENTRY_VOID
 #undef GPU_D3D12_PRESENTER_ENTRY
 
+/* What the game's draws are made with, when the core can describe them; without it the picture
+ * is black */
+static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
+    const gpu_d3d12_host_t* const host = presenter->host;
+    if (!host->draws_start || !host->draws_start(&presenter->device)) {
+        return;
+    }
+    presenter->draws = (d3d12_draws_t*)malloc(sizeof(*presenter->draws));
+    if (presenter->draws &&
+        d3d12_draws_create(presenter->draws, &presenter->device, D3D12_PRESENTER_PICTURE_FORMAT)) {
+        if (d3d12_descriptor_pool_create(&presenter->picture_views, &presenter->device,
+                                         D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_OUTPUT_IMAGES_MAX)) {
+            presenter->draws->copy = host->read_memory;
+            presenter->draws->waits_for_pipelines = host->waits_for_shaders();
+            return;
+        }
+        d3d12_draws_destroy(presenter->draws);
+    }
+    free(presenter->draws);
+    presenter->draws = NULL;
+    host->draws_stop();
+}
+
 gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* why,
                                             size_t why_size) {
     d3d12_presenter_t* const presenter = (d3d12_presenter_t*)calloc(1, sizeof(*presenter));
@@ -623,7 +799,12 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
         gpu_d3d12_presenter_destroy(&presenter->gpu);
         return NULL;
     }
+    d3d12_presenter_start_draws(presenter);
     return &presenter->gpu;
+}
+
+int gpu_d3d12_presenter_draws(gpu_presenter_t* p) {
+    return d3d12_presenter_of(p)->draws != NULL;
 }
 
 void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid) {

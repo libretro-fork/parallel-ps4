@@ -421,8 +421,8 @@ struct retro_core_option_v2_definition option_defs_us[] = {
      "Renderer",
      NULL,
      "What the emulated GPU's picture is drawn with. Direct3D 12 is being "
-     "written: it does not draw the game yet and shows a black picture while "
-     "the game runs. Takes effect at the next start.",
+     "written: it draws geometry without textures, and most games still show a "
+     "black picture. Takes effect at the next start.",
      NULL,
      "video",
      {

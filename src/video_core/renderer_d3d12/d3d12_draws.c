@@ -3,6 +3,7 @@
 
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -272,6 +273,18 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
 
 /* --- Targets --- */
 
+/* The format whose numbers are those @format stores, without the sRGB curve */
+static uint16_t d3d12_draws_plain_format(uint16_t format) {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return DXGI_FORMAT_B8G8R8A8_UNORM;
+    default:
+        return format;
+    }
+}
+
 static void d3d12_draws_target_drop(d3d12_draws_t* draws, uint32_t number) {
     d3d12_drawn_target_t* const target = &draws->targets[number];
     if (target->last_mark == 0) {
@@ -308,8 +321,12 @@ static void d3d12_draws_target_room(d3d12_draws_t* draws) {
 /* The target the game has at @wanted, of @format: found, or made and cleared to nought. The
  * number of it, or D3D12_DRAWS_TARGETS when there can be none. */
 static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target_t* wanted,
-                                   uint16_t format, uint32_t samples, int is_depth) {
-    const uint32_t usage = is_depth ? D3D12_IMAGE_DEPTH : D3D12_IMAGE_TARGET;
+                                   uint16_t format, uint32_t samples, int is_depth,
+                                   float clear_depth) {
+    const uint32_t usage =
+        is_depth ? D3D12_IMAGE_DEPTH
+                 : D3D12_IMAGE_TARGET |
+                       (d3d12_draws_plain_format(format) != format ? D3D12_IMAGE_MUTABLE : 0u);
     ID3D12GraphicsCommandList* list;
     D3D12_CPU_DESCRIPTOR_HANDLE handle;
     d3d12_drawn_target_t* target;
@@ -322,6 +339,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
             have->height == wanted->height && have->format == format && have->usage == usage &&
             have->sample_count == samples) {
             draws->targets[i].used_frame = draws->frame;
+            draws->targets[i].meta_address = wanted->meta_address;
             return i;
         }
     }
@@ -345,13 +363,15 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     }
     target->address = wanted->address;
     target->used_frame = draws->frame;
+    target->meta_address = wanted->meta_address;
     target->view =
         d3d12_descriptor_pool_take(is_depth ? &draws->depth_views : &draws->colour_views);
     memset(&view, 0, sizeof(view));
     view.view_kind = D3D12_IMAGE_VIEW_2D;
     view.mip_count = 1;
     view.layer_count = 1;
-    /* What the game's memory has there is not known here: nought, and a depth of none */
+    /* What the game's memory has there is not known here. One with its tiles described
+     * elsewhere starts cleared, as a game does before it draws into it; another as nought. */
     list = d3d12_draws_begin(draws);
     if (target->view == D3D12_DESCRIPTOR_POOL_NONE || !list) {
         d3d12_image_destroy(&target->image);
@@ -366,13 +386,14 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
             liverpool_d3d12_stencil_view_format((DXGI_FORMAT)format) != DXGI_FORMAT_UNKNOWN
                 ? (D3D12_CLEAR_FLAGS)(D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL)
                 : D3D12_CLEAR_FLAG_DEPTH,
-            0.0f, 0, 0, NULL);
+            wanted->meta_address ? clear_depth : 0.0f, 0, 0, NULL);
     } else {
         static const float nought[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         handle = d3d12_descriptor_pool_handle(&draws->colour_views, target->view);
         d3d12_image_view_target(&target->image, &draws->device, &view, handle);
         d3d12_image_transition(&target->image, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        ID3D12GraphicsCommandList_ClearRenderTargetView(list, handle, nought, 0, NULL);
+        ID3D12GraphicsCommandList_ClearRenderTargetView(
+            list, handle, wanted->meta_address ? wanted->clear_colour : nought, 0, NULL);
     }
     return draws->target_count++;
 }
@@ -411,16 +432,21 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
 
 /* --- What a draw reads --- */
 
-/* @size bytes at @data into the upload buffer: the GPU's address of them, 0 with
+/* @size bytes at @address (@is_host: not the game's) into the upload buffer: the GPU's address of
+ * them, 0 with
  * *@needs_submit as the buffer has it */
-static uint64_t d3d12_draws_put(d3d12_draws_t* draws, const void* data, uint64_t size,
+static uint64_t d3d12_draws_put(d3d12_draws_t* draws, uint64_t address, int is_host, uint64_t size,
                                 uint64_t alignment, uint64_t* offset, int* needs_submit) {
     void* const to = d3d12_stream_buffer_take(&draws->stream, &draws->device, size, alignment,
                                               offset, needs_submit);
     if (!to) {
         return 0;
     }
-    memcpy(to, data, (size_t)size);
+    if (draws->copy && !is_host) {
+        draws->copy(to, address, size);
+    } else {
+        memcpy(to, (const void*)(size_t)address, (size_t)size);
+    }
     return draws->stream.gpu_address + *offset;
 }
 
@@ -518,8 +544,9 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                 continue;
             }
             /* As large as it says: what is read past its end reads as nought */
-            if (!d3d12_draws_put(draws, buffer->data, buffer->bytes & ~3u,
-                                 D3D12_DRAWS_BUFFER_ALIGNMENT, &offset, needs_submit)) {
+            if (!d3d12_draws_put(draws, (uint64_t)(size_t)buffer->data, (int)buffer->is_host,
+                                 buffer->bytes & ~3u, D3D12_DRAWS_BUFFER_ALIGNMENT, &offset,
+                                 needs_submit)) {
                 return 0;
             }
             memset(&desc, 0, sizeof(desc));
@@ -667,7 +694,7 @@ static int d3d12_draws_put_vertices(d3d12_draws_t* draws, const d3d12_draw_t* dr
         const uint64_t skew = ranges[i].begin & 3u;
         uint64_t offset;
         ranges[i].gpu_address =
-            d3d12_draws_put(draws, (const void*)(size_t)(ranges[i].begin - skew),
+            d3d12_draws_put(draws, ranges[i].begin - skew, 0,
                             ranges[i].end - ranges[i].begin + skew, 16u, &offset, needs_submit);
         if (ranges[i].gpu_address != 0) {
             ranges[i].gpu_address += skew;
@@ -739,6 +766,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     const uint32_t samples = key->sample_count ? key->sample_count : 1u;
     const int has_depth = key->depth_format != DXGI_FORMAT_UNKNOWN && draw->depth.address != 0;
     D3D12_CPU_DESCRIPTOR_HANDLE* const depth_view = &views[D3D12_PIPELINE_TARGETS];
+    uint32_t depth_clears = draw->depth_clears;
     uint32_t i;
     memset(views, 0, sizeof(views));
     d3d12_draws_target_room(draws);
@@ -748,15 +776,15 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
             continue;
         }
         numbers[i] =
-            d3d12_draws_target(draws, &draw->targets[i], key->target_formats[i], samples, 0);
+            d3d12_draws_target(draws, &draw->targets[i], key->target_formats[i], samples, 0, 0.0f);
         if (numbers[i] == D3D12_DRAWS_TARGETS) {
             return 0;
         }
     }
     numbers[D3D12_PIPELINE_TARGETS] = D3D12_DRAWS_TARGETS;
     if (has_depth) {
-        numbers[D3D12_PIPELINE_TARGETS] =
-            d3d12_draws_target(draws, &draw->depth, key->depth_format, samples, 1);
+        numbers[D3D12_PIPELINE_TARGETS] = d3d12_draws_target(draws, &draw->depth, key->depth_format,
+                                                             samples, 1, draw->depth_clear_value);
         if (numbers[D3D12_PIPELINE_TARGETS] == D3D12_DRAWS_TARGETS) {
             return 0;
         }
@@ -778,6 +806,19 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         views[i] = d3d12_descriptor_pool_handle(
             is_depth ? &draws->depth_views : &draws->colour_views, target->view);
     }
+    for (i = 0; i < key->target_count; i++) {
+        d3d12_drawn_target_t* const target =
+            numbers[i] != D3D12_DRAWS_TARGETS ? &draws->targets[numbers[i]] : NULL;
+        if (target && target->cleared) {
+            target->cleared = 0;
+            ID3D12GraphicsCommandList_ClearRenderTargetView(draws->list, views[i],
+                                                            draw->targets[i].clear_colour, 0, NULL);
+        }
+    }
+    if (has_depth && draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared) {
+        draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared = 0;
+        depth_clears |= D3D12_DRAW_CLEAR_DEPTH;
+    }
     if (!draws->bound_any || draws->bound_target_count != key->target_count ||
         draws->bound_depth != has_depth || memcmp(draws->bound_views, views, sizeof(views)) != 0) {
         ID3D12GraphicsCommandList_OMSetRenderTargets(draws->list, key->target_count,
@@ -788,12 +829,12 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         draws->bound_depth = has_depth;
         draws->bound_any = 1;
     }
-    if (has_depth && draw->depth_clears != 0) {
-        const int stencil = (draw->depth_clears & D3D12_DRAW_CLEAR_STENCIL) &&
+    if (has_depth && depth_clears != 0) {
+        const int stencil = (depth_clears & D3D12_DRAW_CLEAR_STENCIL) &&
                             liverpool_d3d12_stencil_view_format((DXGI_FORMAT)key->depth_format) !=
                                 DXGI_FORMAT_UNKNOWN;
         const unsigned flags =
-            ((draw->depth_clears & D3D12_DRAW_CLEAR_DEPTH) ? D3D12_CLEAR_FLAG_DEPTH : 0u) |
+            ((depth_clears & D3D12_DRAW_CLEAR_DEPTH) ? D3D12_CLEAR_FLAG_DEPTH : 0u) |
             (stencil ? D3D12_CLEAR_FLAG_STENCIL : 0u);
         if (flags != 0) {
             ID3D12GraphicsCommandList_ClearDepthStencilView(
@@ -822,6 +863,9 @@ static int d3d12_draws_find_pipeline(d3d12_draws_t* draws, const d3d12_draw_t* d
             shaders[i] = draw->stages[i].shader;
         }
         d3d12_pipeline_maker_ask(&draws->maker, entry, shaders);
+        if (draws->waits_for_pipelines) {
+            d3d12_pipeline_maker_finish(&draws->maker);
+        }
     }
     if (entry->entry_state == D3D12_PIPELINE_ENTRY_READY) {
         *pipeline = &entry->pipeline;
@@ -960,6 +1004,57 @@ int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     return result;
 }
 
+void d3d12_draws_left_out(d3d12_draws_t* draws, int result) {
+    if (result >= 0 && result < D3D12_DRAW_RESULTS) {
+        draws->results[result]++;
+    }
+}
+
+int d3d12_draws_is_meta(const d3d12_draws_t* draws, uint64_t address) {
+    uint32_t i;
+    for (i = 0; address != 0 && i < draws->target_count; i++) {
+        if (draws->targets[i].meta_address == address) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address) {
+    int found = 0;
+    uint32_t i;
+    for (i = 0; address != 0 && i < draws->target_count; i++) {
+        if (draws->targets[i].meta_address == address) {
+            draws->targets[i].cleared = 1;
+            found = 1;
+        }
+    }
+    return found;
+}
+
+void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
+    static const char* const names[D3D12_DRAW_RESULTS] = {
+        "drawn",         "nothing to draw", "pipeline being made",
+        "no pipeline",   "writes memory",   "turned over",
+        "rectangles",    "no target",       "too large",
+        "no list",       "instance number", "special",
+        "shader waited", "shader refused",  "stages",
+        "clip space"};
+    size_t at = 0;
+    unsigned i;
+    if (size == 0) {
+        return;
+    }
+    text[0] = 0;
+    for (i = 0; i < D3D12_DRAW_RESULTS && at + 64u < size; i++) {
+        if (draws->results[i] != 0) {
+            at +=
+                (size_t)sprintf(text + at, "%s%s %lu", at ? ", " : "Direct3D 12 draws: ", names[i],
+                                (unsigned long)draws->results[i]);
+        }
+    }
+}
+
 int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
                      D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height) {
     const d3d12_pipeline_t* const pipeline = &draws->show_pipeline;
@@ -1010,6 +1105,8 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
     view_desc.view_kind = D3D12_IMAGE_VIEW_2D;
     view_desc.mip_count = 1;
     view_desc.layer_count = 1;
+    /* As it is stored: what is shown is not made linear on the way */
+    view_desc.format = d3d12_draws_plain_format(from->image.desc.format);
     d3d12_image_view_sampled(&from->image, &draws->device, &view_desc, cpu);
     from->last_mark = 0;
     d3d12_image_transition(&from->image, list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

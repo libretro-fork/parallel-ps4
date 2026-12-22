@@ -10,6 +10,8 @@
 #include "video_core/amdgpu/regs_texture.h"
 #include "video_core/amdgpu/regs_vertex.h"
 
+struct amdgpu_viewport_regs; // video_core/amdgpu/viewports.h
+
 namespace AmdGpu {
 
 #define DO_CONCAT2(x, y) x##y
@@ -189,6 +191,10 @@ union Regs {
     }
 
     void SetDefaults();
+
+    /// What the viewports are worked out from (amdgpu_viewports), of the registers; what is
+    /// the device's or the targets' is left at no limit and no scale, for the caller to set
+    void DescribeViewports(amdgpu_viewport_regs* out) const;
 };
 
 #undef DO_CONCAT2

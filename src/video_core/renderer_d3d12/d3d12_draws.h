@@ -36,6 +36,7 @@ RETRO_BEGIN_DECLS
 typedef struct d3d12_draw_buffer {
     const void* data;
     uint32_t bytes;
+    uint32_t is_host; /* it is the core's own, not the game's memory: read as it is */
 } d3d12_draw_buffer_t;
 
 typedef struct d3d12_draw_stage {
@@ -49,8 +50,14 @@ typedef struct d3d12_draw_stage {
  * the pipeline key's. */
 typedef struct d3d12_draw_target {
     uint64_t address; /* 0: none in this place */
+    /* Where the console keeps what it knows of the target's tiles (a colour's CMASK, a
+     * depth's HTILE); 0 for none. A game clears a target by writing there alone
+     * (d3d12_draws_written): it is then @clear_colour, or the draw's clear depth, at the next
+     * draw into it. */
+    uint64_t meta_address;
     uint32_t width;
     uint32_t height;
+    float clear_colour[4];
 } d3d12_draw_target_t;
 
 #define D3D12_DRAW_CLEAR_DEPTH 1u
@@ -83,7 +90,8 @@ typedef struct d3d12_draw {
     uint32_t first_instance;
 } d3d12_draw_t;
 
-/* What became of a draw */
+/* What became of a draw. Those from D3D12_DRAW_SPECIAL on are the caller's to find, from the
+ * registers and the shader front, and say (d3d12_draws_left_out). */
 #define D3D12_DRAWN 0
 #define D3D12_DRAW_NOTHING 1         /* it draws nothing: no vertices, every face culled */
 #define D3D12_DRAW_PIPELINE_WAITED 2 /* its pipeline is being made */
@@ -95,7 +103,12 @@ typedef struct d3d12_draw {
 #define D3D12_DRAW_TOO_LARGE 8        /* it reads more than the upload buffer holds */
 #define D3D12_DRAW_LOST 9             /* the device gives no list */
 #define D3D12_DRAW_INSTANCE_NUMBER 10 /* it reads an instance's number, with an offset */
-#define D3D12_DRAW_RESULTS 11
+#define D3D12_DRAW_SPECIAL 11         /* it only resolves, copies or decompresses a target */
+#define D3D12_DRAW_SHADER_WAITED 12   /* a shader of its is being translated */
+#define D3D12_DRAW_SHADER_REFUSED 13  /* the translator does not take one */
+#define D3D12_DRAW_STAGES 14          /* it has stages the renderer has not */
+#define D3D12_DRAW_CLIP_SPACE 15      /* its positions are pixels, or its depth from -w */
+#define D3D12_DRAW_RESULTS 16
 
 #define D3D12_DRAWS_TARGETS 256u
 
@@ -105,6 +118,8 @@ typedef struct d3d12_drawn_target {
     uint32_t view; /* its descriptor in the pool of its kind */
     uint32_t used_frame;
     uint64_t last_mark; /* the batch it was last drawn into in; 0: the one being recorded */
+    uint64_t meta_address;
+    int cleared; /* by what was written there: to be made so at the next draw into it */
 } d3d12_drawn_target_t;
 
 typedef struct d3d12_draws {
@@ -118,6 +133,11 @@ typedef struct d3d12_draws {
     d3d12_pipeline_cache_t pipelines;
     d3d12_pipeline_maker_t maker;
     d3d12_draw_state_t state;
+    /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
+     * it is made): memcpy. */
+    void (*copy)(void* to, uint64_t address, uint64_t size);
+    /* Whether a draw waits for its pipeline instead of being left out until it is made */
+    int waits_for_pipelines;
     /* Colour and depth targets both, those in use first */
     d3d12_drawn_target_t* targets;
     uint32_t target_count;
@@ -146,6 +166,19 @@ void d3d12_draws_destroy(d3d12_draws_t* draws);
  * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which
  * stay while a pipeline may be made of them. */
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
+
+/* A draw the caller found it cannot describe is counted: @result, D3D12_DRAW_SPECIAL or on */
+void d3d12_draws_left_out(d3d12_draws_t* draws, int result);
+
+/* The GPU wrote the memory at @address by itself, or a shader did: where that is what the
+ * console knows of a target's tiles, the target is cleared by it. Returns whether it is. */
+int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address);
+/* Whether a target's tiles are described at @address */
+int d3d12_draws_is_meta(const d3d12_draws_t* draws, uint64_t address);
+
+/* What the draws have done since the start, as text: how many were drawn, and left out for
+ * what */
+void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size);
 
 /* What has been recorded, given to the GPU: the mark it reaches when it is done */
 uint64_t d3d12_draws_submit(d3d12_draws_t* draws);

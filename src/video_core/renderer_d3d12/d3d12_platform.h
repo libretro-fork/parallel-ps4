@@ -65,6 +65,9 @@ static INLINE void d3d12_event_destroy(HANDLE event) {
 }
 #endif
 
+/* What calls the interfaces as C has them; the core's C++ only hands them on */
+#ifndef __cplusplus
+
 /* Where a heap of descriptors starts. The method gives its result through a pointer it is
  * handed, on every system, whatever a header's C declaration of it says (some say it returns
  * the handle itself, which is not how the function is built): called here as it is built. */
@@ -96,5 +99,7 @@ static INLINE void d3d12_device_adapter_luid(ID3D12Device* device, uint8_t* luid
     ((d3d12_adapter_luid_fn)device->lpVtbl->GetAdapterLuid)(device, &adapter);
     memcpy(luid, &adapter, 8);
 }
+
+#endif /* __cplusplus */
 
 #endif

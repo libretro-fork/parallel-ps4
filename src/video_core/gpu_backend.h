@@ -251,6 +251,9 @@ gpu_presenter_t* gpu_vk_presenter_create(void* liverpool);
 /* The Direct3D 12 renderer (video_core/renderer_d3d12, Windows): what it needs of the rest
  * of the core, given to it as functions so that its C names nothing of the core's C++. Any
  * may be called from the thread that presents. */
+struct d3d12_device; /* video_core/renderer_d3d12/d3d12_device.h */
+struct d3d12_draw;   /* video_core/renderer_d3d12/d3d12_draws.h */
+
 typedef struct gpu_d3d12_host {
     /* The size the game said its picture is, once after it said so (0: nothing new), and
      * the size to show at until it does */
@@ -286,6 +289,23 @@ typedef struct gpu_d3d12_host {
     int (*frames_shared)(void);
     uint32_t (*acquire_image)(int* generation);
     void (*push_image)(uint32_t image, int generation, uint32_t width, uint32_t height);
+    /* The game's draws. All NULL: none are made. draws_start: there is a device to make them
+     * on, before the first; 0 when they cannot be described. draws_stop: none is made any
+     * more and no shader handed over is in use. The rest are called on the thread that
+     * processes the GPU's commands. */
+    int (*draws_start)(const struct d3d12_device* device);
+    void (*draws_stop)(void);
+    /* The draw of the registers as they stand, into @draw (all nought): D3D12_DRAWN, or why
+     * it cannot be made (a D3D12_DRAW_*). What it points at stays until the next. */
+    int (*describe_draw)(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset);
+    /* The addresses of the buffers the dispatch of the registers writes, up to @room, when it
+     * does no more than fill them and reads none @is_meta(@ctx) knows; else none */
+    uint32_t (*describe_fill)(uint64_t* addresses, uint32_t room,
+                              int (*is_meta)(void* ctx, uint64_t address), void* ctx);
+    /* @size bytes of the game's memory from @address; what is not there as nought */
+    void (*read_memory)(void* to, uint64_t address, uint64_t size);
+    /* Whether a draw waits for what it needs compiled, instead of being left out */
+    int (*waits_for_shaders)(void);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,
@@ -295,6 +315,8 @@ typedef struct gpu_d3d12_host {
 gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* why,
                                             size_t why_size);
 gpu_rasterizer_t* gpu_d3d12_presenter_rasterizer(gpu_presenter_t* p);
+/* Whether the game's draws are made; without what they need the picture is black */
+int gpu_d3d12_presenter_draws(gpu_presenter_t* p);
 /* The adapter its device is on, 8 bytes (a LUID; zeros where there is no telling) */
 void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid);
 

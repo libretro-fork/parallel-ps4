@@ -196,6 +196,28 @@ void d3d12_output_images_blank(const d3d12_output_images_t* images,
                                    D3D12_RESOURCE_STATE_COMMON);
 }
 
+void d3d12_output_images_copy(const d3d12_output_images_t* images, ID3D12GraphicsCommandList* list,
+                              ID3D12Resource* picture, uint32_t width, uint32_t height) {
+    ID3D12Resource* const image = images->images[images->index];
+    D3D12_TEXTURE_COPY_LOCATION to;
+    D3D12_TEXTURE_COPY_LOCATION from;
+    D3D12_BOX box;
+    memset(&to, 0, sizeof(to));
+    to.pResource = image;
+    to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    from = to;
+    from.pResource = picture;
+    memset(&box, 0, sizeof(box));
+    box.right = width < images->width ? width : images->width;
+    box.bottom = height < images->height ? height : images->height;
+    box.back = 1;
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COMMON,
+                                   D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &from, &box);
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COPY_DEST,
+                                   D3D12_RESOURCE_STATE_COMMON);
+}
+
 void d3d12_output_images_destroy(d3d12_output_images_t* images, d3d12_device_t* device) {
     uint32_t i;
     if (device->queue) {

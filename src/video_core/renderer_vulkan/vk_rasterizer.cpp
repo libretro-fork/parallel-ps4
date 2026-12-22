@@ -2836,39 +2836,13 @@ void Rasterizer::UpdateViewportScissorState() const {
 
     // What the registers say, worked out where the Direct3D 12 renderer's are too
     // (amdgpu/viewports.h)
-    const bool enable_offset = !regs.window_scissor.window_offset_disable;
-    const AmdGpu::ViewportControl& vp_ctl = regs.viewport_control;
     amdgpu_viewport_regs_t in;
-    in.screen_scissor[0] = regs.screen_scissor.top_left_x;
-    in.screen_scissor[1] = regs.screen_scissor.top_left_y;
-    in.screen_scissor[2] = regs.screen_scissor.bottom_right_x;
-    in.screen_scissor[3] = regs.screen_scissor.bottom_right_y;
-    in.window_scissor[0] = s16(regs.window_scissor.top_left_x);
-    in.window_scissor[1] = s16(regs.window_scissor.top_left_y);
-    in.window_scissor[2] = s16(regs.window_scissor.bottom_right_x);
-    in.window_scissor[3] = s16(regs.window_scissor.bottom_right_y);
-    in.generic_scissor[0] = s16(regs.generic_scissor.top_left_x);
-    in.generic_scissor[1] = s16(regs.generic_scissor.top_left_y);
-    in.generic_scissor[2] = s16(regs.generic_scissor.bottom_right_x);
-    in.generic_scissor[3] = s16(regs.generic_scissor.bottom_right_y);
-    in.window_offset_x = enable_offset ? s16(regs.window_offset.window_x_offset) : s16(0);
-    in.window_offset_y = enable_offset ? s16(regs.window_offset.window_y_offset) : s16(0);
-    in.viewport_control = static_cast<u8>((vp_ctl.xscale_enable ? AMDGPU_VIEWPORT_XSCALE : 0u) |
-                                          (vp_ctl.xoffset_enable ? AMDGPU_VIEWPORT_XOFFSET : 0u) |
-                                          (vp_ctl.yscale_enable ? AMDGPU_VIEWPORT_YSCALE : 0u) |
-                                          (vp_ctl.yoffset_enable ? AMDGPU_VIEWPORT_YOFFSET : 0u) |
-                                          (vp_ctl.zscale_enable ? AMDGPU_VIEWPORT_ZSCALE : 0u) |
-                                          (vp_ctl.zoffset_enable ? AMDGPU_VIEWPORT_ZOFFSET : 0u));
-    in.viewport_scissors_on = regs.mode_control.vport_scissor_enable;
-    in.clip_disabled = regs.IsClipDisabled();
-    in.clip_minus_w_to_w = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
+    regs.DescribeViewports(&in);
     in.depth_range_unrestricted = instance.IsDepthRangeUnrestrictedSupported();
     in.max_viewport_width = instance.GetMaxViewportWidth();
     in.max_viewport_height = instance.GetMaxViewportHeight();
     in.scale_num = target_scale_num;
     in.scale_den = target_scale_den;
-    in.viewports = &regs.viewports[0].xscale;
-    in.viewport_scissors = regs.viewport_scissors;
 
     amdgpu_viewport_t set[AmdGpu::NUM_VIEWPORTS];
     const u32 count = amdgpu_viewports(&in, set);

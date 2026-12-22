@@ -219,6 +219,11 @@ public:
     u64 StageHash(u32 stage) const {
         return graphics_key.stage_hashes[stage];
     }
+    /// What the refresh worked out of the registers for a draw's pipeline: its targets, their
+    /// blending, its samples
+    const GraphicsPipelineKey& GraphicsKey() const {
+        return graphics_key;
+    }
     u64 ComputeStageHash() const {
         return compute_key.value;
     }

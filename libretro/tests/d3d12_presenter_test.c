@@ -22,7 +22,10 @@
 #include <string.h>
 
 #include "core/libraries/videoout/buffer.h"
+#include "shader_recompiler/backend/dxil/dxil_host.h"
 #include "video_core/gpu_backend.h"
+#include "video_core/renderer_d3d12/d3d12_draws.h"
+#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 static int failures;
 
@@ -167,14 +170,13 @@ static void host_frames_not_shared(const char* why) {
     not_shared_told++;
 }
 
-static const gpu_d3d12_host_t host = {host_take_game_size,     host_default_size,
-                                      host_set_game_size,      host_acquire_frame_slot,
-                                      host_publish_frame_slot, host_release_frame_slot,
-                                      host_push_frame,         host_frames_not_shared,
-                                      host_frames_wanted,      host_frontend_adapter,
-                                      host_game_size_pending,  host_frame_images,
-                                      host_share_images,       host_frames_shared,
-                                      host_acquire_image,      host_push_image};
+static const gpu_d3d12_host_t host = {
+    host_take_game_size,     host_default_size,       host_set_game_size,
+    host_acquire_frame_slot, host_publish_frame_slot, host_release_frame_slot,
+    host_push_frame,         host_frames_not_shared,  host_frames_wanted,
+    host_frontend_adapter,   host_game_size_pending,  host_frame_images,
+    host_share_images,       host_frames_shared,      host_acquire_image,
+    host_push_image};
 
 /* Every pixel shown is black with nothing through it, and the bytes after are untouched */
 static int shown_is_black(uint32_t width, uint32_t height) {
@@ -189,6 +191,203 @@ static int shown_is_black(uint32_t width, uint32_t height) {
         }
     }
     return shown_pixels != slot_memory || slot_memory[(size_t)width * height * 4u] == 0xee;
+}
+
+/* A renderer that draws: the stand-in describes a draw over the whole of the buffer the game
+ * shows, of one colour, and a fill that clears it */
+#define DRAWN_ADDRESS ((uint64_t)0x4000)
+#define DRAWN_META ((uint64_t)0x5000)
+static d3d12_shader_t* drawn_vertex;
+static d3d12_shader_t* drawn_pixel;
+static unsigned draws_started, draws_stopped, memory_reads;
+static int describe_result;
+
+static d3d12_shader_t* host_shader(int pixel) {
+    static const uint32_t colour[4] = {0x3f800000u, 0x3f000000u, 0, 0x3f800000u};
+    static unsigned char container[8192];
+    static dxil_emit_result_t result;
+    const size_t scratch_size = dxil_host_scratch_size();
+    void* const scratch = malloc(scratch_size);
+    d3d12_shader_t* shader = NULL;
+    size_t size;
+    if (!scratch) {
+        return NULL;
+    }
+    memset(&result, 0, sizeof(result));
+    result.shader.kind = pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX;
+    size = pixel
+               ? dxil_host_colour_pixel(container, sizeof(container), scratch, scratch_size, colour)
+               : dxil_host_fullscreen_vertex(container, sizeof(container), scratch, scratch_size);
+    if (size) {
+        shader = d3d12_shader_create(container, size, &result);
+    }
+    free(scratch);
+    return shader;
+}
+
+static int host_draws_start(const struct d3d12_device* device) {
+    check(device != NULL, "the device draws are made on is given");
+    draws_started++;
+    drawn_vertex = host_shader(0);
+    drawn_pixel = host_shader(1);
+    return drawn_vertex && drawn_pixel;
+}
+
+static void host_draws_stop(void) {
+    draws_stopped++;
+    d3d12_shader_free(drawn_vertex);
+    d3d12_shader_free(drawn_pixel);
+    drawn_vertex = NULL;
+    drawn_pixel = NULL;
+}
+
+static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset) {
+    (void)is_indexed;
+    (void)index_offset;
+    if (describe_result != D3D12_DRAWN) {
+        return describe_result;
+    }
+    draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = 1;
+    draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = 2;
+    draw->key.target_count = 1;
+    draw->key.target_formats[0] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    draw->key.target_number_formats[0] = LIVERPOOL_NUMBER_SRGB;
+    draw->key.target_write_masks[0] = 0xf;
+    draw->key.logic_op = LIVERPOOL_LOGIC_COPY;
+    draw->key.sample_count = 1;
+    draw->key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    draw->key.depth_clip_enable = 1;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader = drawn_vertex;
+    draw->stages[D3D12_PIPELINE_STAGE_PIXEL].shader = drawn_pixel;
+    draw->targets[0].address = DRAWN_ADDRESS;
+    draw->targets[0].meta_address = DRAWN_META;
+    draw->targets[0].width = 100;
+    draw->targets[0].height = 40;
+    draw->targets[0].clear_colour[2] = 1.0f;
+    draw->targets[0].clear_colour[3] = 1.0f;
+    /* The left half */
+    draw->viewports[0].y = 40.0f;
+    draw->viewports[0].width = 100.0f;
+    draw->viewports[0].height = -40.0f;
+    draw->viewports[0].max_depth = 1.0f;
+    draw->viewports[0].scissor_width = 50;
+    draw->viewports[0].scissor_height = 40;
+    draw->viewport_count = 1;
+    draw->vertex_count = 3;
+    draw->instance_count = 1;
+    return D3D12_DRAWN;
+}
+
+static uint32_t host_describe_fill(uint64_t* addresses, uint32_t room,
+                                   int (*is_meta)(void* ctx, uint64_t address), void* ctx) {
+    check(room >= 1 && is_meta(ctx, DRAWN_META) && !is_meta(ctx, DRAWN_META + 1),
+          "where a target's tiles are described is known");
+    addresses[0] = DRAWN_META;
+    return 1;
+}
+
+static void host_read_memory(void* to, uint64_t address, uint64_t size) {
+    memory_reads++;
+    memcpy(to, (const void*)(size_t)address, (size_t)size);
+}
+
+static int host_waits_for_shaders(void) {
+    return 1;
+}
+
+/* What is shown is blue, green, red: @left of the first fifty columns, @right of the rest */
+static int shown_halves(const uint8_t* left, const uint8_t* right) {
+    size_t i;
+    if (!shown_pixels || shown_size[0] != 100 || shown_size[1] != 40) {
+        return 0;
+    }
+    for (i = 0; i < 4000; i++) {
+        const uint8_t* const wanted = i % 100 < 50 ? left : right;
+        const uint8_t* const pixel = shown_pixels + i * 4;
+        if (abs((int)pixel[0] - wanted[0]) > 1 || abs((int)pixel[1] - wanted[1]) > 1 ||
+            abs((int)pixel[2] - wanted[2]) > 1) {
+            printf("d3d12_presenter_test: pixel %u is %u %u %u\n", (unsigned)i, pixel[0], pixel[1],
+                   pixel[2]);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void run_drawing(void) {
+    /* One half linear is 188 as sRGB stores it, and is shown as it is stored */
+    static const uint8_t drawn[3] = {0, 188, 255};
+    static const uint8_t cleared[3] = {255, 0, 0};
+    gpu_d3d12_host_t drawing = host;
+    struct BufferAttributeGroup group;
+    gpu_presenter_t* presenter;
+    gpu_rasterizer_t* rasterizer;
+    char progress[256];
+    unsigned i;
+    drawing.draws_start = host_draws_start;
+    drawing.draws_stop = host_draws_stop;
+    drawing.describe_draw = host_describe_draw;
+    drawing.describe_fill = host_describe_fill;
+    drawing.read_memory = host_read_memory;
+    drawing.waits_for_shaders = host_waits_for_shaders;
+    game_size_new = 0;
+    presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
+    if (!presenter) {
+        check(0, "a renderer that draws");
+        return;
+    }
+    check(draws_started == 1, "the core is asked to describe draws");
+    memset(&group, 0, sizeof(group));
+    group.attrib.width = 100;
+    group.attrib.height = 40;
+    gpu_presenter_register_surface(presenter, &group, DRAWN_ADDRESS);
+    if (!gpu_d3d12_presenter_draws(presenter)) {
+        /* This Direct3D 12 takes no DXIL (vkd3d): black, as before */
+#ifdef _WIN32
+        check(0, "draws can be made here");
+#endif
+        check(draws_stopped == 1, "draws that cannot be made: the core is told");
+        gpu_presenter_present(
+            presenter, gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
+        check(shown_is_black(100, 40), "and the picture is black");
+        gpu_presenter_destroy(presenter);
+        return;
+    }
+    rasterizer = gpu_d3d12_presenter_rasterizer(presenter);
+    gpu_presenter_present(presenter,
+                          gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
+    check(shown_is_black(100, 40), "nothing drawn into the buffer yet: black");
+    for (i = 0; i < 20; i++) {
+        gpu_rasterizer_draw(rasterizer, 0, 0);
+        gpu_rasterizer_on_submit(rasterizer);
+        gpu_presenter_present(
+            presenter, gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
+        if (!shown_halves(drawn, cleared)) {
+            check(0, "what was drawn is shown, over the colour the target was cleared to");
+            break;
+        }
+    }
+    check(!gpu_rasterizer_occlusion_dump(rasterizer, 0, 0),
+          "draws are not counted: the caller is to say that queries saw them");
+    /* Another buffer has had nothing drawn into it */
+    gpu_presenter_present(
+        presenter, gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS + 0x100, 0), 0, 1);
+    check(shown_is_black(100, 40), "a buffer not drawn into is black");
+    /* A dispatch that writes where the tiles are described clears it at the next draw; a draw
+     * left out draws nothing, and is counted */
+    gpu_rasterizer_dispatch_direct(rasterizer);
+    describe_result = D3D12_DRAW_CLIP_SPACE;
+    gpu_rasterizer_draw(rasterizer, 0, 0);
+    describe_result = D3D12_DRAWN;
+    gpu_rasterizer_describe_progress(rasterizer, progress, sizeof(progress));
+    check(strstr(progress, "drawn 20") && strstr(progress, "clip space 1"),
+          "what was drawn and what was left out, as text");
+    gpu_rasterizer_draw(rasterizer, 0, 0);
+    gpu_presenter_present(presenter,
+                          gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
+    check(shown_halves(drawn, cleared), "cleared and drawn again");
+    gpu_presenter_destroy(presenter);
+    check(draws_stopped == 1, "the core is told that no more is drawn");
 }
 
 static unsigned in_order_ran;
@@ -218,7 +417,8 @@ int main(void) {
         return 0;
     }
     gpu_d3d12_presenter_adapter(presenter, frontend_luid);
-    check(gpu_presenter_prepare_last_frame(presenter) == NULL, "no frame shown yet, none to repeat");
+    check(gpu_presenter_prepare_last_frame(presenter) == NULL,
+          "no frame shown yet, none to repeat");
     check(!gpu_presenter_is_hdr_supported(presenter), "no HDR until the output pass is written");
 
     /* A blank frame at the size shown before the game says its own */
@@ -296,6 +496,8 @@ int main(void) {
     gpu_presenter_destroy(presenter);
     check(released == 0, "no place was taken and not used");
     check(shares == 0 && images_pushed == 0, "no frame was handed over that was not asked for");
+    run_drawing();
+    shown_pixels = NULL;
     if (getenv("D3D12_TEST_NO_SHARED_IMAGES")) {
         /* A driver with no memory another device opens (the software one, under
          * vkd3d-proton): the hand-over is not run there */
@@ -345,8 +547,8 @@ int main(void) {
     for (i = 0; i < 9; i++) {
         gpu_presenter_present(presenter, frame, 0, 1);
     }
-    check(shares == 1 && images_pushed == 10 && image_pushed[0] == 4 &&
-              image_pushed[1] == 64 && image_pushed[2] == 32 && published == 1,
+    check(shares == 1 && images_pushed == 10 && image_pushed[0] == 4 && image_pushed[1] == 64 &&
+              image_pushed[2] == 32 && published == 1,
           "frame after frame handed over, the images as they were sent");
     check(gpu_presenter_prepare_last_frame(presenter) == frame, "the frame shown is the last");
     /* The frontend's side gives up: frames are read back from the same images */

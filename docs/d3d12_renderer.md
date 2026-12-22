@@ -561,7 +561,7 @@ the held/busy protocol do not change.
    C (`d3d12_draw_t`: the pipeline key's registers, each stage's shader and the memory its
    buffers are in, the attributes, the targets' places, the viewports, the indices) and does
    all of it. Its targets are found by the game's address or made; what is not drawn into for
-   ten seconds is let go. Its pipeline is found, or asked of a thread of its own
+   600 frames is let go. Its pipeline is found, or asked of a thread of its own
    (`d3d12_pipeline_maker.c`) and the draw left out until it is there. Its vertices, indices
    and constants are copied into the upload buffer, of the vertices only those its indices
    reach. When a batch has filled a ring it is given to the GPU and the draw begun again.
@@ -575,9 +575,35 @@ the held/busy protocol do not change.
    offset. Such draws are left out, but for the textures, and counted by reason. Two targets
    of different sizes or formats at one address are two images with nothing shared.
 
-   **To do, in that order:** the Direct3D 12 renderer's front made and asked at each draw, and
-   the description filled in from the registers (geometry on screen); the warm-up from the
-   records; textures; the buffer arenas.
+   **In the tree, a game's draws described.** The front is made for this renderer when its
+   device is (`D3D12DrawsStart`, `liverpool.cpp`): its modules are the translated program as
+   `d3d12_shader.c` keeps it, its profile what the device says it has. At each draw
+   (`D3D12DescribeDraw`) the front is asked for the stages, and the description is filled in
+   from the registers with the arithmetic the Vulkan renderer has (`Regs::DescribeViewports`,
+   the pipeline key's targets and blending). The core's C++ is reached through the functions
+   in `gpu_d3d12_host_t`, as the rest is. The game's memory is read through its page table,
+   so an address with nothing behind it reads as nought. With shaders waited for, a draw
+   waits for its shaders and its pipeline; else it is left out until they are made.
+
+   A target the console clears by its tile metadata (HTILE, CMASK) is cleared at the next draw
+   into it: when the GPU fills that memory, or a dispatch does that only fills
+   (`D3D12DescribeFill`, the Vulkan renderer's rule). No other dispatch is done.
+
+   The picture shown is what was drawn into the buffer the game shows: copied into an image
+   of the frame's own on the drawing thread, and from there into the frontend's on the
+   presenting one. The presenter's test draws, clears and shows through all of it on the wine
+   rig, with a stand-in for the description; the C++ that makes the description is built and
+   has not been run.
+
+   Also left out, and counted: positions given in pixels (clipping off) and depth from -w to
+   w, which the translator does not turn round; the console's own passes over its targets
+   (resolves, decompressions, copies). Most games end a frame with a rectangle that samples
+   what was drawn, so **with these left out the picture shown stays black in such a game**,
+   whatever was drawn before: rectangles and textures are what comes next.
+
+   **To do, in that order:** rectangles; textures, those drawn into first; clip space and
+   viewports the other way up in the translator; written buffers and dispatches; the warm-up
+   from the records; the buffer arenas.
 8. The host passes in DXIL.
 
 ## What can be checked where

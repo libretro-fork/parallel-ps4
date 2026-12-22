@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
+#include "shader_recompiler/backend/dxil/dxil_emit.h"
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/instruction.h"
 #include "shader_recompiler/info.h"
@@ -46,5 +48,20 @@ struct FlatProgram {
 /// backend takes the program.
 void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
                     const RuntimeInfo* runtime_info = nullptr);
+
+/// What the DXIL translator is given and gives, for one program
+struct DxilTranslation {
+    FlatProgram flat;
+    std::vector<u64> storage;
+    std::vector<u64> scratch;
+    std::vector<u8> container;
+    /// Too big for the stack
+    std::unique_ptr<dxil_emit_result_t> result;
+    const dxil_module_t* module{};
+};
+
+/// @flat, filled in, made a DXIL container (its size is returned) with what is said of it in
+/// result. 0 if the translator does not take it.
+size_t TranslateToDxil(DxilTranslation& translation);
 
 } // namespace Shader::IR

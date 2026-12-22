@@ -520,11 +520,20 @@ for san in address,undefined thread; do
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
             -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
             -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
-            -Isrc -I$L/include libretro/tests/d3d12_presenter_test.c \
-            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_device.c \
-                d3d12_commands.c d3d12_output_images.c d3d12_guids.c) -o "$OUT/$name" \
-            -lvkd3d-utils -lvkd3d
-        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
+            -Isrc -isystem $L/include libretro/tests/d3d12_presenter_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_output_images.c \
+                d3d12_image.c d3d12_stream_buffer.c d3d12_descriptors.c d3d12_ring.c \
+                d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
+                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_shader.c \
+                liverpool_to_d3d12.c d3d12_guids.c) \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+                dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
+                dxil_bitstream.c) \
+            src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
+            $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
+            $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A draw with a translated shader, end to end. This vkd3d takes no DXIL, so here it
         # is built, gets as far as the pipeline and says so; the wine rig below draws it.
         name=d3d12_draw_test-$(echo $san | tr , -)

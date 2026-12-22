@@ -52,6 +52,40 @@ void Regs::SetDefaults() {
     reg_array[ContextRegWordOffset + 0x0317] = 0x00000010u;
 }
 
+void Regs::DescribeViewports(amdgpu_viewport_regs* out) const {
+    const bool enable_offset = !window_scissor.window_offset_disable;
+    const ViewportControl& vp_ctl = viewport_control;
+    amdgpu_viewport_regs_t& in = *out;
+    memset(&in, 0, sizeof(in));
+    in.screen_scissor[0] = screen_scissor.top_left_x;
+    in.screen_scissor[1] = screen_scissor.top_left_y;
+    in.screen_scissor[2] = screen_scissor.bottom_right_x;
+    in.screen_scissor[3] = screen_scissor.bottom_right_y;
+    in.window_scissor[0] = s16(window_scissor.top_left_x);
+    in.window_scissor[1] = s16(window_scissor.top_left_y);
+    in.window_scissor[2] = s16(window_scissor.bottom_right_x);
+    in.window_scissor[3] = s16(window_scissor.bottom_right_y);
+    in.generic_scissor[0] = s16(generic_scissor.top_left_x);
+    in.generic_scissor[1] = s16(generic_scissor.top_left_y);
+    in.generic_scissor[2] = s16(generic_scissor.bottom_right_x);
+    in.generic_scissor[3] = s16(generic_scissor.bottom_right_y);
+    in.window_offset_x = enable_offset ? s16(window_offset.window_x_offset) : s16(0);
+    in.window_offset_y = enable_offset ? s16(window_offset.window_y_offset) : s16(0);
+    in.viewport_control = static_cast<u8>((vp_ctl.xscale_enable ? AMDGPU_VIEWPORT_XSCALE : 0u) |
+                                          (vp_ctl.xoffset_enable ? AMDGPU_VIEWPORT_XOFFSET : 0u) |
+                                          (vp_ctl.yscale_enable ? AMDGPU_VIEWPORT_YSCALE : 0u) |
+                                          (vp_ctl.yoffset_enable ? AMDGPU_VIEWPORT_YOFFSET : 0u) |
+                                          (vp_ctl.zscale_enable ? AMDGPU_VIEWPORT_ZSCALE : 0u) |
+                                          (vp_ctl.zoffset_enable ? AMDGPU_VIEWPORT_ZOFFSET : 0u));
+    in.viewport_scissors_on = mode_control.vport_scissor_enable;
+    in.clip_disabled = IsClipDisabled();
+    in.clip_minus_w_to_w = clipper_control.clip_space == ClipSpace::MinusWToW;
+    in.scale_num = 1;
+    in.scale_den = 1;
+    in.viewports = &viewports[0].xscale;
+    in.viewport_scissors = viewport_scissors;
+}
+
 #define GFX6_3D_REG_INDEX(field_name) (offsetof(AmdGpu::Regs, field_name) / sizeof(u32))
 
 static_assert(GFX6_3D_REG_INDEX(ps_program) == 0x2C08);
