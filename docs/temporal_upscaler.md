@@ -6,6 +6,18 @@ to render at, and hands over, beside each frame's picture, its depth and its mot
 The same interface is in beetle-psx, parallel-dc and parallel-n64; this is how it is done
 here, and how far it has got.
 
+## Both renderers
+
+It is for the Vulkan renderer and the Direct3D 12 renderer alike. The interface names a
+frame's images in the context's own terms (a `VkImage` with a view and a layout; an
+`ID3D12Resource` with its state), and the core asks for it beside either context. What is
+not the device's is written once, in C89, and used by both: the core's side
+(`libretro/gpu_upscaler.c`), the matching of draws (`amdgpu/draw_match.c`), the choice of
+the frame's depth target. What is the device's (the image of motion vectors, the copy of
+the depth, the second draw, the vertex shader variant in SPIR-V and in DXIL) is made for
+the Vulkan renderer first, because it draws; the Direct3D 12 renderer gets each piece as
+its draw path gets there, and a step below is not done until both have it.
+
 ## What is different here
 
 - **Two processes.** The libretro core talks to the frontend; the emulator, in its own process,
@@ -65,10 +77,17 @@ Three ways of getting motion vectors were weighed, each read against the code.
    itself (flags, frame time) beside its size; the core hands them over. Motion vectors
    nought and the upscaler told to start over at every frame, until they are real.
 4. The frame's main depth target chosen and copied.
-5. The matching of draws (`amdgpu/draw_match.c`, C89, with its test).
+5. **In the tree: the matching of draws** (`amdgpu/draw_match.c`, C89, for both renderers).
+   A draw is given a run of places in a buffer of positions, and the run the draw of the
+   frame before with the same signature and ordinal stored its own in, when there is one of
+   the same size. The buffer is two frames' halves; a cut (`draw_match_reset`) leaves
+   nothing matched until a whole frame is in. Made once at full size, nothing allocated as
+   draws are made, a draw matched in a step or two of a table. Nothing calls it yet.
 6. The vertex shader variant in the SPIR-V backend, the motion image as one more attachment
    of the pass, the second draw.
-7. The same on the Direct3D 12 renderer, once it draws.
+7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer, as its draw path reaches them: the
+   vertex shader variant in the DXIL translator, the motion image and the depth copy as
+   Direct3D 12 resources shared with the frontend's device.
 
 ## What can be checked where
 

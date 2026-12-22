@@ -721,6 +721,11 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/
     -Isrc libretro/tests/vk_heap_device_test.c src/video_core/renderer_vulkan/vk_heap.c \
     -o "$OUT/vk_heap_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/vk_heap_device_test"
+# Motion vectors for the frontend's temporal upscaler: which draw of the frame before a draw is
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc libretro/tests/draw_match_test.c \
+    src/video_core/amdgpu/draw_match.c -o "$OUT/draw_match_test"
+"$OUT/draw_match_test"
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \
