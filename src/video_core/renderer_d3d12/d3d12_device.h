@@ -67,6 +67,9 @@ void d3d12_device_destroy(d3d12_device_t* device);
  * far. */
 uint64_t d3d12_device_mark(d3d12_device_t* device);
 
+/* The mark the GPU has got to: asked of the fence, no wait. */
+uint64_t d3d12_device_completed(const d3d12_device_t* device);
+
 /* Whether the GPU has got to @mark: asked of the fence, no wait. */
 int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark);
 

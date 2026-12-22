@@ -408,6 +408,22 @@ the held/busy protocol do not change.
      copied. It names the adapter and driver the blob is good for: on another the key is
      still read, so the pipeline is made ahead all the same, and the blob left aside.
 
+   **In the tree, a fourth part** (C89): what a draw's data and descriptors are put in.
+   - `d3d12_ring.c`: room handed out in a circle, numbers only. A piece is free when no
+     batch the GPU is not done with was given any of it; the caller says how far the GPU
+     has got and is told to submit its batch, or which mark a piece is free at.
+   - `d3d12_stream_buffer.c`: the upload buffer, made and mapped once, written straight
+     into (vertices, indices and constants that are not read from where the game has them;
+     texture uploads). The GPU's fence is asked, not waited on; the one wait is when the
+     circle comes round to what the GPU still reads, which its size is to keep from
+     happening.
+   - `d3d12_descriptors.c`: the heap shaders read buffers and images from, a draw's tables
+     taken from it in a circle the same way; sampler tables, each set of samplers a stage
+     uses written into the sampler heap once and found again by what it holds (Direct3D 12
+     lets shaders read 2048 sampler descriptors, no more); and descriptors only the CPU
+     names (target and depth views, views kept for copying), taken and given back.
+   All made once at full size: nothing is allocated as draws are made.
+
    **To do:** the compiler thread's jobs for this renderer and the warm-up from the records
    at the game's start (both shared with the Vulkan renderer's, to be moved down); the
    vertex input from the fetch shader; the buffer and texture caches; descriptors; the draw
@@ -448,7 +464,10 @@ two stages' resources, has vkd3d make the root signature, and reads the state a 
 to (no pipeline is made there: vkd3d takes no DXIL; the Windows check program makes one
 from a key with the renderer's own two shaders, and again from the driver's blob);
 `d3d12_pipeline_cache_test` fills the table to its last entry and reads records back whole,
-cut short, and on another adapter; and the emulator's side
+cut short, and on another adapter; `d3d12_ring_test` hands out a circle 200000 times at
+random against a record of who holds every unit of it; `d3d12_resources_test` writes into
+the upload buffer, has the GPU copy it and reads it back, round the buffer's end eleven
+times, and takes tables and sampler tables from real heaps; and the emulator's side
 of the hand-over (images made when the game's size is known, handles sent once, frames drawn
 into the image said and published with no copy, read back again when the other side gives
 up, each reason not to share said once). The distribution's vkd3d is old: it has no shared

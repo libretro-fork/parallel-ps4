@@ -494,6 +494,14 @@ for san in address,undefined thread; do
         done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
+    # Room handed out in a circle, the bookkeeping of the Direct3D 12 renderer's upload
+    # buffer and descriptor heap: by hand and at random against a record of who holds what
+    name=d3d12_ring_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+        -Wno-long-long -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/d3d12_ring_test.c src/video_core/renderer_d3d12/d3d12_ring.c \
+        -o "$OUT/$name"
+    "$OUT/$name"
     # The Direct3D 12 renderer's device, command batches and output images, run for real:
     # through vkd3d (Direct3D 12 made of Vulkan) where its headers and libraries are, over
     # the software Vulkan driver the suite is given. A machine without them skips it.
@@ -526,6 +534,18 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_pipeline.c liverpool_to_d3d12.c \
                 d3d12_device.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
+        # The upload buffer and the descriptors, on the device: data copied by the GPU and
+        # read back round the buffer's end, tables taken, sampler tables found again
+        name=d3d12_resources_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_resources_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_stream_buffer.c \
+                d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
+                liverpool_to_d3d12.c d3d12_guids.c) $L/encodings/encoding_xxh3.c \
+            $L/features/features_cpu.c -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
         # The table of pipelines and the record one is kept in between runs: no device
         name=d3d12_pipeline_cache_test-$(echo $san | tr , -)
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \

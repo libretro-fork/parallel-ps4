@@ -77,6 +77,16 @@ static INLINE D3D12_CPU_DESCRIPTOR_HANDLE d3d12_heap_cpu_start(ID3D12DescriptorH
     return start;
 }
 
+/* And where it starts for the GPU, of a heap shaders read: the same */
+typedef D3D12_GPU_DESCRIPTOR_HANDLE*(STDMETHODCALLTYPE* d3d12_heap_gpu_start_fn)(
+    ID3D12DescriptorHeap* heap, D3D12_GPU_DESCRIPTOR_HANDLE* out);
+
+static INLINE D3D12_GPU_DESCRIPTOR_HANDLE d3d12_heap_gpu_start(ID3D12DescriptorHeap* heap) {
+    D3D12_GPU_DESCRIPTOR_HANDLE start;
+    ((d3d12_heap_gpu_start_fn)heap->lpVtbl->GetGPUDescriptorHandleForHeapStart)(heap, &start);
+    return start;
+}
+
 /* The adapter a device is on, 8 bytes. The method is built the same way. */
 typedef LUID*(STDMETHODCALLTYPE* d3d12_adapter_luid_fn)(ID3D12Device* device, LUID* out);
 

@@ -225,6 +225,10 @@ uint64_t d3d12_device_mark(d3d12_device_t* device) {
     return device->fence_submitted;
 }
 
+uint64_t d3d12_device_completed(const d3d12_device_t* device) {
+    return ID3D12Fence_GetCompletedValue(device->fence);
+}
+
 int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark) {
     return ID3D12Fence_GetCompletedValue(device->fence) >= mark;
 }
