@@ -570,8 +570,8 @@ the held/busy protocol do not change.
    show. The test (`d3d12_draws_test.c`, drawn on the wine rig) describes draws and compares
    every pixel.
 
-   What it does not do: textures (a shader reads nought from one), written buffers and
-   images, and an instance's number with an offset. Such draws are left out, but for the textures, and counted by reason. Two targets
+   What it does not do: textures from the game's memory (a shader reads nought from one),
+   written buffers and images, and an instance's number with an offset. Such draws are left out, but for the textures, and counted by reason. Two targets
    of different sizes or formats at one address are two images with nothing shared.
 
    **In the tree, a game's draws described.** The front is made for this renderer when its
@@ -605,13 +605,25 @@ the held/busy protocol do not change.
    shader's permutation (`HwVertexRuntimeInfo`), so a shader that needs none has nothing
    added. A point's size is not written: Direct3D's points are a pixel.
 
-   Also left out, and counted: the console's own passes over its targets (resolves,
-   decompressions, copies). Most games end a frame with a rectangle that samples what was
-   drawn: it is drawn now, and reads nought until there are textures, so **the picture shown
-   stays black in such a game**.
+   **In the tree, textures that were drawn into.** A texture is known by its address
+   (`d3d12_draw_image_t`): when a target was drawn there, the target is what is sampled, its
+   depth or its stencil when that is the address given. Of several at one address it is one
+   of the texture's size, and of those the last drawn into. A target cleared by its metadata
+   and not drawn into since is cleared before it is read. A depth target that is only tested
+   against can be sampled by the same draw (a second, read-only view of it). The eight-bit
+   colour formats and `R32` can be read under another number format of their family; others
+   are read as they were drawn. The samplers are the game's, with their border colours.
 
-   **To do, in that order:** textures, those drawn into first; written buffers and dispatches;
-   the warm-up from the records; the buffer arenas.
+   Reads as nought: a texture nothing was drawn into, a target the draw itself writes, and
+   more than the first slice of an array or a cube.
+
+   Also left out, and counted: the console's own passes over its targets (resolves,
+   decompressions, copies).
+
+   **To do, in that order:** textures from the game's memory: untiled (the addressing is
+   `host_spirv.c`'s, in C), kept by address, and made again when the page tracker says the
+   game wrote there; written buffers and dispatches; the warm-up from the records; the buffer
+   arenas.
 8. The host passes in DXIL.
 
 ## What can be checked where

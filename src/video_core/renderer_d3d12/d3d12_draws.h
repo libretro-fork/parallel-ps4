@@ -10,8 +10,9 @@
  * is there; the memory its vertices, indices and constants are in is copied into the upload
  * buffer, only what the draw reads of it; its tables are written and it is recorded.
  *
- * Textures are not read yet: a shader that samples one gets nothing (zeros). Draws whose
- * shaders write buffers or images are left out.
+ * A texture that has been drawn into is sampled where it was drawn. One that is only in the
+ * game's memory is not read yet: a shader that samples it gets nought. Draws whose shaders
+ * write buffers or images are left out.
  *
  * The drawing thread's. It has a view of the device of its own (d3d12_device_share). Nothing
  * is allocated as draws are made but a target or a pipeline met for the first time. */
@@ -39,11 +40,34 @@ typedef struct d3d12_draw_buffer {
     uint32_t is_host; /* it is the core's own, not the game's memory: read as it is */
 } d3d12_draw_buffer_t;
 
+/* A texture a stage samples, as its descriptor has it. It is known by its address: what was
+ * drawn into there is what is sampled. */
+typedef struct d3d12_draw_image {
+    uint64_t address; /* 0: none */
+    uint32_t width;
+    uint32_t height;
+    uint16_t format;       /* DXGI_FORMAT */
+    uint8_t number_format; /* the emulated GPU's */
+    uint8_t reserved;
+    uint8_t swizzle[4];        /* what each of red, green, blue and alpha is read from */
+    uint8_t format_swizzle[4]; /* and where the format has those (liverpool_d3d12_format_t) */
+} d3d12_draw_image_t;
+
+/* A sampler, as its two words say it (liverpool_d3d12_sampler) */
+typedef struct d3d12_draw_sampler {
+    uint64_t words[2];
+    float border[4]; /* a custom border's colour */
+} d3d12_draw_sampler_t;
+
 typedef struct d3d12_draw_stage {
     const d3d12_shader_t* shader; /* NULL: no such stage */
     /* By the number the program has for each, which is its register */
     const d3d12_draw_buffer_t* buffers;
     uint32_t buffer_count;
+    const d3d12_draw_image_t* images;
+    uint32_t image_count;
+    const d3d12_draw_sampler_t* samplers;
+    uint32_t sampler_count;
 } d3d12_draw_stage_t;
 
 /* Where a target is in the game's memory, by which it is known, and its size. Its format is
@@ -55,6 +79,7 @@ typedef struct d3d12_draw_target {
      * (d3d12_draws_written): it is then @clear_colour, or the draw's clear depth, at the next
      * draw into it. */
     uint64_t meta_address;
+    uint64_t stencil_address; /* where a depth target has its stencil; 0 for none */
     uint32_t width;
     uint32_t height;
     float clear_colour[4];
@@ -120,6 +145,14 @@ typedef struct d3d12_drawn_target {
     uint32_t used_frame;
     uint64_t last_mark; /* the batch it was last drawn into in; 0: the one being recorded */
     uint64_t meta_address;
+    uint64_t stencil_address;
+    uint32_t view_read_only; /* a depth target's, for a draw that samples it as well */
+    uint32_t last_draw;      /* the last draw it was drawn into in: d3d12_draws_t's count */
+    uint32_t written_draw;   /* the last that could write it */
+    uint8_t number_format;
+    /* What a clear by its metadata makes of it, as the last draw into it had it */
+    float clear_colour[4];
+    float clear_depth;
     int cleared; /* by what was written there: to be made so at the next draw into it */
 } d3d12_drawn_target_t;
 
@@ -143,6 +176,7 @@ typedef struct d3d12_draws {
     d3d12_drawn_target_t* targets;
     uint32_t target_count;
     uint32_t frame;
+    uint32_t draw_count;
     /* What the list being recorded has set */
     ID3D12GraphicsCommandList* list;
     const d3d12_pipeline_t* pipeline;

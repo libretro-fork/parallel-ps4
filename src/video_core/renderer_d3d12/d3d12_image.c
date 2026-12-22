@@ -49,9 +49,8 @@ int d3d12_image_create(d3d12_image_t* image, d3d12_device_t* device,
     memset(&heap, 0, sizeof(heap));
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     if (FAILED(ID3D12Device_CreateCommittedResource(
-            device->device, &heap, D3D12_HEAP_FLAG_NONE, resource_desc,
-            D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource,
-            (void**)&image->resource))) {
+            device->device, &heap, D3D12_HEAP_FLAG_NONE, resource_desc, D3D12_RESOURCE_STATE_COMMON,
+            NULL, &IID_ID3D12Resource, (void**)&image->resource))) {
         memset(image, 0, sizeof(*image));
         return 0;
     }
@@ -90,8 +89,8 @@ uint32_t d3d12_image_subresource(const d3d12_image_t* image, uint32_t mip, uint3
 /* How the device wants a level laid out in a buffer, from @offset on */
 static uint64_t d3d12_image_footprint(const d3d12_image_t* image, d3d12_device_t* device,
                                       uint32_t subresource, uint64_t offset,
-                                      D3D12_PLACED_SUBRESOURCE_FOOTPRINT* placed,
-                                      UINT* row_count, UINT64* row_bytes) {
+                                      D3D12_PLACED_SUBRESOURCE_FOOTPRINT* placed, UINT* row_count,
+                                      UINT64* row_bytes) {
     UINT64 total = 0;
     ID3D12Device_GetCopyableFootprints(device->device, &image->resource_desc, subresource, 1,
                                        offset, placed, row_count, row_bytes, &total);
@@ -114,9 +113,8 @@ int d3d12_image_upload_begin(const d3d12_image_t* image, d3d12_device_t* device,
     if (total == 0 || total == ~(uint64_t)0) {
         return 0;
     }
-    texels = d3d12_stream_buffer_take(stream, device, total,
-                                      D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &offset,
-                                      needs_submit);
+    texels = d3d12_stream_buffer_take(stream, device, total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT,
+                                      &offset, needs_submit);
     if (!texels) {
         return 0;
     }
@@ -191,7 +189,8 @@ void d3d12_image_view_sampled(const d3d12_image_t* image, d3d12_device_t* device
     memset(&desc, 0, sizeof(desc));
     if (image->desc.usage & D3D12_IMAGE_DEPTH) {
         /* Its depth, as the format that reads depth out of the typeless resource */
-        const DXGI_FORMAT depth = liverpool_d3d12_depth_view_format(format);
+        const DXGI_FORMAT depth = view->stencil ? liverpool_d3d12_stencil_view_format(format)
+                                                : liverpool_d3d12_depth_view_format(format);
         if (depth != DXGI_FORMAT_UNKNOWN) {
             format = depth;
         }
@@ -224,6 +223,7 @@ void d3d12_image_view_sampled(const d3d12_image_t* image, d3d12_device_t* device
             desc.Texture2DArray.MipLevels = view->mip_count;
             desc.Texture2DArray.FirstArraySlice = view->first_layer;
             desc.Texture2DArray.ArraySize = view->layer_count;
+            desc.Texture2DArray.PlaneSlice = view->stencil;
         }
         break;
     case D3D12_IMAGE_VIEW_CUBE:
@@ -257,6 +257,7 @@ void d3d12_image_view_sampled(const d3d12_image_t* image, d3d12_device_t* device
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             desc.Texture2D.MostDetailedMip = view->first_mip;
             desc.Texture2D.MipLevels = view->mip_count;
+            desc.Texture2D.PlaneSlice = view->stencil;
         }
         break;
     }

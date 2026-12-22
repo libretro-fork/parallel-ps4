@@ -61,10 +61,10 @@ uint32_t d3d12_image_subresource(const d3d12_image_t* image, uint32_t mip, uint3
 
 /* An upload of one level of one layer, between its two halves */
 typedef struct d3d12_image_upload {
-    uint8_t* texels;    /* where to write the level */
-    uint32_t row_pitch; /* bytes from one row to the next there */
-    uint32_t row_bytes; /* bytes of a row that are texels */
-    uint32_t row_count; /* rows a slice has (of blocks, for a compressed format) */
+    uint8_t* texels;      /* where to write the level */
+    uint32_t row_pitch;   /* bytes from one row to the next there */
+    uint32_t row_bytes;   /* bytes of a row that are texels */
+    uint32_t row_count;   /* rows a slice has (of blocks, for a compressed format) */
     uint32_t slice_count; /* slices the level has: a volume's depth at that level, else 1 */
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
     uint32_t subresource;
@@ -104,7 +104,8 @@ typedef struct d3d12_image_view_desc {
     uint8_t view_kind; /* D3D12_IMAGE_VIEW_* */
     uint8_t first_mip;
     uint8_t mip_count; /* a view shaders sample; a target or written view is of first_mip */
-    uint8_t reserved[3];
+    uint8_t stencil;   /* a sampled view of a depth target: its stencil, in green */
+    uint8_t reserved[2];
     uint16_t first_layer;
     uint16_t layer_count;
     /* For a view shaders sample: liverpool_d3d12_component_mapping; 0 for as it is */

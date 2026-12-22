@@ -1809,12 +1809,16 @@ static void D3D12PushImage(uint32_t image, int generation, uint32_t width, uint3
 
 /// The buffers a stage can have (dxil_emit.h)
 static constexpr u32 D3D12StageBuffers = 64;
+static constexpr u32 D3D12StageImages = DXIL_EMIT_IMAGES_MAX;
+static constexpr u32 D3D12StageSamplers = DXIL_EMIT_SAMPLERS_MAX;
 
 static struct D3D12Front {
     AmdGpu::Liverpool* gpu{};
     std::unique_ptr<Vulkan::PipelineCache> cache;
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
     d3d12_draw_buffer_t buffers[2][D3D12StageBuffers];
+    d3d12_draw_image_t images[2][D3D12StageImages];
+    d3d12_draw_sampler_t samplers[2][D3D12StageSamplers];
     d3d12_vertex_attribute_t attributes[D3D12_PIPELINE_VERTEX_INPUTS];
     float window[4]; ///< x's scale and offset, and y's (DXIL_IR_POSITION_WINDOW)
     /// Modules the front let go of: a pipeline may be in the making of one, so they stay until
@@ -1931,6 +1935,60 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
     return true;
 }
 
+/// The textures and samplers of a stage, by the program's own numbers for them. False if it has
+/// too many.
+static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& info,
+                               d3d12_draw_image_t* images, d3d12_draw_sampler_t* samplers,
+                               d3d12_draw_stage_t* stage) {
+    if (info.images.size() > D3D12StageImages || info.samplers.size() > D3D12StageSamplers) {
+        return false;
+    }
+    u32 count = 0;
+    for (const Shader::ImageResource& desc : info.images) {
+        d3d12_draw_image_t& out = images[count++];
+        out = {};
+        const AmdGpu::Image tsharp = desc.GetSharp(info);
+        liverpool_d3d12_format_t format;
+        if (tsharp.Address() == 0 ||
+            !liverpool_d3d12_surface_format(static_cast<u32>(tsharp.GetDataFmt()),
+                                            static_cast<u32>(tsharp.GetNumberFmt()), &format)) {
+            continue;
+        }
+        const AmdGpu::CompMapping select = tsharp.DstSelect();
+        out.address = tsharp.Address();
+        out.width = static_cast<u32>(tsharp.width) + 1;
+        out.height = static_cast<u32>(tsharp.height) + 1;
+        out.format = static_cast<u16>(format.format);
+        out.number_format = static_cast<u8>(tsharp.GetNumberFmt());
+        out.swizzle[0] = static_cast<u8>(select.r);
+        out.swizzle[1] = static_cast<u8>(select.g);
+        out.swizzle[2] = static_cast<u8>(select.b);
+        out.swizzle[3] = static_cast<u8>(select.a);
+        memcpy(out.format_swizzle, format.swizzle, sizeof(out.format_swizzle));
+    }
+    stage->images = images;
+    stage->image_count = count;
+    count = 0;
+    for (const Shader::SamplerResource& desc : info.samplers) {
+        d3d12_draw_sampler_t& out = samplers[count++];
+        out = {};
+        const AmdGpu::Sampler ssharp = desc.GetSharp(info);
+        static_assert(sizeof(ssharp) == sizeof(out.words));
+        memcpy(out.words, &ssharp, sizeof(out.words));
+        if (ssharp.border_color_type == AmdGpu::BorderColor::Custom) {
+            const VAddr table = regs.ta_bc_base.Address<VAddr>();
+            if (table != 0) {
+                D3D12ReadMemory(out.border,
+                                table + u64(ssharp.border_color_ptr.Value()) * sizeof(out.border),
+                                sizeof(out.border));
+            }
+        }
+    }
+    stage->samplers = samplers;
+    stage->sampler_count = count;
+    return true;
+}
+
 /// Whether the draw is one of the console's own passes over its targets, which draw nothing
 /// of the game's
 static bool D3D12SpecialDraw(const AmdGpu::Regs& regs) {
@@ -1994,6 +2052,7 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     draw->depth.address = depth ? db.DepthAddress() : db.StencilAddress();
     // A slice of a depth array too: its own number in the address's low bits, which are nought
     draw->depth.address |= regs.depth_view.slice_start & 0xffu;
+    draw->depth.stencil_address = stencil ? db.StencilAddress() : 0;
     draw->depth.meta_address =
         db.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
     draw->depth.width = hint.Valid() ? hint.width : db.Pitch();
@@ -2066,7 +2125,9 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         if (!stage.shader) {
             return D3D12_DRAW_SHADER_REFUSED;
         }
-        if (!D3D12StageResources(regs, *info, d3d12_front.buffers[i], &stage)) {
+        if (!D3D12StageResources(regs, *info, d3d12_front.buffers[i], &stage) ||
+            !D3D12StageTextures(regs, *info, d3d12_front.images[i], d3d12_front.samplers[i],
+                                &stage)) {
             return D3D12_DRAW_SHADER_REFUSED;
         }
         key.stage_hashes[stages[i].to] = front.StageHash(from);
@@ -2235,7 +2296,7 @@ static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
     Core::Memory::Instance()->SetRasterizer(rasterizer);
     LOG_INFO(Render, "%s",
              gpu_d3d12_presenter_draws(made)
-                 ? "The Direct3D 12 renderer: geometry is drawn, without textures yet"
+                 ? "The Direct3D 12 renderer: textures loaded from the game are not drawn yet"
                  : "The Direct3D 12 renderer: it cannot draw here, the picture is black");
     return made;
 }

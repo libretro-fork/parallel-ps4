@@ -21,6 +21,11 @@
 /* A shader's raw view of a buffer starts at a multiple of this */
 #define D3D12_DRAWS_BUFFER_ALIGNMENT 16u
 
+/* A shader reads it, whichever stage's */
+#define D3D12_DRAWS_SAMPLED                                                                        \
+    ((D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |                          \
+                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+
 /* --- The game's picture shown --- */
 
 static dxil_ir_value_t d3d12_draws_value(unsigned type, uint32_t bits) {
@@ -188,7 +193,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         !d3d12_descriptor_pool_create(&draws->colour_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DRAWS_TARGETS) ||
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
-                                      D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS) ||
+                                      D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_pipeline_cache_init(&draws->pipelines) ||
         !d3d12_pipeline_maker_start(&draws->maker, &draws->device) ||
         !d3d12_draws_show_create(draws)) {
@@ -273,6 +278,24 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
 
 /* --- Targets --- */
 
+/* Whether a target of @format is made so that it can be looked at under another number format
+ * of its family. The ones games do that with: a typeless resource can cost the GPU its
+ * compression. */
+static int d3d12_draws_is_mutable(uint16_t format) {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R32_FLOAT:
+    case DXGI_FORMAT_R32_UINT:
+    case DXGI_FORMAT_R32_SINT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* The format whose numbers are those @format stores, without the sRGB curve */
 static uint16_t d3d12_draws_plain_format(uint16_t format) {
     switch (format) {
@@ -294,6 +317,9 @@ static void d3d12_draws_target_drop(d3d12_draws_t* draws, uint32_t number) {
     d3d12_descriptor_pool_give_back(
         (target->image.desc.usage & D3D12_IMAGE_DEPTH) ? &draws->depth_views : &draws->colour_views,
         target->view);
+    if (target->image.desc.usage & D3D12_IMAGE_DEPTH) {
+        d3d12_descriptor_pool_give_back(&draws->depth_views, target->view_read_only);
+    }
     d3d12_image_destroy(&target->image);
     draws->target_count--;
     if (number != draws->target_count) {
@@ -325,8 +351,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
                                    float clear_depth) {
     const uint32_t usage =
         is_depth ? D3D12_IMAGE_DEPTH
-                 : D3D12_IMAGE_TARGET |
-                       (d3d12_draws_plain_format(format) != format ? D3D12_IMAGE_MUTABLE : 0u);
+                 : D3D12_IMAGE_TARGET | (d3d12_draws_is_mutable(format) ? D3D12_IMAGE_MUTABLE : 0u);
     ID3D12GraphicsCommandList* list;
     D3D12_CPU_DESCRIPTOR_HANDLE handle;
     d3d12_drawn_target_t* target;
@@ -380,6 +405,10 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     if (is_depth) {
         handle = d3d12_descriptor_pool_handle(&draws->depth_views, target->view);
         d3d12_image_view_depth(&target->image, &draws->device, &view, 0, handle);
+        target->view_read_only = d3d12_descriptor_pool_take(&draws->depth_views);
+        d3d12_image_view_depth(
+            &target->image, &draws->device, &view, 1,
+            d3d12_descriptor_pool_handle(&draws->depth_views, target->view_read_only));
         d3d12_image_transition(&target->image, list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         ID3D12GraphicsCommandList_ClearDepthStencilView(
             list, handle,
@@ -508,6 +537,129 @@ static void d3d12_draws_null_view(d3d12_draws_t* draws, const dxil_resource_bind
     ID3D12Device_CreateShaderResourceView(draws->device.device, NULL, &desc, descriptor);
 }
 
+/* How the shader reads a texture of @number_format: as whole numbers, with a sign or
+ * without, or as fractions */
+static unsigned d3d12_draws_number_class(unsigned number_format) {
+    return number_format == LIVERPOOL_NUMBER_UINT   ? DXIL_SIGNATURE_UINT32
+           : number_format == LIVERPOOL_NUMBER_SINT ? DXIL_SIGNATURE_SINT32
+                                                    : DXIL_SIGNATURE_FLOAT32;
+}
+
+/* The target that was drawn where the texture is: one of its size before another, and of
+ * those the last drawn into */
+static d3d12_drawn_target_t* d3d12_draws_find_drawn(d3d12_draws_t* draws,
+                                                    const d3d12_draw_image_t* image) {
+    d3d12_drawn_target_t* found = NULL;
+    int found_fits = 0;
+    uint32_t i;
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        int fits;
+        if (target->address != image->address && target->stencil_address != image->address) {
+            continue;
+        }
+        fits =
+            target->image.desc.width == image->width && target->image.desc.height == image->height;
+        if (!found || fits > found_fits ||
+            (fits == found_fits &&
+             draws->draw_count - target->last_draw < draws->draw_count - found->last_draw)) {
+            found = target;
+            found_fits = fits;
+        }
+    }
+    return found;
+}
+
+/* What was cleared by its metadata and not drawn into since is cleared before it is read */
+static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    target->cleared = 0;
+    if (target->image.desc.usage & D3D12_IMAGE_DEPTH) {
+        d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        ID3D12GraphicsCommandList_ClearDepthStencilView(
+            draws->list, d3d12_descriptor_pool_handle(&draws->depth_views, target->view),
+            D3D12_CLEAR_FLAG_DEPTH, target->clear_depth, 0, 0, NULL);
+    } else {
+        d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        ID3D12GraphicsCommandList_ClearRenderTargetView(
+            draws->list, d3d12_descriptor_pool_handle(&draws->colour_views, target->view),
+            target->clear_colour, 0, NULL);
+    }
+}
+
+/* A view of what was drawn where the texture is, in the state to be read. Returns 0 when there
+ * is none the shader can read: nothing drawn there, a texture of another kind, or one this
+ * draw writes. */
+static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
+                                  const d3d12_draw_image_t* image,
+                                  D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
+    /* Red is the second component; the rest nought, nought and one */
+    static const uint8_t from_green[4] = {1, 4, 4, 5};
+    d3d12_drawn_target_t* const target = d3d12_draws_find_drawn(draws, image);
+    /* A target was written with its components where the format has them, so they are read
+     * from there: the texture's own order in the format is for what the game's memory holds */
+    const uint8_t* order = NULL;
+    d3d12_image_view_desc_t view;
+    int multisampled;
+    int is_depth;
+    if (!target || target->written_draw == draws->draw_count) {
+        return 0;
+    }
+    multisampled = resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS ||
+                   resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
+    if (multisampled != (target->image.desc.sample_count > 1)) {
+        return 0;
+    }
+    memset(&view, 0, sizeof(view));
+    switch (resource->kind) {
+    case DXIL_RESOURCE_KIND_TEXTURE_2D:
+    case DXIL_RESOURCE_KIND_TEXTURE_2D_MS:
+        view.view_kind = D3D12_IMAGE_VIEW_2D;
+        break;
+    case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+    case DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY:
+        view.view_kind = D3D12_IMAGE_VIEW_2D_ARRAY;
+        break;
+    default:
+        return 0;
+    }
+    view.mip_count = 1;
+    view.layer_count = 1;
+    is_depth = (target->image.desc.usage & D3D12_IMAGE_DEPTH) != 0;
+    if (is_depth) {
+        if (image->address == target->stencil_address &&
+            liverpool_d3d12_stencil_view_format((DXGI_FORMAT)target->image.desc.format) !=
+                DXGI_FORMAT_UNKNOWN) {
+            view.stencil = 1;
+            order = from_green;
+        }
+        if (d3d12_draws_number_class(image->number_format) !=
+            (unsigned)(view.stencil ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32)) {
+            return 0;
+        }
+    } else if (image->format != target->image.desc.format) {
+        const DXGI_FORMAT family = liverpool_d3d12_typeless_format((DXGI_FORMAT)image->format);
+        if ((target->image.desc.usage & D3D12_IMAGE_MUTABLE) &&
+            family == liverpool_d3d12_typeless_format((DXGI_FORMAT)target->image.desc.format)) {
+            view.format = image->format;
+        } else if (d3d12_draws_number_class(image->number_format) !=
+                   d3d12_draws_number_class(target->number_format)) {
+            return 0;
+        }
+    }
+    view.component_mapping = liverpool_d3d12_component_mapping(image->swizzle, order);
+    if (target->cleared) {
+        d3d12_draws_clear_pending(draws, target);
+    }
+    target->used_frame = draws->frame;
+    target->last_mark = 0;
+    if (!(is_depth && target->last_draw == draws->draw_count)) {
+        /* This draw's own depth target is in a state to be tested against as well */
+        d3d12_image_transition(&target->image, draws->list, D3D12_DRAWS_SAMPLED);
+    }
+    d3d12_image_view_sampled(&target->image, &draws->device, &view, descriptor);
+    return 1;
+}
+
 /* A stage's two tables, written and bound. Returns 0 with *@needs_submit as the rings have
  * it. */
 static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipeline,
@@ -539,6 +691,13 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                              resource->lower < stage->buffer_count
                          ? &stage->buffers[resource->lower]
                          : NULL;
+            if (resource->type == DXIL_RESOURCE_SRV_TYPED && resource->space == 1 &&
+                resource->lower < stage->image_count &&
+                stage->images[resource->lower].address != 0 &&
+                d3d12_draws_drawn_view(draws, resource, &stage->images[resource->lower],
+                                       descriptor)) {
+                continue;
+            }
             if (!buffer || !buffer->data || buffer->bytes < 4u) {
                 d3d12_draws_null_view(draws, resource, descriptor);
                 continue;
@@ -562,7 +721,6 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
         ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(draws->list, resource_table, gpu);
     }
     if (sampler_table != D3D12_PIPELINE_NO_TABLE) {
-        /* With the textures to come; what is sampled now is nothing, whatever the filter */
         D3D12_SAMPLER_DESC samplers[D3D12_SAMPLER_TABLE_SAMPLERS];
         const uint32_t count = pipeline->layout.stages[number].sampler_descriptors;
         memset(samplers, 0, sizeof(samplers));
@@ -571,9 +729,15 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
             const uint32_t at = pipeline->layout.stages[number].offsets[i];
             if (resource->type == DXIL_RESOURCE_SAMPLER && at < D3D12_SAMPLER_TABLE_SAMPLERS) {
                 D3D12_SAMPLER_DESC* const sampler = &samplers[at];
-                sampler->Filter = resource->component == 1u
-                                      ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT
-                                      : D3D12_FILTER_MIN_MAG_MIP_POINT;
+                const int compares = resource->component == 1u;
+                if (resource->lower < stage->sampler_count) {
+                    const d3d12_draw_sampler_t* const from = &stage->samplers[resource->lower];
+                    liverpool_d3d12_sampler(from->words[0], from->words[1], from->border, compares,
+                                            sampler);
+                    continue;
+                }
+                sampler->Filter = compares ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT
+                                           : D3D12_FILTER_MIN_MAG_MIP_POINT;
                 sampler->AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
                 sampler->AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
                 sampler->AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -766,6 +930,28 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
 
 /* --- A draw --- */
 
+/* Whether the draw samples the depth target it is tested against, and writes nothing to it */
+static int d3d12_draws_depth_is_read(const d3d12_draw_t* draw) {
+    const d3d12_pipeline_key_t* const key = &draw->key;
+    unsigned i;
+    uint32_t n;
+    if (((key->depth_control & 2u) && (key->depth_control & 4u)) ||
+        ((key->depth_control & 1u) && (key->stencil_ref_mask_front & 0xff0000u)) ||
+        draw->depth_clears != 0) {
+        return 0;
+    }
+    for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
+        for (n = 0; draw->stages[i].shader && n < draw->stages[i].image_count; n++) {
+            const uint64_t address = draw->stages[i].images[n].address;
+            if (address != 0 &&
+                (address == draw->depth.address || address == draw->depth.stencil_address)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Its targets, found or made, in the state to be drawn into, and bound */
 static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
     D3D12_CPU_DESCRIPTOR_HANDLE views[D3D12_PIPELINE_TARGETS + 1u];
@@ -775,6 +961,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     const int has_depth = key->depth_format != DXGI_FORMAT_UNKNOWN && draw->depth.address != 0;
     D3D12_CPU_DESCRIPTOR_HANDLE* const depth_view = &views[D3D12_PIPELINE_TARGETS];
     uint32_t depth_clears = draw->depth_clears;
+    int depth_is_read = 0;
     uint32_t i;
     memset(views, 0, sizeof(views));
     d3d12_draws_target_room(draws);
@@ -800,6 +987,11 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     if (!d3d12_draws_begin(draws)) {
         return 0;
     }
+    draws->draw_count++;
+    if (has_depth) {
+        depth_is_read = !draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared &&
+                        d3d12_draws_depth_is_read(draw);
+    }
     for (i = 0; i <= D3D12_PIPELINE_TARGETS; i++) {
         d3d12_drawn_target_t* target;
         const int is_depth = i == D3D12_PIPELINE_TARGETS;
@@ -808,6 +1000,24 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         }
         target = &draws->targets[numbers[i]];
         target->last_mark = 0;
+        target->last_draw = draws->draw_count;
+        if (is_depth) {
+            target->stencil_address = draw->depth.stencil_address;
+            target->clear_depth = draw->depth_clear_value;
+            if (depth_is_read) {
+                d3d12_image_transition(
+                    &target->image, draws->list,
+                    (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_DRAWS_SAMPLED));
+                views[i] =
+                    d3d12_descriptor_pool_handle(&draws->depth_views, target->view_read_only);
+                continue;
+            }
+        } else {
+            target->number_format = key->target_number_formats[i];
+            memcpy(target->clear_colour, draw->targets[i].clear_colour,
+                   sizeof(target->clear_colour));
+        }
+        target->written_draw = draws->draw_count;
         d3d12_image_transition(&target->image, draws->list,
                                is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE
                                         : D3D12_RESOURCE_STATE_RENDER_TARGET);

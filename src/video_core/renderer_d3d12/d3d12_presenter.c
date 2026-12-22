@@ -5,7 +5,8 @@
  * owns the device, and its rasterizer.
  *
  * The rasterizer has each draw described by the core's C++ (gpu_d3d12_host_t) and makes it
- * (d3d12_draws.c): geometry with its shaders, constants and depth, no textures yet.
+ * (d3d12_draws.c): geometry with its shaders and constants, and of textures those that
+ * were drawn into.
  * Dispatches are not done, but for those that only clear a target's metadata, which clear
  * the target. What the emulated GPU does to the game's memory by itself (fills, copies, work
  * kept in order with the draws, occlusion counters) it does on the CPU. The presenter shows
