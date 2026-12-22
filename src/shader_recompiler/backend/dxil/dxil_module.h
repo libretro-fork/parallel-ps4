@@ -70,6 +70,8 @@ dxil_type_t dxil_type_int(dxil_module_t* module, unsigned bits);   /* 1, 8, 16, 
 dxil_type_t dxil_type_float(dxil_module_t* module, unsigned bits); /* 16, 32, 64 */
 dxil_type_t dxil_type_pointer(dxil_module_t* module, dxil_type_t to);
 dxil_type_t dxil_type_array(dxil_module_t* module, dxil_type_t of, uint32_t count);
+/* DXIL computes with no vectors; one is only what a resource's type says it holds */
+dxil_type_t dxil_type_vector(dxil_module_t* module, dxil_type_t of, uint32_t count);
 /* @name NULL: a literal struct, the same members giving the same type. Named: one type a
  * name. */
 dxil_type_t dxil_type_struct(dxil_module_t* module, const char* name, const dxil_type_t* members,

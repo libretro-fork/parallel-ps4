@@ -187,8 +187,17 @@ the held/busy protocol do not change.
    register space 1; the renderer will make both from the one console sampler. The count:
    472 of 482; the last ten stop at the render target index as an input (5), 16-bit buffer
    loads (3) and the lane number (2).
-   **To do** for images: writes (and reads of written images), textures of integers
-   sampled, a compared sample with a bias or at a level past the first.
+   **Then:** images the program writes. One is a texture in the registers of what is
+   written (`u` of its place in the table, space 1), written with `textureStore` and read
+   with `textureLoad` at its one level; integers go in and out as their bits. A sampler
+   cannot read one, a write at a level past the first or of a sample is refused. For this
+   the module builder has vector types (only to name what such a texture holds: four values
+   a texel, which is how a reader of the module knows that loading from it needs the
+   device's typed-load feature), and the shader's flags and the container's feature part
+   say what the validator works out for itself: that feature where such a texture is read,
+   written resources outside pixel and compute shaders, and more than eight of them.
+   **To do** for images: the atomic operations, textures of integers sampled, a compared
+   sample with a bias or at a level past the first, writes at other levels.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5

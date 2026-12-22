@@ -528,6 +528,57 @@ static void build_asked(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* Images the program writes: a texel read from one and written back changed, integers
+ * written to a layered one, and one asked its size. @pixel 0: the same writes from a vertex
+ * shader, which a device has to allow. */
+static dxil_ir_image_t written_images[2];
+
+static void build_written(int pixel) {
+    uint32_t at, layered, texel, values, sizes;
+    begin(pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX);
+    written_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    written_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    written_images[0].written = 1;
+    written_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    written_images[1].component = DXIL_SIGNATURE_UINT32;
+    written_images[1].written = 1;
+    program.images = written_images;
+    program.image_count = 2;
+    block();
+    at = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, U32(3), U32(4));
+    layered = add(DXIL_IR_OP_CompositeConstructU32x3, DXIL_IR_TYPE_U32X3, 3, U32(5), U32(6),
+                  U32(1));
+    values = add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, F32(ONE),
+                 F32(HALF), F32(0), F32(ONE));
+    if (pixel) {
+        texel = add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(0), INST(at), U32(0),
+                    FROM(0));
+        sizes = add(DXIL_IR_OP_ImageQueryDimensions, DXIL_IR_TYPE_U32X4, 3, U32(0), U32(0),
+                    U1(1));
+        values = add(DXIL_IR_OP_CompositeInsertF32x4, DXIL_IR_TYPE_F32X4, 3, INST(texel),
+                     INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1,
+                              INST(add(DXIL_IR_OP_CompositeExtractU32x4, DXIL_IR_TYPE_U32, 2,
+                                       INST(sizes), U32(3))))),
+                     U32(2));
+    }
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(0), INST(at), U32(0), FROM(0),
+        INST(values));
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(1), INST(layered), FROM(0), FROM(0),
+        INST(values));
+    if (pixel) {
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(0));
+    } else {
+        unsigned c;
+        for (c = 0; c < 4; c++) {
+            add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+                ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0), F32(ONE), U32(c));
+        }
+    }
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -621,6 +672,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int reads = which == 4;
     const int lowered = which == 5;
     const int asked = which == 6;
+    const int written = which == 7;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -649,7 +701,17 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (asked) {
+        if (written) {
+            /* Both in what is written; reading one of four values a texel is a feature */
+            check(result.shader.resource_count == 2 &&
+                      result.resources[0].type == DXIL_RESOURCE_UAV_TYPED &&
+                      result.resources[0].space == 1 && result.resources[0].lower == 0 &&
+                      result.resources[1].type == DXIL_RESOURCE_UAV_TYPED &&
+                      result.resources[1].lower == 1 &&
+                      result.shader.features ==
+                          (pixel ? (uint32_t)DXIL_SHADER_FEATURE_TYPED_UAV_LOAD : 0u),
+                  "written: two textures in the registers of what is written");
+        } else if (asked) {
             /* Three textures; samplers 0 and 1 that filter; sampler 1 again, comparing, in
              * the space of those */
             check(result.shader.resource_count == 6 &&
@@ -806,6 +868,10 @@ int main(int argc, char** argv) {
     translate(dir, "lowered_ps.dxil", 1, 5);
     build_asked();
     translate(dir, "asked_ps.dxil", 1, 6);
+    build_written(1);
+    translate(dir, "written_ps.dxil", 1, 7);
+    build_written(0);
+    translate(dir, "written_vs.dxil", 0, 7);
     refusals();
     if (failures) {
         return 1;

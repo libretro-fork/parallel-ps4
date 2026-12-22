@@ -160,7 +160,9 @@ typedef struct dxil_validation {
 /* Each is said twice, as a flag of the shader in the module and as a feature the device has
  * to have in the container; dxil_shader.c writes both from this */
 enum dxil_shader_feature {
-    DXIL_SHADER_FEATURE_BARYCENTRICS = 1 /* a pixel shader reads SV_Barycentrics */
+    DXIL_SHADER_FEATURE_BARYCENTRICS = 1, /* a pixel shader reads SV_Barycentrics */
+    /* A texture the shader writes is also read, and holds more than one value a texel */
+    DXIL_SHADER_FEATURE_TYPED_UAV_LOAD = 2
 };
 
 /* The dependency table of @validation into @table (DXIL_DEPENDENCY_WORDS_MAX words of room),

@@ -669,7 +669,9 @@ static int emit_signatures(emit_context_t* ctx) {
             if (inst->arg_count != 4 || args[0].type != DXIL_IR_TYPE_U32 ||
                 (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
                 (args[0].payload & 0xffffu) >= program->image_count ||
-                (args[0].payload >> 16) >= EMIT_SAMPLERS) {
+                (args[0].payload >> 16) >= EMIT_SAMPLERS ||
+                /* A texture the program writes is not one a sampler reads */
+                program->images[args[0].payload & 0xffffu].written) {
                 return emit_refuse(ctx, i);
             }
             images_read |= 1u << (args[0].payload & 0xffffu);
@@ -684,7 +686,8 @@ static int emit_signatures(emit_context_t* ctx) {
             if (inst->arg_count < 2 || args[0].type != DXIL_IR_TYPE_U32 ||
                 (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
                 (args[0].payload & 0xffffu) >= program->image_count ||
-                (args[0].payload >> 16) >= EMIT_SAMPLERS) {
+                (args[0].payload >> 16) >= EMIT_SAMPLERS ||
+                program->images[args[0].payload & 0xffffu].written) {
                 return emit_refuse(ctx, i);
             }
             images_read |= 1u << (args[0].payload & 0xffffu);
@@ -709,6 +712,21 @@ static int emit_signatures(emit_context_t* ctx) {
             if (inst->arg_count != 4 || args[0].type != DXIL_IR_TYPE_U32 ||
                 (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
                 (args[0].payload & 0xffffu) >= program->image_count) {
+                return emit_refuse(ctx, i);
+            }
+            images_read |= 1u << (args[0].payload & 0xffffu);
+            /* Four values a texel read from a texture that is also written: a device has
+             * to be able to */
+            if (program->images[args[0].payload & 0xffffu].written) {
+                result->shader.features |= DXIL_SHADER_FEATURE_TYPED_UAV_LOAD;
+            }
+            break;
+        case DXIL_IR_OP_ImageWrite:
+            /* Only of an image the table says is written: it is bound as one */
+            if (inst->arg_count != 5 || args[0].type != DXIL_IR_TYPE_U32 ||
+                (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
+                (args[0].payload & 0xffffu) >= program->image_count ||
+                !program->images[args[0].payload & 0xffffu].written) {
                 return emit_refuse(ctx, i);
             }
             images_read |= 1u << (args[0].payload & 0xffffu);
@@ -738,7 +756,10 @@ static int emit_signatures(emit_context_t* ctx) {
     for (i = 0; i < EMIT_IMAGES; i++) {
         if (images_read & (1u << i)) {
             dxil_resource_binding_t* const resource = &result->resources[resources];
-            resource->type = DXIL_RESOURCE_SRV_TYPED;
+            /* One the program writes is in the registers of what is written (u), the same
+             * number and space */
+            resource->type = program->images[i].written ? DXIL_RESOURCE_UAV_TYPED
+                                                        : DXIL_RESOURCE_SRV_TYPED;
             resource->space = 1;
             resource->lower = i;
             resource->upper = i;
@@ -1221,8 +1242,11 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             coordinate_count = 0;
             break;
         }
-        /* An image the program also writes is another kind of resource: not yet */
-        if (coordinate_count == 0 || described->written || components != 4) {
+        /* An image the program also writes has one level to read, and no samples */
+        if (coordinate_count == 0 || components != 4 ||
+            (described->written &&
+             (multisampled || (args[2].type != DXIL_IR_TYPE_VOID &&
+                               (args[2].type != DXIL_IR_TYPE_U32 || args[2].payload != 0))))) {
             return emit_refuse(ctx, index);
         }
         coordinates[0] = coordinates[1] = coordinates[2] = DXIL_NONE;
@@ -1239,6 +1263,9 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             }
             level = dxil_const_int(m, ctx->ops.type_i32, 0);
         }
+        if (described->written) {
+            level = DXIL_NONE;
+        }
         a = dxil_shader_texture_load(m, &ctx->ops,
                                      is_float ? DXIL_SIGNATURE_FLOAT32 : DXIL_SIGNATURE_UINT32,
                                      ctx->images[image], level, coordinates);
@@ -1250,6 +1277,57 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             }
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
+
+    /* One texel written: (image, whole coordinates, the level, the sample, four values).
+     * At the image's one level. */
+    case DXIL_IR_OP_ImageWrite: {
+        const unsigned image = (unsigned)(args[0].payload & 0xffffu);
+        const dxil_ir_image_t* const described = &ctx->program->images[image];
+        const int is_float = described->component == DXIL_SIGNATURE_FLOAT32;
+        dxil_value_t coordinates[3];
+        dxil_value_t values[4];
+        unsigned coordinate_count;
+        switch (described->kind) {
+        case DXIL_RESOURCE_KIND_TEXTURE_1D:
+            coordinate_count = 1;
+            break;
+        case DXIL_RESOURCE_KIND_TEXTURE_1D_ARRAY:
+        case DXIL_RESOURCE_KIND_TEXTURE_2D:
+            coordinate_count = 2;
+            break;
+        case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+        case DXIL_RESOURCE_KIND_TEXTURE_3D:
+            coordinate_count = 3;
+            break;
+        default:
+            coordinate_count = 0;
+            break;
+        }
+        if (coordinate_count == 0 || args[3].type != DXIL_IR_TYPE_VOID ||
+            (args[2].type != DXIL_IR_TYPE_VOID &&
+             (args[2].type != DXIL_IR_TYPE_U32 || args[2].payload != 0))) {
+            return emit_refuse(ctx, index);
+        }
+        coordinates[0] = coordinates[1] = coordinates[2] = DXIL_NONE;
+        if (emit_image_place(ctx, described, &args[1], 0, coordinate_count, coordinates) !=
+            coordinate_count) {
+            return emit_refuse(ctx, index);
+        }
+        for (i = 0; i < 4; i++) {
+            /* The program has every texel as floats: an integer's is its bits */
+            values[i] = emit_operand(ctx, &args[4], i);
+            if (values[i] == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+            if (!is_float) {
+                values[i] = dxil_inst_cast(m, DXIL_BITCAST, values[i], ctx->ops.type_i32);
+            }
+        }
+        dxil_shader_texture_store(m, &ctx->ops,
+                                  is_float ? DXIL_SIGNATURE_FLOAT32 : DXIL_SIGNATURE_UINT32,
+                                  ctx->images[image], coordinates, values);
+        return dxil_module_ok(m) || emit_refuse(ctx, index);
     }
 
     /* Words taken apart into the numbers packed in them */
@@ -1508,12 +1586,13 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
                                  described->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
         const dxil_value_t zero = dxil_const_int(m, ctx->ops.type_i32, 0);
         dxil_value_t level;
-        if (components != 4 || args[2].type != DXIL_IR_TYPE_U1 || described->written) {
+        if (components != 4 || args[2].type != DXIL_IR_TYPE_U1) {
             return emit_refuse(ctx, index);
         }
-        /* A multisampled texture has one level, and is not asked about another */
-        level = multisampled ? dxil_const_undef(m, ctx->ops.type_i32)
-                             : emit_operand(ctx, &args[1], 0);
+        /* A multisampled texture has one level, and is not asked about another; nor is one
+         * the program writes */
+        level = multisampled || described->written ? dxil_const_undef(m, ctx->ops.type_i32)
+                                                   : emit_operand(ctx, &args[1], 0);
         if (level == DXIL_NONE) {
             return emit_refuse(ctx, index);
         }
@@ -1542,9 +1621,9 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         }
         /* The levels where they are wanted; a multisampled texture's fourth number is its
          * samples, not levels: it has one */
-        out[3] = !args[2].payload ? zero
-                 : multisampled   ? dxil_const_int(m, ctx->ops.type_i32, 1)
-                                  : dxil_inst_extract(m, a, 3);
+        out[3] = !args[2].payload                      ? zero
+                 : multisampled || described->written ? dxil_const_int(m, ctx->ops.type_i32, 1)
+                                                      : dxil_inst_extract(m, a, 3);
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
     }
 

@@ -54,6 +54,7 @@ typedef struct dxil_shader_ops {
     dxil_type_t type_dimensions;
     dxil_value_t dimensions;
     dxil_value_t level_of_detail;
+    dxil_value_t texture_store[2]; /* of i32, of float */
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -155,12 +156,20 @@ dxil_value_t dxil_shader_level_of_detail(dxil_module_t* module, dxil_shader_ops_
 /* One texel of a texture read without a sampler: at whole coordinates (three, DXIL_NONE those
  * the texture's kind has not; a layered texture's layer is one of them), from level
  * @level_or_sample of its levels, or sample @level_or_sample of a multisampled texture's
- * texel. As i32 or as float (@type: enum dxil_signature_type), by what the texture holds.
+ * texel (DXIL_NONE for a texture the shader writes, which is read at its one level). As i32
+ * or as float (@type: enum dxil_signature_type), by what the texture holds.
  * Gives four values and a status, as a sample does. Outside the texture it reads zeros. */
 dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* ops,
                                       unsigned type, dxil_value_t texture,
                                       dxil_value_t level_or_sample,
                                       const dxil_value_t* coordinates);
+
+/* One texel of a texture the shader writes: four values (i32 or float by @type) at whole
+ * coordinates (three, DXIL_NONE those the texture's kind has not). */
+dxil_value_t dxil_shader_texture_store(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                       unsigned type, dxil_value_t texture,
+                                       const dxil_value_t* coordinates,
+                                       const dxil_value_t* values);
 
 /* The module's metadata for @shader, whose code is @entry (a defined function): the versions,
  * the shader model, the entry point with its signatures and its resources. Returns 0 if it

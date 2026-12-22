@@ -20,7 +20,8 @@ enum type_kind {
     TYPE_POINTER,
     TYPE_ARRAY,
     TYPE_STRUCT,
-    TYPE_FUNCTION
+    TYPE_FUNCTION,
+    TYPE_VECTOR
 };
 
 enum constant_kind { CONSTANT_INT, CONSTANT_FLOAT, CONSTANT_UNDEF, CONSTANT_NULL, CONSTANT_WORDS };
@@ -318,6 +319,13 @@ dxil_type_t dxil_type_array(dxil_module_t* module, dxil_type_t of, uint32_t coun
         return fail(module);
     }
     return type_make(module, TYPE_ARRAY, of, count, NULL, 0, 1);
+}
+
+dxil_type_t dxil_type_vector(dxil_module_t* module, dxil_type_t of, uint32_t count) {
+    if (module->failed || !type_valid(module, of) || count == 0) {
+        return fail(module);
+    }
+    return type_make(module, TYPE_VECTOR, of, count, NULL, 0, 1);
 }
 
 dxil_type_t dxil_type_struct(dxil_module_t* module, const char* name, const dxil_type_t* members,
@@ -1009,6 +1017,7 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 #define TYPE_CODE_POINTER 8u
 #define TYPE_CODE_HALF 10u
 #define TYPE_CODE_ARRAY 11u
+#define TYPE_CODE_VECTOR 12u
 #define TYPE_CODE_STRUCT_ANON 18u
 #define TYPE_CODE_STRUCT_NAME 19u
 #define TYPE_CODE_STRUCT_NAMED 20u
@@ -1092,6 +1101,11 @@ static void write_types(const dxil_module_t* module, dxil_bits_t* bits) {
             ops[0] = type->b;
             ops[1] = type->a;
             dxil_bits_record(bits, TYPE_CODE_ARRAY, ops, 2);
+            break;
+        case TYPE_VECTOR:
+            ops[0] = type->b;
+            ops[1] = type->a;
+            dxil_bits_record(bits, TYPE_CODE_VECTOR, ops, 2);
             break;
         case TYPE_STRUCT:
             if (type->name_len != 0) {
