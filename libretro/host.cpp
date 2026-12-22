@@ -82,6 +82,13 @@ retro_atomic_int_t frame_seen{0};
 // The picture handed over on the GPU: whether the images were sent to the core, and which of
 // them have a frame being drawn that is not published yet.
 retro_atomic_int_t gpu_frames_active{0};
+// The sets of images shared so far, and the set each image's frame in the making is of
+// (written where the image is acquired, read where its frame is published)
+retro_atomic_int_t gpu_images_sets{0};
+retro_atomic_int_t gpu_image_frame_set[Libretro::FRAME_IMAGES];
+// The picture's size was changed for the frontend's upscaler: the shared images may be made
+// again for it (GpuFramesRestart)
+retro_atomic_int_t gpu_restart_wanted{0};
 
 // Resolution: Default (SetGameSize): the game's size, packed as width << 16 | height, and
 // whether the presenter has taken it
@@ -560,6 +567,7 @@ static void UpscalerRefresh() {
         if (now != wanted) {
             const bool was = wanted != 0;
             wanted = now;
+            (void)retro_atomic_exchange_int(&gpu_restart_wanted, 1);
             if (now != 0) {
                 LOG_INFO(Render, "The picture is made %ux%u for the frontend's upscaler",
                          size.width, size.height);
@@ -753,6 +761,8 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
     std::memcpy(message.allocation_size, allocation_sizes, count * sizeof(std::uint64_t));
     std::memcpy(message.device_uuid, device_uuid, sizeof(message.device_uuid));
     std::memcpy(message.driver_uuid, driver_uuid, sizeof(message.driver_uuid));
+    const int set = retro_atomic_load_seq_cst_int(&gpu_images_sets) + 1;
+    message.set = static_cast<std::uint32_t>(set);
 
 #if defined(_WIN32)
     // In the shared memory; the core duplicates the handles into its own process.
@@ -783,11 +793,19 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
         return false;
     }
 #endif
-    frame_images_init(&emulator_frame_images, &shared->frame_latest,
-                      &shared->frame_held, &shared->frames_busy, FRAME_IMAGES);
+    if (set == 1) {
+        frame_images_init(&emulator_frame_images, &shared->frame_latest, &shared->frame_held,
+                          &shared->frames_busy, FRAME_IMAGES);
+    }
+    // A later set goes on with the slots as they are: the frames of the set before that the
+    // GPU is still drawing are published as its own, or not at all if their image has been
+    // taken for a frame of this one, and the count of frames goes on from where it was
+    (void)retro_atomic_exchange_int(&gpu_images_sets, set);
+    (void)retro_atomic_exchange_int(&shared->gpu_images_set, set);
     (void)retro_atomic_exchange_int(&gpu_frames_active, 1);
-    LOG_INFO(Render_Vulkan, "The picture is handed to the frontend on the GPU: %u images of %ux%u",
-             count, width, height);
+    LOG_INFO(Render_Vulkan,
+             "The picture is handed to the frontend on the GPU: %u images of %ux%u (set %d)", count,
+             width, height, set);
     return true;
 #else
     return false;
@@ -810,6 +828,7 @@ bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
   message.height = height;
   message.format = format;
   message.api = GPU_FRAMES_API_D3D12;
+  message.set = 1;
   std::memcpy(message.device_uuid, adapter_luid, 8);
   // In the shared memory; the core duplicates the handles into its own process.
   shared->gpu_images = message;
@@ -818,6 +837,8 @@ bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
   (void)retro_atomic_exchange_int(&shared->gpu_images_ready, 1);
   frame_images_init(&emulator_frame_images, &shared->frame_latest,
                     &shared->frame_held, &shared->frames_busy, FRAME_IMAGES);
+  (void)retro_atomic_exchange_int(&gpu_images_sets, 1);
+  (void)retro_atomic_exchange_int(&shared->gpu_images_set, 1);
   (void)retro_atomic_exchange_int(&gpu_frames_active, 1);
   LOG_INFO(Render,
            "The picture is handed to the frontend on the GPU (Direct3D 12): %u "
@@ -852,7 +873,49 @@ void GpuFramesFailed(const char* why) {
 std::uint32_t AcquireImage(int &generation) {
   // Never waits (frame_slots.h): an image free, else one whose frame the GPU is
   // still drawing, taken over for this one
-  return frame_images_acquire(&emulator_frame_images, &generation);
+  const std::uint32_t image = frame_images_acquire(&emulator_frame_images, &generation);
+  if (image < FRAME_IMAGES) {
+      (void)retro_atomic_exchange_int(&gpu_image_frame_set[image],
+                                      retro_atomic_load_seq_cst_int(&gpu_images_sets));
+  }
+  return image;
+}
+
+int GpuFramesRestart() {
+    // Only for a size the frontend's upscaler brought about (UpscalerRefresh): a
+    // game that changes its own size goes on being scaled into the images it has
+    if (!shared || retro_atomic_load_seq_cst_int(&gpu_frames_active) == 0 ||
+        retro_atomic_load_seq_cst_int(&gpu_restart_wanted) == 0 ||
+        shared->options.gpu_frames_api != GPU_FRAMES_API_VULKAN ||
+        static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->gpu_frames_state)) ==
+            GPU_FRAMES_FAILED) {
+        return 0;
+    }
+    // And only once the core has the images of the set before and shows them:
+    // its message is not written over
+    if (static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->gpu_frames_state)) !=
+            GPU_FRAMES_SHOWN ||
+        retro_atomic_load_seq_cst_int(&shared->gpu_images_taken) !=
+            retro_atomic_load_seq_cst_int(&gpu_images_sets)) {
+        return -1;
+    }
+#if defined(_WIN32)
+    // The handles of the set before stayed open for the core to duplicate, which it has
+    // done: closed now, or the memory of that set would never be freed
+    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
+        if (shared->gpu_image_handles[i] != 0) {
+            CloseImageMemory(shared->gpu_image_handles[i]);
+            shared->gpu_image_handles[i] = 0;
+        }
+    }
+#endif
+    (void)retro_atomic_exchange_int(&gpu_restart_wanted, 0);
+    (void)retro_atomic_exchange_int(&gpu_frames_active, 0);
+    return 1;
+}
+
+void RetryGameSize() {
+    (void)retro_atomic_exchange_int(&game_size_new, 1);
 }
 
 void PushImage(std::uint32_t image, int generation, std::uint32_t width,
@@ -864,6 +927,9 @@ void PushImage(std::uint32_t image, int generation, std::uint32_t width,
   }
   shared->frame_size[image].width = width;
   shared->frame_size[image].height = height;
+  // The frame that is this image's now is the one acquired last for it
+  shared->frame_size[image].set =
+      static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&gpu_image_frame_set[image]));
   frame_images_published(&emulator_frame_images, image);
   (void)retro_atomic_exchange_int(&frame_seen, 1);
 }

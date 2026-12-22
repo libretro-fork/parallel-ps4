@@ -62,7 +62,20 @@ OutputImages::Set OutputImages::Take() {
 
 void OutputImages::Create(u32 width, u32 height, Scheduler& scheduler) {
     if (Libretro::GpuFramesActive() && count != 0) {
-        return;
+        // Shared with the frontend, which draws from them: kept, unless the picture is
+        // another size now (the frontend's upscaler asks for one, or stops) and they can be
+        // made and shared again
+        if ((extent.width == (width > 1 ? width : 1u) &&
+             extent.height == (height > 1 ? height : 1u))) {
+            return;
+        }
+        const int restart = Libretro::GpuFramesRestart();
+        if (restart <= 0) {
+            if (restart < 0) {
+                Libretro::RetryGameSize();
+            }
+            return;
+        }
     }
 
     // The images so far, destroyed once the GPU has drawn the last frame into them: the
@@ -139,8 +152,8 @@ bool OutputImages::CreateImage(u32 i, const VkImageCreateInfo& image_ci, const v
 
 bool OutputImages::CreateSharedImages() {
 #if defined(__linux__) || defined(_WIN32)
-    // Once only: the images' descriptors are sent to the frontend once, and the picture's size
-    // does not change while a game runs.
+    // When they are first made, and again when the picture's size changes while a game runs
+    // (Create, GpuFramesRestart): each time a set of them is sent to the frontend.
     if (!Libretro::GpuFramesWanted() || Libretro::GpuFramesActive()) {
         return false;
     }

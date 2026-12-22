@@ -96,6 +96,13 @@ struct Imported {
 };
 Imported images[FRAME_IMAGES];
 bool imported = false;
+// The set of images before this one, when the emulator has made its images again (another
+// picture size): kept while the frontend may still draw from one of them, which is until a
+// frame of the new set has been shown and the frames in flight then have been drawn.
+Imported retired[FRAME_IMAGES];
+bool have_retired = false;
+std::uint32_t retired_set = 0;
+std::uint32_t retired_frames_left = 0;
 
 const char* failure = nullptr;
 char failure_text[256];
@@ -444,21 +451,11 @@ bool MakeUpload(Upload& upload, unsigned width, unsigned height) {
     return true;
 }
 
-// With the device still there: the frontend may be drawing the last image shown.
-void DestroyImported() {
-    if (!vulkan) {
-        return;
-    }
-    bool any = false;
-    for (const Imported& entry : images) {
-        any = any || entry.image != VK_NULL_HANDLE || entry.memory != VK_NULL_HANDLE;
-    }
-    if (any && device_calls.DeviceWaitIdle) {
-        vulkan->lock_queue(vulkan->handle);
-        device_calls.DeviceWaitIdle(vulkan->device);
-        vulkan->unlock_queue(vulkan->handle);
-    }
-    for (Imported& entry : images) {
+// Lets go of a set of images in the frontend's device. Nothing of the frontend's may be
+// drawing from them any more.
+void DestroySet(Imported* set) {
+    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
+        Imported& entry = set[i];
         if (entry.shown.image_view != VK_NULL_HANDLE) {
             device_calls.DestroyImageView(vulkan->device, entry.shown.image_view, nullptr);
         }
@@ -470,6 +467,56 @@ void DestroyImported() {
         }
         entry = {};
     }
+}
+
+void WaitForFrontend(const Imported* set) {
+    bool any = false;
+    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
+        any = any || set[i].image != VK_NULL_HANDLE || set[i].memory != VK_NULL_HANDLE;
+    }
+    if (any && device_calls.DeviceWaitIdle) {
+        vulkan->lock_queue(vulkan->handle);
+        device_calls.DeviceWaitIdle(vulkan->device);
+        vulkan->unlock_queue(vulkan->handle);
+    }
+}
+
+// With the device still there: the frontend may be drawing the last image shown.
+void DestroyImported() {
+    if (!vulkan) {
+        return;
+    }
+    WaitForFrontend(images);
+    DestroySet(images);
+    imported = false;
+}
+
+// The set before, when the context goes or another set is retired before this one could be
+// let go of in its turn
+void DestroyRetired() {
+    if (!vulkan || !have_retired) {
+        have_retired = false;
+        return;
+    }
+    WaitForFrontend(retired);
+    DestroySet(retired);
+    have_retired = false;
+}
+
+// The emulator has sent a new set: the one in use becomes the set before, kept until the
+// frontend is done with it (Show)
+void RetireImported() {
+    if (!vulkan || !imported) {
+        return;
+    }
+    DestroyRetired();
+    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
+        retired[i] = images[i];
+        images[i] = {};
+    }
+    have_retired = true;
+    retired_set = message.set;
+    retired_frames_left = 0;
     imported = false;
 }
 
@@ -697,6 +744,7 @@ void ContextReset() {
 void ContextDestroy() {
     gpu_upscaler_context_destroy();
     DestroyUploads();
+    DestroyRetired();
     DestroyImported();
     vulkan = nullptr;
     // What the device was made with goes with it. A reset keeps the frontend's device, and the
@@ -949,7 +997,15 @@ void SetShared(SharedState* shared, SharedWake* wake) {
 
 #if defined(_WIN32)
 void Receive(int, void* emulator_process) {
-    if (!shared_state || have_message || static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared_state->gpu_images_ready)) == 0) {
+    if (!shared_state || static_cast<std::uint32_t>(
+                             retro_atomic_load_seq_cst_int(&shared_state->gpu_images_ready)) == 0) {
+        return;
+    }
+    // The first set, or a later one (the emulator made its images again for another size)
+    const bool again = have_message;
+    if (again && (failure || direct3d12 ||
+                  static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(
+                      &shared_state->gpu_images_set)) == message.set)) {
         return;
     }
     const GpuImagesMessage received = shared_state->gpu_images;
@@ -965,6 +1021,11 @@ void Receive(int, void* emulator_process) {
       Fail("the emulator's images are not of the kind the frontend's context "
            "takes");
       return;
+    }
+    if (again) {
+        // The set in use is kept for the frames of it still shown; its handles are not
+        RetireImported();
+        CloseMemoryHandles();
     }
     // The handles are the emulator's: duplicated into this process, they are the core's.
     for (std::uint32_t i = 0; i < received.count; ++i) {
@@ -982,6 +1043,7 @@ void Receive(int, void* emulator_process) {
     }
     message = received;
     have_message = true;
+    retro_atomic_store_release_int(&shared_state->gpu_images_taken, static_cast<int>(message.set));
     if (direct3d12) {
       ImportDirect3D12();
     } else {
@@ -990,7 +1052,12 @@ void Receive(int, void* emulator_process) {
 }
 #else
 void Receive(int socket, void*) {
-    if (socket < 0 || have_message) {
+    // The first set, or a later one (the emulator made its images again for another size),
+    // which is looked for only once the emulator says it has sent one
+    const bool again = have_message;
+    if (socket < 0 || (again && (failure || !shared_state ||
+                                 static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(
+                                     &shared_state->gpu_images_set)) == message.set))) {
         return;
     }
     GpuImagesMessage received{};
@@ -1033,17 +1100,33 @@ void Receive(int socket, void*) {
         }
         return;
     }
+    if (again) {
+        // The set in use is kept for the frames of it still shown; its descriptors are not
+        RetireImported();
+        CloseMemoryHandles();
+    }
     message = received;
     for (std::uint32_t i = 0; i < fd_count; ++i) {
         memory_handles[i] = fds[i];
     }
     have_message = true;
+    if (shared_state) {
+        retro_atomic_store_release_int(&shared_state->gpu_images_taken,
+                                       static_cast<int>(message.set));
+    }
     Import();
 }
 #endif
 
-void Show(retro_video_refresh_t video, std::uint32_t slot, bool have_frame, unsigned width,
-          unsigned height) {
+bool HasSet(std::uint32_t set) {
+    if (direct3d12) {
+        return true; // one set, made once
+    }
+    return (imported && set == message.set) || (have_retired && set == retired_set);
+}
+
+void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, bool have_frame,
+          unsigned width, unsigned height) {
     if (!video) {
         return;
     }
@@ -1053,13 +1136,31 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, bool have_frame, unsi
       return;
     }
 #endif
-    if (!have_frame || !imported || !vulkan || slot >= message.count) {
+    // The frame's image: of the set in use, or of the one before while it is kept
+    const bool current = imported && set == message.set;
+    const Imported* const from = current                                ? images
+                                 : (have_retired && set == retired_set) ? retired
+                                                                        : nullptr;
+    if (!have_frame || !from || !vulkan || slot >= FRAME_IMAGES ||
+        from[slot].shown.image_view == VK_NULL_HANDLE) {
         // Nothing to show yet: the frontend draws what it drew last.
         video(nullptr, width, height, 0);
         return;
     }
-    vulkan->set_image(vulkan->handle, &images[slot].shown, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
+    vulkan->set_image(vulkan->handle, &from[slot].shown, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
     video(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
+    if (current && have_retired) {
+        // A frame of the new set is shown. The set before is let go of once the frames the
+        // frontend had in flight when it last drew from it are done: it has given that many
+        // frames since, each of which waited for the one before it in its place.
+        if (retired_frames_left == 0) {
+            retired_frames_left = FramesInFlight() + 2;
+        } else if (--retired_frames_left == 1) {
+            DestroySet(retired);
+            have_retired = false;
+            retired_frames_left = 0;
+        }
+    }
 }
 
 void SetTenBitPixels(bool ten_bit) { ten_bit_pixels = ten_bit; }
@@ -1204,7 +1305,10 @@ namespace Libretro::GpuFrames {
 bool Request(retro_environment_t, retro_log_printf_t, bool) { return false; }
 void SetShared(SharedState*, SharedWake*) {}
 void Receive(int, void*) {}
-void Show(retro_video_refresh_t, std::uint32_t, bool, unsigned, unsigned) {}
+bool HasSet(std::uint32_t) {
+    return false;
+}
+void Show(retro_video_refresh_t, std::uint32_t, std::uint32_t, bool, unsigned, unsigned) {}
 void ShowPixels(retro_video_refresh_t, const void*, unsigned, unsigned) {}
 void SetTenBitPixels(bool) {}
 bool Shared() {

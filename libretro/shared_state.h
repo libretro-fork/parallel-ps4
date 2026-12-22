@@ -74,6 +74,10 @@ struct GpuImagesMessage {
     std::uint64_t allocation_size[FRAME_IMAGES];
     std::uint8_t device_uuid[16];
     std::uint8_t driver_uuid[16];
+    /// Which set of images this is, counted from 1: the emulator makes its images again
+    /// when the picture's size changes, and each frame says which set it is in
+    /// (SharedState::frame_size).
+    std::uint32_t set;
 };
 
 
@@ -272,6 +276,8 @@ struct SharedState {
     struct {
         std::uint32_t width;
         std::uint32_t height;
+        /// With gpu_frames: the set of images the frame's image is of (GpuImagesMessage::set)
+        std::uint32_t set;
     } frame_size[FRAME_IMAGES];
 
     /// With gpu_frames: the GPU the frontend's Vulkan device is on, for the
@@ -286,6 +292,12 @@ struct SharedState {
     /// gpu_images_ready is set once the rest is written; the handles are the emulator's, and
     /// the core duplicates them into its own process.
     retro_atomic_int_t gpu_images_ready;
+    /// The sets of images sent so far (written by the emulator once a set is sent, by either
+    /// way), and the last the core has taken (written by the core). The emulator sends the
+    /// next only once the core has taken the last: on Windows the message is in this memory
+    /// and would be written over.
+    retro_atomic_int_t gpu_images_set;
+    retro_atomic_int_t gpu_images_taken;
     GpuImagesMessage gpu_images;
     std::uint64_t gpu_image_handles[FRAME_IMAGES];
 

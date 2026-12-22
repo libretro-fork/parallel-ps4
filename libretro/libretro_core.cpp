@@ -150,6 +150,8 @@ unsigned hdr_paper_white = 203;
 float hdr_max_nits = 1000.0f;
 float hdr_min_nits = 0.01f;
 uint32_t shown_image = 0;
+// The set of the emulator's images that one is of (SharedState::frame_size)
+uint32_t shown_set = 0;
 // The core's end of the socket the images' descriptors come over, and the emulator's until it
 // is started.
 int gpu_socket = -1;
@@ -1601,7 +1603,14 @@ void TakeFrame() {
             return;
         }
         if (images) {
+            // A frame in an image of a set not opened yet (the emulator has just made its
+            // images again) is left for the next retro_run, which opens the set first
+            const uint32_t set = shared->frame_size[slot].set;
+            if (!Libretro::GpuFrames::HasSet(set)) {
+                return;
+            }
             shown_image = slot;
+            shown_set = set;
         } else {
             shown_frame = Libretro::SharedFrame(shared, slot);
         }
@@ -1842,6 +1851,7 @@ static bool StartGame(const std::string& boot_path, const std::string& user_dir,
     gpu_frames = false;
     gpu_failure_told = false;
     shown_image = 0;
+    shown_set = 0;
 #ifdef _WIN32
     // The images come through the shared memory.
     // The context asked for is the emulator's renderer's: its images are opened
@@ -2215,7 +2225,7 @@ RETRO_API void retro_run(void) {
             shown_height = output_height;
         }
         AnnounceSize(shown_width, shown_height);
-        Libretro::GpuFrames::Show(video_cb, shown_image, shown_latest != 0, shown_width,
+        Libretro::GpuFrames::Show(video_cb, shown_image, shown_set, shown_latest != 0, shown_width,
                                   shown_height);
         if (shown_latest != 0 && Libretro::GpuFrames::Shared()) {
             MarkImagesBusy(shown_image);

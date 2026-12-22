@@ -107,6 +107,14 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
 
 /// Whether the images were shared: finished frames are published with PushImage, not PushFrame.
 bool GpuFramesActive();
+/// The picture's size has changed while the images are shared: whether they may be made and
+/// shared again now (ShareImages, as the first time; frames go on in the same slots, each
+/// saying which set of images it is in). 1: yes. 0: no, the images stay as they are and the
+/// picture is scaled into them (the size is not one the frontend's upscaler brought about,
+/// or sharing has failed). -1: not yet, the core has not taken the set before;
+/// RetryGameSize has the presenter handed the size again at the next frame.
+int GpuFramesRestart();
+void RetryGameSize();
 /// The emulator's images cannot be shared with the frontend: frames are read back into the
 /// shared memory from now on, and the core is told why.
 void GpuFramesFailed(const char* why);
