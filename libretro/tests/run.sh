@@ -553,6 +553,21 @@ for san in address,undefined thread; do
                 d3d12_device.c liverpool_to_d3d12.c d3d12_guids.c) -o "$OUT/$name" \
             -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
+        # A draw from vertex buffers, with translated vertex and pixel shaders: built here,
+        # drawn on the wine rig (this vkd3d takes no DXIL)
+        name=d3d12_vertex_draw_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_vertex_draw_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
+                d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
+                d3d12_pipeline.c d3d12_draw_state.c liverpool_to_d3d12.c d3d12_guids.c) \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+                dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+            $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A pipeline: its layout, its root signature made by vkd3d, its state described
         name=d3d12_pipeline_test-$(echo $san | tr , -)
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \

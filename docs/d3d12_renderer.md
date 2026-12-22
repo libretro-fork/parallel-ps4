@@ -501,6 +501,11 @@ the held/busy protocol do not change.
      and the views to bind.
    The draw test on the rig now draws through a viewport that comes from registers, into
    the middle of its target, and checks every pixel inside and outside it.
+   And `d3d12_vertex_draw_test` draws from vertex buffers there: a vertex and a pixel
+   shader translated from programs of the IR, three attributes as a fetch shader names
+   them (a position and a colour in one buffer, an offset an instance in another), the
+   key's inputs, the stretches and the views from `d3d12_draw_state.c`, the memory copied
+   into the upload buffer once a stretch, two instances drawn and every pixel compared.
 
    **Decided, for what comes next** (three ways were weighed, each read against the code):
    - *The shader front is shared through a seam in the class that has it.* Finding a
