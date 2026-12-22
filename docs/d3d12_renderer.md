@@ -337,6 +337,35 @@ the held/busy protocol do not change.
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5
    can: no Direct3D 12 runs there, and the distribution's wine does not start in it.
 7. The caches and the rasterizer, each piece of shared logic moved down before it is used twice.
+   **In the tree, a first part** (`renderer_d3d12/liverpool_to_d3d12.c`, C89, no device):
+   the emulated GPU's registers as Direct3D 12 says them, which is what
+   `liverpool_to_vk.cpp` is to the Vulkan renderer.
+   - The tables: comparisons, stencil operations, blend factors and operations, logic
+     operations, address modes, fill and cull modes, topologies, component mappings.
+   - The formats: every data and number format pair the Vulkan renderer has a format for,
+     as a DXGI format, pair for pair. Five have none in DXGI (8 and 8_8 sRGB, signed
+     2_10_10_10, 5_5_5_1) and are said to have none; 4_4_4_4 has its components in another
+     order there, which the format's entry gives for a view's mapping to take in. Depth
+     formats (16-bit depth with stencil becomes 24-bit: DXGI has no 16-bit one), and for
+     each the typeless format its resource is made in and the formats its depth and its
+     stencil are sampled through. The typeless family of each colour format, for a surface
+     viewed under more than one number format.
+   - Whole states, each from the register's own bits: a sampler (`D3D12_SAMPLER_DESC`), one
+     target's blend with the Vulkan renderer's three corrections (alpha masked out by the
+     shader, min and max of a normalized target against nought or one, the squared output
+     of a scaled min or max), the depth and stencil test, the rasterizer's state.
+   - What Direct3D 12 has no equal of is said, for the rasterizer to do: no fan, quad list
+     or closed line (drawn with their vertices indexed anew: the indices are made here, from
+     the game's 8, 16 or 32-bit ones or from none), no rectangle list (a stage added to the
+     pipeline, to come), no cull mode for both faces (the draw's triangles are left out), no
+     point fill mode (lines), one pair of stencil masks for both faces (the front's), and
+     the constant's alpha as a colour factor only on devices that say so (elsewhere the
+     blend constant is set to its alpha).
+   - The registers' values are taken as numbers under C names; `amdgpu/regs.cpp` holds each
+     of the 164 to the emulated GPU's own enumeration at compile time, on every platform.
+
+   **To do:** the pipeline's key and its making from the translated shaders; the vertex
+   input layout; the buffer and texture caches; descriptors; the draw itself.
 8. The host passes in DXIL.
 
 ## What can be checked where
@@ -366,7 +395,9 @@ output images and reads them back, changes their size under work, and submits mo
 than there is memory for, under the address and thread sanitizers. `d3d12_presenter_test`
 runs the renderer through the seam's tables with a stand-in for the core: frames presented
 and looked at where the frontend gets them, the picture following the game's size, and the
-emulated GPU's own writes done by the rasterizer that draws nothing; and the emulator's side
+emulated GPU's own writes done by the rasterizer that draws nothing; `liverpool_to_d3d12_test`
+walks every table and builds each state from register words made bit by bit (it needs the
+headers alone, and is also compiled against Windows' own); and the emulator's side
 of the hand-over (images made when the game's size is known, handles sent once, frames drawn
 into the image said and published with no copy, read back again when the other side gives
 up, each reason not to share said once). The distribution's vkd3d is old: it has no shared

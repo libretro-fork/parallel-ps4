@@ -517,6 +517,15 @@ for san in address,undefined thread; do
                 d3d12_commands.c d3d12_output_images.c d3d12_guids.c) -o "$OUT/$name" \
             -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
+        # And the emulated GPU's registers as Direct3D 12 says them: tables and whole
+        # states, no device (the headers are what it needs)
+        name=liverpool_to_d3d12_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/liverpool_to_d3d12_test.c \
+            src/video_core/renderer_d3d12/liverpool_to_d3d12.c -o "$OUT/$name"
+        "$OUT/$name"
     else
         echo "d3d12_device_test: skipped, no vkd3d headers on this machine"
     fi
