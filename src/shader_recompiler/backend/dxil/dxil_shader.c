@@ -11,7 +11,12 @@
 #define DXIL_OP_CREATE_HANDLE 57u
 #define DXIL_OP_RAW_BUFFER_LOAD 139u
 #define DXIL_OP_SAMPLE 60u /* then with a bias, then at a level */
+#define DXIL_OP_SAMPLE_GRADIENT 63u
+#define DXIL_OP_SAMPLE_COMPARE 64u /* then at level zero */
 #define DXIL_OP_TEXTURE_LOAD 66u
+#define DXIL_OP_DIMENSIONS 72u
+#define DXIL_OP_GATHER 73u /* then with a comparison */
+#define DXIL_OP_LEVEL_OF_DETAIL 81u
 
 /* A resource's shape as the metadata numbers it */
 #define DXIL_SHAPE_RAW_BUFFER 11u
@@ -52,6 +57,15 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->sample[2] = DXIL_NONE;
     ops->texture_load[0] = DXIL_NONE;
     ops->texture_load[1] = DXIL_NONE;
+    ops->sample_compare[0] = DXIL_NONE;
+    ops->sample_compare[1] = DXIL_NONE;
+    ops->sample_gradient = DXIL_NONE;
+    ops->gather[0] = DXIL_NONE;
+    ops->gather[1] = DXIL_NONE;
+    ops->gather_compare = DXIL_NONE;
+    ops->type_dimensions = DXIL_NONE;
+    ops->dimensions = DXIL_NONE;
+    ops->level_of_detail = DXIL_NONE;
 }
 
 /* What a load or a sample gives: four values and a status */
@@ -370,6 +384,221 @@ dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* 
     return dxil_inst_call(module, ops->texture_load[is_float], arguments, 9);
 }
 
+/* The operands every sampling operation starts with: the operation, the texture, the
+ * sampler, four coordinates. Gives how many. */
+static unsigned shader_sample_start(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                    unsigned operation, dxil_value_t texture,
+                                    dxil_value_t sampler, const dxil_value_t* coordinates,
+                                    dxil_value_t* arguments) {
+    unsigned i;
+    arguments[0] = dxil_const_int(module, ops->type_i32, operation);
+    arguments[1] = texture;
+    arguments[2] = sampler;
+    for (i = 0; i < 4; i++) {
+        arguments[3 + i] = coordinates[i] != DXIL_NONE
+                               ? coordinates[i]
+                               : dxil_const_undef(module, ops->type_float);
+    }
+    return 7;
+}
+
+/* And their types */
+static unsigned shader_sample_start_types(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                          dxil_type_t* parameters) {
+    unsigned i;
+    parameters[0] = ops->type_i32;
+    parameters[1] = shader_handle_type(module, ops);
+    parameters[2] = parameters[1];
+    for (i = 0; i < 4; i++) {
+        parameters[3 + i] = ops->type_float;
+    }
+    return 7;
+}
+
+dxil_value_t dxil_shader_sample_compare(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                        int level_zero, dxil_value_t texture,
+                                        dxil_value_t sampler, const dxil_value_t* coordinates,
+                                        const dxil_value_t* offsets, dxil_value_t reference) {
+    const unsigned which = level_zero ? 1u : 0u;
+    dxil_value_t arguments[12];
+    unsigned count;
+    unsigned i;
+    if (ops->sample_compare[which] == DXIL_NONE) {
+        /* Three offsets, the value to compare with, and at the filter's level a least
+         * level */
+        dxil_type_t parameters[12];
+        unsigned n = shader_sample_start_types(module, ops, parameters);
+        for (i = 0; i < 3; i++) {
+            parameters[n++] = ops->type_i32;
+        }
+        parameters[n++] = ops->type_float;
+        if (!level_zero) {
+            parameters[n++] = ops->type_float;
+        }
+        ops->sample_compare[which] = dxil_function(
+            module, level_zero ? "dx.op.sampleCmpLevelZero.f32" : "dx.op.sampleCmp.f32",
+            dxil_type_function(module, shader_loaded_type(module, ops, 1), parameters, n), 0);
+        dxil_function_attributes(module, ops->sample_compare[which],
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    count = shader_sample_start(module, ops, DXIL_OP_SAMPLE_COMPARE + which, texture, sampler,
+                                coordinates, arguments);
+    for (i = 0; i < 3; i++) {
+        arguments[count++] =
+            offsets[i] != DXIL_NONE ? offsets[i] : dxil_const_undef(module, ops->type_i32);
+    }
+    arguments[count++] = reference;
+    if (!level_zero) {
+        arguments[count++] = dxil_const_undef(module, ops->type_float);
+    }
+    return dxil_inst_call(module, ops->sample_compare[which], arguments, count);
+}
+
+dxil_value_t dxil_shader_sample_gradient(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                         dxil_value_t texture, dxil_value_t sampler,
+                                         const dxil_value_t* coordinates,
+                                         const dxil_value_t* offsets, const dxil_value_t* ddx,
+                                         const dxil_value_t* ddy, dxil_value_t least_level) {
+    dxil_value_t arguments[17];
+    unsigned count;
+    unsigned i;
+    if (ops->sample_gradient == DXIL_NONE) {
+        /* Three offsets, the rates of change across and down, a least level */
+        dxil_type_t parameters[17];
+        unsigned n = shader_sample_start_types(module, ops, parameters);
+        for (i = 0; i < 3; i++) {
+            parameters[n++] = ops->type_i32;
+        }
+        for (i = 0; i < 7; i++) {
+            parameters[n++] = ops->type_float;
+        }
+        ops->sample_gradient = dxil_function(
+            module, "dx.op.sampleGrad.f32",
+            dxil_type_function(module, shader_loaded_type(module, ops, 1), parameters, n), 0);
+        dxil_function_attributes(module, ops->sample_gradient,
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    count = shader_sample_start(module, ops, DXIL_OP_SAMPLE_GRADIENT, texture, sampler,
+                                coordinates, arguments);
+    for (i = 0; i < 3; i++) {
+        arguments[count++] =
+            offsets[i] != DXIL_NONE ? offsets[i] : dxil_const_undef(module, ops->type_i32);
+    }
+    for (i = 0; i < 3; i++) {
+        arguments[count++] =
+            ddx[i] != DXIL_NONE ? ddx[i] : dxil_const_undef(module, ops->type_float);
+    }
+    for (i = 0; i < 3; i++) {
+        arguments[count++] =
+            ddy[i] != DXIL_NONE ? ddy[i] : dxil_const_undef(module, ops->type_float);
+    }
+    arguments[count++] =
+        least_level != DXIL_NONE ? least_level : dxil_const_undef(module, ops->type_float);
+    return dxil_inst_call(module, ops->sample_gradient, arguments, count);
+}
+
+dxil_value_t dxil_shader_gather(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                dxil_value_t texture, dxil_value_t sampler,
+                                const dxil_value_t* coordinates, const dxil_value_t* offsets,
+                                unsigned channel, dxil_value_t reference) {
+    const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
+    const int compare = reference != DXIL_NONE;
+    dxil_value_t* const function = compare ? &ops->gather_compare : &ops->gather[is_float];
+    dxil_value_t arguments[11];
+    unsigned count;
+    unsigned i;
+    if (*function == DXIL_NONE) {
+        /* Two offsets, the channel, and the value to compare with */
+        dxil_type_t parameters[11];
+        unsigned n = shader_sample_start_types(module, ops, parameters);
+        parameters[n++] = ops->type_i32;
+        parameters[n++] = ops->type_i32;
+        parameters[n++] = ops->type_i32;
+        if (compare) {
+            parameters[n++] = ops->type_float;
+        }
+        *function = dxil_function(
+            module,
+            compare    ? "dx.op.textureGatherCmp.f32"
+            : is_float ? "dx.op.textureGather.f32"
+                       : "dx.op.textureGather.i32",
+            dxil_type_function(module, shader_loaded_type(module, ops, compare || is_float),
+                               parameters, n),
+            0);
+        dxil_function_attributes(module, *function,
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    count = shader_sample_start(module, ops, DXIL_OP_GATHER + (compare ? 1u : 0u), texture,
+                                sampler, coordinates, arguments);
+    for (i = 0; i < 2; i++) {
+        arguments[count++] =
+            offsets[i] != DXIL_NONE ? offsets[i] : dxil_const_undef(module, ops->type_i32);
+    }
+    arguments[count++] = dxil_const_int(module, ops->type_i32, channel);
+    if (compare) {
+        arguments[count++] = reference;
+    }
+    return dxil_inst_call(module, *function, arguments, count);
+}
+
+dxil_value_t dxil_shader_dimensions(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                    dxil_value_t texture, dxil_value_t level) {
+    dxil_value_t arguments[3];
+    if (ops->dimensions == DXIL_NONE) {
+        dxil_type_t members[4];
+        dxil_type_t parameters[3];
+        members[0] = ops->type_i32;
+        members[1] = ops->type_i32;
+        members[2] = ops->type_i32;
+        members[3] = ops->type_i32;
+        ops->type_dimensions = dxil_type_struct(module, "dx.types.Dimensions", members, 4);
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        parameters[2] = ops->type_i32;
+        ops->dimensions =
+            dxil_function(module, "dx.op.getDimensions",
+                          dxil_type_function(module, ops->type_dimensions, parameters, 3), 0);
+        dxil_function_attributes(module, ops->dimensions,
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_DIMENSIONS);
+    arguments[1] = texture;
+    arguments[2] = level;
+    return dxil_inst_call(module, ops->dimensions, arguments, 3);
+}
+
+dxil_value_t dxil_shader_level_of_detail(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                         dxil_value_t texture, dxil_value_t sampler,
+                                         const dxil_value_t* coordinates, int clamped) {
+    dxil_value_t arguments[7];
+    unsigned i;
+    if (ops->level_of_detail == DXIL_NONE) {
+        dxil_type_t parameters[7];
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        parameters[2] = parameters[1];
+        parameters[3] = ops->type_float;
+        parameters[4] = ops->type_float;
+        parameters[5] = ops->type_float;
+        parameters[6] = ops->type_i1;
+        ops->level_of_detail =
+            dxil_function(module, "dx.op.calculateLOD.f32",
+                          dxil_type_function(module, ops->type_float, parameters, 7), 0);
+        dxil_function_attributes(module, ops->level_of_detail,
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READONLY);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_LEVEL_OF_DETAIL);
+    arguments[1] = texture;
+    arguments[2] = sampler;
+    for (i = 0; i < 3; i++) {
+        arguments[3 + i] = coordinates[i] != DXIL_NONE
+                               ? coordinates[i]
+                               : dxil_const_undef(module, ops->type_float);
+    }
+    arguments[6] = dxil_const_int(module, ops->type_i1, clamped ? 1 : 0);
+    return dxil_inst_call(module, ops->level_of_detail, arguments, 7);
+}
+
 unsigned dxil_shader_resource_class(const dxil_resource_binding_t* resource) {
     switch (resource->type) {
     case DXIL_RESOURCE_SAMPLER:
@@ -477,9 +706,9 @@ static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
             ops[n++] = shader_md_int(module, type_i32, resource->lower);
             ops[n++] = shader_md_int(module, type_i32, resource->upper - resource->lower + 1);
             if (resource->type == DXIL_RESOURCE_SAMPLER) {
-                /* A sampler's kind (0: one that filters, not one that compares), and no
+                /* A sampler's kind (0: one that filters, 1: one that compares), and no
                  * more */
-                ops[n++] = shader_md_int(module, type_i32, 0);
+                ops[n++] = shader_md_int(module, type_i32, resource->component ? 1 : 0);
                 ops[n++] = 0;
             } else {
                 /* Its shape, a sample count (none), and for a texture what it holds: (0)

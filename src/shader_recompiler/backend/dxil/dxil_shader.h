@@ -47,6 +47,13 @@ typedef struct dxil_shader_ops {
     dxil_value_t attribute_at_vertex;
     dxil_value_t sample[3]; /* enum dxil_sample */
     dxil_value_t texture_load[2];
+    dxil_value_t sample_compare[2]; /* at the filter's level, at level zero */
+    dxil_value_t sample_gradient;
+    dxil_value_t gather[2]; /* of i32, of float */
+    dxil_value_t gather_compare;
+    dxil_type_t type_dimensions;
+    dxil_value_t dimensions;
+    dxil_value_t level_of_detail;
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -105,6 +112,45 @@ dxil_value_t dxil_shader_sample(dxil_module_t* module, dxil_shader_ops_t* ops,
                                 enum dxil_sample how, dxil_value_t texture,
                                 dxil_value_t sampler, const dxil_value_t* coordinates,
                                 const dxil_value_t* offsets, dxil_value_t extra);
+
+/* A texture sampled and each texel compared with @reference before the filter, through a
+ * sampler that compares: at the level the filter works out (a pixel shader's), or with
+ * @level_zero at the first level. Coordinates and offsets as dxil_shader_sample. The first
+ * of the four values is the result. */
+dxil_value_t dxil_shader_sample_compare(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                        int level_zero, dxil_value_t texture,
+                                        dxil_value_t sampler, const dxil_value_t* coordinates,
+                                        const dxil_value_t* offsets, dxil_value_t reference);
+
+/* A texture sampled at the level its coordinates' given rates of change across the screen
+ * make (@ddx, @ddy: three each, DXIL_NONE those the texture's kind has not). @least_level:
+ * DXIL_NONE for none. */
+dxil_value_t dxil_shader_sample_gradient(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                         dxil_value_t texture, dxil_value_t sampler,
+                                         const dxil_value_t* coordinates,
+                                         const dxil_value_t* offsets, const dxil_value_t* ddx,
+                                         const dxil_value_t* ddy, dxil_value_t least_level);
+
+/* The four texels a filter would mix at @coordinates, one channel (0 to 3) of each: of a
+ * texture of floats or of integers (@type: enum dxil_signature_type). @offsets: two, and
+ * they need not be constants. With @reference not DXIL_NONE each texel is compared with it
+ * instead (a sampler that compares, floats only, the channel not used). */
+dxil_value_t dxil_shader_gather(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                dxil_value_t texture, dxil_value_t sampler,
+                                const dxil_value_t* coordinates, const dxil_value_t* offsets,
+                                unsigned channel, dxil_value_t reference);
+
+/* A texture's size at @level: four i32, the width, the height, the depth or the layers, and
+ * how many levels it has (of a multisampled texture, how many samples). */
+dxil_value_t dxil_shader_dimensions(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                    dxil_value_t texture, dxil_value_t level);
+
+/* The level a sample at @coordinates (three, DXIL_NONE those there are not) would be taken
+ * from, a float: @clamped to the levels the texture has, or as worked out. A pixel
+ * shader's. */
+dxil_value_t dxil_shader_level_of_detail(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                         dxil_value_t texture, dxil_value_t sampler,
+                                         const dxil_value_t* coordinates, int clamped);
 
 /* One texel of a texture read without a sampler: at whole coordinates (three, DXIL_NONE those
  * the texture's kind has not; a layered texture's layer is one of them), from level

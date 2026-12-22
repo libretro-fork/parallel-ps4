@@ -442,6 +442,92 @@ static void build_lowered(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* The rest of what is done with a sampler, and an image asked its size: a sample compared
+ * (at the filter's level and at the first), one at given rates of change, the four texels
+ * gathered (of floats, of integers with an offset worked out, compared), the level a sample
+ * would come from, and sizes */
+static dxil_ir_image_t asked_images[3];
+
+static void build_asked(void) {
+    uint32_t uv, layered, rates, moved, value, sizes;
+    unsigned c;
+    begin(DXIL_SHADER_PIXEL);
+    asked_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    asked_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    asked_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    asked_images[1].component = DXIL_SIGNATURE_UINT32;
+    asked_images[2].kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    asked_images[2].component = DXIL_SIGNATURE_FLOAT32;
+    asked_images[2].lowered = DXIL_IR_IMAGE_FROM_1D_ARRAY;
+    program.images = asked_images;
+    program.image_count = 3;
+    block();
+    uv = add(DXIL_IR_OP_CompositeConstructF32x2, DXIL_IR_TYPE_F32X2, 2,
+             INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(0), U32(0))),
+             INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(1), U32(0))));
+    layered = add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, F32(HALF),
+                  F32(0x3e800000u), F32(0x40000000u));
+    rates = add(DXIL_IR_OP_CompositeConstructF32x2, DXIL_IR_TYPE_F32X2, 2, F32(0x3c000000u),
+                F32(0x3c800000u));
+    sizes = add(DXIL_IR_OP_ImageQueryDimensions, DXIL_IR_TYPE_U32X4, 3, U32(2), U32(1), U1(1));
+    moved = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2,
+                INST(add(DXIL_IR_OP_CompositeExtractU32x4, DXIL_IR_TYPE_U32, 2, INST(sizes),
+                         U32(1))),
+                U32(1));
+    /* Sampler 1 both ways: compared here, filtering in the gradient below */
+    value = add(DXIL_IR_OP_ImageSampleDrefImplicitLod, DXIL_IR_TYPE_F32X4, 5,
+                U32(0u | (1u << 16)), INST(uv), F32(HALF), FROM(0), FROM(0));
+    c = add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value), U32(0));
+    value = add(DXIL_IR_OP_ImageSampleDrefExplicitLod, DXIL_IR_TYPE_F32X4, 5,
+                U32(0u | (1u << 16)), INST(uv), F32(0x3e800000u), F32(0), U32(2));
+    c = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(c),
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value),
+                     U32(0))));
+    value = add(DXIL_IR_OP_ImageGatherDref, DXIL_IR_TYPE_F32X4, 4, U32(0u | (1u << 16)),
+                INST(uv), FROM(0), F32(HALF));
+    c = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(c),
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value),
+                     U32(3))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(c), U32(0));
+    value = add(DXIL_IR_OP_ImageGradient, DXIL_IR_TYPE_F32X4, 6, U32(0u | (1u << 16)),
+                INST(uv), INST(rates), INST(rates), FROM(0), F32(ONE));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value), U32(1))),
+        U32(1));
+    /* The third channel of an integer texture's four texels, moved by what was worked out */
+    value = add(DXIL_IR_OP_ImageGather, DXIL_IR_TYPE_F32X4, 3, U32(1u | (0u << 16)),
+                INST(layered), INST(moved));
+    insts[value].flags = 2u << 6;
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value), U32(2))),
+        U32(2));
+    value = add(DXIL_IR_OP_ImageQueryLod, DXIL_IR_TYPE_F32X4, 2, U32(0u | (0u << 16)),
+                INST(uv));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2,
+                 INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value),
+                          U32(0))),
+                 INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(value),
+                          U32(1))))),
+        U32(3));
+    /* A 2D texture's size with no levels asked for */
+    sizes = add(DXIL_IR_OP_ImageQueryDimensions, DXIL_IR_TYPE_U32X4, 3, U32(0), U32(0), U1(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1),
+        INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1,
+                 INST(add(DXIL_IR_OP_CompositeExtractU32x4, DXIL_IR_TYPE_U32, 2, INST(sizes),
+                          U32(1))))),
+        U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -534,6 +620,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int samples = which == 3;
     const int reads = which == 4;
     const int lowered = which == 5;
+    const int asked = which == 6;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -562,7 +649,18 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (lowered) {
+        if (asked) {
+            /* Three textures; samplers 0 and 1 that filter; sampler 1 again, comparing, in
+             * the space of those */
+            check(result.shader.resource_count == 6 &&
+                      result.resources[3].type == DXIL_RESOURCE_SAMPLER &&
+                      result.resources[3].space == 0 && result.resources[3].component == 0 &&
+                      result.resources[4].lower == 1 && result.resources[4].space == 0 &&
+                      result.resources[5].type == DXIL_RESOURCE_SAMPLER &&
+                      result.resources[5].space == 1 && result.resources[5].lower == 1 &&
+                      result.resources[5].component == 1,
+                  "asked: a sampler used both ways is two, one of them comparing");
+        } else if (lowered) {
             check(result.shader.resource_count == 5 &&
                       result.resources[0].kind == DXIL_RESOURCE_KIND_TEXTURE_2D &&
                       result.resources[2].kind == DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY &&
@@ -706,6 +804,8 @@ int main(int argc, char** argv) {
     translate(dir, "reads_ps.dxil", 1, 4);
     build_lowered();
     translate(dir, "lowered_ps.dxil", 1, 5);
+    build_asked();
+    translate(dir, "asked_ps.dxil", 1, 6);
     refusals();
     if (failures) {
         return 1;

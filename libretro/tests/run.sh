@@ -390,6 +390,21 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/lowered_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/asked_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/asked_ps.glsl"
+        for line in \
+            'layout(set = 1, binding = 1) uniform samplerShadow' \
+            'texture(sampler2DShadow(_8, _20), vec3(vec2(TEXCOORD.x, TEXCOORD.y), 0.5))' \
+            'textureLodOffset(sampler2DShadow(_8, _20), vec3(vec2(TEXCOORD.x, TEXCOORD.y), 0.25), 0.0, ivec2(2, 0))' \
+            'textureGather(sampler2DShadow(_8, _20), ' \
+            'textureGradClampARB(sampler2D(_8, _19), vec2(TEXCOORD.x, TEXCOORD.y), vec2(0.0078125, 0.015625), vec2(0.0078125, 0.015625), 1.0).y;' \
+            'textureGatherOffset(usampler2DArray(_12, _18), vec3(0.5, 0.25, 2.0), ivec2(int(' \
+            'int(1u)), int(2u));' \
+            'textureQueryLod(sampler2D(_8, _18), vec2(TEXCOORD.x, TEXCOORD.y)).x + textureQueryLod(' \
+            'SV_Target_1.x = float(uvec2(textureSize(_8, int(0u))).y);'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/asked_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -418,7 +433,7 @@ for san in address,undefined thread; do
     fi
     # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
     # file the shader the test made of the program
-    for shader in reads_ps lowered_ps loop_vs; do
+    for shader in reads_ps lowered_ps asked_ps loop_vs; do
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
             "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
             { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
@@ -437,6 +452,7 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
             "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/samples_ps.dxil" \
             "$OUT/dxil_emit/reads_ps.dxil" "$OUT/dxil_emit/lowered_ps.dxil" \
+            "$OUT/dxil_emit/asked_ps.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header

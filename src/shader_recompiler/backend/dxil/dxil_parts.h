@@ -130,7 +130,8 @@ typedef struct dxil_resource_binding {
     uint32_t kind;  /* enum dxil_resource_kind */
     uint32_t flags; /* 0: nothing special about it */
     /* What a texture holds, for the module's metadata (enum dxil_signature_type); the
-     * validation data does not say it */
+     * validation data does not say it. Of a sampler: 1 for one that compares, which
+     * Direct3D has as another kind of sampler than one that filters. */
     uint32_t component;
 } dxil_resource_binding_t;
 

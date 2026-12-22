@@ -27,7 +27,7 @@ RETRO_BEGIN_DECLS
 #define DXIL_EMIT_IMAGES_MAX 32u
 #define DXIL_EMIT_SAMPLERS_MAX 16u
 #define DXIL_EMIT_RESOURCES_MAX                                                               \
-    (DXIL_EMIT_BUFFERS_MAX + DXIL_EMIT_IMAGES_MAX + DXIL_EMIT_SAMPLERS_MAX)
+    (DXIL_EMIT_BUFFERS_MAX + DXIL_EMIT_IMAGES_MAX + 2u * DXIL_EMIT_SAMPLERS_MAX)
 
 typedef struct dxil_emit_result {
     /* The shader, for dxil_shader_write: its signatures are the two arrays below */

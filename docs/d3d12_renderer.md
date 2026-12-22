@@ -174,8 +174,21 @@ the held/busy protocol do not change.
    exact numbers and real image kinds. The dump at hand was made before this, so it has
    none; the filling code is compiled on both systems but has not run on a game's program
    yet, since nothing on the build machine makes one.
-   **To do** for images: comparison samplers and depth, gradients, gather, writes (and
-   reads of written images), sizes, textures of integers sampled.
+   **Then:** the rest of what a sampler is used for, and sizes. A sample compared
+   (`sampleCmp` at the filter's own level, `sampleCmpLevelZero` at a constant level 0; with
+   a bias or at another level this level of DXIL has no operation, so those are refused),
+   at given rates of change (`sampleGrad`, with its least level), the four texels gathered
+   (`textureGather` of floats or integers, the channel from the instruction's flags, the
+   offset constant or worked out; `textureGatherCmp`), the level a sample would come from
+   (`calculateLOD` twice: kept to the texture's levels, and as worked out), and an image's
+   size (`getDimensions`, given back as the console's image has it: a 1D image a width
+   alone). Direct3D's samplers that compare are another kind than those that filter, so a
+   sampler the program compares with is a second sampler, in the register of its number in
+   register space 1; the renderer will make both from the one console sampler. The count:
+   472 of 482; the last ten stop at the render target index as an input (5), 16-bit buffer
+   loads (3) and the lane number (2).
+   **To do** for images: writes (and reads of written images), textures of integers
+   sampled, a compared sample with a bias or at a level past the first.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5
