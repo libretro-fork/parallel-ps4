@@ -50,6 +50,11 @@ void index_range_frame(index_range_t* ranges);
 int index_range_of(index_range_t* ranges, uint64_t address, const void* indices, uint32_t count,
                    int is_32bit, uint32_t* lowest, uint32_t* vertices);
 
+/* The same read off the indices now, nothing kept: for a draw whose vertices are copied, where
+ * one left out would be seen */
+int index_range_read(const void* indices, uint32_t count, int is_32bit, uint32_t* lowest,
+                     uint32_t* vertices);
+
 #ifdef __cplusplus
 }
 #endif

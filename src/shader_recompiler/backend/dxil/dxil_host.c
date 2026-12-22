@@ -58,8 +58,9 @@ size_t dxil_host_fullscreen_vertex(void* out, size_t capacity, void* scratch,
                          DXIL_INTERPOLATION_UNDEFINED, 0, 1);
     outputs[0] = host_element("SV_Position", DXIL_SEMANTIC_POSITION, DXIL_SIGNATURE_FLOAT32,
                               DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE, 0, 4);
+    /* All four, as the translator's pixel shaders read any: the last two nought and one */
     outputs[1] = host_element("TEXCOORD", DXIL_SEMANTIC_ARBITRARY, DXIL_SIGNATURE_FLOAT32,
-                              DXIL_INTERPOLATION_LINEAR, 1, 2);
+                              DXIL_INTERPOLATION_LINEAR, 1, 4);
     memset(&shader, 0, sizeof(shader));
     shader.kind = DXIL_SHADER_VERTEX;
     shader.inputs = &input;
@@ -95,6 +96,8 @@ size_t dxil_host_fullscreen_vertex(void* out, size_t capacity, void* scratch,
                          zero));
     dxil_shader_store_output(module, &ops, DXIL_SIGNATURE_FLOAT32, 1, 0, 1,
                              dxil_inst_select(module, third, minus_one, one));
+    dxil_shader_store_output(module, &ops, DXIL_SIGNATURE_FLOAT32, 1, 0, 2, zero);
+    dxil_shader_store_output(module, &ops, DXIL_SIGNATURE_FLOAT32, 1, 0, 3, one);
     dxil_inst_ret(module, DXIL_NONE);
     dxil_body_end(module);
 

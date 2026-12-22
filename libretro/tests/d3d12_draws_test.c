@@ -1,0 +1,657 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The game's draws as the Direct3D 12 renderer makes them (d3d12_draws.c), whole: each is
+ * described as the renderer describes one, from memory of this program's own standing for
+ * the game's, and the target it drew into is read back and every pixel compared.
+ *
+ * What is drawn: two instances; indices of both sizes that reach vertices far into a
+ * buffer, with an offset; a strip cut in two; quads; a shader that reads its vertex's
+ * number, which has the offset in it; one draw behind another; thousands of draws with
+ * large constants, more than the upload buffer holds; the picture shown in another format.
+ * And what is left out: a draw whose pipeline is being made, and one whose viewport is the
+ * other way up.
+ *
+ * It needs a Direct3D 12 that takes DXIL: Windows', or vkd3d-proton (the wine rig). The
+ * distribution's vkd3d takes none, and there the test says so and passes. */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_shader.h"
+#include "video_core/renderer_d3d12/d3d12_draws.h"
+#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
+
+static int failures;
+
+static void check(int ok, const char* what) {
+    if (!ok) {
+        printf("d3d12_draws_test: FAILED: %s\n", what);
+        failures++;
+    }
+}
+
+static dxil_ir_value_t program_args[128];
+static dxil_ir_inst_t program_insts[48];
+static dxil_ir_block_t program_blocks[1];
+static dxil_ir_node_t program_nodes[2];
+static dxil_ir_program_t program;
+
+static dxil_ir_value_t value_of(uint32_t type, uint64_t payload) {
+    dxil_ir_value_t value;
+    value.type = type;
+    value.reserved = 0;
+    value.payload = payload;
+    return value;
+}
+
+static uint32_t add(unsigned opcode, uint32_t type, unsigned count, ...) {
+    dxil_ir_inst_t* const inst = &program_insts[program.inst_count];
+    va_list list;
+    unsigned i;
+    inst->opcode = (uint16_t)opcode;
+    inst->arg_count = (uint16_t)count;
+    inst->type = type;
+    inst->first_arg = program.arg_count;
+    inst->flags = 0;
+    va_start(list, count);
+    for (i = 0; i < count; i++) {
+        program_args[program.arg_count++] = va_arg(list, dxil_ir_value_t);
+    }
+    va_end(list);
+    program_blocks[0].inst_count++;
+    return program.inst_count++;
+}
+
+#define INST(index) value_of(DXIL_IR_TYPE_OPAQUE, index)
+#define U32(v) value_of(DXIL_IR_TYPE_U32, v)
+#define F32(bits) value_of(DXIL_IR_TYPE_F32, bits)
+#define ATTRIBUTE(a) value_of(DXIL_IR_TYPE_ATTRIBUTE, a)
+
+static void program_begin(unsigned stage) {
+    memset(&program, 0, sizeof(program));
+    program.stage = stage;
+    program.nodes = program_nodes;
+    program.blocks = program_blocks;
+    program.insts = program_insts;
+    program.args = program_args;
+    program_blocks[0].first_inst = 0;
+    program_blocks[0].inst_count = 0;
+    program.block_count = 1;
+    program_nodes[0].type = DXIL_IR_NODE_BLOCK;
+    program_nodes[1].type = DXIL_IR_NODE_RETURN;
+    program.node_count = 2;
+}
+
+static dxil_ir_value_t get(unsigned attribute, unsigned component) {
+    return INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3, ATTRIBUTE(attribute),
+                    U32(component), U32(0)));
+}
+
+static void set(unsigned attribute, dxil_ir_value_t value, unsigned component) {
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(attribute), value, U32(component));
+}
+
+/* The position: attribute 0's two floats, x moved by attribute 2's first, the depth the
+ * second word of the shader's buffer 0. The colour, attribute 1's four floats, handed on;
+ * with @numbered, its red is the vertex's number. */
+static void build_vertex_program(int numbered) {
+    dxil_ir_value_t x;
+    dxil_ir_value_t y;
+    dxil_ir_value_t z;
+    unsigned i;
+    program_begin(DXIL_SHADER_VERTEX);
+    x = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, get(DXIL_IR_ATTRIBUTE_PARAM0, 0),
+                 get(DXIL_IR_ATTRIBUTE_PARAM0 + 2, 0)));
+    y = get(DXIL_IR_ATTRIBUTE_PARAM0, 1);
+    z = INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(0), U32(1)));
+    z = INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, z));
+    set(DXIL_IR_ATTRIBUTE_POSITION0, x, 0);
+    set(DXIL_IR_ATTRIBUTE_POSITION0, y, 1);
+    set(DXIL_IR_ATTRIBUTE_POSITION0, z, 2);
+    set(DXIL_IR_ATTRIBUTE_POSITION0, F32(0x3f800000u), 3);
+    for (i = 0; i < 4; i++) {
+        dxil_ir_value_t part = get(DXIL_IR_ATTRIBUTE_PARAM0 + 1, i);
+        if (numbered && i == 0) {
+            part = INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                            ATTRIBUTE(DXIL_IR_ATTRIBUTE_VERTEX_ID), U32(0)));
+            part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
+        }
+        set(DXIL_IR_ATTRIBUTE_PARAM0, part, i);
+    }
+}
+
+/* The colour handed on, its blue the last word of the shader's buffer 0 */
+static void build_pixel_program(uint32_t last_word) {
+    unsigned i;
+    program_begin(DXIL_SHADER_PIXEL);
+    for (i = 0; i < 4; i++) {
+        dxil_ir_value_t part = get(DXIL_IR_ATTRIBUTE_PARAM0, i);
+        if (i == 2) {
+            part =
+                INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(0), U32(last_word)));
+            part = INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, part));
+        }
+        set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, part, i);
+    }
+}
+
+/* The program translated, and kept as the renderer keeps a shader; NULL if it is refused */
+static d3d12_shader_t* translate(void) {
+    static const dxil_limits_t limits = {48, 128, 32, 192, 256, 512, 8, 256, 1024, 16, 2048};
+    static unsigned char container[16384];
+    static dxil_emit_result_t result;
+    const size_t storage_size = dxil_module_storage(&limits);
+    void* const storage = malloc(storage_size);
+    const size_t scratch_size = dxil_emit_scratch_size(&program);
+    void* const scratch = malloc(scratch_size ? scratch_size : 1);
+    d3d12_shader_t* shader = NULL;
+    dxil_module_t* module;
+    if (storage && scratch) {
+        module = dxil_module_init(storage, storage_size, &limits);
+        if (module && dxil_emit(&program, module, scratch, scratch_size, &result)) {
+            const size_t size =
+                dxil_shader_write(container, sizeof(container), &result.shader, module);
+            shader = size ? d3d12_shader_create(container, size, &result) : NULL;
+        }
+    }
+    free(scratch);
+    free(storage);
+    return shader;
+}
+
+#define TARGET_SIZE 16u
+#define COLOUR_ADDRESS ((uint64_t)0x1000000)
+#define DEPTH_ADDRESS ((uint64_t)0x2000000)
+#define READBACK_BYTES (64u * 1024u)
+/* The pixel shader's buffer: large enough that a few thousand draws are more than the
+ * upload buffer holds */
+#define PIXEL_WORDS 16384u
+
+static ID3D12Resource* readback_create(d3d12_device_t* device, uint64_t size) {
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource* buffer = NULL;
+    memset(&heap, 0, sizeof(heap));
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    memset(&desc, 0, sizeof(desc));
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = size;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(ID3D12Device_CreateCommittedResource(device->device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                    &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                    &IID_ID3D12Resource, (void**)&buffer))) {
+        return NULL;
+    }
+    return buffer;
+}
+
+/* The game's memory: rectangles' corners far into a vertex buffer, a position and a colour
+ * each */
+#define VERTEX_COUNT 70100u
+typedef struct test_vertex {
+    float position[2];
+    float colour[4];
+} test_vertex_t;
+static test_vertex_t vertex_memory[VERTEX_COUNT];
+static const float instance_memory[2][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}};
+static float vertex_constants[4];
+static float pixel_constants[PIXEL_WORDS];
+
+/* A column's rectangle, a quarter of the picture's width, of @red: its corners in a strip's
+ * order at @first */
+static void put_quarter(uint32_t first, unsigned quarter, float red) {
+    unsigned i;
+    for (i = 0; i < 4; i++) {
+        test_vertex_t* const vertex = &vertex_memory[first + i];
+        vertex->position[0] = -1.0f + 0.5f * (float)(quarter + (i >> 1));
+        vertex->position[1] = (i & 1) ? 1.0f : -1.0f;
+        vertex->colour[0] = red;
+        vertex->colour[1] = 0.5f;
+        vertex->colour[2] = 0.0f;
+        vertex->colour[3] = 1.0f;
+    }
+}
+
+static d3d12_draws_t draws;
+static d3d12_draw_buffer_t vertex_buffers[1];
+static d3d12_draw_buffer_t pixel_buffers[1];
+static d3d12_vertex_attribute_t attributes[3];
+
+/* A draw of the test's: a colour target, no depth, a viewport the console's usual way */
+static void describe(d3d12_draw_t* draw, const d3d12_shader_t* vertex, const d3d12_shader_t* pixel,
+                     uint64_t colour_address) {
+    memset(draw, 0, sizeof(*draw));
+    vertex_buffers[0].data = vertex_constants;
+    vertex_buffers[0].bytes = sizeof(vertex_constants);
+    pixel_buffers[0].data = pixel_constants;
+    pixel_buffers[0].bytes = sizeof(pixel_constants);
+    d3d12_pipeline_key_init(&draw->key);
+    draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = (uint64_t)(size_t)vertex;
+    draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = (uint64_t)(size_t)pixel;
+    draw->key.target_count = 1;
+    draw->key.target_formats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    draw->key.target_number_formats[0] = LIVERPOOL_NUMBER_FLOAT;
+    draw->key.target_write_masks[0] = 0xf;
+    draw->key.logic_op = LIVERPOOL_LOGIC_COPY;
+    draw->key.sample_count = 1;
+    draw->key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP;
+    draw->key.depth_clip_enable = 1;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader = vertex;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffers = vertex_buffers;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 1;
+    draw->stages[D3D12_PIPELINE_STAGE_PIXEL].shader = pixel;
+    draw->stages[D3D12_PIPELINE_STAGE_PIXEL].buffers = pixel_buffers;
+    draw->stages[D3D12_PIPELINE_STAGE_PIXEL].buffer_count = 1;
+    draw->attributes = attributes;
+    draw->attribute_count = 3;
+    draw->step_rate_0 = 1;
+    draw->step_rate_1 = 1;
+    draw->targets[0].address = colour_address;
+    draw->targets[0].width = TARGET_SIZE;
+    draw->targets[0].height = TARGET_SIZE;
+    draw->viewports[0].y = (float)TARGET_SIZE;
+    draw->viewports[0].width = (float)TARGET_SIZE;
+    draw->viewports[0].height = -(float)TARGET_SIZE;
+    draw->viewports[0].max_depth = 1.0f;
+    draw->viewports[0].scissor_width = TARGET_SIZE;
+    draw->viewports[0].scissor_height = TARGET_SIZE;
+    draw->viewport_count = 1;
+    draw->vertex_count = 4;
+    draw->instance_count = 1;
+}
+
+/* The draw made, once its pipeline is there */
+static void draw_it(d3d12_draw_t* draw, const char* what) {
+    int result = d3d12_draws_draw(&draws, draw);
+    if (result == D3D12_DRAW_PIPELINE_WAITED) {
+        d3d12_pipeline_maker_finish(&draws.maker);
+        result = d3d12_draws_draw(&draws, draw);
+    }
+    if (result != D3D12_DRAWN) {
+        printf("d3d12_draws_test: FAILED: %s: result %d\n", what, result);
+        failures++;
+    }
+}
+
+/* @image read back into @readback and mapped; the first row's bytes, NULL if it was not */
+static const uint8_t* look(d3d12_image_t* image, ID3D12Resource* readback, uint32_t* row_pitch) {
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
+    D3D12_RANGE range;
+    ID3D12GraphicsCommandList* const list = d3d12_draws_list(&draws);
+    void* mapped = NULL;
+    if (!list || !d3d12_image_copy_out(image, &draws.device, list, 0, 0, readback, 0, &placed)) {
+        return NULL;
+    }
+    d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+    range.Begin = 0;
+    range.End = READBACK_BYTES;
+    if (FAILED(ID3D12Resource_Map(readback, 0, &range, &mapped)) || !mapped) {
+        return NULL;
+    }
+    *row_pitch = placed.Footprint.RowPitch;
+    return (const uint8_t*)mapped + (size_t)placed.Offset;
+}
+
+/* The target at @address compared: each quarter's columns are of the red given, with the
+ * constants' blue, or untouched where it is below nought */
+static void expect(uint64_t address, ID3D12Resource* readback, const float* reds, float blue,
+                   const char* what) {
+    d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
+    const uint8_t* pixels;
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    if (!pixels) {
+        printf("d3d12_draws_test: FAILED: %s: no target to read\n", what);
+        failures++;
+        return;
+    }
+    for (y = 0; y < TARGET_SIZE; y++) {
+        for (x = 0; x < TARGET_SIZE; x++) {
+            const float red = reds[x / (TARGET_SIZE / 4)];
+            const int drawn = red >= 0.0f;
+            float pixel[4];
+            memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
+            if (pixel[0] != (drawn ? red : 0.0f) || pixel[1] != (drawn ? 0.5f : 0.0f) ||
+                pixel[2] != (drawn ? blue : 0.0f) || pixel[3] != (drawn ? 1.0f : 0.0f)) {
+                if (!wrong) {
+                    printf("d3d12_draws_test: %s: pixel %u,%u is %g %g %g %g\n", what, x, y,
+                           pixel[0], pixel[1], pixel[2], pixel[3]);
+                }
+                wrong++;
+            }
+        }
+    }
+    check(wrong == 0, what);
+    ID3D12Resource_Unmap(readback, 0, NULL);
+}
+
+static void make_attributes(void) {
+    memset(attributes, 0, sizeof(attributes));
+    attributes[0].address = (uint64_t)(size_t)&vertex_memory[0].position[0];
+    attributes[0].size = sizeof(vertex_memory);
+    attributes[0].stride = sizeof(vertex_memory[0]);
+    attributes[0].data_format = LIVERPOOL_FORMAT_32_32;
+    attributes[0].number_format = LIVERPOOL_NUMBER_FLOAT;
+    attributes[1].address = (uint64_t)(size_t)&vertex_memory[0].colour[0];
+    attributes[1].size = sizeof(vertex_memory) - 2 * sizeof(float);
+    attributes[1].stride = sizeof(vertex_memory[0]);
+    attributes[1].data_format = LIVERPOOL_FORMAT_32_32_32_32;
+    attributes[1].number_format = LIVERPOOL_NUMBER_FLOAT;
+    attributes[2].address = (uint64_t)(size_t)&instance_memory[0][0];
+    attributes[2].size = sizeof(instance_memory);
+    attributes[2].stride = sizeof(instance_memory[0]);
+    attributes[2].data_format = LIVERPOOL_FORMAT_32_32;
+    attributes[2].number_format = LIVERPOOL_NUMBER_FLOAT;
+    attributes[2].step = D3D12_VERTEX_STEP_INSTANCE;
+}
+
+static void draw_all(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                     ID3D12Resource* readback) {
+    static const uint16_t strip_16[9] = {1000, 1001, 1002, 1003, 0xffff, 2000, 2001, 2002, 2003};
+    static const uint32_t strip_32[4] = {69000, 69001, 69002, 69003};
+    d3d12_draw_t draw;
+    float reds[4];
+    uint32_t i;
+
+    /* Its pipeline asked for: the draw goes by, and is there the next time */
+    put_quarter(0, 0, 0.25f);
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS);
+    draw.instance_count = 2;
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAW_PIPELINE_WAITED,
+          "a draw whose pipeline is not made yet is left out");
+    d3d12_pipeline_maker_finish(&draws.maker);
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAWN, "and drawn once it is");
+    reds[0] = 0.25f;
+    reds[1] = -1.0f;
+    reds[2] = 0.25f;
+    reds[3] = -1.0f;
+    expect(COLOUR_ADDRESS, readback, reds, 0.75f, "two instances");
+
+    /* The same again takes no pipeline and no target */
+    i = draws.target_count;
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAWN && draws.target_count == i,
+          "the same draw again finds what it needs");
+
+    /* A strip cut in two, its vertices far into the buffer and moved on by the offset */
+    put_quarter(1000 + 77, 1, 0.5f);
+    put_quarter(2000 + 77, 3, 0.125f);
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x10000u);
+    draw.key.strip_cut = D3D12_PIPELINE_STRIP_CUT_16;
+    draw.indices = strip_16;
+    draw.index_size = 2;
+    draw.vertex_count = 9;
+    draw.vertex_offset = 77;
+    draw_it(&draw, "an indexed strip");
+    reds[0] = -1.0f;
+    reds[1] = 0.5f;
+    reds[2] = -1.0f;
+    reds[3] = 0.125f;
+    expect(COLOUR_ADDRESS + 0x10000u, readback, reds, 0.75f, "a strip cut in two, with an offset");
+
+    /* 32 bit indices, into the first target beside what is there */
+    put_quarter(69000, 1, 0.625f);
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS);
+    draw.indices = strip_32;
+    draw.index_size = 4;
+    draw_it(&draw, "32 bit indices");
+    reds[0] = 0.25f;
+    reds[1] = 0.625f;
+    reds[2] = 0.25f;
+    reds[3] = -1.0f;
+    expect(COLOUR_ADDRESS, readback, reds, 0.75f, "32 bit indices, drawn beside what is there");
+
+    /* A quad, whose corners go round */
+    put_quarter(3000, 2, 0.375f);
+    {
+        const test_vertex_t third = vertex_memory[3002];
+        vertex_memory[3002] = vertex_memory[3003];
+        vertex_memory[3003] = third;
+    }
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x20000u);
+    draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+    draw.vertex_offset = 3000;
+    draw_it(&draw, "a quad");
+    reds[0] = -1.0f;
+    reds[1] = -1.0f;
+    reds[2] = 0.375f;
+    reds[3] = -1.0f;
+    expect(COLOUR_ADDRESS + 0x20000u, readback, reds, 0.75f, "a quad");
+}
+
+/* A strip of the four corners whose red is the vertex's number: across the quarter, from
+ * the left corners' number to the right corners' two on, so between them everywhere */
+static void expect_numbers(uint64_t address, ID3D12Resource* readback, unsigned quarter,
+                           float lowest, const char* what) {
+    d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    const uint8_t* const pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    check(pixels != NULL, what);
+    for (y = 0; pixels && y < TARGET_SIZE; y++) {
+        for (x = 0; x < TARGET_SIZE; x++) {
+            float pixel[4];
+            memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
+            if (x / (TARGET_SIZE / 4) == quarter ? !(pixel[0] > lowest && pixel[0] < lowest + 3.0f)
+                                                 : pixel[0] != 0.0f) {
+                if (!wrong) {
+                    printf("d3d12_draws_test: %s: pixel %u,%u is %g\n", what, x, y, pixel[0]);
+                }
+                wrong++;
+            }
+        }
+    }
+    check(wrong == 0, what);
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+}
+
+static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                      ID3D12Resource* readback, d3d12_device_t* device) {
+    static const uint16_t numbered[9] = {10, 11, 12, 13, 0xffff, 10, 11, 12, 13};
+    d3d12_draw_t draw;
+    d3d12_image_desc_t image_desc;
+    d3d12_image_view_desc_t view;
+    d3d12_image_t shown;
+    d3d12_descriptor_pool_t pool;
+    D3D12_CPU_DESCRIPTOR_HANDLE handle;
+    ID3D12GraphicsCommandList* list;
+    const uint8_t* pixels;
+    float reds[4];
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t i;
+
+    /* A vertex's number has the draw's offset in it, with indices and without, and a cut
+     * stays one when the indices are made wider for it */
+    put_quarter(510, 1, 0.0f);
+    describe(&draw, vertex[1], pixel, COLOUR_ADDRESS + 0x30000u);
+    draw.vertex_offset = 510;
+    draw_it(&draw, "numbered vertices");
+    expect_numbers(COLOUR_ADDRESS + 0x30000u, readback, 1, 510.0f, "vertices' numbers");
+    put_quarter(910, 2, 0.0f);
+    describe(&draw, vertex[1], pixel, COLOUR_ADDRESS + 0x40000u);
+    draw.key.strip_cut = D3D12_PIPELINE_STRIP_CUT_16;
+    draw.indices = numbered;
+    draw.index_size = 2;
+    draw.vertex_count = 9;
+    draw.vertex_offset = 900;
+    draw_it(&draw, "numbered, indexed vertices");
+    expect_numbers(COLOUR_ADDRESS + 0x40000u, readback, 2, 910.0f, "indexed vertices' numbers");
+
+    /* One behind another: depth cleared to one, the nearer drawn first, a farther then
+     * hidden by it where they meet. DepthControl: z on, written, less. */
+    put_quarter(4000, 0, 0.5f);
+    put_quarter(4100, 0, 0.25f);
+    vertex_memory[4102].position[0] = 0.0f; /* and one quarter wider */
+    vertex_memory[4103].position[0] = 0.0f;
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x50000u);
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = (1u << 1) | (1u << 2) | (1u << 4);
+    draw.depth.address = DEPTH_ADDRESS;
+    draw.depth.width = TARGET_SIZE;
+    draw.depth.height = TARGET_SIZE;
+    draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+    draw.depth_clear_value = 1.0f;
+    draw.vertex_offset = 4000;
+    vertex_constants[1] = 0.25f;
+    draw_it(&draw, "the nearer");
+    draw.depth_clears = 0;
+    draw.vertex_offset = 4100;
+    vertex_constants[1] = 0.75f;
+    draw_it(&draw, "the farther");
+    vertex_constants[1] = 0.5f;
+    reds[0] = 0.5f;
+    reds[1] = 0.25f;
+    reds[2] = -1.0f;
+    reds[3] = -1.0f;
+    expect(COLOUR_ADDRESS + 0x50000u, readback, reds, 0.75f, "one draw behind another");
+
+    /* More constants than the upload buffer holds, each draw's its own: the last is seen */
+    put_quarter(5000, 0, 0.5f);
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x60000u);
+    draw.vertex_offset = 5000;
+    draw_it(&draw, "the first of many");
+    wrong = 0;
+    for (i = 0; i < 5000; i++) {
+        pixel_constants[PIXEL_WORDS - 1u] = (float)i;
+        wrong += d3d12_draws_draw(&draws, &draw) != D3D12_DRAWN;
+    }
+    check(wrong == 0, "five thousand draws, 320 MiB of constants");
+    reds[1] = -1.0f;
+    expect(COLOUR_ADDRESS + 0x60000u, readback, reds, 4999.0f, "the last of five thousand draws");
+    pixel_constants[PIXEL_WORDS - 1u] = 0.75f;
+
+    /* What is left out says so */
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x60000u);
+    draw.viewports[0].y = 0.0f;
+    draw.viewports[0].height = (float)TARGET_SIZE;
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAW_TURNED &&
+              draws.results[D3D12_DRAW_TURNED] == 1,
+          "a picture the other way up is left out, and counted");
+
+    /* The picture shown, in another format */
+    memset(&image_desc, 0, sizeof(image_desc));
+    image_desc.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    image_desc.dimensions = 2;
+    image_desc.sample_count = 1;
+    image_desc.mip_count = 1;
+    image_desc.depth_or_layers = 1;
+    image_desc.width = TARGET_SIZE;
+    image_desc.height = TARGET_SIZE;
+    image_desc.usage = D3D12_IMAGE_TARGET;
+    if (!d3d12_image_create(&shown, device, &image_desc) ||
+        !d3d12_descriptor_pool_create(&pool, device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)) {
+        check(0, "a picture to show in");
+        return;
+    }
+    memset(&view, 0, sizeof(view));
+    view.view_kind = D3D12_IMAGE_VIEW_2D;
+    view.mip_count = 1;
+    view.layer_count = 1;
+    handle = d3d12_descriptor_pool_handle(&pool, d3d12_descriptor_pool_take(&pool));
+    d3d12_image_view_target(&shown, device, &view, handle);
+    list = d3d12_draws_list(&draws);
+    d3d12_image_transition(&shown, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    check(d3d12_draws_show(&draws, d3d12_draws_target_at(&draws, COLOUR_ADDRESS + 0x50000u), handle,
+                           TARGET_SIZE, TARGET_SIZE),
+          "the picture shown");
+    pixels = look(&shown, readback, &row_pitch);
+    check(pixels != NULL, "what was shown read back");
+    wrong = 0;
+    for (i = 0; pixels && i < TARGET_SIZE * TARGET_SIZE; i++) {
+        const uint32_t x = i % TARGET_SIZE;
+        const uint8_t* const p = pixels + (size_t)(i / TARGET_SIZE) * row_pitch + (size_t)x * 4u;
+        /* Between texels' centres nothing is mixed: the sizes are the same */
+        const int red = x < 4 ? 128 : x < 8 ? 64 : 0;
+        const int blue = x < 8 ? 191 : 0;
+        if (abs((int)p[0] - red) > 1 || abs((int)p[2] - blue) > 1 || p[3] != 255) {
+            wrong++;
+        }
+    }
+    check(wrong == 0, "what was shown is what was drawn");
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+    d3d12_descriptor_pool_destroy(&pool);
+    d3d12_image_destroy(&shown);
+
+    /* Frames go by: what is not drawn into any more is let go */
+    check(draws.target_count == 8, "a target for each address drawn into");
+    for (i = 0; i < 700; i++) {
+        d3d12_draws_frame(&draws);
+    }
+    check(draws.target_count == 0, "targets no longer drawn into are let go");
+}
+
+int main(void) {
+    d3d12_device_t device;
+    d3d12_shader_t* vertex[2];
+    d3d12_shader_t* pixel;
+    ID3D12Resource* readback;
+    uint32_t i;
+    char why[96];
+    why[0] = 0;
+    if (!d3d12_device_create(&device, NULL, why, sizeof(why))) {
+        printf("d3d12_draws_test: skipped, %s\n", why);
+        return 0;
+    }
+    if (!d3d12_draws_create(&draws, &device, DXGI_FORMAT_R8G8B8A8_UNORM)) {
+#ifdef _WIN32
+        check(0, "the device gives what draws are made with");
+        d3d12_device_destroy(&device);
+        return 1;
+#else
+        printf("d3d12_draws_test: skipped, this Direct3D 12 takes no DXIL\n");
+        d3d12_device_destroy(&device);
+        return 0;
+#endif
+    }
+    build_vertex_program(0);
+    vertex[0] = translate();
+    build_vertex_program(1);
+    vertex[1] = translate();
+    build_pixel_program(PIXEL_WORDS - 1u);
+    pixel = translate();
+    readback = readback_create(&device, READBACK_BYTES);
+    check(vertex[0] && vertex[1] && pixel && readback, "the shaders translated, memory to read");
+    if (!failures) {
+        for (i = 0; i < VERTEX_COUNT; i++) {
+            /* Out of the picture: a vertex read wrongly is seen */
+            vertex_memory[i].position[0] = 40.0f;
+            vertex_memory[i].position[1] = -30.0f;
+        }
+        vertex_constants[1] = 0.5f;
+        pixel_constants[PIXEL_WORDS - 1u] = 0.75f;
+        make_attributes();
+        draw_all(vertex, pixel, readback);
+        draw_rest(vertex, pixel, readback, &device);
+    }
+    d3d12_draws_destroy(&draws);
+    if (readback) {
+        ID3D12Resource_Release(readback);
+    }
+    d3d12_shader_free(vertex[0]);
+    d3d12_shader_free(vertex[1]);
+    d3d12_shader_free(pixel);
+    d3d12_device_destroy(&device);
+    if (failures) {
+        return 1;
+    }
+    printf("d3d12_draws_test: ok, draws described and made, and what they drew compared\n");
+    return 0;
+}

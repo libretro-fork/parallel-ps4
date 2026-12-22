@@ -194,6 +194,28 @@ int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, cha
     return 1;
 }
 
+int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from) {
+    *device = *from;
+    device->fence = NULL;
+    device->fence_event = NULL;
+    device->fence_submitted = 0;
+    ID3D12Device_AddRef(device->device);
+    ID3D12CommandQueue_AddRef(device->queue);
+#ifdef _WIN32
+    /* The libraries are looked in through both views and are the first's to let go of */
+    device->modules_borrowed = 1;
+#endif
+    if (SUCCEEDED(ID3D12Device_CreateFence(device->device, 0, D3D12_FENCE_FLAG_NONE,
+                                           &IID_ID3D12Fence, (void**)&device->fence))) {
+        device->fence_event = d3d12_event_create();
+    }
+    if (!device->fence || !device->fence_event) {
+        d3d12_device_destroy(device);
+        return 0;
+    }
+    return 1;
+}
+
 void d3d12_device_destroy(d3d12_device_t* device) {
     if (device->queue && device->fence && device->fence_event) {
         d3d12_device_wait(device, d3d12_device_mark(device));
@@ -211,10 +233,10 @@ void d3d12_device_destroy(d3d12_device_t* device) {
         ID3D12Device_Release(device->device);
     }
 #ifdef _WIN32
-    if (device->dxgi_module) {
+    if (device->dxgi_module && !device->modules_borrowed) {
         FreeLibrary(device->dxgi_module);
     }
-    if (device->d3d12_module) {
+    if (device->d3d12_module && !device->modules_borrowed) {
         FreeLibrary(device->d3d12_module);
     }
 #endif

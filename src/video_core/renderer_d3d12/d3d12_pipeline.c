@@ -272,6 +272,10 @@ int d3d12_pipeline_desc_build(const d3d12_pipeline_key_t* key,
     desc->InputLayout.pInputElementDescs = element_count ? elements : NULL;
     desc->InputLayout.NumElements = element_count;
     desc->PrimitiveTopologyType = liverpool_d3d12_topology_type(key->primitive_type);
+    desc->IBStripCutValue =
+        key->strip_cut == D3D12_PIPELINE_STRIP_CUT_16   ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF
+        : key->strip_cut == D3D12_PIPELINE_STRIP_CUT_32 ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF
+                                                        : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
     desc->NumRenderTargets = target_count;
     for (i = 0; i < target_count; i++) {
         desc->RTVFormats[i] = (DXGI_FORMAT)key->target_formats[i];

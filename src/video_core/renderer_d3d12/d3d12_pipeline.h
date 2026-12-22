@@ -52,6 +52,10 @@ typedef struct d3d12_pipeline_vertex_input {
     uint32_t step_rate; /* instances a value lasts, for a per-instance input */
 } d3d12_pipeline_vertex_input_t;
 
+#define D3D12_PIPELINE_STRIP_CUT_NONE 0u
+#define D3D12_PIPELINE_STRIP_CUT_16 1u /* 0xffff */
+#define D3D12_PIPELINE_STRIP_CUT_32 2u /* 0xffffffff */
+
 typedef struct d3d12_pipeline_key {
     uint64_t stage_hashes[D3D12_PIPELINE_STAGES]; /* 0: no such stage */
     /* The targets: each one's BlendControl, DXGI format, number format (the emulated
@@ -80,6 +84,8 @@ typedef struct d3d12_pipeline_key {
     int32_t depth_bias;
     float depth_bias_clamp;
     float depth_bias_slope;
+    /* The index that ends a strip and starts another: D3D12_PIPELINE_STRIP_CUT_* */
+    uint32_t strip_cut;
     uint32_t vertex_input_count;
     d3d12_pipeline_vertex_input_t vertex_inputs[D3D12_PIPELINE_VERTEX_INPUTS];
 } d3d12_pipeline_key_t;

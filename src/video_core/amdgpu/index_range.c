@@ -63,12 +63,23 @@ static void index_range_read32(const uint32_t* indices, uint32_t count, uint32_t
     *end = past;
 }
 
+int index_range_read(const void* indices, uint32_t count, int is_32bit, uint32_t* lowest,
+                     uint32_t* vertices) {
+    uint32_t end = 0;
+    if (is_32bit) {
+        index_range_read32((const uint32_t*)indices, count, lowest, &end);
+    } else {
+        index_range_read16((const uint16_t*)indices, count, lowest, &end);
+    }
+    *vertices = end > *lowest ? end - *lowest : 0u;
+    return *vertices != 0;
+}
+
 int index_range_of(index_range_t* ranges, uint64_t address, const void* indices, uint32_t count,
                    int is_32bit, uint32_t* lowest, uint32_t* vertices) {
     const uint32_t key = count | (is_32bit ? INDEX_RANGE_32BIT : 0u);
     uint64_t hash = (address >> 1) ^ ((uint64_t)count << 40);
     index_range_entry_t* entry;
-    uint32_t end = 0;
     *lowest = 0;
     *vertices = 0;
     if (count == 0 || (count & INDEX_RANGE_32BIT) != 0) {
@@ -78,16 +89,12 @@ int index_range_of(index_range_t* ranges, uint64_t address, const void* indices,
     entry = &ranges->entries[(uint32_t)(hash >> 40) & ranges->mask];
     if (entry->address != address || entry->count != key ||
         ranges->frame - entry->frame >= INDEX_RANGE_FRAMES) {
-        if (is_32bit) {
-            index_range_read32((const uint32_t*)indices, count, lowest, &end);
-        } else {
-            index_range_read16((const uint16_t*)indices, count, lowest, &end);
-        }
+        index_range_read(indices, count, is_32bit, lowest, vertices);
         entry->address = address;
         entry->count = key;
         entry->frame = ranges->frame;
         entry->lowest = *lowest;
-        entry->vertices = end > *lowest ? end - *lowest : 0u;
+        entry->vertices = *vertices;
         ranges->read++;
     }
     *lowest = entry->lowest;

@@ -1,0 +1,150 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct d3d12_pipeline_job {
+    mpsc_stack_node_t node; /* first: a node is its job */
+    d3d12_pipeline_cache_entry_t* entry;
+    d3d12_pipeline_key_t key;
+    const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
+    d3d12_pipeline_t pipeline;
+    int result;
+} d3d12_pipeline_job_t;
+
+static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipeline_job_t* job) {
+    d3d12_pipeline_shader_t shaders[D3D12_PIPELINE_STAGES];
+    unsigned i;
+    for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
+        d3d12_shader_stage(job->shaders[i], &shaders[i]);
+    }
+    job->result = d3d12_pipeline_create(&job->pipeline, maker->device, &job->key, shaders, 0, NULL,
+                                        &maker->scratch);
+}
+
+static void d3d12_pipeline_maker_run(void* arg) {
+    d3d12_pipeline_maker_t* const maker = (d3d12_pipeline_maker_t*)arg;
+    while (!stop_thread_stopping(&maker->thread)) {
+        const int key = retro_eventcount_prepare_wait(&maker->asked_event);
+        mpsc_stack_node_t* node = mpsc_stack_drain(&maker->asked);
+        if (!node) {
+            if (stop_thread_stopping(&maker->thread)) {
+                retro_eventcount_cancel_wait(&maker->asked_event);
+                break;
+            }
+            retro_eventcount_commit_wait(&maker->asked_event, key);
+            continue;
+        }
+        retro_eventcount_cancel_wait(&maker->asked_event);
+        for (node = mpsc_stack_reverse(node); node;) {
+            d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)(void*)node;
+            node = node->next;
+            if (stop_thread_stopping(&maker->thread)) {
+                free(job);
+                continue;
+            }
+            d3d12_pipeline_maker_make(maker, job);
+            mpsc_stack_push(&maker->made, &job->node);
+            retro_eventcount_notify(&maker->made_event);
+        }
+    }
+    retro_eventcount_thread_cleanup();
+}
+
+int d3d12_pipeline_maker_start(d3d12_pipeline_maker_t* maker, d3d12_device_t* device) {
+    memset(maker, 0, sizeof(*maker));
+    maker->device = device;
+    mpsc_stack_init(&maker->asked);
+    mpsc_stack_init(&maker->made);
+    if (!retro_eventcount_init(&maker->asked_event)) {
+        return 0;
+    }
+    if (!retro_eventcount_init(&maker->made_event)) {
+        retro_eventcount_free(&maker->asked_event);
+        return 0;
+    }
+    maker->events_ready = 1;
+    if (!stop_thread_start(&maker->thread, d3d12_pipeline_maker_run, maker)) {
+        d3d12_pipeline_maker_stop(maker);
+        return 0;
+    }
+    return 1;
+}
+
+void d3d12_pipeline_maker_stop(d3d12_pipeline_maker_t* maker) {
+    mpsc_stack_node_t* node;
+    if (!maker->events_ready) {
+        return;
+    }
+    stop_thread_request(&maker->thread);
+    retro_eventcount_notify(&maker->asked_event);
+    stop_thread_join(&maker->thread);
+    for (node = mpsc_stack_drain(&maker->made); node;) {
+        d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)(void*)node;
+        node = node->next;
+        d3d12_pipeline_destroy(&job->pipeline);
+        free(job);
+    }
+    for (node = mpsc_stack_drain(&maker->asked); node;) {
+        d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)(void*)node;
+        node = node->next;
+        free(job);
+    }
+    retro_eventcount_free(&maker->asked_event);
+    retro_eventcount_free(&maker->made_event);
+    memset(maker, 0, sizeof(*maker));
+}
+
+int d3d12_pipeline_maker_ask(d3d12_pipeline_maker_t* maker, d3d12_pipeline_cache_entry_t* entry,
+                             const d3d12_shader_t* const* shaders) {
+    d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)calloc(1, sizeof(*job));
+    unsigned i;
+    if (!job) {
+        d3d12_pipeline_cache_failed(entry, D3D12_PIPELINE_REFUSED);
+        return 0;
+    }
+    job->entry = entry;
+    job->key = entry->key;
+    for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
+        job->shaders[i] = shaders[i];
+    }
+    maker->outstanding++;
+    mpsc_stack_push(&maker->asked, &job->node);
+    retro_eventcount_notify(&maker->asked_event);
+    return 1;
+}
+
+unsigned d3d12_pipeline_maker_file(d3d12_pipeline_maker_t* maker) {
+    mpsc_stack_node_t* node;
+    unsigned filed = 0;
+    if (maker->outstanding == 0) {
+        return 0;
+    }
+    for (node = mpsc_stack_drain(&maker->made); node;) {
+        d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)(void*)node;
+        node = node->next;
+        if (job->result == D3D12_PIPELINE_OK) {
+            d3d12_pipeline_cache_ready(job->entry, &job->pipeline);
+        } else {
+            d3d12_pipeline_cache_failed(job->entry, job->result);
+        }
+        free(job);
+        maker->outstanding--;
+        filed++;
+    }
+    return filed;
+}
+
+void d3d12_pipeline_maker_finish(d3d12_pipeline_maker_t* maker) {
+    while (maker->outstanding != 0) {
+        const int key = retro_eventcount_prepare_wait(&maker->made_event);
+        if (d3d12_pipeline_maker_file(maker) != 0) {
+            retro_eventcount_cancel_wait(&maker->made_event);
+            continue;
+        }
+        retro_eventcount_commit_wait(&maker->made_event, key);
+    }
+}

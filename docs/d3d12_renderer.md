@@ -557,10 +557,27 @@ the held/busy protocol do not change.
    the shader is translated. The vertex buffer draw test makes its pipeline from two of
    them after writing over the translator's own memory.
 
-   **To do, in that order:** the Direct3D 12 renderer's front made and asked at each draw;
-   the draw itself with targets from
-   the registers and streamed buffers, no textures (geometry on screen); the warm-up from
-   the records; textures; the buffer arenas.
+   **In the tree, a draw made whole.** `d3d12_draws.c` takes a description of a draw in plain
+   C (`d3d12_draw_t`: the pipeline key's registers, each stage's shader and the memory its
+   buffers are in, the attributes, the targets' places, the viewports, the indices) and does
+   all of it. Its targets are found by the game's address or made; what is not drawn into for
+   ten seconds is let go. Its pipeline is found, or asked of a thread of its own
+   (`d3d12_pipeline_maker.c`) and the draw left out until it is there. Its vertices, indices
+   and constants are copied into the upload buffer, of the vertices only those its indices
+   reach. When a batch has filled a ring it is given to the GPU and the draw begun again.
+   The drawing thread has a view of the device of its own (`d3d12_device_share`): the same
+   queue, a fence of its own. `d3d12_draws_show` lays a target over another of a format to
+   show. The test (`d3d12_draws_test.c`, drawn on the wine rig) describes draws and compares
+   every pixel.
+
+   What it does not do: textures (a shader reads nought from one), written buffers and
+   images, rectangle lists, viewports the other way up, and an instance's number with an
+   offset. Such draws are left out, but for the textures, and counted by reason. Two targets
+   of different sizes or formats at one address are two images with nothing shared.
+
+   **To do, in that order:** the Direct3D 12 renderer's front made and asked at each draw, and
+   the description filled in from the registers (geometry on screen); the warm-up from the
+   records; textures; the buffer arenas.
 8. The host passes in DXIL.
 
 ## What can be checked where

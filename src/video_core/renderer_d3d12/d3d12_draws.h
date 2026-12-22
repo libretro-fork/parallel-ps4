@@ -1,0 +1,171 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The game's draws, made: what the Direct3D 12 renderer does with one, from what the
+ * emulated GPU's registers and the shader front say of it to the command list.
+ *
+ * A draw is described in plain C (d3d12_draw_t), so nothing here knows the registers' or the
+ * front's own types, and a test can make one. For each: its targets are found by where the
+ * game has them, or made; its pipeline is found, or asked for and the draw left out until it
+ * is there; the memory its vertices, indices and constants are in is copied into the upload
+ * buffer, only what the draw reads of it; its tables are written and it is recorded.
+ *
+ * Textures are not read yet: a shader that samples one gets nothing (zeros). Draws whose
+ * shaders write buffers or images are left out.
+ *
+ * The drawing thread's. It has a view of the device of its own (d3d12_device_share). Nothing
+ * is allocated as draws are made but a target or a pipeline met for the first time. */
+
+#ifndef SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
+#define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
+
+#include "video_core/amdgpu/viewports.h"
+#include "video_core/renderer_d3d12/d3d12_commands.h"
+#include "video_core/renderer_d3d12/d3d12_descriptors.h"
+#include "video_core/renderer_d3d12/d3d12_draw_state.h"
+#include "video_core/renderer_d3d12/d3d12_image.h"
+#include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
+#include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
+#include "video_core/renderer_d3d12/d3d12_shader.h"
+#include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
+
+RETRO_BEGIN_DECLS
+
+/* A buffer a stage reads: @bytes of it at @data, which this process can read. NULL or 0 for
+ * one that is not there: it reads as zeros. */
+typedef struct d3d12_draw_buffer {
+    const void* data;
+    uint32_t bytes;
+} d3d12_draw_buffer_t;
+
+typedef struct d3d12_draw_stage {
+    const d3d12_shader_t* shader; /* NULL: no such stage */
+    /* By the number the program has for each, which is its register */
+    const d3d12_draw_buffer_t* buffers;
+    uint32_t buffer_count;
+} d3d12_draw_stage_t;
+
+/* Where a target is in the game's memory, by which it is known, and its size. Its format is
+ * the pipeline key's. */
+typedef struct d3d12_draw_target {
+    uint64_t address; /* 0: none in this place */
+    uint32_t width;
+    uint32_t height;
+} d3d12_draw_target_t;
+
+#define D3D12_DRAW_CLEAR_DEPTH 1u
+#define D3D12_DRAW_CLEAR_STENCIL 2u
+
+typedef struct d3d12_draw {
+    /* All that is the registers' and the shaders' hashes, with the targets' formats. The
+     * vertex inputs are filled in here, from the attributes. */
+    d3d12_pipeline_key_t key;
+    d3d12_draw_stage_t stages[D3D12_PIPELINE_STAGES];
+    const d3d12_vertex_attribute_t* attributes;
+    uint32_t attribute_count;
+    uint32_t step_rate_0;
+    uint32_t step_rate_1;
+    d3d12_draw_target_t targets[D3D12_PIPELINE_TARGETS];
+    d3d12_draw_target_t depth;
+    uint32_t depth_clears; /* D3D12_DRAW_CLEAR_*: the whole target, before the draw */
+    float depth_clear_value;
+    uint32_t stencil_clear_value;
+    amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];
+    uint32_t viewport_count;
+    float blend_constants[4];
+    uint32_t stencil_ref;
+    /* The indices, this many of @index_size bytes (2 or 4); NULL for a draw without */
+    const void* indices;
+    uint32_t index_size;
+    uint32_t vertex_count; /* of indices, or of vertices */
+    uint32_t vertex_offset;
+    uint32_t instance_count;
+    uint32_t first_instance;
+} d3d12_draw_t;
+
+/* What became of a draw */
+#define D3D12_DRAWN 0
+#define D3D12_DRAW_NOTHING 1         /* it draws nothing: no vertices, every face culled */
+#define D3D12_DRAW_PIPELINE_WAITED 2 /* its pipeline is being made */
+#define D3D12_DRAW_PIPELINE_FAILED 3
+#define D3D12_DRAW_WRITES 4           /* its shaders write buffers or images */
+#define D3D12_DRAW_TURNED 5           /* its viewport is the other way up (d3d12_draw_state.h) */
+#define D3D12_DRAW_RECTANGLES 6       /* rectangles want a stage the pipeline has not yet */
+#define D3D12_DRAW_NO_TARGET 7        /* the device makes none of its targets */
+#define D3D12_DRAW_TOO_LARGE 8        /* it reads more than the upload buffer holds */
+#define D3D12_DRAW_LOST 9             /* the device gives no list */
+#define D3D12_DRAW_INSTANCE_NUMBER 10 /* it reads an instance's number, with an offset */
+#define D3D12_DRAW_RESULTS 11
+
+#define D3D12_DRAWS_TARGETS 256u
+
+typedef struct d3d12_drawn_target {
+    uint64_t address;
+    d3d12_image_t image;
+    uint32_t view; /* its descriptor in the pool of its kind */
+    uint32_t used_frame;
+    uint64_t last_mark; /* the batch it was last drawn into in; 0: the one being recorded */
+} d3d12_drawn_target_t;
+
+typedef struct d3d12_draws {
+    d3d12_device_t device;
+    d3d12_commands_t commands;
+    d3d12_stream_buffer_t stream;
+    d3d12_descriptor_ring_t descriptors;
+    d3d12_sampler_tables_t samplers;
+    d3d12_descriptor_pool_t colour_views;
+    d3d12_descriptor_pool_t depth_views;
+    d3d12_pipeline_cache_t pipelines;
+    d3d12_pipeline_maker_t maker;
+    d3d12_draw_state_t state;
+    /* Colour and depth targets both, those in use first */
+    d3d12_drawn_target_t* targets;
+    uint32_t target_count;
+    uint32_t frame;
+    /* What the list being recorded has set */
+    ID3D12GraphicsCommandList* list;
+    const d3d12_pipeline_t* pipeline;
+    D3D12_CPU_DESCRIPTOR_HANDLE bound_views[D3D12_PIPELINE_TARGETS + 1u];
+    uint32_t bound_target_count;
+    int bound_depth;
+    int bound_any;
+    /* The game's picture shown: its own pipeline, for one format of target */
+    d3d12_pipeline_t show_pipeline;
+    uint16_t show_format;
+    /* Draws by what became of them, since the start */
+    uint32_t results[D3D12_DRAW_RESULTS];
+} d3d12_draws_t;
+
+/* @device is the presenter's. @show_format: the DXGI format d3d12_draws_show draws into.
+ * Returns 0 if the device gives too little. */
+int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format);
+/* Waits for the GPU and lets everything go */
+void d3d12_draws_destroy(d3d12_draws_t* draws);
+
+/* A draw. @draw's key is completed in place. Returns what became of it (D3D12_DRAWN, or a
+ * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which
+ * stay while a pipeline may be made of them. */
+int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
+
+/* What has been recorded, given to the GPU: the mark it reaches when it is done */
+uint64_t d3d12_draws_submit(d3d12_draws_t* draws);
+
+/* The colour target the game has at @address (the one drawn into last, if there are more);
+ * NULL for none. For the frame it shows from there. */
+d3d12_drawn_target_t* d3d12_draws_target_at(d3d12_draws_t* draws, uint64_t address);
+
+/* Records @from drawn over the whole of the target @view (of the show format, @width by
+ * @height, already in the state to be drawn into). Returns 0 if it could not be. */
+int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
+                     D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height);
+
+/* The list being recorded, for what a caller adds to it; what the draws had set is then
+ * taken as gone. NULL if there is none. */
+ID3D12GraphicsCommandList* d3d12_draws_list(d3d12_draws_t* draws);
+
+/* The game's frame is done: targets not drawn into for a while are let go. */
+void d3d12_draws_frame(d3d12_draws_t* draws);
+
+RETRO_END_DECLS
+
+#endif

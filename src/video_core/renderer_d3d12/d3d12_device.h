@@ -4,8 +4,9 @@
 /* The Direct3D 12 device the renderer draws with: the adapter it is on, its one queue of
  * commands, and the fence that says how far the GPU has got.
  *
- * Used by one thread, the one that submits. Nothing here sleeps or looks at a clock: a wait
- * for the GPU is a wait on the fence's event. */
+ * Used by one thread, the one that submits; another that submits too has a view of its own
+ * (d3d12_device_share). Nothing here sleeps or looks at a clock: a wait for the GPU is a
+ * wait on the fence's event. */
 
 #ifndef SHADPS4_VIDEO_CORE_RENDERER_D3D12_DEVICE_H
 #define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DEVICE_H
@@ -49,6 +50,7 @@ typedef struct d3d12_device {
 #ifdef _WIN32
     HMODULE d3d12_module;
     HMODULE dxgi_module;
+    int modules_borrowed; /* another view's (d3d12_device_share) */
 #endif
 } d3d12_device_t;
 
@@ -59,6 +61,12 @@ typedef struct d3d12_device {
  * no shader model 6.2. */
 int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
                         size_t why_size);
+
+/* Another thread's view of @from: the same device and queue, with a fence and an event of its
+ * own, so that the thread counts and waits for its own batches. What the two give the queue
+ * runs in the order it was given. Its own to destroy, before @from. Returns 0 if the device
+ * gives no fence. */
+int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from);
 
 /* Waits for everything submitted, then lets it all go. */
 void d3d12_device_destroy(d3d12_device_t* device);

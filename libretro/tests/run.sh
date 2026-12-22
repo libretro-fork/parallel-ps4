@@ -236,9 +236,9 @@ for san in address,undefined thread; do
             '!10 = !{i32 0, !"SV_VertexID", i8 5, i8 1, !11, i8 0, i32 1, i8 1, i32 0, i8 0, !12}' \
             '!12 = !{i32 3, i32 1}' \
             '!14 = !{i32 0, !"SV_Position", i8 9, i8 3, !11, i8 4, i32 1, i8 4, i32 0, i8 0, !15}' \
-            '!16 = !{i32 1, !"TEXCOORD", i8 9, i8 0, !11, i8 2, i32 1, i8 2, i32 1, i8 0, !17}' \
-            '!17 = !{i32 3, i32 3}' \
-            '!18 = !{[6 x i32] [i32 4, i32 8, i32 51, i32 0, i32 0, i32 0]}'; do
+            '!16 = !{i32 1, !"TEXCOORD", i8 9, i8 0, !11, i8 2, i32 1, i8 4, i32 1, i8 0, !15}' \
+            '!15 = !{i32 3, i32 15}' \
+            '!17 = !{[6 x i32] [i32 4, i32 8, i32 51, i32 0, i32 0, i32 0]}'; do
             grep -qF -- "$line" "$OUT/dxil_shader/vs.ll" ||
                 { echo "dxil_shader_test: llvm-dis does not give: $line"; exit 1; }
         done
@@ -262,7 +262,7 @@ for san in address,undefined thread; do
         "$dxil_spirv" "$OUT/dxil_shader/colour_ps.dxil" --glsl --validate \
             > "$OUT/dxil_shader/ps.glsl"
         for line in \
-            'layout(location = 1) out vec2 TEXCOORD;' \
+            'layout(location = 1) out vec4 TEXCOORD;' \
             'uint(gl_VertexIndex)' \
             '? 3.0 : (-1.0);' \
             'gl_Position.z = 0.0;' \
@@ -568,6 +568,26 @@ for san in address,undefined thread; do
                 dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
+        # The game's draws, each described and made whole: targets, pipeline, buffers, tables.
+        # Built here, drawn on the wine rig (this vkd3d takes no DXIL)
+        name=d3d12_draws_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -isystem $L/include libretro/tests/d3d12_draws_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
+                d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
+                d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
+                d3d12_draw_state.c d3d12_draws.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_guids.c) \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+                dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
+                dxil_bitstream.c) \
+            src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
+            $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
+            $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A pipeline: its layout, its root signature made by vkd3d, its state described
         name=d3d12_pipeline_test-$(echo $san | tr , -)
