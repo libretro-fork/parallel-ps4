@@ -109,14 +109,29 @@ typedef struct dxil_ir_node {
     dxil_ir_value_t condition;
 } dxil_ir_node_t;
 
-/* An image the program names by its place here: what kind it is (enum dxil_resource_kind's
- * textures) and what its texels are read as (enum dxil_signature_type). A sampling
- * instruction's first operand is an image's place in its low 16 bits and a sampler's above. */
+/* What the console's image was before it became the texture bound for it. The program's
+ * coordinates are the console's, so the translator turns them into the bound texture's:
+ *   FROM_1D        a 2D texture one texel high: (x) is (x, 0)
+ *   FROM_1D_ARRAY  a 2D array one texel high: (x, layer) is (x, 0, layer)
+ *   FROM_CUBE      a 2D array of the six faces: the console's cube arithmetic gives a
+ *                  sample's place on a face from 1 to 2 and the face in the third number,
+ *                  which become 0 to 1 and the layer; whole coordinates are as they are */
+enum dxil_ir_image_lowered {
+    DXIL_IR_IMAGE_AS_IT_IS = 0,
+    DXIL_IR_IMAGE_FROM_1D = 1,
+    DXIL_IR_IMAGE_FROM_1D_ARRAY = 2,
+    DXIL_IR_IMAGE_FROM_CUBE = 3
+};
+
+/* An image the program names by its place here: what kind the texture bound for it is (enum
+ * dxil_resource_kind's textures) and what its texels are read as (enum dxil_signature_type).
+ * A sampling instruction's first operand is an image's place in its low 16 bits and a
+ * sampler's above. */
 typedef struct dxil_ir_image {
     uint8_t kind;
     uint8_t component;
     uint8_t written; /* the program writes it too */
-    uint8_t reserved;
+    uint8_t lowered; /* enum dxil_ir_image_lowered */
 } dxil_ir_image_t;
 
 typedef struct dxil_ir_program {

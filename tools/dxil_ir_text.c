@@ -6,6 +6,11 @@
  * translator: for running the translator over the shaders of a real game without the game.
  *
  *   dxil_ir_text <vs|fs> <file.irprogram.txt> <file.asl.txt> [container to write]
+ *   dxil_ir_text flat <file.irflat.bin> [container to write]
+ *
+ * The second form reads the program itself, which the same option writes beside the text
+ * (<stage>_<hash>.irflat.bin, dxil_ir_file.h): every number exact and every image's kind as
+ * the game has it, so that is the one to compare results with.
  *
  * It prints one line: "ok <bytes>", or "refused <opcode>" for a program with an instruction
  * that is not translated yet, or "refused input attribute <number>" (or output) for one the
@@ -20,14 +25,15 @@
  *
  *   D=src/shader_recompiler/backend/dxil
  *   cc -O1 -Isrc -Ilibretro/libretro-common/include tools/dxil_ir_text.c $D/dxil_emit.c \
- *      $D/dxil_shader.c $D/dxil_parts.c $D/dxil_module.c $D/dxil_container.c \
- *      $D/dxil_bitstream.c -o dxil_ir_text */
+ *      $D/dxil_ir_file.c $D/dxil_shader.c $D/dxil_parts.c $D/dxil_module.c \
+ *      $D/dxil_container.c $D/dxil_bitstream.c -o dxil_ir_text */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 
 /* The opcodes' names, results and operands, from the generated list */
@@ -627,14 +633,37 @@ int main(int argc, char** argv) {
     size_t storage_size;
     size_t capacity;
     size_t size;
-    if (argc < 4 || (strcmp(argv[1], "vs") != 0 && strcmp(argv[1], "fs") != 0)) {
-        printf("usage: dxil_ir_text <vs|fs> <file.irprogram.txt> <file.asl.txt> [container]\n");
+    const int flat = argc >= 3 && strcmp(argv[1], "flat") == 0;
+    if (!flat && (argc < 4 || (strcmp(argv[1], "vs") != 0 && strcmp(argv[1], "fs") != 0))) {
+        printf("usage: dxil_ir_text <vs|fs> <file.irprogram.txt> <file.asl.txt> [container]\n"
+               "       dxil_ir_text flat <file.irflat.bin> [container]\n");
         return 2;
     }
-    text_program.stage = argv[1][0] == 'v' ? DXIL_SHADER_VERTEX : DXIL_SHADER_PIXEL;
+    if (flat) {
+        /* The program itself, as the core wrote it: nothing to work out. malloc's memory is
+         * at a multiple of 8, where the file's arrays have to be */
+        FILE* const file = fopen(argv[2], "rb");
+        long length = 0;
+        void* bytes;
+        if (!file || fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0 ||
+            fseek(file, 0, SEEK_SET) != 0) {
+            fail("cannot read", argv[2]);
+        }
+        bytes = malloc((size_t)length + 1);
+        if (!bytes || fread(bytes, 1, (size_t)length, file) != (size_t)length) {
+            fail("cannot read", argv[2]);
+        }
+        fclose(file);
+        if (!dxil_ir_file_read(bytes, (size_t)length, &text_program)) {
+            printf("refused NotAProgram\n");
+            return 3;
+        }
+    } else {
+        text_program.stage = argv[1][0] == 'v' ? DXIL_SHADER_VERTEX : DXIL_SHADER_PIXEL;
+    }
     /* The text does not say what an image is: every one is taken for a 2D texture of floats,
      * which is the commonest and enough to see what else stops a shader */
-    {
+    if (!flat) {
         static dxil_ir_image_t images[DXIL_EMIT_IMAGES_MAX];
         unsigned i;
         for (i = 0; i < DXIL_EMIT_IMAGES_MAX; i++) {
@@ -644,9 +673,11 @@ int main(int argc, char** argv) {
         text_program.images = images;
         text_program.image_count = DXIL_EMIT_IMAGES_MAX;
     }
-    read_program(read_text(argv[2]));
-    type_phis();
-    read_structure(read_text(argv[3]));
+    if (!flat) {
+        read_program(read_text(argv[2]));
+        type_phis();
+        read_structure(read_text(argv[3]));
+    }
 
     /* Room by the program's size */
     limits.types = 64;
@@ -689,10 +720,11 @@ int main(int argc, char** argv) {
         printf("refused Container\n");
         return 3;
     }
-    if (argc > 4) {
-        FILE* const file = fopen(argv[4], "wb");
+    if (argc > (flat ? 3 : 4)) {
+        const char* const container = argv[flat ? 3 : 4];
+        FILE* const file = fopen(container, "wb");
         if (!file || fwrite(out, 1, size, file) != size) {
-            fail("cannot write", argv[4]);
+            fail("cannot write", container);
         }
         fclose(file);
     }

@@ -2,18 +2,258 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include <map>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include "common/string_util.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
+
+namespace {
+
+using FlatInstIndex = std::unordered_map<const Inst*, u32>;
+using FlatBlockIndex = std::unordered_map<const Block*, u32>;
+
+/// A value as the flat view has it: an instruction's result by the instruction's number, or
+/// the value's own bits
+dxil_ir_value_t FlatValue(const Value& value, const FlatInstIndex& inst_index) {
+    dxil_ir_value_t flat{};
+    if (value.IsEmpty()) {
+        return flat;
+    }
+    if (const Inst* const inst = value.TryInst()) {
+        const auto it = inst_index.find(inst);
+        flat.type = DXIL_IR_TYPE_OPAQUE;
+        // An instruction in no block of the program has no number: one past every number,
+        // which no backend takes
+        flat.payload = it != inst_index.end() ? it->second : ~u32{};
+        return flat;
+    }
+    flat.type = static_cast<u32>(value.Type());
+    switch (value.Type()) {
+    case Type::Attribute:
+        flat.payload = static_cast<u64>(value.Attribute());
+        break;
+    case Type::U1:
+        flat.payload = value.U1() ? 1 : 0;
+        break;
+    case Type::U8:
+        flat.payload = value.U8();
+        break;
+    case Type::U16:
+        flat.payload = value.U16();
+        break;
+    case Type::U32:
+        flat.payload = value.U32();
+        break;
+    case Type::U64:
+        flat.payload = value.U64();
+        break;
+    case Type::F32: {
+        const f32 number = value.F32();
+        u32 bits;
+        std::memcpy(&bits, &number, sizeof(bits));
+        flat.payload = bits;
+        break;
+    }
+    case Type::F64: {
+        const f64 number = value.F64();
+        std::memcpy(&flat.payload, &number, sizeof(flat.payload));
+        break;
+    }
+    default:
+        // Registers, patches and strings: nothing a backend translates
+        break;
+    }
+    return flat;
+}
+
+u32 FlatBlock(const Block* block, const FlatBlockIndex& block_index) {
+    const auto it = block_index.find(block);
+    return it != block_index.end() ? it->second : ~u32{};
+}
+
+/// The stage as Direct3D has it. The console's export and local stages are vertex shaders
+/// whose outputs go to the stage after them.
+dxil_shader_kind FlatStage(HwStage stage) {
+    switch (stage) {
+    case HwStage::Fragment:
+        return DXIL_SHADER_PIXEL;
+    case HwStage::Geometry:
+        return DXIL_SHADER_GEOMETRY;
+    case HwStage::Hull:
+        return DXIL_SHADER_HULL;
+    case HwStage::Compute:
+        return DXIL_SHADER_COMPUTE;
+    case HwStage::Vertex:
+    case HwStage::Export:
+    case HwStage::Local:
+    default:
+        return DXIL_SHADER_VERTEX;
+    }
+}
+
+/// An image as the texture bound for it: the kinds the SPIR-V backend's image types have (a
+/// 1D image is a 2D one a texel high, a cube a 2D array of its faces), and what it was
+dxil_ir_image_t FlatImage(const ImageResource& desc, const Info& info) {
+    const AmdGpu::Image sharp = desc.GetSharp(info);
+    const AmdGpu::NumberFormat nfmt = sharp.GetNumberFmt();
+    dxil_ir_image_t flat{};
+    flat.component = nfmt == AmdGpu::NumberFormat::Uint   ? DXIL_SIGNATURE_UINT32
+                     : nfmt == AmdGpu::NumberFormat::Sint ? DXIL_SIGNATURE_SINT32
+                                                          : DXIL_SIGNATURE_FLOAT32;
+    flat.written = desc.is_written ? 1 : 0;
+    flat.lowered = DXIL_IR_IMAGE_AS_IT_IS;
+    switch (sharp.GetViewType(desc.is_array)) {
+    case AmdGpu::ImageType::Color1D:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+        flat.lowered = DXIL_IR_IMAGE_FROM_1D;
+        break;
+    case AmdGpu::ImageType::Color1DArray:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        flat.lowered = DXIL_IR_IMAGE_FROM_1D_ARRAY;
+        break;
+    case AmdGpu::ImageType::Cube:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        flat.lowered = DXIL_IR_IMAGE_FROM_CUBE;
+        break;
+    case AmdGpu::ImageType::Color2DArray:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        break;
+    case AmdGpu::ImageType::Color2DMsaa:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_MS;
+        break;
+    case AmdGpu::ImageType::Color2DMsaaArray:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
+        break;
+    case AmdGpu::ImageType::Color3D:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_3D;
+        break;
+    case AmdGpu::ImageType::Color2D:
+    default:
+        flat.kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+        break;
+    }
+    return flat;
+}
+
+} // Anonymous namespace
+
+void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat) {
+    FlatInstIndex inst_index;
+    FlatBlockIndex block_index;
+    flat.nodes.clear();
+    flat.blocks.clear();
+    flat.insts.clear();
+    flat.args.clear();
+    flat.images.clear();
+
+    // Every instruction's number first: a value may name one further on (a phi's does)
+    u32 inst_number = 0;
+    for (const Block* const block : program.blocks) {
+        block_index.emplace(block, static_cast<u32>(block_index.size()));
+        for (const Inst& inst : *block) {
+            inst_index.emplace(&inst, inst_number++);
+        }
+    }
+    flat.blocks.reserve(program.blocks.size());
+    flat.insts.reserve(inst_number);
+    flat.args.reserve(size_t{inst_number} * 3);
+
+    for (const Block* const block : program.blocks) {
+        dxil_ir_block_t flat_block{};
+        flat_block.first_inst = static_cast<u32>(flat.insts.size());
+        for (const Inst& inst : *block) {
+            const size_t num_args = inst.NumArgs();
+            const bool is_phi = inst.GetOpcode() == Opcode::Phi;
+            dxil_ir_inst_t flat_inst{};
+            flat_inst.opcode = static_cast<u16>(inst.GetOpcode());
+            flat_inst.type = static_cast<u32>(inst.Type());
+            flat_inst.first_arg = static_cast<u32>(flat.args.size());
+            // A phi's type is what its flags hold: the view has it as the type alone
+            flat_inst.flags = is_phi ? 0 : inst.Flags<u32>();
+            for (size_t i = 0; i < num_args; ++i) {
+                if (is_phi) {
+                    // Where the value comes from, then the value
+                    dxil_ir_value_t from{};
+                    from.type = DXIL_IR_TYPE_VOID;
+                    from.payload = FlatBlock(inst.PhiBlock(i), block_index);
+                    flat.args.push_back(from);
+                }
+                flat.args.push_back(FlatValue(inst.Arg(i), inst_index));
+            }
+            flat_inst.arg_count = static_cast<u16>(flat.args.size() - flat_inst.first_arg);
+            flat.insts.push_back(flat_inst);
+        }
+        flat_block.inst_count = static_cast<u32>(flat.insts.size()) - flat_block.first_inst;
+        flat.blocks.push_back(flat_block);
+    }
+
+    flat.nodes.reserve(program.syntax_list.size());
+    for (const AbstractSyntaxNode& node : program.syntax_list) {
+        dxil_ir_node_t flat_node{};
+        flat_node.type = static_cast<u32>(node.type);
+        switch (node.type) {
+        case AbstractSyntaxNode::Type::Block:
+            flat_node.block = FlatBlock(node.data.block, block_index);
+            break;
+        case AbstractSyntaxNode::Type::If:
+            flat_node.block = FlatBlock(node.data.if_node.body, block_index);
+            flat_node.merge = FlatBlock(node.data.if_node.merge, block_index);
+            flat_node.condition = FlatValue(node.data.if_node.cond, inst_index);
+            break;
+        case AbstractSyntaxNode::Type::EndIf:
+            flat_node.merge = FlatBlock(node.data.end_if.merge, block_index);
+            break;
+        case AbstractSyntaxNode::Type::Loop:
+            flat_node.block = FlatBlock(node.data.loop.body, block_index);
+            flat_node.other = FlatBlock(node.data.loop.continue_block, block_index);
+            flat_node.merge = FlatBlock(node.data.loop.merge, block_index);
+            break;
+        case AbstractSyntaxNode::Type::Repeat:
+            flat_node.block = FlatBlock(node.data.repeat.loop_header, block_index);
+            flat_node.merge = FlatBlock(node.data.repeat.merge, block_index);
+            flat_node.condition = FlatValue(node.data.repeat.cond, inst_index);
+            break;
+        case AbstractSyntaxNode::Type::Break:
+            flat_node.merge = FlatBlock(node.data.break_node.merge, block_index);
+            flat_node.other = FlatBlock(node.data.break_node.skip, block_index);
+            flat_node.condition = FlatValue(node.data.break_node.cond, inst_index);
+            break;
+        case AbstractSyntaxNode::Type::Return:
+        case AbstractSyntaxNode::Type::Unreachable:
+            break;
+        }
+        flat.nodes.push_back(flat_node);
+    }
+
+    flat.images.reserve(info.images.size());
+    for (const ImageResource& desc : info.images) {
+        flat.images.push_back(FlatImage(desc, info));
+    }
+
+    flat.view.stage = FlatStage(info.hw_stage);
+    flat.view.nodes = flat.nodes.data();
+    flat.view.node_count = static_cast<u32>(flat.nodes.size());
+    flat.view.blocks = flat.blocks.data();
+    flat.view.block_count = static_cast<u32>(flat.blocks.size());
+    flat.view.insts = flat.insts.data();
+    flat.view.inst_count = static_cast<u32>(flat.insts.size());
+    flat.view.args = flat.args.data();
+    flat.view.arg_count = static_cast<u32>(flat.args.size());
+    flat.view.images = flat.images.data();
+    flat.view.image_count = static_cast<u32>(flat.images.size());
+}
 
 void DumpProgram(const Program& program, const Info& info, const std::string& type) {
     using namespace Common::FS;
@@ -53,6 +293,25 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
     for (const Shader::IR::AbstractSyntaxNode& node : program.syntax_list) {
         std::string s = IR::DumpASLNode(node, block_to_index, inst_to_index) + '\n';
         asl_file.WriteString(s);
+    }
+
+    // The finished program as the C backends take it, with nothing rounded and its images'
+    // kinds: what tools/dxil_ir_text.c reads to put a game's shaders through a backend
+    // without the game. The earlier dumps are of a program not yet in its final structure.
+    if (type.empty()) {
+        FlatProgram flat;
+        FlattenProgram(program, info, flat);
+        // 8 bytes a word, so that the file's arrays sit where they must
+        std::vector<u64> bytes((dxil_ir_file_size(&flat.view) + 7) / 8);
+        const size_t size =
+            dxil_ir_file_write(&flat.view, bytes.data(), bytes.size() * sizeof(u64));
+        if (size != 0) {
+            const std::string flat_filename = Common::StringFromFormat(
+                "%s_0x%016" PRIx64 ".irflat.bin", Shader::NameOf(info.hw_stage), info.pgm_hash);
+            const Common::FS::IOFile flat_file =
+                IOFile{dump_dir / flat_filename, FileAccessMode::Create};
+            flat_file.WriteRaw<u8>(bytes.data(), size);
+        }
     }
 }
 

@@ -17,6 +17,7 @@
 
 #include "shader_recompiler/backend/dxil/dxil_container.h"
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 
 #include "dxil_bitcode_walk.h"
@@ -385,6 +386,146 @@ static void build_reads(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* Images that were something else on the console: a 1D image and a 1D array sampled, a cube
+ * sampled with the console's cube arithmetic's numbers, and a cube of integers read */
+static dxil_ir_image_t lowered_images[4];
+
+static void build_lowered(void) {
+    uint32_t x, pair, triple, whole, level, sample;
+    static const uint8_t was[4] = {DXIL_IR_IMAGE_FROM_1D, DXIL_IR_IMAGE_FROM_1D_ARRAY,
+                                   DXIL_IR_IMAGE_FROM_CUBE, DXIL_IR_IMAGE_FROM_CUBE};
+    unsigned i;
+    begin(DXIL_SHADER_PIXEL);
+    for (i = 0; i < 4; i++) {
+        lowered_images[i].kind = i == 0 ? DXIL_RESOURCE_KIND_TEXTURE_2D
+                                        : DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        lowered_images[i].component = i == 3 ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32;
+        lowered_images[i].written = 0;
+        lowered_images[i].lowered = was[i];
+    }
+    program.images = lowered_images;
+    program.image_count = 4;
+    block();
+    x = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0),
+            U32(0), U32(0));
+    pair = add(DXIL_IR_OP_CompositeConstructF32x2, DXIL_IR_TYPE_F32X2, 2, INST(x),
+               F32(0x40400000u));
+    triple = add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, INST(x),
+                 F32(0x3fc00000u), F32(0x41200000u));
+    whole = add(DXIL_IR_OP_CompositeConstructU32x3, DXIL_IR_TYPE_U32X3, 3, U32(7), U32(8),
+                U32(4));
+    level = add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0), INST(x),
+                F32(0), FROM(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(level), U32(0))),
+        U32(0));
+    sample = add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(1), INST(pair),
+                 F32(0), FROM(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(sample), U32(1))),
+        U32(1));
+    sample = add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(2),
+                 INST(triple), F32(0), FROM(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(sample), U32(2))),
+        U32(2));
+    sample = add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(3), INST(whole), U32(0),
+                 FROM(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, INST(sample), U32(3))),
+        U32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* The program as a file and back: the same program, so the same shader; and bytes that are
+ * not a program are not taken for one */
+static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
+                       size_t scratch_size, const unsigned char* shader, size_t shader_size) {
+    static uint64_t words[4096];
+    static uint64_t damaged[4096];
+    static unsigned char again[8192];
+    static dxil_emit_result_t result;
+    dxil_ir_program_t read;
+    char name[64];
+    const size_t size = dxil_ir_file_size(&program);
+    size_t written;
+    check(size != 0 && size <= sizeof(words) && (size & 7u) == 0, "a file's size");
+    check(dxil_ir_file_write(&program, words, size - 1) == 0, "too little room is refused");
+    memset(words, 0xee, sizeof(words));
+    written = dxil_ir_file_write(&program, words, sizeof(words));
+    check(written == size && ((const unsigned char*)words)[size] == 0xee,
+          "the file is written, and no further");
+    check(dxil_ir_file_read(words, size, &read) && read.stage == program.stage &&
+              read.node_count == program.node_count &&
+              read.block_count == program.block_count &&
+              read.inst_count == program.inst_count && read.arg_count == program.arg_count &&
+              read.image_count == program.image_count &&
+              memcmp(read.insts, program.insts, read.inst_count * sizeof(*read.insts)) == 0 &&
+              memcmp(read.args, program.args, read.arg_count * sizeof(*read.args)) == 0 &&
+              (const void*)read.nodes == (const void*)((const unsigned char*)words + 40),
+          "the file read back is the program, its arrays the file's own bytes");
+    dxil_module_reset(module);
+    if (!dxil_emit(&read, module, scratch, scratch_size, &result)) {
+        check(0, "the program read back translates");
+    } else {
+        const size_t again_size = dxil_shader_write(again, sizeof(again), &result.shader, module);
+        check(again_size == shader_size && memcmp(again, shader, shader_size) == 0,
+              "the program read back makes the same shader, byte for byte");
+    }
+    if (strlen(file) + 12 < sizeof(name)) {
+        sprintf(name, "%s", file);
+        sprintf(name + strlen(name) - 5, ".irflat.bin");
+        check(save(dir, name, (const unsigned char*)words, size), "the program is written out");
+    }
+
+    check(!dxil_ir_file_read(words, size - 8, &read), "a file cut short is refused");
+    check(!dxil_ir_file_read((const unsigned char*)words + 4, size - 4, &read),
+          "bytes not at a multiple of 8 are refused");
+    memcpy(damaged, words, size);
+    ((unsigned char*)damaged)[0] ^= 1;
+    check(!dxil_ir_file_read(damaged, size, &read), "another file's first bytes are refused");
+    memcpy(damaged, words, size);
+    {
+        /* The count of operands is the header's eighth word */
+        uint32_t count;
+        memcpy(&count, (unsigned char*)damaged + 28, sizeof(count));
+        count += 0x10000000u;
+        memcpy((unsigned char*)damaged + 28, &count, sizeof(count));
+    }
+    check(!dxil_ir_file_read(damaged, size, &read), "more operands than the file has room for");
+    memcpy(damaged, words, size);
+    {
+        /* The first operand that is an instruction's result made to name one past the end */
+        dxil_ir_value_t* const values =
+            (dxil_ir_value_t*)(void*)((unsigned char*)damaged +
+                                      ((const unsigned char*)read.args -
+                                       (const unsigned char*)words));
+        uint32_t i;
+        for (i = 0; i < program.arg_count; i++) {
+            if (values[i].type == DXIL_IR_TYPE_OPAQUE) {
+                values[i].payload = program.inst_count;
+                break;
+            }
+        }
+        check(i < program.arg_count && !dxil_ir_file_read(damaged, size, &read),
+              "an operand naming an instruction the program has not is refused");
+    }
+    memcpy(damaged, words, size);
+    {
+        dxil_ir_block_t* const file_blocks =
+            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 40 +
+                                      program.node_count * sizeof(dxil_ir_node_t));
+        file_blocks[0].inst_count = program.inst_count + 1;
+        check(!dxil_ir_file_read(damaged, size, &read),
+              "a block with more instructions than the program is refused");
+    }
+}
+
 static const dxil_limits_t limits = {48, 128, 32, 192, 256, 512, 8, 256, 1024, 16, 2048};
 
 static void translate(const char* dir, const char* file, int pixel, int which) {
@@ -392,6 +533,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int weights = which == 2;
     const int samples = which == 3;
     const int reads = which == 4;
+    const int lowered = which == 5;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -420,7 +562,14 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (reads) {
+        if (lowered) {
+            check(result.shader.resource_count == 5 &&
+                      result.resources[0].kind == DXIL_RESOURCE_KIND_TEXTURE_2D &&
+                      result.resources[2].kind == DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY &&
+                      result.resources[3].component == DXIL_SIGNATURE_UINT32 &&
+                      result.resources[4].type == DXIL_RESOURCE_SAMPLER,
+                  "lowered: four textures of the kinds bound, and a sampler");
+        } else if (reads) {
             /* Parameter 3 in register 4, and the front face in the one after it */
             check(result.shader.resource_count == 3 && result.shader.input_count == 2 &&
                       result.inputs[0].row == 4 &&
@@ -478,6 +627,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
                   "vertex: three inputs a register each, the position and parameter 2 out");
         }
         check(save(dir, file, out, size), "the container is written out");
+        round_trip(dir, file, module, scratch, scratch_size, out, size);
     }
     free(scratch);
     free(storage);
@@ -554,6 +704,8 @@ int main(int argc, char** argv) {
     translate(dir, "samples_ps.dxil", 1, 3);
     build_reads();
     translate(dir, "reads_ps.dxil", 1, 4);
+    build_lowered();
+    translate(dir, "lowered_ps.dxil", 1, 5);
     refusals();
     if (failures) {
         return 1;

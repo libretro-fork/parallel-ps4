@@ -851,6 +851,69 @@ static unsigned emit_image_coordinates(unsigned kind, unsigned* offsets) {
     }
 }
 
+/* The program's coordinates for an image (the console's) as the bound texture's: floats to
+ * sample at, or whole numbers to read a texel at. Gives how many, 0 when one is missing or
+ * the image's kind does not go with what it was. */
+static unsigned emit_image_place(emit_context_t* ctx, const dxil_ir_image_t* described,
+                                 const dxil_ir_value_t* given, int is_float, unsigned count,
+                                 dxil_value_t* coordinates) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_value_t zero = is_float ? dxil_const_float(m, ctx->ops.type_float, 0)
+                                       : dxil_const_int(m, ctx->ops.type_i32, 0);
+    unsigned i;
+    switch (described->lowered) {
+    case DXIL_IR_IMAGE_FROM_1D:
+        if (described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D) {
+            return 0;
+        }
+        coordinates[0] = emit_operand(ctx, given, 0);
+        coordinates[1] = zero;
+        return coordinates[0] != DXIL_NONE ? 2 : 0;
+    case DXIL_IR_IMAGE_FROM_1D_ARRAY:
+        if (described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY) {
+            return 0;
+        }
+        coordinates[0] = emit_operand(ctx, given, 0);
+        coordinates[1] = zero;
+        coordinates[2] = emit_operand(ctx, given, 1);
+        return coordinates[0] != DXIL_NONE && coordinates[2] != DXIL_NONE ? 3 : 0;
+    case DXIL_IR_IMAGE_FROM_CUBE:
+        if (described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY) {
+            return 0;
+        }
+        for (i = 0; i < 3; i++) {
+            coordinates[i] = emit_operand(ctx, given, i);
+            if (coordinates[i] == DXIL_NONE) {
+                return 0;
+            }
+        }
+        if (is_float) {
+            /* The place on the face from 1 to 2 made 0 to 1; and of the third number the
+             * face: itself less twice the eights in it */
+            const dxil_value_t one = dxil_const_float(m, ctx->ops.type_float, 0x3f800000u);
+            const dxil_value_t face = coordinates[2];
+            coordinates[0] = dxil_inst_binop(m, DXIL_SUB, coordinates[0], one);
+            coordinates[1] = dxil_inst_binop(m, DXIL_SUB, coordinates[1], one);
+            coordinates[2] = emit_op3(
+                ctx, EMIT_FN_TERTIARY_F32, OP_FMAD,
+                emit_op(ctx, EMIT_FN_UNARY_F32, OP_ROUND_NI,
+                        dxil_inst_binop(m, DXIL_SDIV, face,
+                                        dxil_const_float(m, ctx->ops.type_float, 0x41000000u)),
+                        DXIL_NONE),
+                dxil_const_float(m, ctx->ops.type_float, 0xc0000000u), face);
+        }
+        return 3;
+    default:
+        for (i = 0; i < count; i++) {
+            coordinates[i] = emit_operand(ctx, given, i);
+            if (coordinates[i] == DXIL_NONE) {
+                return 0;
+            }
+        }
+        return count;
+    }
+}
+
 /* A sample's offset in whole texels, when it is constants: a number of its own, or a vector
  * made of numbers. Anything else is no offset, as it is for the SPIR-V. */
 static const dxil_ir_value_t* emit_constant_offset(const emit_context_t* ctx,
@@ -1107,11 +1170,10 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         if (coordinate_count == 0 || described->written || components != 4) {
             return emit_refuse(ctx, index);
         }
-        for (i = 0; i < 3; i++) {
-            coordinates[i] = i < coordinate_count ? emit_operand(ctx, &args[1], i) : DXIL_NONE;
-            if (i < coordinate_count && coordinates[i] == DXIL_NONE) {
-                return emit_refuse(ctx, index);
-            }
+        coordinates[0] = coordinates[1] = coordinates[2] = DXIL_NONE;
+        if (emit_image_place(ctx, described, &args[1], 0, coordinate_count, coordinates) !=
+            coordinate_count) {
+            return emit_refuse(ctx, index);
         }
         /* The level of a texture with levels (the first when none is said), the sample of
          * one with samples */
@@ -1218,11 +1280,10 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             components != 4) {
             return emit_refuse(ctx, index);
         }
-        for (i = 0; i < 4; i++) {
-            coordinates[i] = i < coordinate_count ? emit_operand(ctx, &args[1], i) : DXIL_NONE;
-            if (i < coordinate_count && coordinates[i] == DXIL_NONE) {
-                return emit_refuse(ctx, index);
-            }
+        coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
+        if (emit_image_place(ctx, described, &args[1], 1, coordinate_count, coordinates) !=
+            coordinate_count) {
+            return emit_refuse(ctx, index);
         }
         if (opcode == DXIL_IR_OP_ImageSampleExplicitLod) {
             how = DXIL_SAMPLE_LEVEL;

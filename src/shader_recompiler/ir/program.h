@@ -4,6 +4,8 @@
 #pragma once
 
 #include <string>
+#include <vector>
+#include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/instruction.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/abstract_syntax_list.h"
@@ -22,5 +24,21 @@ struct Program {
 };
 
 void DumpProgram(const Program& program, const Info& info, const std::string& type = "");
+
+/// A program laid flat for the C backends (dxil_ir.h): the arrays, and the view of them the
+/// backends take. Kept by whoever translates and filled again for each program, so that the
+/// arrays' memory is made once.
+struct FlatProgram {
+    dxil_ir_program_t view{};
+    std::vector<dxil_ir_node_t> nodes;
+    std::vector<dxil_ir_block_t> blocks;
+    std::vector<dxil_ir_inst_t> insts;
+    std::vector<dxil_ir_value_t> args;
+    std::vector<dxil_ir_image_t> images;
+};
+
+/// Fills @flat from @program as it is after the recompiler's passes, with what @info says of
+/// its images. Blocks and instructions are numbered in the order the program lists them.
+void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat);
 
 } // namespace Shader::IR

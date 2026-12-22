@@ -159,9 +159,23 @@ the held/busy protocol do not change.
    with the same caution as before about image kinds. What stops the last twelve: the
    render target index as an input (5), 16-bit buffer loads (3), the lane number (2),
    gather (2).
+   **Then:** the recompiler fills the flat view. `IR::FlattenProgram` (in `ir/program.cpp`)
+   lays a finished program flat, with each image as the texture bound for it, which is what
+   the SPIR-V backend's image types already are: a 1D image is a 2D texture one texel high, a
+   1D array a 2D array, and a cube a 2D array of its six faces (the console's cube
+   arithmetic picks the face in the shader, so no cube is ever sampled as one). The
+   program's coordinates are still the console's; the image table says what each image was
+   (`lowered`) and the translator turns them into the bound texture's, as the SPIR-V
+   backend's `FixImageCoords` does. The first user is the Dump Shaders option: beside the
+   text it writes the flat program itself, `<stage>_<hash>.irflat.bin` (`dxil_ir_file.c`:
+   the arrays behind a header, read back without a copy and checked so that a damaged file
+   is refused, not walked), and `tools/dxil_ir_text.c flat <file>` puts one through the
+   translator. With such files the count over a game's shaders is of the real programs:
+   exact numbers and real image kinds. The dump at hand was made before this, so it has
+   none; the filling code is compiled on both systems but has not run on a game's program
+   yet, since nothing on the build machine makes one.
    **To do** for images: comparison samplers and depth, gradients, gather, writes (and
-   reads of written images), sizes, and the real kind of each image, which needs the
-   recompiler to fill the flat view.
+   reads of written images), sizes, textures of integers sampled.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it
    can be checked on the build machine (the validator, dxil-spirv), and nothing of step 5

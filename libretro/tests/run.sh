@@ -289,8 +289,9 @@ for san in address,undefined thread; do
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
         libretro/tests/dxil_emit_test.c \
-        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
-            dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) -o "$OUT/$name"
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+        -o "$OUT/$name"
     rm -rf "$OUT/dxil_emit" && mkdir -p "$OUT/dxil_emit"
     "$OUT/$name" "$OUT/dxil_emit"
     if [ -n "$dxil_spirv" ]; then
@@ -377,6 +378,18 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/reads_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/lowered_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/lowered_ps.glsl"
+        for line in \
+            'vec2(TEXCOORD.x, 0.0), 0.0).x;' \
+            'vec3(TEXCOORD.x, 0.0, 3.0), 0.0).y;' \
+            '= TEXCOORD.x - 1.0;' \
+            'fma(floor(' \
+            ', -2.0, 10.0)), 0.0).z;' \
+            'texelFetch(_16, ivec3(uvec3(7u, 8u, 4u)), int(0u));'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/lowered_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -384,8 +397,9 @@ for san in address,undefined thread; do
     name=dxil_ir_text-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include tools/dxil_ir_text.c \
-        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
-            dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) -o "$OUT/$name"
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+        -o "$OUT/$name"
     ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" fs libretro/tests/dxil_ir_text_sample.irprogram.txt \
         libretro/tests/dxil_ir_text_sample.asl.txt "$OUT/dxil_emit/text_sample_ps.dxil" |
         grep -q '^ok ' || { echo "dxil_ir_text: the sample is not translated"; exit 1; }
@@ -402,7 +416,16 @@ for san in address,undefined thread; do
                 { echo "dxil_ir_text: dxil-spirv does not give: $line"; exit 1; }
         done
     fi
-    echo "dxil_ir_text: the sample is read and translated"
+    # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
+    # file the shader the test made of the program
+    for shader in reads_ps lowered_ps loop_vs; do
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
+            "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
+            { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
+        cmp -s "$OUT/dxil_emit/$shader.dxil" "$OUT/dxil_emit/$shader.flat.dxil" ||
+            { echo "dxil_ir_text: $shader.irflat.bin does not make the test's shader"; exit 1; }
+    done
+    echo "dxil_ir_text: the sample is read and translated, and flat programs make the same shaders"
     # And through Microsoft's validator, where DXIL_VALIDATOR names its library (libdxil.so
     # of DirectXShaderCompiler): the module by DXIL's rules, every part of the container
     # against the one the validator makes from the module, and the digest against its own
@@ -413,7 +436,8 @@ for san in address,undefined thread; do
             "$OUT/dxil_shader/colour_ps.dxil" "$OUT/dxil_emit/branch_ps.dxil" \
             "$OUT/dxil_emit/loop_vs.dxil" "$OUT/dxil_emit/buffers_ps.dxil" \
             "$OUT/dxil_emit/weights_ps.dxil" "$OUT/dxil_emit/samples_ps.dxil" \
-            "$OUT/dxil_emit/reads_ps.dxil" "$OUT/dxil_emit/text_sample_ps.dxil"
+            "$OUT/dxil_emit/reads_ps.dxil" "$OUT/dxil_emit/lowered_ps.dxil" \
+            "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)
