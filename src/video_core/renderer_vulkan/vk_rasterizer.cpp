@@ -276,6 +276,7 @@ void Rasterizer::DescribeProgress(char* buf, size_t size) const {
 
 void Rasterizer::OnFlip() {
     texture_cache.NextDrawFrame();
+    lod_bias = Libretro::UpscalerLodBias();
     // The frontend's temporal upscaler: which depth target was the picture's this frame
     if (depth_counting) {
         const VideoCore::Extent3D frame = texture_cache.FrameExtent();
@@ -2266,8 +2267,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
                         static_cast<unsigned long long>(Regs().ta_bc_base.Address()));
             ssharp = AmdGpu::Sampler{};
         }
-        VkSampler_T* const vk_sampler =
-            texture_cache.GetSampler(ssharp, Regs().ta_bc_base, sampler.is_depth);
+        VkSampler_T* const vk_sampler = texture_cache.GetSampler(
+            ssharp, Regs().ta_bc_base, sampler.is_depth,
+            sampler.lod == Shader::SamplerLod::Automatic ? lod_bias : 0.0f);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
         VkWriteDescriptorSet& set_write = set_writes[set_write_index++];
         set_write.dstSet = VK_NULL_HANDLE;

@@ -3,6 +3,7 @@
 
 #include "gpu_upscaler.h"
 
+#include <math.h>
 #include <string.h>
 
 static struct {
@@ -179,4 +180,16 @@ void gpu_upscaler_size(const gpu_upscaler_request_t* request, uint32_t game_widt
     out->upscaled = 1;
     out->width = width;
     out->height = height;
+}
+
+float gpu_upscaler_lod_bias(const gpu_upscaler_request_t* request,
+                            const gpu_upscaler_size_t* size) {
+    float bias;
+    if (!size->upscaled || size->width == 0 || request->output_width == 0 ||
+        size->width >= request->output_width) {
+        return 0.f;
+    }
+    /* log2 of how much smaller */
+    bias = (float)(log((double)size->width / (double)request->output_width) / log(2.0));
+    return bias < -4.f ? -4.f : bias;
 }

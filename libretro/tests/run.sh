@@ -739,7 +739,7 @@ build $CC -std=c89 -O2 -g -Wall -Wextra -Wdeclaration-after-statement \
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \
-    libretro/tests/gpu_upscaler_test.c libretro/gpu_upscaler.c -o "$OUT/gpu_upscaler_test"
+    libretro/tests/gpu_upscaler_test.c libretro/gpu_upscaler.c -o "$OUT/gpu_upscaler_test" -lm
 "$OUT/gpu_upscaler_test"
 # The frames handed to the core in the shared memory (libretro/frame_slots.c): claimed slots
 # never the newest or held one, the core seeing only whole frames that stay as they are

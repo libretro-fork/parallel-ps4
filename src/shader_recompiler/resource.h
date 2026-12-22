@@ -180,11 +180,20 @@ struct ImageResource {
 };
 using ImageResourceList = Common::StaticVector<ImageResource, NUM_IMAGES>;
 
+/// How the reads through a sampler come by their mip level. A bias of the core's own (the
+/// frontend's temporal upscaler) is for the first: a level the shader names is what it wants.
+enum class SamplerLod : u8 {
+    Any = 0,       ///< level 0, or none: a bias would change nothing
+    Automatic = 1, ///< a pixel shader's, by how much of the texture a pixel covers
+    Named = 2,
+};
+
 struct SamplerResource {
     SharpFetch<AmdGpu::Sampler> sharp_fetch{};
     SharpFetchPostOp post_op{};
     SharpLocation post_op_tsharp_dw3_off{};
     bool is_depth{};
+    SamplerLod lod{};
 
     constexpr AmdGpu::Sampler GetSharp(const auto& info) const noexcept {
         AmdGpu::Sampler sampler{};

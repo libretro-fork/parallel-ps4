@@ -8,7 +8,8 @@
 namespace VideoCore {
 
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
-                 const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth) {
+                 const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth,
+                 const float more_bias) {
     using namespace Vulkan;
     const bool anisotropy_enable = instance.IsAnisotropicFilteringSupported() &&
                                    (AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
@@ -54,9 +55,11 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         static_cast<VkSamplerAddressMode>(LiverpoolToVK::ClampMode(sampler.clamp_y));
     sampler_ci.addressModeW =
         static_cast<VkSamplerAddressMode>(LiverpoolToVK::ClampMode(sampler.clamp_z));
-    const float lod_bias = sampler.LodBias();
+    const float lod_bias = sampler.LodBias() + more_bias;
     const float max_lod_bias = instance.MaxSamplerLodBias();
-    sampler_ci.mipLodBias = lod_bias < max_lod_bias ? lod_bias : max_lod_bias;
+    sampler_ci.mipLodBias = lod_bias > max_lod_bias    ? max_lod_bias
+                            : lod_bias < -max_lod_bias ? -max_lod_bias
+                                                       : lod_bias;
     sampler_ci.anisotropyEnable = anisotropy_enable;
     sampler_ci.maxAnisotropy = max_anisotropy;
     // GCN compares per instruction; a plain read of a compare sampler is undefined in Vulkan.

@@ -105,6 +105,14 @@ typedef struct gpu_upscaler_size {
 void gpu_upscaler_size(const gpu_upscaler_request_t* request, uint32_t game_width,
                        uint32_t game_height, gpu_upscaler_size_t* out);
 
+/* What to add to the level the hardware picks of a texture when the picture is made at
+ * @size for @request: as much as makes up for its being smaller than it is shown, so a
+ * texture keeps the detail it would have at that size. Nought when it is not upscaled, never
+ * above. The interface's own figure is one less again, which is for a picture whose pixels
+ * are moved about from frame to frame (jitter): what one frame leaves out the next has.
+ * This core's are not, and that much sharper it would only shimmer. */
+float gpu_upscaler_lod_bias(const gpu_upscaler_request_t* request, const gpu_upscaler_size_t* size);
+
 RETRO_END_DECLS
 
 #endif

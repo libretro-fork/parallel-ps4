@@ -178,7 +178,14 @@ Three ways of getting motion vectors were weighed, each read against the code.
      shader draws, multisampled depth, meshes whose vertex buffer moves from frame to frame
      (skinned on the CPU), whatever is past the buffer's room, and everything that writes no
      depth. Known limit, as the depth's: a target reused after the scene.
-   - To do: the mip bias of the request.
+   - **In the tree: the textures' detail** (`gpu_upscaler_lod_bias`). The picture is made
+     smaller than it is shown, so the hardware would pick a coarser mip than the shown size
+     has: log2 of how much smaller is added to the level. Only where a pixel shader leaves the
+     level to the hardware: a level the shader names (a reflection's, by its roughness) is
+     what it wants, and Vulkan would add a sampler's bias to that too. So the recompiler
+     gives a sampler used both ways two bindings (`SamplerLod`). The interface's figure is
+     one less again, which is not added: it is for a picture whose pixels are moved about from
+     frame to frame, and this one's are not. Not run in a game.
 7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer, as its draw path reaches them: the
    vertex shader variant in the DXIL translator, the motion image and the depth copy as
    Direct3D 12 resources shared with the frontend's device.

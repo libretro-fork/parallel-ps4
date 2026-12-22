@@ -92,6 +92,8 @@ retro_atomic_int_t gpu_restart_wanted{0};
 // The picture's size while frames are made for the frontend's upscaler, packed as the game's
 // size is; 0 while they are not (UpscalerRefresh)
 retro_atomic_int_t upscaler_picture{0};
+// And what to add to the textures' mip level then, in 256ths (UpscalerRefresh)
+retro_atomic_int_t upscaler_lod_bias{0};
 // What ShareImageInputs said of the set ShareImages is about to send
 bool share_inputs = false;
 std::uint32_t share_depth_format = 0;
@@ -572,6 +574,8 @@ static void UpscalerRefresh() {
         gpu_upscaler_size_t size;
         gpu_upscaler_size(&request, said >> 16, said & 0xFFFF, &size);
         const std::uint32_t now = size.upscaled ? size.width << 16 | size.height : 0;
+        const float bias = gpu_upscaler_lod_bias(&request, &size);
+        (void)retro_atomic_exchange_int(&upscaler_lod_bias, static_cast<int>(bias * 256.0f));
         if (now != wanted) {
             const bool was = wanted != 0;
             wanted = now;
@@ -942,6 +946,10 @@ void RetryGameSize() {
 
 bool UpscalerPicture() {
     return retro_atomic_load_seq_cst_int(&upscaler_picture) != 0;
+}
+
+float UpscalerLodBias() {
+    return static_cast<float>(retro_atomic_load_seq_cst_int(&upscaler_lod_bias)) / 256.0f;
 }
 
 void UpscalerReady(bool ready) {

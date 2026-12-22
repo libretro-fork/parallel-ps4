@@ -1244,14 +1244,17 @@ void TextureCache::RefreshImage(Image& image) {
 }
 
 VkSampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp,
-                                   AmdGpu::BorderColorBuffer border_color_base,
-                                   const bool is_depth) {
+                                   AmdGpu::BorderColorBuffer border_color_base, const bool is_depth,
+                                   const float more_bias) {
     // Compare and plain uses of one S# need separate samplers.
-    const u64 hash = HashCombine(xxh3_64(&sharp, sizeof(sharp), 0), is_depth);
+    u64 hash = HashCombine(xxh3_64(&sharp, sizeof(sharp), 0), is_depth);
+    if (more_bias != 0.0f) [[unlikely]] {
+        hash = HashCombine(hash, u64(Common::BitCast<u32>(more_bias)));
+    }
     bool new_sampler = false;
     SamplerId* id = static_cast<SamplerId*>(u64_map_insert(&samplers, hash, &new_sampler));
     if (new_sampler) {
-        *id = slot_samplers.Insert(instance, sharp, border_color_base, is_depth);
+        *id = slot_samplers.Insert(instance, sharp, border_color_base, is_depth, more_bias);
         Sampler& sampler = slot_samplers[*id];
         sampler.hash = hash;
         sampler_lru_cache.Insert(sampler, gc_tick);

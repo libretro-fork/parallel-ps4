@@ -487,6 +487,9 @@ private:
     void CountDepthDraw();
     depth_pick_t depth_pick{};
     bool depth_counting{};
+    // Added to a texture's level where the hardware picks it: the picture is made smaller for
+    // the upscaler than it is shown. 0 without one.
+    float lod_bias{};
     // The depth target of the pass being drawn: its address, its size as the game has it,
     // kept while the pass is the same (BeginRendering)
     u64 bound_depth_address{};

@@ -256,6 +256,27 @@ int main(void) {
         asked.min_render_height = 360;
         asked.max_render_width = 3840;
         asked.max_render_height = 2160;
+        {
+            /* The textures' level: by how much smaller the picture is made than shown */
+            gpu_upscaler_size_t made;
+            float bias;
+            memset(&made, 0, sizeof(made));
+            made.width = asked.output_width / 2;
+            made.height = asked.output_height / 2;
+            check(gpu_upscaler_lod_bias(&asked, &made) == 0.f, "none when it is not upscaled");
+            made.upscaled = 1;
+            bias = gpu_upscaler_lod_bias(&asked, &made);
+            check(bias > -1.0001f && bias < -0.9999f, "half the size: one level finer");
+            made.width = asked.output_width * 2 / 3;
+            bias = gpu_upscaler_lod_bias(&asked, &made);
+            check(bias > -0.59f && bias < -0.58f, "two thirds: a good half");
+            made.width = asked.output_width;
+            check(gpu_upscaler_lod_bias(&asked, &made) == 0.f, "the size shown: none");
+            made.width = asked.output_width * 2;
+            check(gpu_upscaler_lod_bias(&asked, &made) == 0.f, "nor above it");
+            made.width = 1;
+            check(gpu_upscaler_lod_bias(&asked, &made) == -4.f, "no more than four");
+        }
         gpu_upscaler_size(&asked, 0, 0, &size);
         check(size.upscaled == 0, "a game that has not said its size");
         gpu_upscaler_size(&asked, 1920, 1080, &size);

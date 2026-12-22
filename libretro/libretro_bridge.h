@@ -98,6 +98,9 @@ void CloseImageMemory(std::uint64_t handle);
 /// Whether frames are being made for the frontend's temporal upscaler: the shared images are
 /// then made with a depth image and an image of motion vectors each.
 bool UpscalerPicture();
+/// What to add to the mip level of the textures then, for the detail of the size shown; 0
+/// while they are not.
+float UpscalerLodBias();
 /// The renderer hands over what an upscaler needs beside the picture, or does not: what the
 /// frontend's asks for is passed on, or is not (SharedState::upscaler_ready).
 void UpscalerReady(bool ready);

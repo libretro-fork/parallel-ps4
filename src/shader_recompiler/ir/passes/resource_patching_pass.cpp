@@ -125,11 +125,28 @@ public:
     }
 
     u32 Add(const SamplerResource& desc) {
-        const u32 index{Add(sampler_resources, desc, [this, &desc](const auto& existing) {
+        const auto same = [&desc](const auto& existing) {
             return desc.sharp_fetch == existing.sharp_fetch && desc.post_op == existing.post_op &&
                    desc.post_op_tsharp_dw3_off == existing.post_op_tsharp_dw3_off &&
                    desc.is_depth == existing.is_depth;
-        })};
+        };
+        // Reads that name their level and reads that do not are kept apart, each with a
+        // binding of the sampler: only the second kind's may be given a bias
+        const auto same_lod = [&same, &desc](const auto& existing) {
+            return same(existing) && (desc.lod == existing.lod || desc.lod == SamplerLod::Any ||
+                                      existing.lod == SamplerLod::Any);
+        };
+        const bool full = sampler_resources.size() == NUM_SAMPLERS;
+        const u32 index{full && std::ranges::none_of(sampler_resources, same_lod)
+                            ? Add(sampler_resources, desc, same)
+                            : Add(sampler_resources, desc, same_lod)};
+        SamplerLod& lod = sampler_resources[index].lod;
+        if (lod == SamplerLod::Any) {
+            lod = desc.lod;
+        } else if (desc.lod != SamplerLod::Any && desc.lod != lod) {
+            // No room for another: one for both, without a bias
+            lod = SamplerLod::Named;
+        }
         return index;
     }
 
@@ -335,6 +352,11 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
             .post_op_tsharp_dw3_off =
                 lod_prod.IsEmpty() ? UNKNOWN_LOCATION : SharpLocationFromSource(lod_prod.Inst()),
             .is_depth = bool(inst_info.is_depth), // true for the _C (compare) opcodes
+            .lod = inst_info.has_lod ? SamplerLod::Named
+                   : inst_info.force_level0 || inst_info.is_gather || inst_info.is_depth ||
+                           info.hw_stage != HwStage::Fragment
+                       ? SamplerLod::Any
+                       : SamplerLod::Automatic,
         });
         inst.SetArg(0, ir.Imm32(image_binding | sampler_binding << 16));
     } else {
