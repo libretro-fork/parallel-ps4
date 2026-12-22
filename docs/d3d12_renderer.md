@@ -453,10 +453,30 @@ the held/busy protocol do not change.
    - the Windows branches of the device, the upload buffer, the descriptors, the images, the
      pipelines and the presenter run (the libraries loaded and not linked, the system's
      root signature serializer).
+   - `dxil_d3d12_corpus.exe` makes a pipeline of every translated shader it is given, each
+     with the root signature the renderer lays out for its resources and, a vertex shader,
+     the input layout of what it reads; a shader is given the least company that makes a
+     pipeline of it (a pixel shader that reads nothing; a vertex shader made to write what
+     a pixel shader reads). `tools/dxil_ir_text.c` writes beside each container what the
+     translator said of the shader, which is what the tool reads. Of the Code Vein dump's
+     493 translated shaders, all 116 that the software driver can take make their pipeline:
+     every one of the 94 vertex shaders, the 9 compute shaders, the geometry shader and its
+     export stage, and 11 pixel shaders. The other 377 pixel shaders take the barycentric
+     weights (the console's shaders interpolate for themselves), which that driver has not,
+     so no pipeline of them can be made there; they are counted and not tried. The suite
+     gives the tool the shaders its own translator tests made.
+   It also settled a question the translator had left open: a pixel shader that reads the
+   target's layer (`SV_RenderTargetArrayIndex`) is refused unless the stage before it
+   writes the layer. So when pipelines are made of a game's own pairs, a pixel shader that
+   reads the layer needs the vertex or geometry shader in front of it to write one (nought,
+   when the game's writes none): to do with the pipeline cache.
    It found one fault: the device was asked for at feature level 12, which this driver has
    not; nothing the renderer uses is of that level, and it is now asked for at the least
    level Direct3D 12 has, with shader model 6.2 as the real requirement.
-   Not shown there: images shared between two devices (the software driver has no memory
+   Not shown there: pixel shaders that take the barycentric weights, which is most of a
+   game's (a GPU's driver has them; on a device that has not, the renderer is to ask the
+   recompiler for shaders without, as the Vulkan renderer does); images shared between two
+   devices (the software driver has no memory
    another device opens, so the hand-over to the frontend is still unrun), and anything a
    real GPU's driver does differently.
 

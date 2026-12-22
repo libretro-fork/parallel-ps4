@@ -9,7 +9,12 @@
 # own root signature serializer), pipelines made of the translated shaders, and a draw
 # with one, read back.
 #
-#   tools/d3d12_wine_rig.sh <folder to build and run in>
+#   tools/d3d12_wine_rig.sh <folder to build and run in> [<folder of translated shaders>]
+#
+# With a folder of translated shaders (containers, each with its description beside it:
+# x.dxil and x.dxil.txt, as tools/dxil_ir_text.c writes them), a pipeline is made of every
+# one of them too (tools/dxil_d3d12_corpus.c). DXIL_CORPUS_DIR names another such folder:
+# a game's dumped shaders, translated.
 #
 # It needs, and says which is missing:
 #   VKD3D_PROTON_DIR  the x64 folder of a vkd3d-proton release (d3d12.dll, d3d12core.dll;
@@ -78,6 +83,35 @@ for t in $tests; do
     case "$result" in
     *"$t: ok"*) ;;
     *) echo "d3d12_wine_rig: $t did not pass"; failed=1 ;;
+    esac
+done
+# A pipeline of every translated shader given
+$CC $CROSS -std=gnu89 -O1 -static -w -Isrc -I$L/include tools/dxil_d3d12_corpus.c \
+    $R/d3d12_pipeline.c $R/d3d12_device.c $R/liverpool_to_d3d12.c $R/d3d12_guids.c \
+    $translator -o "$out/dxil_d3d12_corpus.exe" -ldxguid
+number=0
+for folder in "$2" "$DXIL_CORPUS_DIR"; do
+    [ -n "$folder" ] && [ -d "$folder" ] || continue
+    number=$((number + 1))
+    rm -rf "$out/corpus$number"
+    mkdir -p "$out/corpus$number"
+    : > "$out/corpus$number.txt"
+    for description in "$folder"/*.dxil.txt; do
+        [ -f "$description" ] || continue
+        container=${description%.txt}
+        cp "$container" "$description" "$out/corpus$number/"
+        echo "corpus$number/$(basename "$container")" >> "$out/corpus$number.txt"
+    done
+    result=$( ( cd "$out" && env -i HOME="$out/home" PATH=/usr/bin:/bin \
+        WINEPREFIX="$out/wineprefix" WINEDEBUG=-all WINEDLLOVERRIDES="d3d12,d3d12core=n" \
+        VK_ICD_FILENAMES="$VK_ICD_FILENAMES" VKD3D_DEBUG=none VKD3D_SHADER_MODEL=6_2 \
+        timeout 1800 xvfb-run -a "$wine" dxil_d3d12_corpus.exe "corpus$number.txt" \
+        2>/dev/null | grep -v -e "^wine: " -e "^X connection" | tr -d '\r' ) ) || true
+    echo "$result" | grep -e "^FAIL" -e "^unread" -e "^dxil_d3d12_corpus" | sed 's/^/wine: /'
+    case "$result" in
+    *FAIL*|*unread*) echo "d3d12_wine_rig: not every shader of $folder made a pipeline"; failed=1 ;;
+    *"pipelines made"*) ;;
+    *) echo "d3d12_wine_rig: dxil_d3d12_corpus did not run on $folder"; failed=1 ;;
     esac
 done
 result=$(run dxil_d3d12_check.exe | tr -d '\r') || true

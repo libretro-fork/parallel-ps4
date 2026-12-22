@@ -631,6 +631,47 @@ static void read_structure(char* text) {
     }
 }
 
+/* Beside the container, what the translator said of the shader, as text: its stage, the
+ * resources it binds and its two signatures. What a pipeline of it is made from
+ * (tools/dxil_d3d12_corpus.c reads it), with no need to take the container apart. */
+static void write_element(FILE* file, const char* what, const dxil_signature_element_t* element) {
+    fprintf(file, "%s %s %u %u %u %u %u %u %u %u %u\n", what, element->name,
+            (unsigned)element->index, (unsigned)element->semantic, (unsigned)element->type,
+            (unsigned)element->interpolation, (unsigned)element->row,
+            (unsigned)element->first_column, (unsigned)element->columns,
+            (unsigned)element->used, (unsigned)element->no_register);
+}
+
+static void write_description(const char* container, const dxil_emit_result_t* result) {
+    char* const path = (char*)malloc(strlen(container) + 5);
+    FILE* file;
+    unsigned i;
+    if (!path) {
+        fail("no memory", NULL);
+    }
+    strcpy(path, container);
+    strcat(path, ".txt");
+    file = fopen(path, "w");
+    if (!file) {
+        fail("cannot write", path);
+    }
+    fprintf(file, "stage %u\n", (unsigned)result->shader.kind);
+    for (i = 0; i < result->shader.resource_count; i++) {
+        const dxil_resource_binding_t* const resource = &result->resources[i];
+        fprintf(file, "resource %u %u %u %u %u\n", (unsigned)resource->type,
+                (unsigned)resource->space, (unsigned)resource->lower, (unsigned)resource->upper,
+                (unsigned)resource->kind);
+    }
+    for (i = 0; i < result->shader.input_count; i++) {
+        write_element(file, "input", &result->inputs[i]);
+    }
+    for (i = 0; i < result->shader.output_count; i++) {
+        write_element(file, "output", &result->outputs[i]);
+    }
+    fclose(file);
+    free(path);
+}
+
 int main(int argc, char** argv) {
     static dxil_emit_result_t result;
     dxil_limits_t limits;
@@ -753,6 +794,7 @@ int main(int argc, char** argv) {
             fail("cannot write", container);
         }
         fclose(file);
+        write_description(container, &result);
     }
     printf("ok %lu\n", (unsigned long)size);
     return 0;

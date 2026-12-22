@@ -681,7 +681,8 @@ done
 # vkd3d-proton under wine (tools/d3d12_wine_rig.sh). Where a vkd3d-proton release and the
 # Windows sysroot are named; a machine without them skips it.
 if [ -n "$VKD3D_PROTON_DIR" ] && [ -n "$SHAD_CROSS_TOOLS" ]; then
-    tools/d3d12_wine_rig.sh "$OUT/d3d12_wine_rig"
+    # With the shaders the translator's tests made above: a pipeline of each
+    tools/d3d12_wine_rig.sh "$OUT/d3d12_wine_rig" "$OUT/dxil_emit"
 else
     echo "d3d12_wine_rig: skipped, VKD3D_PROTON_DIR and SHAD_CROSS_TOOLS are not both set"
 fi
