@@ -45,6 +45,7 @@
 #define EMIT_NO_ELEMENT 0xffu
 #define EMIT_BUFFERS DXIL_EMIT_BUFFERS_MAX
 #define EMIT_IMAGES DXIL_EMIT_IMAGES_MAX
+#define EMIT_LAYER_ROW 31u /* the register of the render target's index, in every stage */
 #define EMIT_SAMPLERS DXIL_EMIT_SAMPLERS_MAX
 
 /* The dx.op functions, each declared the first time it is wanted */
@@ -99,6 +100,9 @@ typedef struct emit_context {
     /* A pixel shader that reads the barycentric weights reads its parameters as they are at
      * each vertex and interpolates them itself */
     int per_vertex;
+    /* The components of the position a vertex or geometry shader writes that the program
+     * never does: Direct3D wants all four written, so those are given a value */
+    unsigned position_missing;
     int block_open; /* the block being written has no ending yet */
 } emit_context_t;
 
@@ -601,6 +605,21 @@ static int emit_thread_function(unsigned attribute, unsigned* function) {
     }
 }
 
+/* What the program leaves of the position unwritten: nothing for x, y and z, one for w, so
+ * that a vertex with only some of it said is still a point */
+static void emit_position_fill(emit_context_t* ctx) {
+    unsigned component;
+    for (component = 0; component < 4; component++) {
+        if (ctx->position_missing & (1u << component)) {
+            dxil_shader_store_output(
+                ctx->module, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                ctx->output_of[DXIL_IR_ATTRIBUTE_POSITION0], 0, component,
+                dxil_const_float(ctx->module, ctx->ops.type_float,
+                                 component == 3 ? 0x3f800000u : 0u));
+        }
+    }
+}
+
 /* The number of the lane this run of the shader is */
 static dxil_value_t emit_lane_index(emit_context_t* ctx) {
     dxil_value_t operation = dxil_const_int(ctx->module, ctx->ops.type_i32, OP_LANE_INDEX);
@@ -621,7 +640,8 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
     element->type = DXIL_SIGNATURE_FLOAT32;
     element->columns = 4;
     if (attribute >= DXIL_IR_ATTRIBUTE_PARAM0 && attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
-        (stage == DXIL_SHADER_VERTEX || (stage == DXIL_SHADER_PIXEL && !output))) {
+        (stage == DXIL_SHADER_VERTEX || stage == DXIL_SHADER_GEOMETRY ||
+         (stage == DXIL_SHADER_PIXEL && !output))) {
         element->name = "TEXCOORD";
         element->index = attribute - DXIL_IR_ATTRIBUTE_PARAM0;
         element->semantic = DXIL_SEMANTIC_ARBITRARY;
@@ -636,11 +656,13 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         }
         return element->row < 32;
     }
-    if (stage == DXIL_SHADER_PIXEL && !output &&
-        attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX) {
-        /* The layer the triangle is drawn to. A register after those shared, as the front
-         * face below; whether Direct3D gives a pixel shader this when the stage before
-         * does not write it is to be seen on Windows. */
+    if (attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX &&
+        ((stage == DXIL_SHADER_PIXEL && !output) || (stage == DXIL_SHADER_GEOMETRY && output))) {
+        /* The layer the triangle is drawn to: written by a geometry shader, read by a pixel
+         * shader. The same register in both, the last, so that the two meet whatever else
+         * each has. Whether Direct3D gives a pixel shader this when no stage before writes
+         * it is to be seen on Windows. */
+        element->row = EMIT_LAYER_ROW;
         element->name = "SV_RenderTargetArrayIndex";
         element->semantic = DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX;
         element->type = DXIL_SIGNATURE_UINT32;
@@ -677,7 +699,9 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         element->no_register = 1;
         return 1;
     }
-    if (stage == DXIL_SHADER_VERTEX && output && attribute == DXIL_IR_ATTRIBUTE_POSITION0) {
+    if ((stage == DXIL_SHADER_VERTEX && output && attribute == DXIL_IR_ATTRIBUTE_POSITION0) ||
+        (stage == DXIL_SHADER_GEOMETRY && attribute == DXIL_IR_ATTRIBUTE_POSITION0)) {
+        /* A geometry shader reads each vertex's and writes its own */
         element->name = "SV_Position";
         element->semantic = DXIL_SEMANTIC_POSITION;
         element->interpolation = DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE;
@@ -733,6 +757,7 @@ static int emit_signatures(emit_context_t* ctx) {
     memset(ctx->input_used, 0, sizeof(ctx->input_used));
     memset(ctx->output_used, 0, sizeof(ctx->output_used));
     ctx->per_vertex = 0;
+    ctx->position_missing = 0;
     for (i = 0; i < program->inst_count; i++) {
         const dxil_ir_inst_t* const inst = &program->insts[i];
         const dxil_ir_value_t* const args = program->args + inst->first_arg;
@@ -867,6 +892,55 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->shader.features |= DXIL_SHADER_FEATURE_TYPED_UAV_LOAD;
             }
             break;
+        case DXIL_IR_OP_GetUserData:
+        case DXIL_IR_OP_ReadConst:
+            if (program->user_data_buffer >= EMIT_BUFFERS) {
+                return emit_refuse(ctx, i);
+            }
+            buffers_read |= 1u << program->user_data_buffer;
+            break;
+        case DXIL_IR_OP_BufferAtomicIAdd32:
+        case DXIL_IR_OP_BufferAtomicISub32:
+        case DXIL_IR_OP_BufferAtomicSMin32:
+        case DXIL_IR_OP_BufferAtomicUMin32:
+        case DXIL_IR_OP_BufferAtomicSMax32:
+        case DXIL_IR_OP_BufferAtomicUMax32:
+        case DXIL_IR_OP_BufferAtomicInc32:
+        case DXIL_IR_OP_BufferAtomicDec32:
+        case DXIL_IR_OP_BufferAtomicAnd32:
+        case DXIL_IR_OP_BufferAtomicOr32:
+        case DXIL_IR_OP_BufferAtomicXor32:
+        case DXIL_IR_OP_BufferAtomicSwap32:
+        case DXIL_IR_OP_BufferAtomicCmpSwap32:
+            if (inst->arg_count < 2 || !emit_small(&args[0], EMIT_BUFFERS, &component)) {
+                return emit_refuse(ctx, i);
+            }
+            buffers_read |= 1u << component;
+            buffers_written |= 1u << component;
+            break;
+        case DXIL_IR_OP_ImageAtomicIAdd32:
+        case DXIL_IR_OP_ImageAtomicSMin32:
+        case DXIL_IR_OP_ImageAtomicUMin32:
+        case DXIL_IR_OP_ImageAtomicSMax32:
+        case DXIL_IR_OP_ImageAtomicUMax32:
+        case DXIL_IR_OP_ImageAtomicInc32:
+        case DXIL_IR_OP_ImageAtomicDec32:
+        case DXIL_IR_OP_ImageAtomicAnd32:
+        case DXIL_IR_OP_ImageAtomicOr32:
+        case DXIL_IR_OP_ImageAtomicXor32:
+        case DXIL_IR_OP_ImageAtomicExchange32:
+        case DXIL_IR_OP_ImageAtomicCmpSwap32:
+            /* Of an image that is written and holds integers */
+            if (inst->arg_count < 2 || args[0].type != DXIL_IR_TYPE_U32 ||
+                (args[0].payload & 0xffffu) >= EMIT_IMAGES ||
+                (args[0].payload & 0xffffu) >= program->image_count ||
+                !program->images[args[0].payload & 0xffffu].written ||
+                program->images[args[0].payload & 0xffffu].component ==
+                    DXIL_SIGNATURE_FLOAT32) {
+                return emit_refuse(ctx, i);
+            }
+            images_read |= 1u << (args[0].payload & 0xffffu);
+            break;
         case DXIL_IR_OP_LaneId:
         case DXIL_IR_OP_Shuffle:
         case DXIL_IR_OP_ShuffleXor:
@@ -976,15 +1050,15 @@ static int emit_signatures(emit_context_t* ctx) {
             /* What is made for the pixel shader alone goes in the register after the last
              * it shares: the attributes come in rising order, and this one's number is past
              * the parameters' */
-            if (attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE ||
-                attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX) {
-                if (next_row > 31) {
+            if (attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE) {
+                if (next_row >= EMIT_LAYER_ROW) {
                     result->refused_attribute = attribute;
                     return emit_refuse(ctx, program->inst_count);
                 }
                 result->inputs[inputs].row = (uint8_t)next_row;
             }
             if (!result->inputs[inputs].no_register &&
+                attribute != DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX &&
                 (unsigned)result->inputs[inputs].row + 1 > next_row) {
                 next_row = (unsigned)result->inputs[inputs].row + 1;
             }
@@ -1008,10 +1082,41 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->refused_attribute_output = 1;
                 return emit_refuse(ctx, program->inst_count);
             }
+            if (attribute == DXIL_IR_ATTRIBUTE_POSITION0 &&
+                result->outputs[outputs].semantic == DXIL_SEMANTIC_POSITION) {
+                ctx->position_missing = ~(unsigned)ctx->output_used[attribute] & 0xfu;
+                ctx->output_used[attribute] = 0xf;
+            }
             result->outputs[outputs].used = ctx->output_used[attribute];
             ctx->output_of[attribute] = (uint8_t)outputs++;
         }
     }
+    /* No two elements of a side in one register (a parameter that takes the layer's) */
+    {
+        uint32_t rows_in = 0;
+        uint32_t rows_out = 0;
+        unsigned n;
+        for (n = 0; n < inputs; n++) {
+            if (!result->inputs[n].no_register) {
+                if (rows_in & (1u << result->inputs[n].row)) {
+                    return emit_refuse(ctx, program->inst_count);
+                }
+                rows_in |= 1u << result->inputs[n].row;
+            }
+        }
+        for (n = 0; n < outputs; n++) {
+            if (!result->outputs[n].no_register) {
+                if (rows_out & (1u << result->outputs[n].row)) {
+                    return emit_refuse(ctx, program->inst_count);
+                }
+                rows_out |= 1u << result->outputs[n].row;
+            }
+        }
+    }
+    result->shader.geometry_input = program->geometry_input;
+    result->shader.geometry_output = program->geometry_output;
+    result->shader.geometry_max_vertices = program->geometry_max_vertices;
+    result->shader.geometry_instances = program->geometry_instances;
     result->shader.kind = program->stage;
     result->shader.group_size[0] = program->group_size[0];
     result->shader.group_size[1] = program->group_size[1];
@@ -1339,6 +1444,15 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             }
             out[0] = dxil_shader_attribute_at_vertex(m, &ctx->ops, ctx->input_of[attribute], 0,
                                                      component, vertex);
+        } else if (ctx->program->stage == DXIL_SHADER_GEOMETRY) {
+            /* As one of the vertices given has it: the third operand says which */
+            unsigned vertex;
+            if (inst->arg_count < 3 || !emit_small(&args[2], 6, &vertex)) {
+                return emit_refuse(ctx, index);
+            }
+            out[0] = dxil_shader_load_input_of_vertex(
+                m, &ctx->ops, ctx->result->inputs[ctx->input_of[attribute]].type,
+                ctx->input_of[attribute], 0, component, vertex);
         } else {
             out[0] = dxil_shader_load_input(m, &ctx->ops,
                                             ctx->result->inputs[ctx->input_of[attribute]].type,
@@ -1365,9 +1479,217 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         if (a == DXIL_NONE) {
             return emit_refuse(ctx, index);
         }
-        dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+        /* The program's value is a float: an output of integers takes its bits */
+        if (ctx->result->outputs[ctx->output_of[attribute]].type != DXIL_SIGNATURE_FLOAT32 &&
+            dxil_value_type(m, a) == ctx->ops.type_float) {
+            a = dxil_inst_cast(m, DXIL_BITCAST, a, ctx->ops.type_i32);
+        }
+        dxil_shader_store_output(m, &ctx->ops,
+                                 ctx->result->outputs[ctx->output_of[attribute]].type,
                                  ctx->output_of[attribute], 0, component, a);
         return 1;
+
+    /* A geometry shader's: the outputs as they stand are a vertex, and a strip is ended */
+    case DXIL_IR_OP_EmitVertex:
+    case DXIL_IR_OP_EmitPrimitive:
+        if (ctx->program->stage != DXIL_SHADER_GEOMETRY) {
+            return emit_refuse(ctx, index);
+        }
+        dxil_shader_stream(m, &ctx->ops, opcode == DXIL_IR_OP_EmitPrimitive);
+        if (opcode == DXIL_IR_OP_EmitVertex) {
+            /* The next vertex starts with nothing said */
+            emit_position_fill(ctx);
+        }
+        return dxil_module_ok(m) || emit_refuse(ctx, index);
+
+    /* The console's user data registers, and constants read through them: words of the
+     * buffer the recompiler gathers them in. A register's number is its word; a constant's
+     * place is in the instruction's flags (none there: an address worked out as the shader
+     * runs, which nothing here can follow). */
+    case DXIL_IR_OP_GetUserData:
+    case DXIL_IR_OP_ReadConst: {
+        dxil_ir_value_t buffer;
+        uint32_t word;
+        buffer.type = DXIL_IR_TYPE_U32;
+        buffer.reserved = 0;
+        buffer.payload = ctx->program->user_data_buffer;
+        if (opcode == DXIL_IR_OP_GetUserData) {
+            if (inst->arg_count != 1 || args[0].type != DXIL_IR_TYPE_SCALAR_REG ||
+                args[0].payload > 0xffffu) {
+                return emit_refuse(ctx, index);
+            }
+            word = (uint32_t)args[0].payload;
+        } else {
+            if (inst->flags == 0) {
+                return emit_refuse(ctx, index);
+            }
+            word = inst->flags;
+        }
+        if (!emit_buffer(ctx, &buffer, &a)) {
+            return emit_refuse(ctx, index);
+        }
+        c = dxil_shader_raw_buffer_load(
+            m, &ctx->ops, DXIL_SIGNATURE_UINT32, a,
+            dxil_const_int(m, ctx->ops.type_i32, (uint64_t)word << 2), 1u);
+        out[0] = dxil_inst_extract(m, c, 0);
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
+
+    /* A word of a buffer or a texel of an image changed in one step, and what it was. Of
+     * integers: Direct3D has none for floats, nor for 64-bit words without asking more of
+     * a device. */
+    case DXIL_IR_OP_BufferAtomicIAdd32:
+    case DXIL_IR_OP_BufferAtomicISub32:
+    case DXIL_IR_OP_BufferAtomicSMin32:
+    case DXIL_IR_OP_BufferAtomicUMin32:
+    case DXIL_IR_OP_BufferAtomicSMax32:
+    case DXIL_IR_OP_BufferAtomicUMax32:
+    case DXIL_IR_OP_BufferAtomicInc32:
+    case DXIL_IR_OP_BufferAtomicDec32:
+    case DXIL_IR_OP_BufferAtomicAnd32:
+    case DXIL_IR_OP_BufferAtomicOr32:
+    case DXIL_IR_OP_BufferAtomicXor32:
+    case DXIL_IR_OP_BufferAtomicSwap32:
+    case DXIL_IR_OP_BufferAtomicCmpSwap32:
+    case DXIL_IR_OP_ImageAtomicIAdd32:
+    case DXIL_IR_OP_ImageAtomicSMin32:
+    case DXIL_IR_OP_ImageAtomicUMin32:
+    case DXIL_IR_OP_ImageAtomicSMax32:
+    case DXIL_IR_OP_ImageAtomicUMax32:
+    case DXIL_IR_OP_ImageAtomicInc32:
+    case DXIL_IR_OP_ImageAtomicDec32:
+    case DXIL_IR_OP_ImageAtomicAnd32:
+    case DXIL_IR_OP_ImageAtomicOr32:
+    case DXIL_IR_OP_ImageAtomicXor32:
+    case DXIL_IR_OP_ImageAtomicExchange32:
+    case DXIL_IR_OP_ImageAtomicCmpSwap32: {
+        const int of_image = opcode >= DXIL_IR_OP_ImageAtomicIAdd32;
+        dxil_value_t coordinates[3];
+        dxil_value_t handle;
+        dxil_value_t value = DXIL_NONE;
+        enum dxil_atomic how = DXIL_ATOMIC_ADD;
+        int compare = 0;
+        int given = 1; /* the value is an operand */
+        coordinates[0] = coordinates[1] = coordinates[2] = DXIL_NONE;
+        if (of_image) {
+            const unsigned image = (unsigned)(args[0].payload & 0xffffu);
+            const dxil_ir_image_t* const described = &ctx->program->images[image];
+            unsigned coordinate_count;
+            switch (described->kind) {
+            case DXIL_RESOURCE_KIND_TEXTURE_1D:
+                coordinate_count = 1;
+                break;
+            case DXIL_RESOURCE_KIND_TEXTURE_1D_ARRAY:
+            case DXIL_RESOURCE_KIND_TEXTURE_2D:
+                coordinate_count = 2;
+                break;
+            case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+            case DXIL_RESOURCE_KIND_TEXTURE_3D:
+                coordinate_count = 3;
+                break;
+            default:
+                coordinate_count = 0;
+                break;
+            }
+            if (coordinate_count == 0 ||
+                emit_image_place(ctx, described, &args[1], 0, coordinate_count,
+                                 coordinates) != coordinate_count) {
+                return emit_refuse(ctx, index);
+            }
+            handle = ctx->images[image];
+        } else {
+            if (!emit_buffer(ctx, &args[0], &handle)) {
+                return emit_refuse(ctx, index);
+            }
+            b = emit_operand(ctx, &args[1], 0);
+            if (b == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+            coordinates[0] = emit_word_offset(ctx, b);
+        }
+        switch (opcode) {
+        case DXIL_IR_OP_BufferAtomicISub32:
+            how = DXIL_ATOMIC_ADD;
+            break;
+        case DXIL_IR_OP_BufferAtomicSMin32:
+        case DXIL_IR_OP_ImageAtomicSMin32:
+            how = DXIL_ATOMIC_SIGNED_MIN;
+            break;
+        case DXIL_IR_OP_BufferAtomicUMin32:
+        case DXIL_IR_OP_ImageAtomicUMin32:
+            how = DXIL_ATOMIC_UNSIGNED_MIN;
+            break;
+        case DXIL_IR_OP_BufferAtomicSMax32:
+        case DXIL_IR_OP_ImageAtomicSMax32:
+            how = DXIL_ATOMIC_SIGNED_MAX;
+            break;
+        case DXIL_IR_OP_BufferAtomicUMax32:
+        case DXIL_IR_OP_ImageAtomicUMax32:
+            how = DXIL_ATOMIC_UNSIGNED_MAX;
+            break;
+        case DXIL_IR_OP_BufferAtomicInc32:
+        case DXIL_IR_OP_ImageAtomicInc32:
+            value = dxil_const_int(m, ctx->ops.type_i32, 1);
+            given = 0;
+            break;
+        case DXIL_IR_OP_BufferAtomicDec32:
+        case DXIL_IR_OP_ImageAtomicDec32:
+            value = dxil_const_int(m, ctx->ops.type_i32, 0xffffffffu);
+            given = 0;
+            break;
+        case DXIL_IR_OP_BufferAtomicAnd32:
+        case DXIL_IR_OP_ImageAtomicAnd32:
+            how = DXIL_ATOMIC_AND;
+            break;
+        case DXIL_IR_OP_BufferAtomicOr32:
+        case DXIL_IR_OP_ImageAtomicOr32:
+            how = DXIL_ATOMIC_OR;
+            break;
+        case DXIL_IR_OP_BufferAtomicXor32:
+        case DXIL_IR_OP_ImageAtomicXor32:
+            how = DXIL_ATOMIC_XOR;
+            break;
+        case DXIL_IR_OP_BufferAtomicSwap32:
+        case DXIL_IR_OP_ImageAtomicExchange32:
+            how = DXIL_ATOMIC_EXCHANGE;
+            break;
+        case DXIL_IR_OP_BufferAtomicCmpSwap32:
+        case DXIL_IR_OP_ImageAtomicCmpSwap32:
+            compare = 1;
+            break;
+        default:
+            break;
+        }
+        if (given) {
+            if (inst->arg_count < 3) {
+                return emit_refuse(ctx, index);
+            }
+            value = emit_operand(ctx, &args[2], 0);
+            if (value == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+            if (opcode == DXIL_IR_OP_BufferAtomicISub32) {
+                /* Taking away is adding what is taken, turned round */
+                value = dxil_inst_binop(m, DXIL_SUB, dxil_const_int(m, ctx->ops.type_i32, 0),
+                                        value);
+            }
+        }
+        if (compare) {
+            /* (.., the value to put, the value to find) */
+            if (inst->arg_count != 4) {
+                return emit_refuse(ctx, index);
+            }
+            c = emit_operand(ctx, &args[3], 0);
+            if (c == DXIL_NONE) {
+                return emit_refuse(ctx, index);
+            }
+            out[0] = dxil_shader_atomic_compare_exchange(m, &ctx->ops, handle, coordinates, c,
+                                                         value);
+        } else {
+            out[0] = dxil_shader_atomic(m, &ctx->ops, handle, how, coordinates, value);
+        }
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
 
     /* Reads of buffers: the place is counted in 32-bit words */
     case DXIL_IR_OP_ReadConstBuffer:
@@ -2442,7 +2764,20 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     result->refused_attribute_output = 0;
     if (!scratch || scratch_size < dxil_emit_scratch_size(program) ||
         (program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_PIXEL &&
-         program->stage != DXIL_SHADER_COMPUTE) ||
+         program->stage != DXIL_SHADER_COMPUTE && program->stage != DXIL_SHADER_GEOMETRY) ||
+        /* A geometry shader is given and gives one of the primitives DXIL has, a vertex at
+         * least and no more than Direct3D's 1024, and is run once at least */
+        (program->stage == DXIL_SHADER_GEOMETRY &&
+         ((program->geometry_input != DXIL_IR_GEOMETRY_INPUT_POINT &&
+           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_LINE &&
+           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_TRIANGLE &&
+           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY &&
+           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY) ||
+          (program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST &&
+           program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP &&
+           program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP) ||
+          program->geometry_max_vertices == 0 || program->geometry_max_vertices > 1024 ||
+          program->geometry_instances == 0 || program->geometry_instances > 32)) ||
         /* A group of compute threads is at least one each way, and no more than Direct3D
          * runs: 1024 by 1024 by 64, 1024 in all */
         (program->stage == DXIL_SHADER_COMPUTE &&
@@ -2480,6 +2815,7 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     /* The function's first block is open, and holds the resources' handles: the program's
      * first block follows it */
     emit_handles(&ctx);
+    emit_position_fill(&ctx);
     ctx.block_open = 1;
     for (n = 0; n < program->node_count; n++) {
         const dxil_ir_node_t* const node = &program->nodes[n];

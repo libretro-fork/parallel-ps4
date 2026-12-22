@@ -18,11 +18,14 @@ typedef struct dxil_ir_file_header {
     uint32_t arg_count;
     uint32_t image_count;
     uint32_t group_size[3];
+    uint32_t user_data_buffer;
+    uint32_t geometry[4]; /* input, output, the most vertices, instances */
+    uint32_t reserved;
 } dxil_ir_file_header_t;
 
 /* The file is the structures as the compiler lays them out: these are the sizes it has to
  * give them for a file to be read back by another build */
-typedef char dxil_ir_file_header_is_48[sizeof(dxil_ir_file_header_t) == 48 ? 1 : -1];
+typedef char dxil_ir_file_header_is_72[sizeof(dxil_ir_file_header_t) == 72 ? 1 : -1];
 typedef char dxil_ir_file_node_is_32[sizeof(dxil_ir_node_t) == 32 ? 1 : -1];
 typedef char dxil_ir_file_block_is_8[sizeof(dxil_ir_block_t) == 8 ? 1 : -1];
 typedef char dxil_ir_file_inst_is_16[sizeof(dxil_ir_inst_t) == 16 ? 1 : -1];
@@ -75,6 +78,12 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->group_size[0] = program->group_size[0];
     header->group_size[1] = program->group_size[1];
     header->group_size[2] = program->group_size[2];
+    header->user_data_buffer = program->user_data_buffer;
+    header->geometry[0] = program->geometry_input;
+    header->geometry[1] = program->geometry_output;
+    header->geometry[2] = program->geometry_max_vertices;
+    header->geometry[3] = program->geometry_instances;
+    header->reserved = 0;
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -141,6 +150,11 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->group_size[0] = header.group_size[0];
     program->group_size[1] = header.group_size[1];
     program->group_size[2] = header.group_size[2];
+    program->user_data_buffer = header.user_data_buffer;
+    program->geometry_input = header.geometry[0];
+    program->geometry_output = header.geometry[1];
+    program->geometry_max_vertices = header.geometry[2];
+    program->geometry_instances = header.geometry[3];
     program->nodes = (const dxil_ir_node_t*)(const void*)at;
     program->node_count = header.node_count;
     at += sizes[0];

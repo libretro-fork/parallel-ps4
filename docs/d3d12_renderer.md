@@ -249,9 +249,33 @@ the held/busy protocol do not change.
    are accepted by the validator; 5 stop at the user data registers (`GetUserData`, which
    need a constant buffer, the next thing to do) and 1 at an atomic add on a buffer. The
    text dump does not say a group's size, so the count takes one thread.
-   **To do** for buffers: those narrow stores, the atomic operations, the memory compute
-   shaders share.
-   **To do** for images: the atomic operations, textures of integers sampled, a compared
+   **Then, in one step:** the user data, the atomic operations, geometry shaders.
+   *User data.* The console's user data registers and the constants read through them are
+   words of the buffer the recompiler gathers them in (its flat buffer); the flat view says
+   which of the program's buffers that is, and `GetUserData` and `ReadConst` are raw loads
+   from it. A constant whose address is worked out as the shader runs is refused.
+   *Atomics.* A 32-bit word of a written buffer, or a texel of a written image of integers,
+   changed in one step and given back as it was: `atomicBinOp` and
+   `atomicCompareExchange`. Direct3D has none for floats, and 64-bit ones ask more of a
+   device: refused.
+   *Geometry shaders.* The inputs are read a vertex at a time (`loadInput` with the
+   vertex), the outputs given with `emitStream` and a strip ended with `cutStream`; what
+   it is given and gives, the most vertices and how often it runs are in the flat view from
+   the draw's runtime info, and go to the entry point's properties and the validation
+   data. The console's export stage in front of one is a vertex shader. The render
+   target's index, which a geometry shader writes and a pixel shader reads, is in register
+   31 in every stage, so the two meet whatever else each has (a pixel shader's was in the
+   register after its last, which only it knew). And a vertex or geometry shader that
+   writes only some of the position has the rest filled in (0, and 1 for w): Direct3D
+   refuses a position not wholly written, and the console's export stages use it as four
+   plain numbers.
+   The file form of a flat program is version 3 for these. The count over everything the
+   game's dump has, 496 shaders of five stages: 493 translate, all accepted by the
+   validator and read by dxil-spirv. The three left are compute shaders: two read a
+   constant whose place the text dump does not say, one writes the memory compute threads
+   share.
+   **To do** for buffers: those narrow stores, the memory compute shaders share.
+   **To do** for images: textures of integers sampled, a compared
    sample with a bias or at a level past the first, writes at other levels.
 
    The order of steps 5 and 6 is turned round: step 6 is done first, because everything in it

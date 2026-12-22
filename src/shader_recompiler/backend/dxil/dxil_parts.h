@@ -139,7 +139,7 @@ typedef struct dxil_resource_binding {
  * depend on which inputs is stated in both and has to be the same in both:
  * dxil_validation_dependencies gives it to each. */
 typedef struct dxil_validation {
-    enum dxil_shader_kind kind; /* vertex, pixel and compute shaders for now */
+    enum dxil_shader_kind kind; /* vertex, pixel, geometry and compute shaders for now */
     const dxil_signature_element_t* inputs;
     unsigned input_count;
     const dxil_signature_element_t* outputs;
@@ -157,6 +157,12 @@ typedef struct dxil_validation {
     uint32_t features;
     /* A compute shader's: how many threads a group is, each way */
     uint32_t group_size[3];
+    /* A geometry shader's, in DXIL's numbers: the primitive it is given, the one it gives,
+     * the most vertices one run gives, how many times it is run for each primitive */
+    uint32_t geometry_input;
+    uint32_t geometry_output;
+    uint32_t geometry_max_vertices;
+    uint32_t geometry_instances;
 } dxil_validation_t;
 
 /* Each is said twice, as a flag of the shader in the module and as a feature the device has

@@ -464,6 +464,34 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/threads_cs.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/strip_gs.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/strip_gs.glsl"
+        for line in \
+            'layout(invocations = 2, triangles) in;' \
+            'layout(max_vertices = 3, triangle_strip) out;' \
+            'gl_Position.w = 1.0;' \
+            'gl_Position.x = gl_in[1u].gl_Position.y;' \
+            'gl_Position.y = TEXCOORD[2u].z;' \
+            'gl_Layer = int(floatBitsToUint(TEXCOORD_1[0u].x));' \
+            'EmitVertex();' \
+            'EndPrimitive();'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/strip_gs.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        "$dxil_spirv" "$OUT/dxil_emit/atomics_cs.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/atomics_cs.glsl"
+        for line in \
+            '= texelFetch(_8, int(3u));' \
+            ', 4u)), texelFetch(_8, int(9u)).x);' \
+            '= imageAtomicAdd(_11, int(ByteAddressMask(1u, 4u)), -' \
+            '= imageAtomicMax(_11, int(ByteAddressMask(1u, 4u)), ' \
+            '= imageAtomicCompSwap(_11, int(ByteAddressMask(3u, 4u)), 7u, ' \
+            ', 4u)), 1u);' \
+            '= imageAtomicOr(_14, ivec2(uvec2(1u, 2u)), ' \
+            '= imageAtomicExchange(_14, ivec2(uvec2(1u, 2u)), '; do
+            grep -qF -- "$line" "$OUT/dxil_emit/atomics_cs.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -493,7 +521,7 @@ for san in address,undefined thread; do
     # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
     # file the shader the test made of the program
     for shader in reads_ps lowered_ps asked_ps written_ps written_vs widths_ps lanes_ps \
-        stores_ps threads_cs loop_vs; do
+        stores_ps threads_cs strip_gs atomics_cs loop_vs; do
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
             "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
             { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
@@ -515,7 +543,8 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/asked_ps.dxil" "$OUT/dxil_emit/written_ps.dxil" \
             "$OUT/dxil_emit/written_vs.dxil" "$OUT/dxil_emit/widths_ps.dxil" \
             "$OUT/dxil_emit/lanes_ps.dxil" "$OUT/dxil_emit/stores_ps.dxil" \
-            "$OUT/dxil_emit/threads_cs.dxil" \
+            "$OUT/dxil_emit/threads_cs.dxil" "$OUT/dxil_emit/strip_gs.dxil" \
+            "$OUT/dxil_emit/atomics_cs.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header

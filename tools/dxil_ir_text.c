@@ -5,7 +5,7 @@
  * irprogram.txt and .asl.txt), read back into the flat view and given to the IR to DXIL
  * translator: for running the translator over the shaders of a real game without the game.
  *
- *   dxil_ir_text <vs|fs|cs> <file.irprogram.txt> <file.asl.txt> [container to write]
+ *   dxil_ir_text <vs|es|gs|fs|cs> <file.irprogram.txt> <file.asl.txt> [container to write]
  *   dxil_ir_text flat <file.irflat.bin> [container to write]
  *
  * The second form reads the program itself, which the same option writes beside the text
@@ -320,6 +320,13 @@ static dxil_ir_value_t operand_of(const char* at, const char** end, uint32_t exp
             value.payload = attribute;
             return value;
         }
+    }
+    /* One of the console's user data registers, by its number */
+    if (starts(at, "SGPR")) {
+        value.type = DXIL_IR_TYPE_SCALAR_REG;
+        value.payload = strtoul(at + 4, &stop, 10);
+        *end = stop;
+        return value;
     }
     /* A register, a patch, a string, <null>: nothing the translator takes. Kept as a value of
      * no type, which it refuses. */
@@ -636,8 +643,10 @@ int main(int argc, char** argv) {
     size_t size;
     const int flat = argc >= 3 && strcmp(argv[1], "flat") == 0;
     if (!flat && (argc < 4 || (strcmp(argv[1], "vs") != 0 && strcmp(argv[1], "fs") != 0 &&
-                               strcmp(argv[1], "cs") != 0))) {
-        printf("usage: dxil_ir_text <vs|fs|cs> <file.irprogram.txt> <file.asl.txt> [container]\n"
+                               strcmp(argv[1], "cs") != 0 && strcmp(argv[1], "gs") != 0 &&
+                               strcmp(argv[1], "es") != 0))) {
+        printf("usage: dxil_ir_text <vs|es|gs|fs|cs> <file.irprogram.txt> <file.asl.txt> "
+               "[container]\n"
                "       dxil_ir_text flat <file.irflat.bin> [container]\n");
         return 2;
     }
@@ -661,9 +670,18 @@ int main(int argc, char** argv) {
             return 3;
         }
     } else {
-        text_program.stage = argv[1][0] == 'v'   ? DXIL_SHADER_VERTEX
-                             : argv[1][0] == 'c' ? DXIL_SHADER_COMPUTE
-                                                 : DXIL_SHADER_PIXEL;
+        /* The console's export stage is the vertex shader in front of a geometry shader */
+        text_program.stage = argv[1][0] == 'v' || argv[1][0] == 'e' ? DXIL_SHADER_VERTEX
+                             : argv[1][0] == 'c'                    ? DXIL_SHADER_COMPUTE
+                             : argv[1][0] == 'g'                    ? DXIL_SHADER_GEOMETRY
+                                                                    : DXIL_SHADER_PIXEL;
+        /* Nor which buffer has the user data (taken for the last a program can have), nor a
+         * geometry shader's primitives (triangles in, a strip of them out, 64 vertices) */
+        text_program.user_data_buffer = DXIL_EMIT_BUFFERS_MAX - 1u;
+        text_program.geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE;
+        text_program.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+        text_program.geometry_max_vertices = 64;
+        text_program.geometry_instances = 1;
         /* Nor does the text say how big a compute shader's group is: one thread */
         text_program.group_size[0] = 1;
         text_program.group_size[1] = 1;

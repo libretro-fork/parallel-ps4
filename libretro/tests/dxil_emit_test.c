@@ -719,6 +719,74 @@ static void build_compute(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A geometry shader: a triangle given, read a vertex at a time, and given back as a strip
+ * with only some of its position said, on the layer one of its parameters holds */
+static void build_geometry(void) {
+    unsigned vertex;
+    begin(DXIL_SHADER_GEOMETRY);
+    program.geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE;
+    program.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+    program.geometry_max_vertices = 3;
+    program.geometry_instances = 2;
+    block();
+    for (vertex = 0; vertex < 3; vertex++) {
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0),
+            INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0), U32(1), U32(vertex))),
+            U32(0));
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0),
+            INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(2), U32(vertex))),
+            U32(1));
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 4), F32(HALF), U32(3));
+        add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX),
+            INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 1), U32(0), U32(vertex))),
+            U32(0));
+        add(DXIL_IR_OP_EmitVertex, DXIL_IR_TYPE_VOID, 0);
+    }
+    add(DXIL_IR_OP_EmitPrimitive, DXIL_IR_TYPE_VOID, 0);
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* A compute shader that reads the console's user data registers and a constant through
+ * them, and changes words of a buffer and a texel of an image in single steps */
+static dxil_ir_image_t counted_images[1];
+
+static void build_atomics(void) {
+    uint32_t reg, constant, was, at;
+    begin(DXIL_SHADER_COMPUTE);
+    program.group_size[0] = 4;
+    program.group_size[1] = 1;
+    program.group_size[2] = 1;
+    program.user_data_buffer = 5;
+    counted_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    counted_images[0].component = DXIL_SIGNATURE_UINT32;
+    counted_images[0].written = 1;
+    program.images = counted_images;
+    program.image_count = 1;
+    block();
+    reg = add(DXIL_IR_OP_GetUserData, DXIL_IR_TYPE_U32, 1,
+              value_of(DXIL_IR_TYPE_SCALAR_REG, 3));
+    constant = add(DXIL_IR_OP_ReadConst, DXIL_IR_TYPE_U32, 2, U32(0), U32(0));
+    insts[constant].flags = 9;
+    was = add(DXIL_IR_OP_BufferAtomicIAdd32, DXIL_IR_TYPE_U32, 3, U32(2), INST(reg),
+              INST(constant));
+    was = add(DXIL_IR_OP_BufferAtomicISub32, DXIL_IR_TYPE_U32, 3, U32(2), U32(1), INST(was));
+    was = add(DXIL_IR_OP_BufferAtomicUMax32, DXIL_IR_TYPE_U32, 3, U32(2), U32(1), INST(was));
+    was = add(DXIL_IR_OP_BufferAtomicCmpSwap32, DXIL_IR_TYPE_U32, 4, U32(2), U32(3), INST(was),
+              U32(7));
+    add(DXIL_IR_OP_BufferAtomicInc32, DXIL_IR_TYPE_U32, 2, U32(2), INST(was));
+    at = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, U32(1), U32(2));
+    was = add(DXIL_IR_OP_ImageAtomicOr32, DXIL_IR_TYPE_U32, 3, U32(0), INST(at), INST(was));
+    add(DXIL_IR_OP_ImageAtomicExchange32, DXIL_IR_TYPE_U32, 3, U32(0), INST(at), INST(was));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -744,7 +812,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
               read.image_count == program.image_count &&
               memcmp(read.insts, program.insts, read.inst_count * sizeof(*read.insts)) == 0 &&
               memcmp(read.args, program.args, read.arg_count * sizeof(*read.args)) == 0 &&
-              (const void*)read.nodes == (const void*)((const unsigned char*)words + 48),
+              (const void*)read.nodes == (const void*)((const unsigned char*)words + 72),
           "the file read back is the program, its arrays the file's own bytes");
     dxil_module_reset(module);
     if (!dxil_emit(&read, module, scratch, scratch_size, &result)) {
@@ -795,7 +863,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
     memcpy(damaged, words, size);
     {
         dxil_ir_block_t* const file_blocks =
-            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 48 +
+            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 72 +
                                       program.node_count * sizeof(dxil_ir_node_t));
         file_blocks[0].inst_count = program.inst_count + 1;
         check(!dxil_ir_file_read(damaged, size, &read),
@@ -816,7 +884,9 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int widths = which == 8;
     const int lanes = which == 9;
     const int stores = which == 10;
-    const int compute = which == 11;
+    const int compute = which == 11 || which == 13;
+    const int geometry = which == 12;
+    const int atomics = which == 13;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -844,9 +914,34 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
         check(size != 0 && dxil_container_valid(out, size) && out[size] == 0xee,
               "the translated shader makes a container that holds together");
         check(result.shader.kind ==
-                  (compute ? DXIL_SHADER_COMPUTE : pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
+                  (compute    ? DXIL_SHADER_COMPUTE
+                   : geometry ? DXIL_SHADER_GEOMETRY
+                   : pixel    ? DXIL_SHADER_PIXEL
+                              : DXIL_SHADER_VERTEX),
               "the stage");
-        if (compute) {
+        if (geometry) {
+            /* Read: the position and parameters 0 and 1. Written: the position (all four,
+             * two of them filled in), parameter 4, and the layer in the last register. */
+            check(result.shader.input_count == 3 && result.inputs[0].row == 0 &&
+                      result.inputs[0].semantic == DXIL_SEMANTIC_POSITION &&
+                      result.inputs[1].row == 1 && result.inputs[2].row == 2 &&
+                      result.shader.output_count == 3 &&
+                      result.outputs[0].semantic == DXIL_SEMANTIC_POSITION &&
+                      result.outputs[0].used == 0xf && result.outputs[1].row == 5 &&
+                      result.outputs[2].semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX &&
+                      result.outputs[2].row == 31 && result.shader.geometry_max_vertices == 3 &&
+                      result.shader.geometry_instances == 2,
+                  "geometry: what a triangle's vertices are read as and given back as");
+        } else if (atomics) {
+            /* The buffer changed is written; the user data's is read; the image is written */
+            check(result.shader.resource_count == 3 &&
+                      result.resources[0].type == DXIL_RESOURCE_UAV_RAW &&
+                      result.resources[0].lower == 2 &&
+                      result.resources[1].type == DXIL_RESOURCE_SRV_RAW &&
+                      result.resources[1].lower == 5 &&
+                      result.resources[2].type == DXIL_RESOURCE_UAV_TYPED,
+                  "atomics: the buffer changed, the user data's buffer, the image");
+        } else if (compute) {
             check(result.shader.input_count == 0 && result.shader.output_count == 0 &&
                       result.shader.resource_count == 2 && result.shader.group_size[0] == 8 &&
                       result.shader.group_size[1] == 4 && result.shader.group_size[2] == 1 &&
@@ -861,12 +956,12 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
                       result.resources[1].lower == 3,
                   "stores: the buffer written among what is written, the other read");
         } else if (lanes) {
-            /* Parameter 0 in register 1, the layer in the one after it */
+            /* Parameter 0 in register 1, the layer in the register every stage has it in */
             check(result.shader.input_count == 2 && result.inputs[0].row == 1 &&
                       result.inputs[1].semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX &&
-                      result.inputs[1].row == 2 &&
+                      result.inputs[1].row == 31 &&
                       result.shader.features == DXIL_SHADER_FEATURE_WAVE_OPS,
-                  "lanes: the layer after the parameter, and the lanes said to be used");
+                  "lanes: the layer in the last register, and the lanes said to be used");
         } else if (widths) {
             check(result.shader.resource_count == 1 &&
                       result.resources[0].type == DXIL_RESOURCE_SRV_RAW &&
@@ -1049,6 +1144,10 @@ int main(int argc, char** argv) {
     translate(dir, "lanes_ps.dxil", 1, 9);
     build_stores();
     translate(dir, "stores_ps.dxil", 1, 10);
+    build_geometry();
+    translate(dir, "strip_gs.dxil", 0, 12);
+    build_atomics();
+    translate(dir, "atomics_cs.dxil", 0, 13);
     build_compute();
     translate(dir, "threads_cs.dxil", 0, 11);
     /* A group Direct3D does not run is refused whole */

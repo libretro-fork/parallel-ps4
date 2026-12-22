@@ -323,7 +323,7 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     unsigned i;
     unsigned group;
     if ((validation->kind != DXIL_SHADER_VERTEX && validation->kind != DXIL_SHADER_PIXEL &&
-         validation->kind != DXIL_SHADER_COMPUTE) ||
+         validation->kind != DXIL_SHADER_COMPUTE && validation->kind != DXIL_SHADER_GEOMETRY) ||
         validation->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->output_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->resource_count > 0x10000u) {
@@ -372,6 +372,19 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     } else if (validation->kind == DXIL_SHADER_PIXEL) {
         base[at] = validation->depth_output != 0;
         base[at + 1] = validation->sample_frequency != 0;
+    } else if (validation->kind == DXIL_SHADER_GEOMETRY) {
+        /* What it is given and gives, the streams it writes (the first alone), whether it
+         * writes a position; the most vertices further on */
+        put32(base + at, validation->geometry_input);
+        put32(base + at + 4, validation->geometry_output);
+        put32(base + at + 8, 1);
+        for (i = 0; i < validation->output_count; i++) {
+            if (validation->outputs[i].semantic == DXIL_SEMANTIC_POSITION) {
+                base[at + 12] = 1;
+            }
+        }
+        base[at + 26] = (uint8_t)validation->geometry_max_vertices;
+        base[at + 27] = (uint8_t)(validation->geometry_max_vertices >> 8);
     }
     /* No wave operations: any lane count will do */
     put32(base + at + 16, 0);

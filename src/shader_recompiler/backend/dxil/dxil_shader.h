@@ -56,6 +56,9 @@ typedef struct dxil_shader_ops {
     dxil_value_t level_of_detail;
     dxil_value_t texture_store[2]; /* of i32, of float */
     dxil_value_t raw_buffer_store[2];
+    dxil_value_t atomic;
+    dxil_value_t atomic_compare_exchange;
+    dxil_value_t stream[2]; /* a vertex given, a strip ended */
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -171,6 +174,39 @@ dxil_value_t dxil_shader_raw_buffer_store(dxil_module_t* module, dxil_shader_ops
                                           unsigned type, dxil_value_t handle,
                                           dxil_value_t offset, const dxil_value_t* values,
                                           unsigned mask);
+
+/* An input as one of the vertices a geometry shader is given has it. */
+dxil_value_t dxil_shader_load_input_of_vertex(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                              unsigned type, unsigned element, unsigned row,
+                                              unsigned column, unsigned vertex);
+
+/* A geometry shader's: the outputs as they stand are a vertex given (@end_strip 0), or the
+ * strip of vertices given so far is ended. The first stream. */
+dxil_value_t dxil_shader_stream(dxil_module_t* module, dxil_shader_ops_t* ops, int end_strip);
+
+/* A 32-bit word of something the shader writes changed in one step that nothing else's can
+ * fall inside, and the word as it was given back. @coordinates: three, DXIL_NONE those the
+ * resource has not (a raw buffer's one is the byte). */
+enum dxil_atomic {
+    DXIL_ATOMIC_ADD = 0,
+    DXIL_ATOMIC_AND = 1,
+    DXIL_ATOMIC_OR = 2,
+    DXIL_ATOMIC_XOR = 3,
+    DXIL_ATOMIC_SIGNED_MIN = 4,
+    DXIL_ATOMIC_SIGNED_MAX = 5,
+    DXIL_ATOMIC_UNSIGNED_MIN = 6,
+    DXIL_ATOMIC_UNSIGNED_MAX = 7,
+    DXIL_ATOMIC_EXCHANGE = 8
+};
+dxil_value_t dxil_shader_atomic(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                dxil_value_t handle, enum dxil_atomic operation,
+                                const dxil_value_t* coordinates, dxil_value_t value);
+
+/* The same, the word made @value only if it is @compare. */
+dxil_value_t dxil_shader_atomic_compare_exchange(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                                 dxil_value_t handle,
+                                                 const dxil_value_t* coordinates,
+                                                 dxil_value_t compare, dxil_value_t value);
 
 /* One texel of a texture the shader writes: four values (i32 or float by @type) at whole
  * coordinates (three, DXIL_NONE those the texture's kind has not). */

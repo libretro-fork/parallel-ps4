@@ -44,6 +44,9 @@ dxil_ir_value_t FlatValue(const Value& value, const FlatInstIndex& inst_index) {
     }
     flat.type = static_cast<u32>(value.Type());
     switch (value.Type()) {
+    case Type::ScalarReg:
+        flat.payload = static_cast<u64>(value.ScalarReg());
+        break;
     case Type::Attribute:
         flat.payload = static_cast<u64>(value.Attribute());
         break;
@@ -246,6 +249,59 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
         flat.images.push_back(FlatImage(desc, info));
     }
 
+    // The buffer the recompiler gathers the user data registers and constants in: the same
+    // place among the program's buffers as the SPIR-V backend's
+    flat.view.user_data_buffer = DXIL_IR_NO_BUFFER;
+    for (size_t i = 0; i < info.buffers.size(); ++i) {
+        if (info.buffers[i].buffer_type == BufferType::Flatbuf) {
+            flat.view.user_data_buffer = static_cast<u32>(i);
+        }
+    }
+    flat.view.geometry_input = 0;
+    flat.view.geometry_output = 0;
+    flat.view.geometry_max_vertices = 0;
+    flat.view.geometry_instances = 0;
+    if (runtime_info && info.hw_stage == HwStage::Geometry) {
+        const auto& gs = runtime_info->hw.gs;
+        // The same primitives the SPIR-V backend's execution modes say
+        switch (gs.in_primitive) {
+        case AmdGpu::PrimitiveType::PointList:
+            flat.view.geometry_input = DXIL_IR_GEOMETRY_INPUT_POINT;
+            break;
+        case AmdGpu::PrimitiveType::LineList:
+        case AmdGpu::PrimitiveType::LineStrip:
+            flat.view.geometry_input = DXIL_IR_GEOMETRY_INPUT_LINE;
+            break;
+        case AmdGpu::PrimitiveType::TriangleList:
+        case AmdGpu::PrimitiveType::TriangleStrip:
+        case AmdGpu::PrimitiveType::RectList:
+            flat.view.geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE;
+            break;
+        case AmdGpu::PrimitiveType::AdjTriangleList:
+            flat.view.geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY;
+            break;
+        case AmdGpu::PrimitiveType::AdjLineList:
+            flat.view.geometry_input = DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY;
+            break;
+        default:
+            break;
+        }
+        switch (gs.out_primitive[0]) {
+        case AmdGpu::GsOutputPrimitiveType::PointList:
+            flat.view.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST;
+            break;
+        case AmdGpu::GsOutputPrimitiveType::LineStrip:
+            flat.view.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP;
+            break;
+        case AmdGpu::GsOutputPrimitiveType::TriangleStrip:
+            flat.view.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+            break;
+        default:
+            break;
+        }
+        flat.view.geometry_max_vertices = gs.output_vertices;
+        flat.view.geometry_instances = gs.num_invocations;
+    }
     flat.view.stage = FlatStage(info.hw_stage);
     for (u32 i = 0; i < 3; ++i) {
         flat.view.group_size[i] = runtime_info && info.hw_stage == HwStage::Compute
@@ -356,8 +412,20 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
                     result.refused_attribute);
             } else if (flat.view.stage != DXIL_SHADER_VERTEX &&
                        flat.view.stage != DXIL_SHADER_PIXEL &&
-                       flat.view.stage != DXIL_SHADER_COMPUTE) {
+                       flat.view.stage != DXIL_SHADER_COMPUTE &&
+                       flat.view.stage != DXIL_SHADER_GEOMETRY) {
                 refused = "refused Stage";
+            } else if (flat.view.stage == DXIL_SHADER_GEOMETRY && result.refused_inst == 0 &&
+                       flat.view.inst_count != 0 &&
+                       (flat.view.geometry_input == 0 || flat.view.geometry_output == 0 ||
+                        flat.view.geometry_max_vertices == 0 ||
+                        flat.view.geometry_max_vertices > 1024 ||
+                        flat.view.geometry_instances == 0 || flat.view.geometry_instances > 32)) {
+                // A primitive DXIL has none for, or more vertices or runs than Direct3D's
+                refused = Common::StringFromFormat(
+                    "refused Geometry %u %u %u %u", flat.view.geometry_input,
+                    flat.view.geometry_output, flat.view.geometry_max_vertices,
+                    flat.view.geometry_instances);
             } else if (flat.view.stage == DXIL_SHADER_COMPUTE &&
                        (flat.view.group_size[0] == 0 || flat.view.group_size[1] == 0 ||
                         flat.view.group_size[2] == 0 ||

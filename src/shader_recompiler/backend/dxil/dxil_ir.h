@@ -26,6 +26,7 @@ RETRO_BEGIN_DECLS
 /* IR::Type */
 #define DXIL_IR_TYPE_VOID 0u
 #define DXIL_IR_TYPE_OPAQUE (1u << 0) /* an instruction's result */
+#define DXIL_IR_TYPE_SCALAR_REG (1u << 1) /* a register of the console's, by its number */
 #define DXIL_IR_TYPE_ATTRIBUTE (1u << 4)
 #define DXIL_IR_TYPE_U1 (1u << 6)
 #define DXIL_IR_TYPE_U8 (1u << 7)
@@ -153,7 +154,35 @@ typedef struct dxil_ir_program {
     uint32_t image_count;
     /* A compute shader's: how many threads a group is, each way */
     uint32_t group_size[3];
+    /* Which of the program's buffers holds the console's user data registers and the
+     * constants read through them, a word each (the recompiler's flat buffer);
+     * DXIL_IR_NO_BUFFER if it has none */
+    uint32_t user_data_buffer;
+    /* A geometry shader's: what it is given (enum dxil_ir_geometry_input), what it gives
+     * (enum dxil_ir_geometry_output), the most vertices one run gives, and how many times
+     * it is run for each primitive */
+    uint32_t geometry_input;
+    uint32_t geometry_output;
+    uint32_t geometry_max_vertices;
+    uint32_t geometry_instances;
 } dxil_ir_program_t;
+
+#define DXIL_IR_NO_BUFFER 0xffffffffu
+
+/* DXIL's numbers for a geometry shader's primitives */
+enum dxil_ir_geometry_input {
+    DXIL_IR_GEOMETRY_INPUT_POINT = 1,
+    DXIL_IR_GEOMETRY_INPUT_LINE = 2,
+    DXIL_IR_GEOMETRY_INPUT_TRIANGLE = 3,
+    DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY = 6,
+    DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY = 7
+};
+
+enum dxil_ir_geometry_output {
+    DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST = 1,
+    DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP = 3,
+    DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP = 5
+};
 
 RETRO_END_DECLS
 

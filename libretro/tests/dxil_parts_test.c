@@ -255,8 +255,20 @@ int main(void) {
           "pixel: the resource");
     check(word_at(out, 84) == 4 && word_at(out, 88) == 0, "pixel: an empty string table");
     check(out[115] == DXIL_SEMANTIC_TARGET, "pixel: the target");
-    v.kind = DXIL_SHADER_GEOMETRY;
+    v.kind = DXIL_SHADER_HULL;
     check(dxil_validation_write(out, sizeof(out), &v) == 0, "a stage not written yet is refused");
+    /* A geometry shader: its primitives at the start of the runtime info, the most
+     * vertices after the stage */
+    v.kind = DXIL_SHADER_GEOMETRY;
+    v.geometry_input = 3;
+    v.geometry_output = 5;
+    v.geometry_max_vertices = 300;
+    v.geometry_instances = 1;
+    check(dxil_validation_write(out, sizeof(out), &v) != 0 && word_at(out, 4) == 3 &&
+              word_at(out, 8) == 5 && word_at(out, 12) == 1 &&
+              out[4 + 24] == DXIL_SHADER_GEOMETRY && out[4 + 26] == (300 & 0xff) &&
+              out[4 + 27] == (300 >> 8),
+          "geometry: the primitives, the one stream, the most vertices");
     /* A compute shader: no signatures, and its group's size at the end of the runtime info */
     v.kind = DXIL_SHADER_COMPUTE;
     v.inputs = NULL;

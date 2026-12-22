@@ -9,6 +9,8 @@
 #define DXIL_OP_LOAD_INPUT 4u
 #define DXIL_OP_STORE_OUTPUT 5u
 #define DXIL_OP_CREATE_HANDLE 57u
+#define DXIL_OP_ATOMIC 78u /* then the compare and exchange */
+#define DXIL_OP_EMIT_STREAM 97u /* then the cut */
 #define DXIL_OP_RAW_BUFFER_LOAD 139u
 #define DXIL_OP_RAW_BUFFER_STORE 140u
 #define DXIL_OP_SAMPLE 60u /* then with a bias, then at a level */
@@ -88,6 +90,10 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->texture_store[1] = DXIL_NONE;
     ops->raw_buffer_store[0] = DXIL_NONE;
     ops->raw_buffer_store[1] = DXIL_NONE;
+    ops->atomic = DXIL_NONE;
+    ops->atomic_compare_exchange = DXIL_NONE;
+    ops->stream[0] = DXIL_NONE;
+    ops->stream[1] = DXIL_NONE;
 }
 
 /* What a load or a sample gives: four values and a status */
@@ -174,8 +180,10 @@ dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_
     return dxil_inst_call(module, ops->raw_buffer_load[is_float], arguments, 6);
 }
 
-dxil_value_t dxil_shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
-                                    unsigned element, unsigned row, unsigned column) {
+/* @vertex: DXIL_NONE for the stages that read one vertex's */
+static dxil_value_t shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                      unsigned type, unsigned element, unsigned row,
+                                      unsigned column, dxil_value_t vertex) {
     const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
     const dxil_type_t value_type = is_float ? ops->type_float : ops->type_i32;
     dxil_value_t arguments[5];
@@ -198,8 +206,38 @@ dxil_value_t dxil_shader_load_input(dxil_module_t* module, dxil_shader_ops_t* op
     arguments[1] = dxil_const_int(module, ops->type_i32, element);
     arguments[2] = dxil_const_int(module, ops->type_i32, row);
     arguments[3] = dxil_const_int(module, ops->type_i8, column);
-    arguments[4] = dxil_const_undef(module, ops->type_i32);
+    arguments[4] = vertex != DXIL_NONE ? vertex : dxil_const_undef(module, ops->type_i32);
     return dxil_inst_call(module, ops->load_input[is_float], arguments, 5);
+}
+
+dxil_value_t dxil_shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                    unsigned element, unsigned row, unsigned column) {
+    return shader_load_input(module, ops, type, element, row, column, DXIL_NONE);
+}
+
+dxil_value_t dxil_shader_load_input_of_vertex(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                              unsigned type, unsigned element, unsigned row,
+                                              unsigned column, unsigned vertex) {
+    return shader_load_input(module, ops, type, element, row, column,
+                             dxil_const_int(module, ops->type_i32, vertex));
+}
+
+dxil_value_t dxil_shader_stream(dxil_module_t* module, dxil_shader_ops_t* ops, int end_strip) {
+    const unsigned which = end_strip ? 1u : 0u;
+    dxil_value_t arguments[2];
+    if (ops->stream[which] == DXIL_NONE) {
+        /* The operation and the stream */
+        dxil_type_t parameters[2];
+        parameters[0] = ops->type_i32;
+        parameters[1] = ops->type_i8;
+        ops->stream[which] =
+            dxil_function(module, end_strip ? "dx.op.cutStream" : "dx.op.emitStream",
+                          dxil_type_function(module, ops->type_void, parameters, 2), 0);
+        dxil_function_attributes(module, ops->stream[which], DXIL_FUNCTION_NOUNWIND);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_EMIT_STREAM + which);
+    arguments[1] = dxil_const_int(module, ops->type_i8, 0);
+    return dxil_inst_call(module, ops->stream[which], arguments, 2);
 }
 
 dxil_value_t dxil_shader_attribute_at_vertex(dxil_module_t* module, dxil_shader_ops_t* ops,
@@ -445,6 +483,66 @@ dxil_value_t dxil_shader_raw_buffer_store(dxil_module_t* module, dxil_shader_ops
     arguments[8] = dxil_const_int(module, ops->type_i8, mask & 0xfu);
     arguments[9] = dxil_const_int(module, ops->type_i32, 4);
     return dxil_inst_call(module, ops->raw_buffer_store[is_float], arguments, 10);
+}
+
+dxil_value_t dxil_shader_atomic(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                dxil_value_t handle, enum dxil_atomic operation,
+                                const dxil_value_t* coordinates, dxil_value_t value) {
+    dxil_value_t arguments[7];
+    unsigned i;
+    if (ops->atomic == DXIL_NONE) {
+        /* The operation, the resource, what to do, three coordinates, the value */
+        dxil_type_t parameters[7];
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        for (i = 2; i < 7; i++) {
+            parameters[i] = ops->type_i32;
+        }
+        ops->atomic = dxil_function(module, "dx.op.atomicBinOp.i32",
+                                    dxil_type_function(module, ops->type_i32, parameters, 7), 0);
+        dxil_function_attributes(module, ops->atomic, DXIL_FUNCTION_NOUNWIND);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_ATOMIC);
+    arguments[1] = handle;
+    arguments[2] = dxil_const_int(module, ops->type_i32, (unsigned)operation);
+    for (i = 0; i < 3; i++) {
+        arguments[3 + i] = coordinates[i] != DXIL_NONE
+                               ? coordinates[i]
+                               : dxil_const_undef(module, ops->type_i32);
+    }
+    arguments[6] = value;
+    return dxil_inst_call(module, ops->atomic, arguments, 7);
+}
+
+dxil_value_t dxil_shader_atomic_compare_exchange(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                                 dxil_value_t handle,
+                                                 const dxil_value_t* coordinates,
+                                                 dxil_value_t compare, dxil_value_t value) {
+    dxil_value_t arguments[7];
+    unsigned i;
+    if (ops->atomic_compare_exchange == DXIL_NONE) {
+        /* The operation, the resource, three coordinates, what to find, what to put */
+        dxil_type_t parameters[7];
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        for (i = 2; i < 7; i++) {
+            parameters[i] = ops->type_i32;
+        }
+        ops->atomic_compare_exchange =
+            dxil_function(module, "dx.op.atomicCompareExchange.i32",
+                          dxil_type_function(module, ops->type_i32, parameters, 7), 0);
+        dxil_function_attributes(module, ops->atomic_compare_exchange, DXIL_FUNCTION_NOUNWIND);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_ATOMIC + 1u);
+    arguments[1] = handle;
+    for (i = 0; i < 3; i++) {
+        arguments[2 + i] = coordinates[i] != DXIL_NONE
+                               ? coordinates[i]
+                               : dxil_const_undef(module, ops->type_i32);
+    }
+    arguments[5] = compare;
+    arguments[6] = value;
+    return dxil_inst_call(module, ops->atomic_compare_exchange, arguments, 7);
 }
 
 dxil_value_t dxil_shader_texture_store(dxil_module_t* module, dxil_shader_ops_t* ops,
@@ -888,7 +986,7 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     static const char models[6][3] = {"ps", "vs", "gs", "hs", "ds", "cs"};
     const dxil_type_t type_i8 = dxil_type_int(module, 8);
     const dxil_type_t type_i32 = dxil_type_int(module, 32);
-    uint32_t state[2 + DXIL_DEPENDENCY_WORDS_MAX];
+    uint32_t state[2 + DXIL_DEPENDENCY_WORDS_MAX + 3];
     uint64_t flags = 0;
     int any_buffer = 0;
     unsigned input_components;
@@ -1000,13 +1098,26 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
         flags |= DXIL_FLAG_UAVS_AT_EVERY_STAGE;
     }
     {
-        /* The properties: (0) the shader's flags, (4) a compute shader's group size */
-        dxil_md_t property[4];
+        /* The properties: (0) the shader's flags, (1) a geometry shader's primitives,
+         * (4) a compute shader's group size */
+        dxil_md_t property[6];
         unsigned count = 0;
         if (flags != 0) {
             property[count++] = shader_md_int(module, type_i32, 0);
             property[count++] =
                 dxil_md_value(module, dxil_const_int(module, dxil_type_int(module, 64), flags));
+        }
+        if (shader->kind == DXIL_SHADER_GEOMETRY) {
+            /* What it is given, the most vertices, the streams written (the first), what
+             * it gives, how many times it is run */
+            dxil_md_t geometry[5];
+            geometry[0] = shader_md_int(module, type_i32, shader->geometry_input);
+            geometry[1] = shader_md_int(module, type_i32, shader->geometry_max_vertices);
+            geometry[2] = shader_md_int(module, type_i32, 1);
+            geometry[3] = shader_md_int(module, type_i32, shader->geometry_output);
+            geometry[4] = shader_md_int(module, type_i32, shader->geometry_instances);
+            property[count++] = shader_md_int(module, type_i32, 1);
+            property[count++] = dxil_md_node(module, geometry, 5);
         }
         if (shader->kind == DXIL_SHADER_COMPUTE) {
             dxil_md_t size[3];
@@ -1032,6 +1143,13 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     for (i = 0; i < words + 2 && state[i] == 0; i++) {
     }
     if (i < words + 2) {
+        if (shader->kind == DXIL_SHADER_GEOMETRY) {
+            /* A geometry shader has four streams: the other three have no outputs */
+            state[words + 2] = 0;
+            state[words + 3] = 0;
+            state[words + 4] = 0;
+            words += 3;
+        }
         node = dxil_md_value(module, dxil_const_words(module, state, words + 2));
         node = dxil_md_node(module, &node, 1);
         dxil_md_named(module, "dx.viewIdState", &node, 1);
