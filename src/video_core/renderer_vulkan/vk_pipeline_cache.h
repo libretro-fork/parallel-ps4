@@ -36,9 +36,42 @@ class Instance;
 class Scheduler;
 class ShaderCache;
 
+/// A shader as the renderer in use holds it. The shader front (PipelineCache: finding a game's
+/// shaders, telling their permutations apart, the compiler thread's jobs) keeps the handle
+/// and hands it on, and never looks into it. The Vulkan renderer's is a VkShaderModule.
+using ShaderModuleHandle = VkShaderModule;
+
+/// What of the shader front is the renderer's own: the device's answers to what the front
+/// asks while a game draws, taken once, and how a module is made and let go of. The front
+/// asks nothing else of a device as it finds a draw's shaders.
+struct ShaderFrontDevice {
+    bool geometry_stage;
+    bool tessellation;
+    bool mixed_any_samples;
+    bool mixed_depth_samples;
+    bool depth_clip_control;
+    /// The vertex input's formats are set with the draw, not made part of the pipeline
+    bool vertex_input_dynamic;
+    /// By the base 2 logarithm of the sample count (2, 4, 8): the side of the pixel block a
+    /// pass can be given its own sample positions over, 0 for none
+    u32 sample_location_grids[4];
+
+    void* ctx;
+    /// The module of a shader's binary (for the Vulkan renderer, SPIR-V)
+    ShaderModuleHandle (*make_module)(void* ctx, const u32* code, size_t num_words);
+    /// Lets go of one; of the shape the cache defers things in (PipelineCache::DeferFn)
+    void (*free_module)(void* ctx, void* module);
+
+    u32 SampleLocationGrid(u32 num_samples) const {
+        return num_samples == 2 || num_samples == 4 || num_samples == 8
+                   ? sample_location_grids[__builtin_ctz(num_samples)]
+                   : 0;
+    }
+};
+
 struct Program {
     struct Module {
-        VkShaderModule module;
+        ShaderModuleHandle module;
         Shader::StageSpecialization spec;
         /// Loaded from the pipeline cache, and not yet checked against a translation of the
         /// game's shader (a check job of the compiler thread)
@@ -73,12 +106,12 @@ struct Program {
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
         : info{stage, l_stage, params} {}
 
-    void AddPermut(VkShaderModule module, Shader::StageSpecialization&& spec) {
+    void AddPermut(ShaderModuleHandle module, Shader::StageSpecialization&& spec) {
         modules.emplace_back(module, static_cast<Shader::StageSpecialization&&>(spec));
     }
 
-    void InsertPermut(VkShaderModule module, Shader::StageSpecialization&& spec, size_t perm_idx,
-                      bool from_cache = false) {
+    void InsertPermut(ShaderModuleHandle module, Shader::StageSpecialization&& spec,
+                      size_t perm_idx, bool from_cache = false) {
         if (modules.size() < perm_idx + 1) {
             modules.resize(perm_idx + 1); // <-- beware of realloc
         }
@@ -140,7 +173,7 @@ public:
     /// hash; all null while it is being compiled
     struct Result {
         const Shader::Info* info;
-        VkShaderModule module;
+        ShaderModuleHandle module;
         u64 hash;
     };
     Result GetProgram(Shader::HwStage hw_stage, Shader::SwStage sw_stage,
@@ -230,14 +263,14 @@ private:
     static constexpr u32 MaxPendingPipelines = 256;
     u64 pending_pipelines[MaxPendingPipelines]{};
     u32 num_pending_pipelines = 0;
-    VkShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
-                                 const std::span<const u32>& code, size_t perm_idx,
-                                 Shader::Backend::Bindings& binding);
-    /// The rest of CompileModule, from a program translated: its SPIR-V, dumped, kept and made
-    /// into a Vulkan module
-    VkShaderModule ModuleFromProgram(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
-                                     const Shader::IR::Program& ir_program, size_t perm_idx,
+    ShaderModuleHandle CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
+                                     const std::span<const u32>& code, size_t perm_idx,
                                      Shader::Backend::Bindings& binding);
+    /// The rest of CompileModule, from a program translated: its SPIR-V, dumped, kept and made
+    /// into the renderer's module
+    ShaderModuleHandle ModuleFromProgram(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
+                                         const Shader::IR::Program& ir_program, size_t perm_idx,
+                                         Shader::Backend::Bindings& binding);
     const Shader::RuntimeInfo& BuildRuntimeInfo(Shader::HwStage stage, Shader::SwStage l_stage);
 
     [[nodiscard]] bool IsPipelineCacheDirty() const {
@@ -247,6 +280,8 @@ private:
 private:
     const Instance& instance;
     Scheduler& scheduler;
+    /// The device as the shader front knows it
+    ShaderFrontDevice front{};
     DeferSink defer_sink{};
     void* defer_ctx{};
     void Defer(DeferFn fn, void* a, void* b = nullptr);
@@ -270,7 +305,7 @@ private:
     GraphicsPipeline* FindGraphicsPipeline(const GraphicsPipelineKey& key, u64 hash) const;
     Shader::RuntimeInfo runtime_infos[MaxShaderStages]{};
     const Shader::Info* infos[MaxShaderStages]{};
-    VkShaderModule modules[MaxShaderStages]{};
+    ShaderModuleHandle modules[MaxShaderStages]{};
     Shader::Gcn::FetchShaderData* fetch_shader{};
     GraphicsPipelineKey graphics_key{};
     ComputePipelineKey compute_key{};

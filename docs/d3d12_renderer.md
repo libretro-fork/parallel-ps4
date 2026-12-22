@@ -524,7 +524,19 @@ the held/busy protocol do not change.
    - *Textures are decided when geometry draws.* Targets come first, made from the
      registers.
 
-   **To do, in that order:** the seam's three patches; the draw itself with targets from
+   **In the tree, the seam's first part.** `ShaderFrontDevice` (`vk_pipeline_cache.h`) is
+   what of the shader front is the renderer's: the device's answers to what the front asks
+   while a game draws (geometry and tessellation stages, mixed sample counts, the sample
+   grid, depth clip control, whether vertex formats are set with the draw), taken once
+   when the cache is made, and the two calls that make a module of a shader's binary and
+   let go of one. The front names a module only as a `ShaderModuleHandle`. The Vulkan
+   renderer fills the struct with the answers it gave and the calls it made, so it does
+   what it did. Still the Vulkan renderer's in that class: the binary itself (SPIR-V; the
+   Direct3D 12 renderer's is the translator's container), the pipelines, the driver's
+   cache, and the constructor's device.
+
+   **To do, in that order:** the rest of the seam (the binary, the pipelines, a cache made
+   without a Vulkan device); the draw itself with targets from
    the registers and streamed buffers, no textures (geometry on screen); the warm-up from
    the records; textures; the buffer arenas.
 8. The host passes in DXIL.

@@ -95,7 +95,7 @@ struct PipelineCache::CompileJob {
     // Program: the translated program. Permutation: the module.
     /// Owned by the job until filed
     Program* program{};
-    VkShaderModule module{};
+    ShaderModuleHandle module{};
 
     // Check: what the cache kept, and what the translation made
     u64 kept_walker{}; // WalkerId
@@ -116,7 +116,7 @@ struct PipelineCache::CompileJob {
     Shader::RuntimeInfo runtimes[MaxShaderStages]{};
     Shader::Gcn::FetchShaderData fetch{};
     bool has_fetch{};
-    VkShaderModule modules[MaxShaderStages]{};
+    ShaderModuleHandle modules[MaxShaderStages]{};
     GraphicsPipeline* pipeline{};
     GraphicsPipeline::SerializationSupport sdata{};
 
@@ -272,7 +272,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
         info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
         info.hw.vs.emulate_depth_negative_one_to_one =
-            !instance.IsDepthClipControlSupported() &&
+            !front.depth_clip_control &&
             regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
         info.hw.vs.clip_disable = regs.IsClipDisabled();
         break;
@@ -404,6 +404,25 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     ptr_table_init(&program_cache, 4096);
     ptr_table_init(&compute_pipelines, 1024);
     ptr_table_init(&graphics_pipelines, 8192);
+    front.geometry_stage = instance.IsGeometryStageSupported();
+    front.tessellation = instance.IsTessellationSupported();
+    front.mixed_any_samples = instance.IsMixedAnySamplesSupported();
+    front.mixed_depth_samples = instance.IsMixedDepthSamplesSupported();
+    front.depth_clip_control = instance.IsDepthClipControlSupported();
+    front.vertex_input_dynamic = instance.IsVertexInputDynamicState();
+    front.sample_location_grids[0] = 0;
+    front.sample_location_grids[1] = instance.SampleLocationGrid(2);
+    front.sample_location_grids[2] = instance.SampleLocationGrid(4);
+    front.sample_location_grids[3] = instance.SampleLocationGrid(8);
+    front.ctx = instance.GetDevice();
+    front.make_module = [](void* ctx, const u32* code, size_t num_words) {
+        return static_cast<ShaderModuleHandle>(
+            CompileSPV(code, num_words, static_cast<VkDevice>(ctx)));
+    };
+    front.free_module = [](void* ctx, void* module) {
+        vkDestroyShaderModule(static_cast<VkDevice>(ctx), static_cast<VkShaderModule>(module),
+                              nullptr);
+    };
     const VkPhysicalDeviceVulkan12Properties& vk12_props = instance.GetVk12Properties();
     profile = Shader::Profile{
         .max_viewport_width = instance.GetMaxViewportWidth(),
@@ -522,18 +541,17 @@ PipelineCache::~PipelineCache() {
         delete p;
     }
     pos = 0;
-    const VkDevice device = instance.GetDevice();
     while (Program* p = static_cast<Program*>(ptr_table_next(&program_cache, &pos))) {
         // Each module is its program's own, and every pipeline made from it is gone by now
         for (const Program::Module& module : p->modules) {
-            vkDestroyShaderModule(device, static_cast<VkShaderModule>(module.module), nullptr);
+            front.free_module(front.ctx, module.module);
         }
         delete p;
     }
     ptr_table_free(&graphics_pipelines);
     ptr_table_free(&compute_pipelines);
     ptr_table_free(&program_cache);
-    vkDestroyPipelineCache(device, pipeline_cache, nullptr);
+    vkDestroyPipelineCache(instance.GetDevice(), pipeline_cache, nullptr);
 }
 
 void PipelineCache::CreateDriverCache(bool from_disk) {
@@ -676,8 +694,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                               "streamout config<<32, geometry supported|tessellation supported<<1",
                               2, regs.stage_enable.raw,
                               u64(regs.vgt_gs_mode.onchip) | u64(regs.vgt_strmout_config.raw) << 32,
-                              u64(instance.IsGeometryStageSupported()) |
-                                  u64(instance.IsTessellationSupported()) << 1);
+                              u64(front.geometry_stage) | u64(front.tessellation) << 1);
                 return nullptr;
             }
             if (SkipUnready(skip, may_skip, ctx)) {
@@ -888,10 +905,9 @@ bool PipelineCache::RefreshGraphicsKey() {
             (fs_info && (fs_info->loads.Get(Shader::IR::Attribute::SampleIndex) ||
                          fs_info->loads.Get(Shader::IR::Attribute::BaryCoordNoPerspSample) ||
                          fs_info->loads.Get(Shader::IR::Attribute::BaryCoordSmoothSample)));
-        if (!all_color_samples_same && !instance.IsMixedAnySamplesSupported() ||
+        if (!all_color_samples_same && !front.mixed_any_samples ||
             all_color_samples_same && depth_mismatch &&
-                (!instance.IsMixedDepthSamplesSupported() ||
-                 (per_sample && color_samples < key.depth_samples))) {
+                (!front.mixed_depth_samples || (per_sample && color_samples < key.depth_samples))) {
             memset(key.color_samples, key.depth_samples, sizeof(key.color_samples));
             key.num_samples = key.depth_samples;
         }
@@ -900,7 +916,7 @@ bool PipelineCache::RefreshGraphicsKey() {
     // A pass whose samples the game has moved (a checkerboard does, from row to row and frame
     // to frame) gets them where the game put them, on a device that can
     key.sample_locations = 0;
-    if (const u32 grid = key.num_samples > 1 ? instance.SampleLocationGrid(key.num_samples) : 0) {
+    if (const u32 grid = key.num_samples > 1 ? front.SampleLocationGrid(key.num_samples) : 0) {
         u8 locs[AMDGPU_SAMPLE_LOCS_MAX];
         key.sample_locations =
             amdgpu_sample_locs(regs.aa_sample_locs, key.num_samples, grid, locs) != 0;
@@ -918,7 +934,7 @@ bool PipelineCache::RefreshGraphicsStages() {
 
     for (u32 i = 0; i < MaxShaderStages; ++i) {
         infos[i] = nullptr;
-        modules[i] = VkShaderModule{};
+        modules[i] = ShaderModuleHandle{};
     }
 
     BindStage(binding, HwStage::Fragment, SwStage::Fragment);
@@ -937,7 +953,7 @@ bool PipelineCache::RefreshGraphicsStages() {
 
     switch (regs.stage_enable.raw) {
     case AmdGpu::ShaderStageEnable::VgtStages::EsGs:
-        if (!instance.IsGeometryStageSupported()) {
+        if (!front.geometry_stage) {
             LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
             return false;
         }
@@ -953,7 +969,7 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
         break;
     case AmdGpu::ShaderStageEnable::VgtStages::LsHs:
-        if (!instance.IsTessellationSupported()) {
+        if (!front.tessellation) {
             return false;
         }
         if (!BindStage(binding, HwStage::Hull, SwStage::TessellationControl)) {
@@ -967,10 +983,10 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
         break;
     case AmdGpu::ShaderStageEnable::VgtStages::LsHsEsGs:
-        if (!instance.IsTessellationSupported()) {
+        if (!front.tessellation) {
             return false;
         }
-        if (!instance.IsGeometryStageSupported()) {
+        if (!front.geometry_stage) {
             LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
             return false;
         }
@@ -1003,7 +1019,7 @@ bool PipelineCache::RefreshGraphicsStages() {
         return false;
     }
     const Shader::Info* vs_info = infos[static_cast<u32>(SwStage::Vertex)];
-    if (vs_info && fetch_shader && !instance.IsVertexInputDynamicState()) {
+    if (vs_info && fetch_shader && !front.vertex_input_dynamic) {
         // Without vertex input dynamic state, the pipeline needs to specialize on format.
         // Stride will still be handled outside the pipeline using dynamic state.
         u32 vertex_binding = 0;
@@ -1031,9 +1047,10 @@ bool PipelineCache::RefreshComputeKey() {
     return true;
 }
 
-VkShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
-                                            const std::span<const u32>& code, size_t perm_idx,
-                                            Shader::Backend::Bindings& binding) {
+ShaderModuleHandle PipelineCache::CompileModule(Shader::Info& info,
+                                                Shader::RuntimeInfo& runtime_info,
+                                                const std::span<const u32>& code, size_t perm_idx,
+                                                Shader::Backend::Bindings& binding) {
     LOG_INFO(Render_Vulkan, "Compiling %s shader 0x%" PRIx64 " %s", Shader::NameOf(info.hw_stage),
              info.pgm_hash, perm_idx != 0 ? "(permutation)" : "");
     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
@@ -1043,16 +1060,16 @@ VkShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeI
     return ModuleFromProgram(info, runtime_info, ir_program, perm_idx, binding);
 }
 
-VkShaderModule PipelineCache::ModuleFromProgram(Shader::Info& info,
-                                                Shader::RuntimeInfo& runtime_info,
-                                                const Shader::IR::Program& ir_program,
-                                                size_t perm_idx,
-                                                Shader::Backend::Bindings& binding) {
+ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
+                                                    Shader::RuntimeInfo& runtime_info,
+                                                    const Shader::IR::Program& ir_program,
+                                                    size_t perm_idx,
+                                                    Shader::Backend::Bindings& binding) {
     const Common::Span<const u32> spv =
         Shader::Backend::SPIRV::EmitSPIRV(pools.spv, profile, runtime_info, ir_program, binding);
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
 
-    VkShaderModule module;
+    ShaderModuleHandle module;
 
     const std::optional<Common::FS::FileView> patch_file =
         GetShaderPatch(info.pgm_hash, info.hw_stage, perm_idx, "spv");
@@ -1064,9 +1081,9 @@ VkShaderModule PipelineCache::ModuleFromProgram(Shader::Info& info,
     if (is_patched) {
         LOG_INFO(Loader, "Loaded patch for %s shader 0x%" PRIx64, Shader::NameOf(info.hw_stage),
                  info.pgm_hash);
-        module = CompileSPV(patch, instance.GetDevice());
+        module = front.make_module(front.ctx, patch.data(), patch.size());
     } else {
-        module = CompileSPV(spv, instance.GetDevice());
+        module = front.make_module(front.ctx, spv.data(), spv.size());
     }
 
     RegisterShaderBinary(spv, info.pgm_hash, perm_idx);
@@ -1219,7 +1236,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         // Another permutation: filed now with its specialization, compiled on the thread
         const size_t perm_idx = program->modules.size();
         program->modules.push_back(
-            {VkShaderModule{}, static_cast<Shader::StageSpecialization&&>(spec), false, true});
+            {ShaderModuleHandle{}, static_cast<Shader::StageSpecialization&&>(spec), false, true});
         CompileJob* job = MakeJob(hw_stage, sw_stage, params, runtime_info, binding,
                                   CompileJob::Kind::Permutation, perm_idx, program);
         CaptureSnapshot(*job, info);
@@ -1323,14 +1340,12 @@ void PipelineCache::RunJob(CompileJob& job) {
         // Changed while it was being translated: what was made from it goes
         job.code_changed = true;
         if (job.module) {
-            vkDestroyShaderModule(instance.GetDevice(), static_cast<VkShaderModule>(job.module),
-                                  nullptr);
-            job.module = VkShaderModule{};
+            front.free_module(front.ctx, job.module);
+            job.module = ShaderModuleHandle{};
         }
         if (job.program) {
             for (Program::Module& module : job.program->modules) {
-                vkDestroyShaderModule(instance.GetDevice(),
-                                      static_cast<VkShaderModule>(module.module), nullptr);
+                front.free_module(front.ctx, module.module);
             }
             job.program->modules.clear();
         }
@@ -1357,7 +1372,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
                  Shader::NameOf(info.hw_stage), info.pgm_hash);
         DumpShader(params.code, info.pgm_hash, info.hw_stage, 0, "bin");
         Shader::Backend::Bindings binding = job.start;
-        const VkShaderModule module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
+        const ShaderModuleHandle module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
         Shader::StageSpecialization spec(info, runtime, profile, job.start);
         info.snapshot = nullptr;
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
@@ -1370,14 +1385,13 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Info& info = job.program->info;
         info.snapshot = &job.snapshot;
         Shader::Backend::Bindings binding = job.start;
-        const VkShaderModule module = CompileModule(info, job.runtime, params.code, 0, binding);
+        const ShaderModuleHandle module = CompileModule(info, job.runtime, params.code, 0, binding);
         Shader::StageSpecialization spec(info, job.runtime, profile, job.start);
         info.snapshot = nullptr;
         job.stale = WalkerId(info.srt_walker_code) != job.snap_walker;
         if (job.stale) {
             // Its flat buffer was of another layout: thrown away, the walker it made kept
-            vkDestroyShaderModule(instance.GetDevice(), static_cast<VkShaderModule>(module),
-                                  nullptr);
+            front.free_module(front.ctx, module);
             break;
         }
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
@@ -1427,7 +1441,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
                              job.kept_resources[3] == static_cast<u32>(job.fresh.fmasks.size()) &&
                              job.kept_dma == job.fresh.uses_dma;
         if (!job.same_spv || !job.same_walker || !job.same_resources) {
-            job.module = CompileSPV(spv, instance.GetDevice());
+            job.module = front.make_module(front.ctx, spv.data(), spv.size());
         }
         break;
     }
@@ -1617,14 +1631,8 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
         // With the draw pipe, its second thread may be recording with the program's
         // description, which is replaced in place below: the kept permutation stays for this
         // session. Its module is let go of.
-        const VkShaderModule unused = static_cast<VkShaderModule>(job.module);
-        Defer(
-            [](void* a, void* b) {
-                vkDestroyShaderModule(static_cast<VkDevice>(a), static_cast<VkShaderModule>(b),
-                                      nullptr);
-            },
-            instance.GetDevice(), unused);
-        job.module = VkShaderModule{};
+        Defer(front.free_module, front.ctx, job.module);
+        job.module = ShaderModuleHandle{};
         return;
     }
 
@@ -1656,14 +1664,9 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
         Defer([](void* a, void*) { delete static_cast<ComputePipeline*>(a); }, p);
     }
 
-    const VkShaderModule old_module = static_cast<VkShaderModule>(cached.module);
+    const ShaderModuleHandle old_module = cached.module;
     cached.module = job.module;
-    Defer(
-        [](void* a, void* b) {
-            vkDestroyShaderModule(static_cast<VkDevice>(a), static_cast<VkShaderModule>(b),
-                                  nullptr);
-        },
-        instance.GetDevice(), old_module);
+    Defer(front.free_module, front.ctx, old_module);
     // The permutations share the program's description: the translation's from now on
     program->info = static_cast<Shader::Info&&>(job.fresh);
     program->info.user_data = {};
@@ -1769,7 +1772,7 @@ PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_s
 
 PipelineCache::Result PipelineCache::PendingResult() {
     stage_pending = true;
-    return Result{nullptr, VkShaderModule{}, 0};
+    return Result{nullptr, ShaderModuleHandle{}, 0};
 }
 
 void PipelineCache::GetShaderName(char* out, size_t size, Shader::HwStage stage, u64 hash,
