@@ -21,8 +21,9 @@
 // image the core holds or into the newest one (shared_state.h, frame_held), so the frontend
 // only ever samples a finished image.
 
-#include "gpu_frames.h"
 #include <retro_atomic.h>
+#include "gpu_frames.h"
+#include "gpu_upscaler.h"
 
 #if defined(__linux__) || defined(_WIN32)
 
@@ -687,9 +688,14 @@ void ContextReset() {
     }
     TellFrontendGpu();
     Import();
+    // The frontend's temporal upscaler for this context, if it has one
+    if (gpu_upscaler_context_reset()) {
+        Log(RETRO_LOG_INFO, "The frontend has a temporal upscaler for this context");
+    }
 }
 
 void ContextDestroy() {
+    gpu_upscaler_context_destroy();
     DestroyUploads();
     DestroyImported();
     vulkan = nullptr;
@@ -893,6 +899,7 @@ bool Request(retro_environment_t environment, retro_log_printf_t log,
       return false;
     }
     direct3d12 = true;
+    gpu_upscaler_load(environment);
     return true;
   }
 #else
@@ -929,6 +936,9 @@ bool Request(retro_environment_t environment, retro_log_printf_t log,
   // extension, and Import() says so.
   environment(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
               &negotiation);
+  // Beside the context's request, as the interface says: the frontend then
+  // makes the context for its temporal upscaler, when it has one
+  gpu_upscaler_load(environment);
   return true;
 }
 

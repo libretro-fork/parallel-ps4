@@ -1,0 +1,116 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "gpu_upscaler.h"
+
+#include <string.h>
+
+static struct {
+    retro_environment_t environment;
+    const struct retro_hw_render_upscaler_interface* frontend;
+    gpu_upscaler_request_t request;
+    /* What the frontend is handed: it reads them until its video callback returns */
+    struct retro_hw_upscaler_inputs inputs;
+    int reset_pending;
+} gpu_upscaler;
+
+void gpu_upscaler_load(retro_environment_t environment) {
+    const struct retro_hw_render_upscaler_interface* frontend = NULL;
+    memset(&gpu_upscaler, 0, sizeof(gpu_upscaler));
+    gpu_upscaler.environment = environment;
+    gpu_upscaler.reset_pending = 1;
+    if (environment) {
+        /* False here whatever the frontend has: the call is how it learns to make the
+         * context for an upscaler. The interface is asked for when the context is. */
+        (void)environment(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, (void*)&frontend);
+    }
+}
+
+int gpu_upscaler_context_reset(void) {
+    const struct retro_hw_render_upscaler_interface* frontend = NULL;
+    gpu_upscaler.frontend = NULL;
+    memset(&gpu_upscaler.request, 0, sizeof(gpu_upscaler.request));
+    gpu_upscaler.reset_pending = 1;
+    if (gpu_upscaler.environment &&
+        gpu_upscaler.environment(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE,
+                                 (void*)&frontend) &&
+        frontend && frontend->interface_version >= RETRO_HW_RENDER_UPSCALER_INTERFACE_VERSION &&
+        frontend->get_request && frontend->set_inputs) {
+        gpu_upscaler.frontend = frontend;
+    }
+    return gpu_upscaler.frontend != NULL;
+}
+
+void gpu_upscaler_context_destroy(void) {
+    gpu_upscaler.frontend = NULL;
+    /* The request is left for the next poll to find gone, and say so */
+    gpu_upscaler.reset_pending = 1;
+}
+
+int gpu_upscaler_poll(gpu_upscaler_request_t* request) {
+    gpu_upscaler_request_t now;
+    struct retro_hw_upscaler_request asked;
+    int changed;
+    memset(&now, 0, sizeof(now));
+    memset(&asked, 0, sizeof(asked));
+    if (gpu_upscaler.frontend &&
+        gpu_upscaler.frontend->get_request(gpu_upscaler.frontend->handle, &asked) &&
+        asked.output_width != 0 && asked.output_height != 0 && asked.render_width != 0 &&
+        asked.render_height != 0 && asked.min_render_width <= asked.render_width &&
+        asked.min_render_height <= asked.render_height &&
+        asked.render_width <= asked.max_render_width &&
+        asked.render_height <= asked.max_render_height) {
+        now.active = 1;
+        now.output_width = asked.output_width;
+        now.output_height = asked.output_height;
+        now.render_width = asked.render_width;
+        now.render_height = asked.render_height;
+        now.min_render_width = asked.min_render_width;
+        now.min_render_height = asked.min_render_height;
+        now.max_render_width = asked.max_render_width;
+        now.max_render_height = asked.max_render_height;
+        now.mip_bias = asked.mip_bias;
+    }
+    /* Compared whole: both were zeroed before they were filled */
+    changed = memcmp(&now, &gpu_upscaler.request, sizeof(now)) != 0;
+    if (changed) {
+        gpu_upscaler.request = now;
+        /* Frames of another size, or the first for an upscaler */
+        gpu_upscaler.reset_pending = 1;
+    }
+    *request = now;
+    return changed;
+}
+
+int gpu_upscaler_active(void) {
+    return gpu_upscaler.frontend != NULL && gpu_upscaler.request.active != 0;
+}
+
+void gpu_upscaler_reset(void) {
+    gpu_upscaler.reset_pending = 1;
+}
+
+int gpu_upscaler_submit(const gpu_upscaler_frame_t* frame) {
+    struct retro_hw_upscaler_inputs* const inputs = &gpu_upscaler.inputs;
+    if (!gpu_upscaler_active() || !frame || frame->motion_vectors.image == 0 ||
+        frame->depth.image == 0) {
+        /* Shown as it is; what the upscaler has of the frames before no longer leads up
+         * to the next it is given */
+        gpu_upscaler.reset_pending = 1;
+        return 0;
+    }
+    memset(inputs, 0, sizeof(*inputs));
+    inputs->flags = frame->flags | (gpu_upscaler.reset_pending ? RETRO_HW_UPSCALER_RESET : 0u);
+    inputs->motion_vectors = frame->motion_vectors;
+    inputs->depth = frame->depth;
+    inputs->jitter_x = frame->jitter_x;
+    inputs->jitter_y = frame->jitter_y;
+    inputs->mv_scale_x = 1.f;
+    inputs->mv_scale_y = 1.f;
+    inputs->pre_exposure = 1.f;
+    inputs->exposure_scale = 1.f;
+    inputs->frame_time_ms = frame->frame_time_ms;
+    gpu_upscaler.frontend->set_inputs(gpu_upscaler.frontend->handle, inputs);
+    gpu_upscaler.reset_pending = 0;
+    return 1;
+}

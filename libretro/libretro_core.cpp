@@ -55,6 +55,7 @@
 #include "core/libraries/pad/pad.h"
 #include "frame_slots.h"
 #include "gpu_frames.h"
+#include "gpu_upscaler.h"
 #include "libretro.h"
 #include "libretro_core_options.h"
 #include "pad_scale.h"
@@ -1365,6 +1366,44 @@ void StopEmulator() {
 
 // ---- The frontend's side of the shared memory ----
 
+// What the frontend's temporal upscaler wants of the frames to come, asked each
+// frame and passed to the emulator when it is other than the emulator was last
+// told. The emulator reads it without waiting (SharedState::upscaler_serial).
+void PollUpscaler() {
+    static SharedState* told = nullptr;
+    gpu_upscaler_request_t request;
+    const bool changed = gpu_upscaler_poll(&request) != 0;
+    if (!shared || (!changed && told == shared)) {
+        return;
+    }
+    told = shared;
+    (void)retro_atomic_fetch_add_seq_cst_int(&shared->upscaler_serial, 1);
+    shared->upscaler.active = request.active;
+    shared->upscaler.output_width = request.output_width;
+    shared->upscaler.output_height = request.output_height;
+    shared->upscaler.render_width = request.render_width;
+    shared->upscaler.render_height = request.render_height;
+    shared->upscaler.min_render_width = request.min_render_width;
+    shared->upscaler.min_render_height = request.min_render_height;
+    shared->upscaler.max_render_width = request.max_render_width;
+    shared->upscaler.max_render_height = request.max_render_height;
+    shared->upscaler.mip_bias = request.mip_bias;
+    (void)retro_atomic_fetch_add_seq_cst_int(&shared->upscaler_serial, 1);
+    if (!changed) {
+        return;
+    }
+    if (request.active) {
+        Log(RETRO_LOG_INFO,
+            "The frontend's upscaler asks for frames of %ux%u and makes %ux%u of them (it "
+            "takes %ux%u to %ux%u)",
+            request.render_width, request.render_height, request.output_width,
+            request.output_height, request.min_render_width, request.min_render_height,
+            request.max_render_width, request.max_render_height);
+    } else {
+        Log(RETRO_LOG_INFO, "The frontend's upscaler asks for nothing");
+    }
+}
+
 void SendInput() {
     using Libraries::Pad::OrbisPadButtonDataOffset;
 
@@ -2130,6 +2169,7 @@ RETRO_API void retro_run(void) {
         SendInput();
         ApplyRumble();
         if (gpu_frames) {
+            PollUpscaler();
 #ifdef _WIN32
             Libretro::GpuFrames::Receive(-1, emulator_process);
 #else

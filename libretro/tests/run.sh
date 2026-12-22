@@ -721,6 +721,11 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/
     -Isrc libretro/tests/vk_heap_device_test.c src/video_core/renderer_vulkan/vk_heap.c \
     -o "$OUT/vk_heap_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/vk_heap_device_test"
+# The core's side of the frontend's temporal upscaler, against a frontend made by the test
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \
+    libretro/tests/gpu_upscaler_test.c libretro/gpu_upscaler.c -o "$OUT/gpu_upscaler_test"
+"$OUT/gpu_upscaler_test"
 # The frames handed to the core in the shared memory (libretro/frame_slots.c): claimed slots
 # never the newest or held one, the core seeing only whole frames that stay as they are
 for san in address,undefined thread; do

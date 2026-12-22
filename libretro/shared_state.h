@@ -295,6 +295,27 @@ struct SharedState {
     /// core uploads it into an image of the frontend's device.
     retro_atomic_int_t gpu_frames_state;
 
+    /// What the frontend's temporal upscaler wants of the frames to come
+    /// (libretro/gpu_upscaler.h), read by the core from the frontend before
+    /// each frame and written here when it changes. Written by the core only:
+    /// upscaler_serial is odd while the fields change, and whoever reads them
+    /// reads the serial before and after and reads again if it was odd or is
+    /// another. active is 0 when no upscaler takes the frames, which is how
+    /// this memory starts.
+    retro_atomic_int_t upscaler_serial;
+    struct {
+        std::uint32_t active;
+        std::uint32_t output_width;
+        std::uint32_t output_height;
+        std::uint32_t render_width;
+        std::uint32_t render_height;
+        std::uint32_t min_render_width;
+        std::uint32_t min_render_height;
+        std::uint32_t max_render_width;
+        std::uint32_t max_render_height;
+        float mip_bias;
+    } upscaler;
+
     /// The audio mix's inputs (libretro/audio_mix.h): the emulator's sources write them, and
     /// the core mixes exactly one frame of every one in retro_run, straight to the frontend.
     /// No ring between, no mixing thread.

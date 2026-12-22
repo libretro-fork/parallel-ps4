@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "gpu_frames_d3d12.h"
+#include "gpu_upscaler.h"
 
 #ifndef COBJMACROS
 #define COBJMACROS
@@ -59,11 +60,14 @@ static void gpu_frames_d3d12_context_reset(void) {
     if (gpu_frames_d3d12.context_changed) {
         gpu_frames_d3d12.context_changed();
     }
+    /* The frontend's temporal upscaler for this context, if it has one */
+    (void)gpu_upscaler_context_reset();
 }
 
 static void gpu_frames_d3d12_context_destroy(void) {
     /* The device goes: what was opened in it goes first. The handles are still the
      * caller's, and the images are opened again in the next device. */
+    gpu_upscaler_context_destroy();
     gpu_frames_d3d12_release_images();
     gpu_frames_d3d12.frontend = NULL;
 }
