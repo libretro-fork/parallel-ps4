@@ -269,6 +269,23 @@ typedef struct gpu_d3d12_host {
     /* The frontend asked for the picture on the GPU and this renderer cannot give it so:
      * said once, with why. Frames then go through the shared memory. */
     void (*frames_not_shared)(const char* why);
+    /* Frames handed over on the GPU. frames_wanted: the frontend gave the core a Direct3D
+     * 12 device and wants its frames in it. frontend_adapter: the adapter that device is on
+     * (8 bytes), waited for a little while the core learns it; 0 when it is not known.
+     * game_size_pending: the images wait for the game's size. share_images: a handle to
+     * each image, for the core to open in the frontend's device; 0 when they could not be
+     * sent. frames_shared: they were, and neither side has found since that it cannot be
+     * done. acquire_image, push_image: the image the frontend is not drawing from, and the
+     * frame finished in it (the GPU's work done). */
+    int (*frames_wanted)(void);
+    int (*frontend_adapter)(uint8_t* luid);
+    int (*game_size_pending)(void);
+    uint32_t (*frame_images)(void);
+    int (*share_images)(const uint64_t* handles, uint32_t count, uint32_t width,
+                        uint32_t height, uint32_t format, const uint8_t* adapter_luid);
+    int (*frames_shared)(void);
+    uint32_t (*acquire_image)(int* generation);
+    void (*push_image)(uint32_t image, int generation, uint32_t width, uint32_t height);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

@@ -40,6 +40,9 @@
 #include <unistd.h>
 #endif
 
+#if defined(_WIN32)
+#include "gpu_frames_d3d12.h"
+#endif
 #include "libretro_vulkan.h"
 #include "shared_state.h"
 
@@ -95,6 +98,11 @@ bool imported = false;
 
 const char* failure = nullptr;
 char failure_text[256];
+
+// The frontend gave a Direct3D 12 context, not a Vulkan one (Windows, with the
+// emulator's Direct3D 12 renderer): the images are opened in its device by
+// gpu_frames_d3d12.c, and everything of Vulkan's in this file stays unused.
+bool direct3d12 = false;
 
 struct {
     PFN_vkCreateImage CreateImage;
@@ -183,6 +191,58 @@ void CloseMemoryHandles() {
         }
     }
 }
+
+#if defined(_WIN32)
+// A Direct3D 12 frontend: the emulator's images, opened in its device. Again
+// after the frontend has made a new device, from the handles kept.
+void ImportDirect3D12() {
+  if (failure || !have_message || gpu_frames_d3d12_shared()) {
+    return;
+  }
+  std::uint64_t handles[FRAME_IMAGES]{};
+  for (std::uint32_t i = 0; i < message.count; ++i) {
+    handles[i] = static_cast<std::uint64_t>(
+        reinterpret_cast<std::uintptr_t>(memory_handles[i]));
+  }
+  const char *why = nullptr;
+  if (gpu_frames_d3d12_import(handles, message.count, message.format,
+                              message.device_uuid, &why)) {
+    if (shared_state) {
+      retro_atomic_store_release_int(&shared_state->gpu_frames_state,
+                                     GPU_FRAMES_SHOWN);
+    }
+    Log(RETRO_LOG_INFO,
+        "The picture is handed over on the GPU (Direct3D 12): %u images of "
+        "%ux%u",
+        message.count, message.width, message.height);
+  } else if (why) {
+    Fail("%s", why);
+  }
+}
+
+// The frontend has made its Direct3D 12 device, or made it again: the emulator,
+// which waits to be told which adapter that is on before it makes its own
+// (host.cpp, FrontendGpu), is told, and images already received are opened in
+// it.
+void Direct3D12ContextChanged() {
+  if (shared_state && static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(
+                          &shared_state->frontend_gpu)) == 0) {
+    std::uint8_t adapter[8];
+    if (gpu_frames_d3d12_adapter(adapter)) {
+      std::memset(shared_state->frontend_gpu_uuid, 0,
+                  sizeof(shared_state->frontend_gpu_uuid));
+      std::memcpy(shared_state->frontend_gpu_uuid, adapter, sizeof(adapter));
+      (void)retro_atomic_exchange_int(&shared_state->frontend_gpu, 1);
+    } else {
+      (void)retro_atomic_exchange_int(&shared_state->frontend_gpu, 2);
+    }
+    if (shared_wake) {
+      shared_wake->Notify();
+    }
+  }
+  ImportDirect3D12();
+}
+#endif
 
 void DestroyUploads() {
     if (!vulkan) {
@@ -815,38 +875,61 @@ bool CreateDevice(retro_vulkan_context* context, VkInstance instance, VkPhysical
 
 } // namespace
 
-bool Request(retro_environment_t environment, retro_log_printf_t log) {
-    environment_cb = environment;
-    log_cb = log;
-    failure = nullptr;
-
-    // Asked for whatever the frontend's video driver is: a frontend that can switch to its
-    // Vulkan driver does, as for any core that draws with Vulkan.
-    static retro_hw_render_callback hw_render{};
-    hw_render = {};
-    hw_render.context_type = RETRO_HW_CONTEXT_VULKAN;
-    hw_render.version_major = VK_MAKE_VERSION(1, 1, 0);
-    hw_render.version_minor = 0;
-    hw_render.context_reset = ContextReset;
-    hw_render.context_destroy = ContextDestroy;
-    hw_render.cache_context = false;
-    if (!environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render)) {
-        Log(RETRO_LOG_INFO, "The frontend gives no Vulkan context: the picture goes through "
-                            "system memory");
-        return false;
+bool Request(retro_environment_t environment, retro_log_printf_t log,
+             bool direct3d12_renderer) {
+  environment_cb = environment;
+  log_cb = log;
+  failure = nullptr;
+  direct3d12 = false;
+#if defined(_WIN32)
+  if (direct3d12_renderer) {
+    // The emulator's images are Direct3D 12's: a Vulkan device does not open
+    // them, so that is the context asked for. A frontend that can switches to
+    // its Direct3D 12 driver.
+    if (!gpu_frames_d3d12_request(environment, Direct3D12ContextChanged)) {
+      Log(RETRO_LOG_INFO,
+          "The frontend gives no Direct3D 12 context: the picture goes "
+          "through system memory");
+      return false;
     }
-
-    static retro_hw_render_context_negotiation_interface_vulkan negotiation{};
-    negotiation = {};
-    negotiation.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN;
-    negotiation.interface_version = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION;
-    negotiation.get_application_info = ApplicationInfo;
-    negotiation.create_device = CreateDevice;
-    negotiation.create_device2 = CreateDevice2;
-    // A frontend that does not take it makes the device by itself, without the extension, and
-    // Import() says so.
-    environment(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, &negotiation);
+    direct3d12 = true;
     return true;
+  }
+#else
+  (void)direct3d12_renderer;
+#endif
+
+  // Asked for whatever the frontend's video driver is: a frontend that can
+  // switch to its Vulkan driver does, as for any core that draws with Vulkan.
+  static retro_hw_render_callback hw_render{};
+  hw_render = {};
+  hw_render.context_type = RETRO_HW_CONTEXT_VULKAN;
+  hw_render.version_major = VK_MAKE_VERSION(1, 1, 0);
+  hw_render.version_minor = 0;
+  hw_render.context_reset = ContextReset;
+  hw_render.context_destroy = ContextDestroy;
+  hw_render.cache_context = false;
+  if (!environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render)) {
+    Log(RETRO_LOG_INFO,
+        "The frontend gives no Vulkan context: the picture goes through "
+        "system memory");
+    return false;
+  }
+
+  static retro_hw_render_context_negotiation_interface_vulkan negotiation{};
+  negotiation = {};
+  negotiation.interface_type =
+      RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN;
+  negotiation.interface_version =
+      RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION;
+  negotiation.get_application_info = ApplicationInfo;
+  negotiation.create_device = CreateDevice;
+  negotiation.create_device2 = CreateDevice2;
+  // A frontend that does not take it makes the device by itself, without the
+  // extension, and Import() says so.
+  environment(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
+              &negotiation);
+  return true;
 }
 
 void SetShared(SharedState* shared, SharedWake* wake) {
@@ -866,6 +949,13 @@ void Receive(int, void* emulator_process) {
         Fail("what the emulator wrote about its images cannot be read");
         return;
     }
+    if ((received.api == GPU_FRAMES_API_D3D12) != direct3d12) {
+      // The emulator fell back on its other renderer, say
+      have_message = true;
+      Fail("the emulator's images are not of the kind the frontend's context "
+           "takes");
+      return;
+    }
     // The handles are the emulator's: duplicated into this process, they are the core's.
     for (std::uint32_t i = 0; i < received.count; ++i) {
         const HANDLE theirs = reinterpret_cast<HANDLE>(
@@ -882,7 +972,11 @@ void Receive(int, void* emulator_process) {
     }
     message = received;
     have_message = true;
-    Import();
+    if (direct3d12) {
+      ImportDirect3D12();
+    } else {
+      Import();
+    }
 }
 #else
 void Receive(int socket, void*) {
@@ -943,6 +1037,12 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, bool have_frame, unsi
     if (!video) {
         return;
     }
+#if defined(_WIN32)
+    if (direct3d12) {
+      gpu_frames_d3d12_show(video, slot, have_frame, width, height);
+      return;
+    }
+#endif
     if (!have_frame || !imported || !vulkan || slot >= message.count) {
         // Nothing to show yet: the frontend draws what it drew last.
         video(nullptr, width, height, 0);
@@ -958,6 +1058,16 @@ void ShowPixels(retro_video_refresh_t video, const void* pixels, unsigned width,
                 unsigned height) {
     if (!video) {
         return;
+    }
+    if (direct3d12) {
+      // A Direct3D 12 frontend takes a frame in system memory as it is,
+      // whatever context it gave: it uploads it itself
+      if (pixels && width != 0 && height != 0) {
+        video(pixels, width, height, static_cast<std::size_t>(width) * 4);
+      } else {
+        video(nullptr, width, height, 0);
+      }
+      return;
     }
     if (!vulkan || !pixels || width == 0 || height == 0) {
         video(nullptr, width, height, 0);
@@ -1031,19 +1141,31 @@ void ShowPixels(retro_video_refresh_t video, const void* pixels, unsigned width,
 }
 
 bool Shared() {
-    return imported;
+#if defined(_WIN32)
+  if (direct3d12) {
+    return gpu_frames_d3d12_shared() != 0;
+  }
+#endif
+  return imported;
 }
 
+bool Direct3D12() { return direct3d12; }
+
 std::uint32_t FramesInFlight() {
-    if (!vulkan || !vulkan->get_sync_index_mask) {
-        return 0;
-    }
-    std::uint32_t mask = vulkan->get_sync_index_mask(vulkan->handle);
-    std::uint32_t count = 0;
-    for (; mask; mask &= mask - 1) {
-        ++count;
-    }
-    return count;
+#if defined(_WIN32)
+  if (direct3d12) {
+    return GPU_FRAMES_D3D12_IN_FLIGHT;
+  }
+#endif
+  if (!vulkan || !vulkan->get_sync_index_mask) {
+    return 0;
+  }
+  std::uint32_t mask = vulkan->get_sync_index_mask(vulkan->handle);
+  std::uint32_t count = 0;
+  for (; mask; mask &= mask - 1) {
+    ++count;
+  }
+  return count;
 }
 
 const char* Failure() {
@@ -1051,12 +1173,15 @@ const char* Failure() {
 }
 
 void Close() {
-    DestroyUploads();
-    DestroyImported();
-    CloseMemoryHandles();
-    have_message = false;
-    message = {};
-    failure = nullptr;
+#if defined(_WIN32)
+  gpu_frames_d3d12_close();
+#endif
+  DestroyUploads();
+  DestroyImported();
+  CloseMemoryHandles();
+  have_message = false;
+  message = {};
+  failure = nullptr;
 }
 
 } // namespace Libretro::GpuFrames
@@ -1066,9 +1191,7 @@ void Close() {
 // Elsewhere there is no hand-over on the GPU: the picture goes through system memory.
 namespace Libretro::GpuFrames {
 
-bool Request(retro_environment_t, retro_log_printf_t) {
-    return false;
-}
+bool Request(retro_environment_t, retro_log_printf_t, bool) { return false; }
 void SetShared(SharedState*, SharedWake*) {}
 void Receive(int, void*) {}
 void Show(retro_video_refresh_t, std::uint32_t, bool, unsigned, unsigned) {}
@@ -1077,6 +1200,7 @@ void SetTenBitPixels(bool) {}
 bool Shared() {
     return false;
 }
+bool Direct3D12() { return false; }
 std::uint32_t FramesInFlight() {
     return 0;
 }

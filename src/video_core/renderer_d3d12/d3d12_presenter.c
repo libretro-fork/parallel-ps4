@@ -32,6 +32,10 @@ struct videoout_frame {
     uint32_t presenter_frame_id;
 };
 
+#define D3D12_PRESENTER_NOT_SHARED 0
+#define D3D12_PRESENTER_SHARE_PENDING 1
+#define D3D12_PRESENTER_SHARED 2
+
 typedef struct d3d12_presenter {
     gpu_presenter_t gpu;
     gpu_rasterizer_t rasterizer;
@@ -47,6 +51,10 @@ typedef struct d3d12_presenter {
     struct videoout_frame frames[D3D12_OUTPUT_IMAGES_MAX];
     uint32_t frame_next;
     struct videoout_frame* frame_last;
+    /* Frames handed over on the GPU: asked for and still to be tried (the images are made
+     * once the game's size is known), done, or not to be (why_not_shared, said once) */
+    int share_state;
+    const char* why_not_shared;
     int told_not_shared;
     uint8_t gds[D3D12_PRESENTER_GDS_BYTES];
 } d3d12_presenter_t;
@@ -380,6 +388,38 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_last_frame(gpu_present
 }
 
 /* Makes the output images @width by @height if they are not that already. */
+/* Makes the images as ones the frontend's device opens, and sends it their handles. Returns
+ * 0 when that cannot be done: frames are read back from then on. */
+static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width,
+                                 uint32_t height) {
+    const gpu_d3d12_host_t* const host = presenter->host;
+    uint64_t handles[D3D12_OUTPUT_IMAGES_MAX];
+    uint32_t count = host->frame_images();
+    uint32_t i;
+    if (count > D3D12_OUTPUT_IMAGES_MAX) {
+        count = D3D12_OUTPUT_IMAGES_MAX;
+    }
+    if (!d3d12_output_images_create(&presenter->images, &presenter->device, width, height,
+                                    count, DXGI_FORMAT_B8G8R8A8_UNORM, 1)) {
+        presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
+        presenter->why_not_shared = "the Direct3D 12 device makes no images to share";
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        handles[i] = (uint64_t)(size_t)presenter->images.shared_handles[i];
+    }
+    if (!host->share_images(handles, count, width, height,
+                            (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM,
+                            presenter->device.adapter_luid)) {
+        /* The images made are good for reading back from: no others are made */
+        presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
+        presenter->why_not_shared = "the images could not be sent to the frontend";
+        return 1;
+    }
+    presenter->share_state = D3D12_PRESENTER_SHARED;
+    return 1;
+}
+
 static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, uint32_t height) {
     size_t bytes;
     if (width == 0) {
@@ -387,6 +427,16 @@ static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, ui
     }
     if (height == 0) {
         height = 1;
+    }
+    /* The images the frontend has opened stay as they are, as the Vulkan renderer's do */
+    if (presenter->share_state == D3D12_PRESENTER_SHARED) {
+        return 1;
+    }
+    if (presenter->share_state == D3D12_PRESENTER_SHARE_PENDING &&
+        !presenter->host->game_size_pending()) {
+        if (d3d12_presenter_share(presenter, width, height)) {
+            return 1;
+        }
     }
     if (presenter->images.count != 0 && presenter->images.width == width &&
         presenter->images.height == height) {
@@ -420,13 +470,9 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t mark;
+    int shared;
+    int generation = 0;
     (void)is_game_frame;
-    if (!presenter->told_not_shared) {
-        /* Frames handed over on the GPU are a later step: say so once, so that the frontend
-         * shows the ones in the shared memory */
-        presenter->told_not_shared = 1;
-        host->frames_not_shared("the Direct3D 12 renderer reads its frames back for now");
-    }
     if (host->take_game_size(&width, &height)) {
         d3d12_presenter_size(presenter, width, height);
     }
@@ -438,13 +484,40 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
     }
     width = presenter->images.width;
     height = presenter->images.height;
+    if (presenter->share_state == D3D12_PRESENTER_NOT_SHARED && !presenter->told_not_shared) {
+        /* Said once, so that the frontend shows the frames in the shared memory */
+        presenter->told_not_shared = 1;
+        host->frames_not_shared(presenter->why_not_shared);
+    }
+    /* Either side may find later that it cannot be done (the frontend's device was made
+     * again on another adapter, say): frames are read back from then on */
+    shared = presenter->share_state == D3D12_PRESENTER_SHARED && host->frames_shared();
 
-    d3d12_output_images_acquire(&presenter->images, &presenter->device);
+    if (shared) {
+        /* An image the frontend is not drawing from */
+        d3d12_output_images_take(&presenter->images, &presenter->device,
+                                 host->acquire_image(&generation));
+    } else {
+        d3d12_output_images_acquire(&presenter->images, &presenter->device);
+    }
     list = d3d12_commands_begin(&presenter->commands, &presenter->device);
     if (!list) {
         return;
     }
     d3d12_output_images_blank(&presenter->images, list, black);
+    if (shared) {
+        /* No copy and nothing read back: the frame is the frontend's where it was drawn.
+         * It is the frontend's once the GPU has drawn it, which is waited for on the
+         * fence's event; when frames are the game's the fence itself is handed over
+         * (libretro_d3d12.h, version 2) and nothing waits. */
+        mark = d3d12_commands_submit(&presenter->commands, &presenter->device);
+        d3d12_device_wait(&presenter->device, mark);
+        host->push_image(presenter->images.index, generation, width, height);
+        if (!is_reusing_frame) {
+            presenter->frame_last = frame;
+        }
+        return;
+    }
     if (!d3d12_readback_record(&presenter->readback, &presenter->device, &presenter->images,
                                presenter->images.index, list)) {
         d3d12_commands_submit(&presenter->commands, &presenter->device);
@@ -518,9 +591,23 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
     for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
         presenter->frames[i].presenter_frame_id = i;
     }
-    /* The adapter: the system's first that will do. With frames handed over on the GPU it
-     * has to be the frontend's, which is then asked for here. */
-    if (!d3d12_device_create(&presenter->device, NULL, why, why_size)) {
+    /* The adapter: the frontend's, when frames are handed over on the GPU (an image is
+     * not shared from one adapter to another); else the system's first that will do. */
+    presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
+    presenter->why_not_shared = "the frontend gave no Direct3D 12 device to hand them to";
+    if (host->frames_wanted()) {
+        uint8_t luid[8];
+        if (!host->frontend_adapter(luid)) {
+            presenter->why_not_shared = "the frontend's adapter is not known";
+        } else if (d3d12_device_create(&presenter->device, luid, why, why_size)) {
+            presenter->share_state = D3D12_PRESENTER_SHARE_PENDING;
+            presenter->why_not_shared = NULL;
+        } else {
+            presenter->why_not_shared = "the frontend's adapter gives no device for this renderer";
+        }
+    }
+    if (!presenter->device.device &&
+        !d3d12_device_create(&presenter->device, NULL, why, why_size)) {
         free(presenter);
         return NULL;
     }

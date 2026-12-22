@@ -117,13 +117,31 @@ the held/busy protocol do not change.
    - The **Renderer** core option (Windows): Vulkan, or Direct3D 12, which says of itself
      that it is unfinished and shows a black picture. Chosen, the game runs with the
      emulated GPU's commands processed and nothing drawn. No device for it: Vulkan is used
-     and the log says why. `Auto` comes with the hand-over below, as it needs the frontend
-     asked.
+     and the log says why. No `Auto` while the renderer draws nothing: it would choose it.
+   - Frames handed over on the GPU, to a frontend whose video driver is Direct3D 12. With
+     the Renderer option on Direct3D 12 the core asks the frontend for a Direct3D 12
+     context in place of a Vulkan one (a frontend that can switches driver) and tells the
+     emulator which adapter the frontend's device is on (its LUID, where a Vulkan
+     frontend's device UUID goes). The presenter makes its device on that adapter and, once
+     the game's size is known, the output images as six shared ones that allow
+     simultaneous access, and sends a handle to each through the shared memory
+     (`GpuImagesMessage::api` says whose they are). The core duplicates the handles and
+     opens the images in the frontend's device (`libretro/gpu_frames_d3d12.c`, C89, called
+     from `gpu_frames.cpp`); each frame is then drawn into the image the frontend is not
+     drawing from and given to the frontend by `set_texture` (`libretro_d3d12.h`): no
+     read back, no copy through system memory, no upload. The images rest in the common
+     state, which the frontend's device copies from with no transition, so the core
+     records and submits nothing on the frontend's queue. A new device of the frontend's
+     has the images opened in it again from the handles kept. Whatever cannot be shared
+     (another adapter, a Vulkan frontend, the Vulkan renderer fallen back on under a
+     Direct3D 12 context, a device that opens none) is said once in the log with its
+     reason, and frames go through the shared memory as before.
 
-   **To do:** frames handed over on the GPU (the images' handles sent to the core and
-   opened in the frontend's device, `libretro_d3d12.h`, the device made on the frontend's
-   adapter); until then the frontend is told once that frames come through memory. The
-   overlays. The wait for each frame's GPU work, which goes when frames are the game's.
+   **To do:** the frontend's side has not been run (it is Windows', and the build machine's
+   vkd3d opens no shared handle). The wait for each frame's GPU work before it is handed
+   over: it goes when frames are the game's, the fence being handed over with the image
+   (`set_texture_fenced`, version 2 of the interface, which also lets the frontend draw
+   from the image with no copy of its own). The overlays.
 6. The IR to DXIL. **In the tree, a first part** (`dxil_ir.h`, `dxil_emit.c`): the flat C
    view of a program (blocks, instructions, operands and the structure's nodes, with the IR's
    own numbers; the opcodes as C are generated from `opcodes.inc` and checked against it), and
@@ -348,9 +366,13 @@ output images and reads them back, changes their size under work, and submits mo
 than there is memory for, under the address and thread sanitizers. `d3d12_presenter_test`
 runs the renderer through the seam's tables with a stand-in for the core: frames presented
 and looked at where the frontend gets them, the picture following the game's size, and the
-emulated GPU's own writes done by the rasterizer that draws nothing. The distribution's vkd3d
-is old: it has no shared handles and takes no DXIL, so the hand-over and every pipeline are
-still for Windows to show.
+emulated GPU's own writes done by the rasterizer that draws nothing; and the emulator's side
+of the hand-over (images made when the game's size is known, handles sent once, frames drawn
+into the image said and published with no copy, read back again when the other side gives
+up, each reason not to share said once). The distribution's vkd3d is old: it has no shared
+handles and takes no DXIL, so there the shared images are plain ones with numbers for
+handles, and the frontend's side of the hand-over and every pipeline are still for Windows
+to show.
 
 And where `DXIL_VALIDATOR` names its library: Microsoft's own validator, `libdxil.so` built
 from github.com/microsoft/DirectXShaderCompiler (the `dxildll` target; about 600 files, no

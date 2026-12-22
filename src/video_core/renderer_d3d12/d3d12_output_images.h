@@ -43,9 +43,11 @@ typedef struct d3d12_output_images {
 int d3d12_output_images_init(d3d12_output_images_t* images, d3d12_device_t* device);
 
 /* Makes @count images @width by @height of @format; @shared: each with a handle another
- * device opens it by (Windows). Images made before are let go once the GPU is done with all
- * submitted so far. Returns 0, with none made, when the device cannot; with @shared that is
- * the sign to make them the plain way and read frames back. */
+ * device opens it by, and in the common state whenever this device is not drawing into it,
+ * which is the state another device may copy or sample it from with no transition of its
+ * own (they allow simultaneous access). Images made before are let go once the GPU is done
+ * with all submitted so far. Returns 0, with none made, when the device cannot; with
+ * @shared that is the sign to make them the plain way and read frames back. */
 int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
                                uint32_t width, uint32_t height, uint32_t count,
                                DXGI_FORMAT format, int shared);

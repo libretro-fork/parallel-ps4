@@ -1793,24 +1793,33 @@ static bool StartGame(const std::string& boot_path, const std::string& user_dir,
     shown_image = 0;
 #ifdef _WIN32
     // The images come through the shared memory.
-    if (shared->options.gpu_frames != 0 && Libretro::GpuFrames::Request(environ_cb, log_cb)) {
-        gpu_frames = true;
-        Libretro::GpuFrames::SetShared(shared, &wakes.control);
+    // The context asked for is the emulator's renderer's: its images are opened
+    // in no other.
+    if (shared->options.gpu_frames != 0 &&
+        Libretro::GpuFrames::Request(environ_cb, log_cb,
+                                     shared->options.renderer == 1)) {
+      gpu_frames = true;
+      Libretro::GpuFrames::SetShared(shared, &wakes.control);
     }
     shared->options.gpu_frames = gpu_frames ? 1 : 0;
+    shared->options.gpu_frames_api = Libretro::GpuFrames::Direct3D12()
+                                         ? Libretro::GPU_FRAMES_API_D3D12
+                                         : Libretro::GPU_FRAMES_API_VULKAN;
 #else
-    if (shared->options.gpu_frames != 0 && Libretro::GpuFrames::Request(environ_cb, log_cb)) {
-        gpu_frames = true;
-        Libretro::GpuFrames::SetShared(shared, &wakes.control);
-        int pair[2];
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0) {
-            gpu_socket = pair[0];
-            gpu_socket_emulator = pair[1];
-            fcntl(gpu_socket, F_SETFD, FD_CLOEXEC);
-            shared->options.gpu_socket = gpu_socket_emulator;
-        } else {
-            Log(RETRO_LOG_ERROR, "No socket for the emulator's images: %s", std::strerror(errno));
-        }
+    if (shared->options.gpu_frames != 0 &&
+        Libretro::GpuFrames::Request(environ_cb, log_cb, false)) {
+      gpu_frames = true;
+      Libretro::GpuFrames::SetShared(shared, &wakes.control);
+      int pair[2];
+      if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0) {
+        gpu_socket = pair[0];
+        gpu_socket_emulator = pair[1];
+        fcntl(gpu_socket, F_SETFD, FD_CLOEXEC);
+        shared->options.gpu_socket = gpu_socket_emulator;
+      } else {
+        Log(RETRO_LOG_ERROR, "No socket for the emulator's images: %s",
+            std::strerror(errno));
+      }
     }
     shared->options.gpu_frames = gpu_frames && shared->options.gpu_socket >= 0;
 #endif

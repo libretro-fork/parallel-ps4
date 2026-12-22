@@ -132,12 +132,6 @@ int main(void) {
               images.count == 6 && images.retired_count == 3 && images.retired[0] == first &&
               images.images[0] != first,
           "new images, and the ones before kept for the GPU");
-#ifndef _WIN32
-    check(!d3d12_output_images_create(&images, &device, 32, 16, 3, DXGI_FORMAT_R8G8B8A8_UNORM,
-                                      1) &&
-              images.count == 6 && images.retired_count == 3,
-          "shared images are Windows': asked for elsewhere, nothing changes");
-#endif
     d3d12_device_wait(&device, images.retired_mark);
     for (i = 0; i < 8; i++) {
         frame(0x405060u + i * 0x030609u, i % 6u);

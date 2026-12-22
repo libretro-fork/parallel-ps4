@@ -54,6 +54,11 @@ inline constexpr std::uint32_t FRAME_SLOT_MASK = (1u << FRAME_SLOT_BITS) - 1;
 /// handle for each: what the core needs to make the same images in the frontend's Vulkan
 /// device. The formats and flags are Vulkan's values.
 inline constexpr std::uint32_t GPU_IMAGES_MAGIC = 0x47505368; // "hSPG"
+/// The context the frontend gave the core for the picture
+/// (SharedOptions::gpu_frames_api), and the kind of images the emulator hands
+/// over (GpuImagesMessage::api): they are shared when the two are the same.
+inline constexpr std::uint32_t GPU_FRAMES_API_VULKAN = 0;
+inline constexpr std::uint32_t GPU_FRAMES_API_D3D12 = 1;
 struct GpuImagesMessage {
     std::uint32_t magic;
     std::uint32_t count;
@@ -62,7 +67,10 @@ struct GpuImagesMessage {
     std::uint32_t format;
     std::uint32_t usage;
     std::uint32_t memory_type;
-    std::uint32_t reserved;
+    /// GPU_FRAMES_API_*: whose the images are. Direct3D 12's have a format that
+    /// is DXGI's, the adapter's LUID in the first 8 bytes of device_uuid, and
+    /// no usage, memory type, sizes or driver.
+    std::uint32_t api;
     std::uint64_t allocation_size[FRAME_IMAGES];
     std::uint8_t device_uuid[16];
     std::uint8_t driver_uuid[16];
@@ -131,6 +139,8 @@ struct SharedOptions {
     std::uint32_t draw_pipe;
     /// Renderer: Vulkan (0) or Direct3D 12 (1, Windows). Fixed for the session.
     std::uint32_t renderer;
+    /// With gpu_frames: GPU_FRAMES_API_*, the context the frontend gave.
+    std::uint32_t gpu_frames_api;
     /// Shader Compilation: Asynchronous (1), a draw whose pipeline is being made is skipped;
     /// Wait (0)
     std::uint32_t async_shaders;
@@ -264,10 +274,11 @@ struct SharedState {
         std::uint32_t height;
     } frame_size[FRAME_IMAGES];
 
-    /// With gpu_frames: the GPU the frontend's Vulkan device is on, for the emulator to make
-    /// its own on, as an image's memory cannot be handed from one GPU to another.
-    /// frontend_gpu is 0 until the core knows, then 1 with the device's UUID in
-    /// frontend_gpu_uuid, or 2 when it could not find out.
+    /// With gpu_frames: the GPU the frontend's Vulkan device is on, for the
+    /// emulator to make its own on, as an image's memory cannot be handed from
+    /// one GPU to another. frontend_gpu is 0 until the core knows, then 1 with
+    /// the device's UUID in frontend_gpu_uuid, or 2 when it could not find out.
+    /// A Direct3D 12 frontend's is its adapter's LUID, in the first 8 bytes.
     retro_atomic_int_t frontend_gpu;
     std::uint8_t frontend_gpu_uuid[16];
 

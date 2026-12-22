@@ -6,7 +6,14 @@
  * and what reaches the frontend's side is looked at (black frames of the right size, in a
  * place of the shared memory when one is free and pushed when none is); the picture follows
  * the game's size; and the rasterizer that draws nothing still does the emulated GPU's own
- * writes. Called through the seam's tables, as on Windows. */
+ * writes. Called through the seam's tables, as on Windows.
+ *
+ * Frames handed over on the GPU are run as far as this side of them goes: the images are
+ * made when the game's size is known, their handles sent once, each frame drawn into the
+ * image the frontend says is free and published with no copy, and frames read back again
+ * when the other side gives up. vkd3d has no handle another device opens: the images are
+ * plain ones here and their handles numbers (d3d12_output_images.c). The frontend's side,
+ * which opens them, is Windows' and is not run. */
 
 #define GPU_BACKEND_DISPATCH
 
@@ -51,10 +58,67 @@ static void host_default_size(uint32_t* width, uint32_t* height) {
     *height = 54;
 }
 
+/* Frames handed over on the GPU */
+static int frames_wanted, adapter_known, size_pending, share_accepted, frames_shared_now;
+static unsigned shares, images_pushed;
+static uint32_t share_seen[4];
+static uint64_t share_handles[6];
+static uint32_t image_next, image_pushed[3];
+static int generation_pushed;
+
 static void host_set_game_size(uint32_t width, uint32_t height) {
     game_size[0] = width;
     game_size[1] = height;
     game_size_new = 1;
+    size_pending = 0;
+}
+
+static int host_frames_wanted(void) {
+    return frames_wanted;
+}
+
+static int host_frontend_adapter(uint8_t* luid) {
+    memset(luid, 0, 8);
+    return adapter_known;
+}
+
+static int host_game_size_pending(void) {
+    return size_pending;
+}
+
+static uint32_t host_frame_images(void) {
+    return 6;
+}
+
+static int host_share_images(const uint64_t* handles, uint32_t count, uint32_t width,
+                             uint32_t height, uint32_t format, const uint8_t* adapter_luid) {
+    check(adapter_luid != NULL, "the adapter the images are on is said");
+    shares++;
+    share_seen[0] = count;
+    share_seen[1] = width;
+    share_seen[2] = height;
+    share_seen[3] = format;
+    memcpy(share_handles, handles, sizeof(share_handles[0]) * (count <= 6 ? count : 6));
+    frames_shared_now = share_accepted;
+    return share_accepted;
+}
+
+static int host_frames_shared(void) {
+    return frames_shared_now;
+}
+
+static uint32_t host_acquire_image(int* generation) {
+    image_next = (image_next + 4u) % 6u;
+    *generation = 40 + (int)image_next;
+    return image_next;
+}
+
+static void host_push_image(uint32_t image, int generation, uint32_t width, uint32_t height) {
+    images_pushed++;
+    image_pushed[0] = image;
+    image_pushed[1] = width;
+    image_pushed[2] = height;
+    generation_pushed = generation;
 }
 
 static uint8_t* host_acquire_frame_slot(uint32_t* slot) {
@@ -101,7 +165,11 @@ static void host_frames_not_shared(const char* why) {
 static const gpu_d3d12_host_t host = {host_take_game_size,     host_default_size,
                                       host_set_game_size,      host_acquire_frame_slot,
                                       host_publish_frame_slot, host_release_frame_slot,
-                                      host_push_frame,         host_frames_not_shared};
+                                      host_push_frame,         host_frames_not_shared,
+                                      host_frames_wanted,      host_frontend_adapter,
+                                      host_game_size_pending,  host_frame_images,
+                                      host_share_images,       host_frames_shared,
+                                      host_acquire_image,      host_push_image};
 
 /* Every pixel shown is black with nothing through it, and the bytes after are untouched */
 static int shown_is_black(uint32_t width, uint32_t height) {
@@ -221,6 +289,91 @@ int main(void) {
 
     gpu_presenter_destroy(presenter);
     check(released == 0, "no place was taken and not used");
+    check(shares == 0 && images_pushed == 0, "no frame was handed over that was not asked for");
+
+    /* Frames handed over on the GPU: the frontend has a device for them, and the game has
+     * not said its size yet */
+    frames_wanted = 1;
+    adapter_known = 1;
+    size_pending = 1;
+    share_accepted = 1;
+    game_size_new = 0;
+    not_shared_told = 0;
+    published = 0;
+    pushed = 0;
+    presenter = gpu_d3d12_presenter_create(&host, why, sizeof(why));
+    check(presenter != NULL, "a renderer on the frontend's adapter");
+    if (!presenter) {
+        return 1;
+    }
+    gpu_presenter_present(presenter, gpu_presenter_prepare_blank_frame(presenter, 0), 0, 0);
+    check(shares == 0 && images_pushed == 0 && published == 1,
+          "until the game's size is known no image is handed over");
+    group.attrib.width = 64;
+    group.attrib.height = 32;
+    gpu_presenter_register_surface(presenter, &group, 0x2000);
+    frame = gpu_presenter_prepare_frame(presenter, &group, 0x2000, 0);
+    gpu_presenter_present(presenter, frame, 0, 1);
+    check(shares == 1 && share_seen[0] == 6 && share_seen[1] == 64 && share_seen[2] == 32 &&
+              share_seen[3] == (uint32_t)87 /* DXGI_FORMAT_B8G8R8A8_UNORM */,
+          "the images are made at the game's size and their handles sent");
+    for (i = 0; i < 6; i++) {
+        check(share_handles[i] != 0, "a handle to each image");
+    }
+    check(images_pushed == 1 && image_pushed[0] == 4 && generation_pushed == 44 &&
+              image_pushed[1] == 64 && image_pushed[2] == 32 && published == 1 && pushed == 0,
+          "the frame is drawn into the image said and published there, nothing copied");
+    /* Another size: the images the frontend has opened stay */
+    group.attrib.width = 80;
+    group.attrib.height = 40;
+    gpu_presenter_register_surface(presenter, &group, 0x3000);
+    for (i = 0; i < 9; i++) {
+        gpu_presenter_present(presenter, frame, 0, 1);
+    }
+    check(shares == 1 && images_pushed == 10 && image_pushed[0] == 4 &&
+              image_pushed[1] == 64 && image_pushed[2] == 32 && published == 1,
+          "frame after frame handed over, the images as they were sent");
+    check(gpu_presenter_prepare_last_frame(presenter) == frame, "the frame shown is the last");
+    /* The frontend's side gives up: frames are read back from the same images */
+    frames_shared_now = 0;
+    gpu_presenter_present(presenter, frame, 0, 1);
+    check(images_pushed == 10 && published == 2 && shown_is_black(64, 32),
+          "when the other side cannot go on, frames are read back");
+    check(not_shared_told == 0, "nothing is said to have failed that this side did not find");
+    gpu_presenter_destroy(presenter);
+
+    /* The handles cannot be sent: said once, and frames read back */
+    size_pending = 0;
+    share_accepted = 0;
+    shares = 0;
+    published = 0;
+    presenter = gpu_d3d12_presenter_create(&host, why, sizeof(why));
+    if (!presenter) {
+        return 1;
+    }
+    for (i = 0; i < 3; i++) {
+        gpu_presenter_present(presenter, gpu_presenter_prepare_blank_frame(presenter, 0), 0, 0);
+    }
+    check(shares == 1 && not_shared_told == 1 && published == 3 && images_pushed == 10 &&
+              shown_is_black(96, 54),
+          "handles that cannot be sent: said once, and frames read back");
+    gpu_presenter_destroy(presenter);
+
+    /* The frontend's adapter is not known: nothing is tried */
+    adapter_known = 0;
+    share_accepted = 1;
+    shares = 0;
+    not_shared_told = 0;
+    presenter = gpu_d3d12_presenter_create(&host, why, sizeof(why));
+    if (!presenter) {
+        return 1;
+    }
+    for (i = 0; i < 2; i++) {
+        gpu_presenter_present(presenter, gpu_presenter_prepare_blank_frame(presenter, 0), 0, 0);
+    }
+    check(shares == 0 && not_shared_told == 1 && published == 5,
+          "the frontend's adapter not known: said once, and frames read back");
+    gpu_presenter_destroy(presenter);
     if (failures) {
         return 1;
     }

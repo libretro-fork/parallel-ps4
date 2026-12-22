@@ -576,6 +576,8 @@ void PushFrame(const void *pixels, std::uint32_t width, std::uint32_t height,
   PublishFrameSlot(slot, width, height);
 }
 
+static bool FrontendGpuWritten(std::uint8_t *device_uuid);
+
 bool GpuFramesWanted() {
 #if defined(__linux__)
     return shared && shared->options.gpu_frames != 0 && shared->options.gpu_socket >= 0;
@@ -586,30 +588,58 @@ bool GpuFramesWanted() {
 #endif
 }
 
+bool GpuFramesWantedDirect3D12() {
+  return GpuFramesWanted() &&
+         shared->options.gpu_frames_api == GPU_FRAMES_API_D3D12;
+}
+
+bool FrontendAdapter(std::uint8_t *adapter_luid) {
+  // The same wait and the same place: a Direct3D 12 frontend writes its adapter
+  // there
+  std::uint8_t written[16];
+  if (!GpuFramesWantedDirect3D12() || !FrontendGpuWritten(written)) {
+    return false;
+  }
+  std::memcpy(adapter_luid, written, 8);
+  return true;
+}
+
 bool FrontendGpu(std::uint8_t* device_uuid) {
-    if (!GpuFramesWanted()) {
-        return false;
+  // A Direct3D 12 frontend's device is not one Vulkan's images are shared with
+  return GpuFramesWanted() &&
+         shared->options.gpu_frames_api == GPU_FRAMES_API_VULKAN &&
+         FrontendGpuWritten(device_uuid);
+}
+
+static bool FrontendGpuWritten(std::uint8_t *device_uuid) {
+  if (!GpuFramesWanted()) {
+    return false;
+  }
+  // The frontend makes its device right after the game is loaded, and the
+  // emulator gets here about as soon: five seconds is far more than the
+  // frontend takes. Parked until the core writes it.
+  const auto give_up =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  for (;;) {
+    const int key = wakes.control.Prepare();
+    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(
+        give_up - std::chrono::steady_clock::now());
+    if (static_cast<std::uint32_t>(
+            retro_atomic_load_seq_cst_int(&shared->frontend_gpu)) != 0 ||
+        left.count() <= 0) {
+      wakes.control.Cancel();
+      break;
     }
-    // The frontend makes its device right after the game is loaded, and the emulator gets here
-    // about as soon: five seconds is far more than the frontend takes. Parked until the core
-    // writes it.
-    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    for (;;) {
-        const int key = wakes.control.Prepare();
-        const auto left = std::chrono::duration_cast<std::chrono::microseconds>(
-            give_up - std::chrono::steady_clock::now());
-        if (static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->frontend_gpu)) != 0 || left.count() <= 0) {
-            wakes.control.Cancel();
-            break;
-        }
-        wakes.control.Wait(key, left.count());
-    }
-    if (static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->frontend_gpu)) != 1) {
-        LOG_WARNING(Render_Vulkan, "The frontend's GPU is not known");
-        return false;
-    }
-    std::memcpy(device_uuid, shared->frontend_gpu_uuid, sizeof(shared->frontend_gpu_uuid));
-    return true;
+    wakes.control.Wait(key, left.count());
+  }
+  if (static_cast<std::uint32_t>(
+          retro_atomic_load_seq_cst_int(&shared->frontend_gpu)) != 1) {
+    LOG_WARNING(Render_Vulkan, "The frontend's GPU is not known");
+    return false;
+  }
+  std::memcpy(device_uuid, shared->frontend_gpu_uuid,
+              sizeof(shared->frontend_gpu_uuid));
+  return true;
 }
 
 std::uint32_t GpuFrameImages() {
@@ -623,6 +653,11 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
 #if defined(__linux__) || defined(_WIN32)
     if (!GpuFramesWanted() || count == 0 || count > FRAME_IMAGES || (retro_atomic_load_seq_cst_int(&gpu_frames_active) != 0)) {
         return false;
+    }
+    if (shared->options.gpu_frames_api != GPU_FRAMES_API_VULKAN) {
+      // The frontend gave a Direct3D 12 device (the Direct3D 12 renderer was
+      // asked for and could not be made): it opens none of Vulkan's
+      return false;
     }
     GpuImagesMessage message{};
     message.magic = GPU_IMAGES_MAGIC;
@@ -673,6 +708,47 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
     return true;
 #else
     return false;
+#endif
+}
+
+bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
+                           std::uint32_t width, std::uint32_t height,
+                           std::uint32_t format,
+                           const std::uint8_t *adapter_luid) {
+#if defined(_WIN32)
+  if (!GpuFramesWantedDirect3D12() || count == 0 || count > FRAME_IMAGES ||
+      (retro_atomic_load_seq_cst_int(&gpu_frames_active) != 0)) {
+    return false;
+  }
+  GpuImagesMessage message{};
+  message.magic = GPU_IMAGES_MAGIC;
+  message.count = count;
+  message.width = width;
+  message.height = height;
+  message.format = format;
+  message.api = GPU_FRAMES_API_D3D12;
+  std::memcpy(message.device_uuid, adapter_luid, 8);
+  // In the shared memory; the core duplicates the handles into its own process.
+  shared->gpu_images = message;
+  std::memcpy(shared->gpu_image_handles, handles,
+              count * sizeof(std::uint64_t));
+  (void)retro_atomic_exchange_int(&shared->gpu_images_ready, 1);
+  frame_images_init(&emulator_frame_images, &shared->frame_latest,
+                    &shared->frame_held, &shared->frames_busy, FRAME_IMAGES);
+  (void)retro_atomic_exchange_int(&gpu_frames_active, 1);
+  LOG_INFO(Render,
+           "The picture is handed to the frontend on the GPU (Direct3D 12): %u "
+           "images of %ux%u",
+           count, width, height);
+  return true;
+#else
+  (void)handles;
+  (void)count;
+  (void)width;
+  (void)height;
+  (void)format;
+  (void)adapter_luid;
+  return false;
 #endif
 }
 

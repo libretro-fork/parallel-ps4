@@ -1766,9 +1766,44 @@ static void D3D12FramesNotShared(const char* why) {
     }
 }
 
+static int D3D12FramesWanted(void) {
+    return Libretro::GpuFramesWantedDirect3D12();
+}
+
+static int D3D12FrontendAdapter(uint8_t* luid) {
+    return Libretro::FrontendAdapter(luid);
+}
+
+static int D3D12GameSizePending(void) {
+    return Libretro::GameSizePending();
+}
+
+static uint32_t D3D12FrameImages(void) {
+    return Libretro::GpuFrameImages();
+}
+
+static int D3D12ShareImages(const uint64_t* handles, uint32_t count, uint32_t width,
+                            uint32_t height, uint32_t format, const uint8_t* adapter_luid) {
+    return Libretro::ShareImagesDirect3D12(handles, count, width, height, format, adapter_luid);
+}
+
+static int D3D12FramesShared(void) {
+    return Libretro::GpuFramesActive();
+}
+
+static uint32_t D3D12AcquireImage(int* generation) {
+    return Libretro::AcquireImage(*generation);
+}
+
+static void D3D12PushImage(uint32_t image, int generation, uint32_t width, uint32_t height) {
+    Libretro::PushImage(image, generation, width, height);
+}
+
 static const gpu_d3d12_host_t d3d12_host = {
-    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize, D3D12AcquireFrameSlot,
-    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,   D3D12FramesNotShared,
+    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize,     D3D12AcquireFrameSlot,
+    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,       D3D12FramesNotShared,
+    D3D12FramesWanted,     D3D12FrontendAdapter,  D3D12GameSizePending, D3D12FrameImages,
+    D3D12ShareImages,      D3D12FramesShared,     D3D12AcquireImage,    D3D12PushImage,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

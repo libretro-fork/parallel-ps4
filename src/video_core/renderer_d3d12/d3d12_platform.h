@@ -32,6 +32,9 @@
 #include <vkd3d_utils.h>
 #endif
 
+#include <stdint.h>
+#include <string.h>
+
 #include <retro_inline.h>
 
 /* An event a fence sets when the GPU has got as far as asked: what a wait for the GPU waits
@@ -72,6 +75,16 @@ static INLINE D3D12_CPU_DESCRIPTOR_HANDLE d3d12_heap_cpu_start(ID3D12DescriptorH
     D3D12_CPU_DESCRIPTOR_HANDLE start;
     ((d3d12_heap_start_fn)heap->lpVtbl->GetCPUDescriptorHandleForHeapStart)(heap, &start);
     return start;
+}
+
+/* The adapter a device is on, 8 bytes. The method is built the same way. */
+typedef LUID*(STDMETHODCALLTYPE* d3d12_adapter_luid_fn)(ID3D12Device* device, LUID* out);
+
+static INLINE void d3d12_device_adapter_luid(ID3D12Device* device, uint8_t* luid) {
+    LUID adapter;
+    memset(&adapter, 0, sizeof(adapter));
+    ((d3d12_adapter_luid_fn)device->lpVtbl->GetAdapterLuid)(device, &adapter);
+    memcpy(luid, &adapter, 8);
 }
 
 #endif

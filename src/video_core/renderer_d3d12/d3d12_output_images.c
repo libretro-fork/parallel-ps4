@@ -53,6 +53,15 @@ static D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_slot(const d3d12_output_i
     return handle;
 }
 
+static D3D12_HEAP_FLAGS d3d12_output_images_heap_flags(int shared) {
+#ifdef _WIN32
+    return shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;
+#else
+    (void)shared;
+    return D3D12_HEAP_FLAG_NONE;
+#endif
+}
+
 int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
                                uint32_t width, uint32_t height, uint32_t count,
                                DXGI_FORMAT format, int shared) {
@@ -65,12 +74,6 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
     if (count == 0 || count > D3D12_OUTPUT_IMAGES_MAX || width == 0 || height == 0) {
         return 0;
     }
-#ifndef _WIN32
-    if (shared) {
-        /* A handle another process opens is Windows' */
-        return 0;
-    }
-#endif
     memset(made, 0, sizeof(made));
     memset(handles, 0, sizeof(handles));
     memset(&heap, 0, sizeof(heap));
@@ -86,18 +89,27 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
     /* Drawn into here; and, shared, read by the frontend's device while this one goes on to
      * the next, which an image has to be made for */
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+#ifdef _WIN32
     if (shared) {
         desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
     }
+#endif
     for (i = 0; i < count && ok; i++) {
         ok = SUCCEEDED(ID3D12Device_CreateCommittedResource(
-            device->device, &heap, shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE,
+            device->device, &heap, d3d12_output_images_heap_flags(shared),
             &desc, D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void**)&made[i]));
 #ifdef _WIN32
         if (ok && shared) {
             ok = SUCCEEDED(ID3D12Device_CreateSharedHandle(
                 device->device, (ID3D12DeviceChild*)made[i], NULL, GENERIC_ALL, NULL,
                 &handles[i]));
+        }
+#else
+        /* A handle another process opens is Windows'. Where the tests run this (vkd3d)
+         * there is none: the image is a plain one and its handle a number, so that what
+         * is done with shared images is run there too */
+        if (ok && shared) {
+            handles[i] = (HANDLE)(size_t)(i + 1u);
         }
 #endif
     }

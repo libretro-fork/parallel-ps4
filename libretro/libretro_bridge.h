@@ -68,6 +68,21 @@ bool GpuFramesWanted();
 /// handed over on the GPU or the frontend's GPU is not known: the emulator then picks as usual.
 bool FrontendGpu(std::uint8_t* device_uuid);
 
+/// The same for the Direct3D 12 renderer (Windows): the frontend gave the core
+/// a Direct3D 12 device and the picture is to be handed over in it; and the
+/// adapter that device is on, by its LUID (8 bytes), waited for as FrontendGpu
+/// waits.
+bool GpuFramesWantedDirect3D12();
+bool FrontendAdapter(std::uint8_t *adapter_luid);
+
+/// The Direct3D 12 renderer's images, each with a handle the frontend's device
+/// opens it by (the core duplicates them, and they stay open). The format is
+/// DXGI's. False when they could not be sent.
+bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
+                           std::uint32_t width, std::uint32_t height,
+                           std::uint32_t format,
+                           const std::uint8_t *adapter_luid);
+
 /// How many images the emulator draws its frames into then.
 std::uint32_t GpuFrameImages();
 

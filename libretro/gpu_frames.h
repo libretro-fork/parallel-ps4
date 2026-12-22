@@ -12,16 +12,25 @@ struct SharedState;
 class SharedWake;
 }
 
-// The picture handed to the frontend on the GPU, in the frontend's process (gpu_frames.cpp):
-// the emulator's finished images are imported into the frontend's Vulkan device and shown from
-// there, in place of being read back into system memory and uploaded again. Linux and Windows,
-// and a frontend whose video driver is Vulkan.
+// The picture handed to the frontend on the GPU, in the frontend's process
+// (gpu_frames.cpp): the emulator's finished images are imported into the
+// frontend's Vulkan device and shown from there, in place of being read back
+// into system memory and uploaded again. Linux and Windows, and a frontend
+// whose video driver is Vulkan. With the emulator's Direct3D 12 renderer
+// (Windows) it is the frontend's Direct3D 12 device they are opened in instead
+// (gpu_frames_d3d12.h), and every function here does that side's part.
 namespace Libretro::GpuFrames {
 
-/// Asks the frontend for a Vulkan context, in retro_load_game, whatever its video driver: a
-/// frontend that can switches to its Vulkan driver. False when it gives none: the picture then
-/// goes through system memory as software frames.
-bool Request(retro_environment_t environment, retro_log_printf_t log);
+/// Asks the frontend for a Vulkan context, in retro_load_game, whatever its
+/// video driver: a frontend that can switches to its Vulkan driver. False when
+/// it gives none: the picture then goes through system memory as software
+/// frames. @direct3d12_renderer: the emulator draws with Direct3D 12, and it is
+/// a Direct3D 12 context that is asked for.
+bool Request(retro_environment_t environment, retro_log_printf_t log,
+             bool direct3d12_renderer);
+
+/// The context the frontend gave is Direct3D 12's.
+bool Direct3D12();
 
 /// The memory shared with the emulator, in which it is told which GPU the frontend is on, and
 /// the wake that tells it. nullptr once that memory is gone.
