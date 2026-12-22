@@ -46,7 +46,8 @@ D=src/shader_recompiler/backend/dxil
 L=libretro/libretro-common
 renderer="$R/d3d12_image.c $R/d3d12_stream_buffer.c $R/d3d12_descriptors.c $R/d3d12_ring.c
     $R/d3d12_commands.c $R/d3d12_device.c $R/d3d12_output_images.c $R/d3d12_presenter.c
-    $R/d3d12_pipeline.c $R/d3d12_pipeline_cache.c $R/d3d12_draw_state.c $R/liverpool_to_d3d12.c
+    $R/d3d12_pipeline.c $R/d3d12_pipeline_cache.c $R/d3d12_draw_state.c $R/d3d12_shader.c
+    $R/liverpool_to_d3d12.c
     $R/d3d12_guids.c src/video_core/amdgpu/viewports.c
     src/common/u64_map.c $L/encodings/encoding_xxh3.c $L/features/features_cpu.c $L/time/rtime.c"
 translator="$D/dxil_emit.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_shader.c $D/dxil_parts.c

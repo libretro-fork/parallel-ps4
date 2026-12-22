@@ -562,7 +562,8 @@ for san in address,undefined thread; do
             -Isrc -I$L/include libretro/tests/d3d12_vertex_draw_test.c \
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
-                d3d12_pipeline.c d3d12_draw_state.c liverpool_to_d3d12.c d3d12_guids.c) \
+                d3d12_pipeline.c d3d12_draw_state.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
                 dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \

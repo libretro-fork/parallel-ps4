@@ -552,6 +552,11 @@ the held/busy protocol do not change.
    the class now, null in a front alone; the Vulkan constructor does what it did, in the
    order it did it.
 
+   `d3d12_shader.c` is what such a module is for this renderer: the container and what the
+   translator said of the shader (resources, inputs, outputs), copied into one block where
+   the shader is translated. The vertex buffer draw test makes its pipeline from two of
+   them after writing over the translator's own memory.
+
    **To do, in that order:** the Direct3D 12 renderer's front made and asked at each draw;
    the draw itself with targets from
    the registers and streamed buffers, no textures (geometry on screen); the warm-up from

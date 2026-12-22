@@ -269,6 +269,7 @@ CORE_SOURCES_C += $(addprefix src/video_core/renderer_d3d12/,d3d12_commands.c d3
 	d3d12_device.c d3d12_draw_state.c d3d12_guids.c d3d12_image.c d3d12_ring.c \
 	d3d12_stream_buffer.c \
 	d3d12_output_images.c d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_presenter.c \
+	d3d12_shader.c \
 	liverpool_to_d3d12.c)
 endif
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/dxil/,dxil_bitstream.c dxil_container.c dxil_module.c \
