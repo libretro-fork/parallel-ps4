@@ -78,8 +78,19 @@ struct GpuImagesMessage {
     /// when the picture's size changes, and each frame says which set it is in
     /// (SharedState::frame_size).
     std::uint32_t set;
+    /// 1 when each of the count pictures comes with a depth image and an image of motion
+    /// vectors of the same size, for the frontend's temporal upscaler: their formats and
+    /// usage (Vulkan's values), and their allocations, the depth images' first. Their
+    /// memory's handles follow the pictures' in the same order.
+    std::uint32_t inputs;
+    std::uint32_t depth_format;
+    std::uint32_t motion_format;
+    std::uint32_t inputs_usage;
+    std::uint64_t inputs_allocation_size[2 * FRAME_IMAGES];
 };
-
+/// The handles a set of images has at most: a picture, a depth image and an image of motion
+/// vectors for each
+inline constexpr std::uint32_t FRAME_IMAGE_HANDLES = 3 * FRAME_IMAGES;
 
 inline constexpr std::size_t PATH_BYTES = 4096;
 /// The paths of a PKG game's additional content, one a line.
@@ -278,6 +289,10 @@ struct SharedState {
         std::uint32_t height;
         /// With gpu_frames: the set of images the frame's image is of (GpuImagesMessage::set)
         std::uint32_t set;
+        /// And whether the frame's depth image and its image of motion vectors were written
+        /// for it. Bit 0: they were. Bit 1: the motion vectors are all nought (the renderer
+        /// has none yet): the upscaler is told to start over at such a frame.
+        std::uint32_t inputs;
     } frame_size[FRAME_IMAGES];
 
     /// With gpu_frames: the GPU the frontend's Vulkan device is on, for the
@@ -299,7 +314,7 @@ struct SharedState {
     retro_atomic_int_t gpu_images_set;
     retro_atomic_int_t gpu_images_taken;
     GpuImagesMessage gpu_images;
-    std::uint64_t gpu_image_handles[FRAME_IMAGES];
+    std::uint64_t gpu_image_handles[FRAME_IMAGE_HANDLES];
 
     /// With gpu_frames: GPU_FRAMES_PENDING until the core has imported the emulator's images
     /// (GPU_FRAMES_SHOWN), or either side found they cannot be shared (GPU_FRAMES_FAILED): the

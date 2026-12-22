@@ -86,15 +86,26 @@ bool memory_import_enabled = false;
 bool have_message = false;
 GpuImagesMessage message{};
 static_assert(FRAME_IMAGES == 6);
-MemoryHandle memory_handles[FRAME_IMAGES] = {NO_HANDLE, NO_HANDLE, NO_HANDLE,
-                                             NO_HANDLE, NO_HANDLE, NO_HANDLE};
+// The pictures', then, when the set has them, the depth images' and the motion images'
+static_assert(FRAME_IMAGE_HANDLES == 18);
+MemoryHandle memory_handles[FRAME_IMAGE_HANDLES] = {
+    NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE,
+    NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE,
+    NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE, NO_HANDLE};
 
 struct Imported {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     retro_vulkan_image shown{};
+    // The frame's depth image and its image of motion vectors, when the set has them
+    // (GpuImagesMessage::inputs): what the frontend's temporal upscaler is handed
+    VkImage input_image[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory input_memory[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView input_view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
 };
 Imported images[FRAME_IMAGES];
+// Whether the set in use was opened with those
+bool imported_inputs = false;
 bool imported = false;
 // The set of images before this one, when the emulator has made its images again (another
 // picture size): kept while the frontend may still draw from one of them, which is until a
@@ -465,6 +476,17 @@ void DestroySet(Imported* set) {
         if (entry.memory != VK_NULL_HANDLE) {
             device_calls.FreeMemory(vulkan->device, entry.memory, nullptr);
         }
+        for (std::uint32_t kind = 0; kind < 2; ++kind) {
+            if (entry.input_view[kind] != VK_NULL_HANDLE) {
+                device_calls.DestroyImageView(vulkan->device, entry.input_view[kind], nullptr);
+            }
+            if (entry.input_image[kind] != VK_NULL_HANDLE) {
+                device_calls.DestroyImage(vulkan->device, entry.input_image[kind], nullptr);
+            }
+            if (entry.input_memory[kind] != VK_NULL_HANDLE) {
+                device_calls.FreeMemory(vulkan->device, entry.input_memory[kind], nullptr);
+            }
+        }
         entry = {};
     }
 }
@@ -489,6 +511,7 @@ void DestroyImported() {
     WaitForFrontend(images);
     DestroySet(images);
     imported = false;
+    imported_inputs = false;
 }
 
 // The set before, when the context goes or another set is retired before this one could be
@@ -518,6 +541,7 @@ void RetireImported() {
     retired_set = message.set;
     retired_frames_left = 0;
     imported = false;
+    imported_inputs = false;
 }
 
 // The frontend's GPU and driver, by their UUIDs. False where they cannot be asked for.
@@ -567,6 +591,106 @@ void TellFrontendGpu() {
     if (shared_wake) {
         shared_wake->Notify();
     }
+}
+
+// The set's depth images and images of motion vectors, opened as the pictures are. False,
+// with none of them left open, when one cannot be: the pictures are then shown as they are.
+bool ImportInputs() {
+    for (std::uint32_t kind = 0; kind < 2; ++kind) {
+        for (std::uint32_t i = 0; i < message.count; ++i) {
+            Imported& entry = images[i];
+            const std::uint32_t at = message.count * (1 + kind) + i;
+            const VkFormat format =
+                static_cast<VkFormat>(kind == 0 ? message.depth_format : message.motion_format);
+            VkExternalMemoryImageCreateInfo external{};
+            external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+            external.handleTypes = HANDLE_TYPE;
+            // The same image as the emulator's (vk_output_images.cpp, CreateSharedImages)
+            VkImageCreateInfo image_info{};
+            image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            image_info.pNext = &external;
+            image_info.imageType = VK_IMAGE_TYPE_2D;
+            image_info.format = format;
+            image_info.extent = {message.width, message.height, 1};
+            image_info.mipLevels = 1;
+            image_info.arrayLayers = 1;
+            image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+            image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image_info.usage = static_cast<VkImageUsageFlags>(message.inputs_usage);
+            image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            bool made = memory_handles[at] != NO_HANDLE &&
+                        device_calls.CreateImage(vulkan->device, &image_info, nullptr,
+                                                 &entry.input_image[kind]) == VK_SUCCESS;
+            if (made) {
+#if defined(_WIN32)
+                VkImportMemoryWin32HandleInfoKHR import{};
+                import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
+                import.handleType = HANDLE_TYPE;
+                import.handle = memory_handles[at];
+#else
+                // A copy goes in, as for the pictures: the original is kept for the next device
+                const int fd = dup(memory_handles[at]);
+                VkImportMemoryFdInfoKHR import{};
+                import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+                import.handleType = HANDLE_TYPE;
+                import.fd = fd;
+                made = fd >= 0;
+#endif
+                VkMemoryAllocateInfo allocate{};
+                allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+                allocate.pNext = &import;
+                allocate.allocationSize = message.inputs_allocation_size[message.count * kind + i];
+                allocate.memoryTypeIndex = message.memory_type;
+                if (made && device_calls.AllocateMemory(vulkan->device, &allocate, nullptr,
+                                                        &entry.input_memory[kind]) != VK_SUCCESS) {
+#if !defined(_WIN32)
+                    close(fd);
+#endif
+                    made = false;
+                }
+                made =
+                    made && device_calls.BindImageMemory(vulkan->device, entry.input_image[kind],
+                                                         entry.input_memory[kind], 0) == VK_SUCCESS;
+            }
+            if (made) {
+                VkImageViewCreateInfo view{};
+                view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                view.image = entry.input_image[kind];
+                view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view.format = format;
+                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                made = device_calls.CreateImageView(vulkan->device, &view, nullptr,
+                                                    &entry.input_view[kind]) == VK_SUCCESS;
+            }
+            if (!made) {
+                Log(RETRO_LOG_WARN,
+                    "The emulator's depth and motion images could not be opened in the "
+                    "frontend's device: frames are shown without upscaling");
+                // Made just now: nothing draws from them
+                for (std::uint32_t j = 0; j < FRAME_IMAGES; ++j) {
+                    for (std::uint32_t k = 0; k < 2; ++k) {
+                        Imported& undo = images[j];
+                        if (undo.input_view[k] != VK_NULL_HANDLE) {
+                            device_calls.DestroyImageView(vulkan->device, undo.input_view[k],
+                                                          nullptr);
+                        }
+                        if (undo.input_image[k] != VK_NULL_HANDLE) {
+                            device_calls.DestroyImage(vulkan->device, undo.input_image[k], nullptr);
+                        }
+                        if (undo.input_memory[k] != VK_NULL_HANDLE) {
+                            device_calls.FreeMemory(vulkan->device, undo.input_memory[k], nullptr);
+                        }
+                        undo.input_view[k] = VK_NULL_HANDLE;
+                        undo.input_image[k] = VK_NULL_HANDLE;
+                        undo.input_memory[k] = VK_NULL_HANDLE;
+                    }
+                }
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void Import() {
@@ -671,6 +795,7 @@ void Import() {
         entry.shown.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     imported = true;
+    imported_inputs = message.inputs != 0 && ImportInputs();
     if (shared_state) {
         retro_atomic_store_release_int(&shared_state->gpu_frames_state, GPU_FRAMES_SHOWN);
     }
@@ -1028,7 +1153,8 @@ void Receive(int, void* emulator_process) {
         CloseMemoryHandles();
     }
     // The handles are the emulator's: duplicated into this process, they are the core's.
-    for (std::uint32_t i = 0; i < received.count; ++i) {
+    const std::uint32_t handle_count = received.inputs ? received.count * 3 : received.count;
+    for (std::uint32_t i = 0; i < handle_count; ++i) {
         const HANDLE theirs = reinterpret_cast<HANDLE>(
             static_cast<std::uintptr_t>(shared_state->gpu_image_handles[i]));
         if (!DuplicateHandle(static_cast<HANDLE>(emulator_process), theirs, GetCurrentProcess(),
@@ -1062,7 +1188,7 @@ void Receive(int socket, void*) {
     }
     GpuImagesMessage received{};
     iovec data{&received, sizeof(received)};
-    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * FRAME_IMAGES)];
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * FRAME_IMAGE_HANDLES)];
     msghdr header{};
     header.msg_iov = &data;
     header.msg_iovlen = 1;
@@ -1072,7 +1198,7 @@ void Receive(int socket, void*) {
     if (size < 0) {
         return;
     }
-    int fds[FRAME_IMAGES];
+    int fds[FRAME_IMAGE_HANDLES];
     std::uint32_t fd_count = 0;
     for (cmsghdr* part = CMSG_FIRSTHDR(&header); part; part = CMSG_NXTHDR(&header, part)) {
         if (part->cmsg_level != SOL_SOCKET || part->cmsg_type != SCM_RIGHTS) {
@@ -1083,7 +1209,7 @@ void Receive(int socket, void*) {
         for (std::uint32_t i = 0; i < count; ++i) {
             int fd = -1;
             std::memcpy(&fd, CMSG_DATA(part) + i * sizeof(int), sizeof(int));
-            if (fd_count < FRAME_IMAGES) {
+            if (fd_count < FRAME_IMAGE_HANDLES) {
                 fds[fd_count++] = fd;
             } else {
                 close(fd);
@@ -1091,7 +1217,8 @@ void Receive(int socket, void*) {
         }
     }
     if (size != static_cast<ssize_t>(sizeof(received)) || received.magic != GPU_IMAGES_MAGIC ||
-        received.count == 0 || received.count > FRAME_IMAGES || fd_count != received.count) {
+        received.count == 0 || received.count > FRAME_IMAGES ||
+        fd_count != (received.inputs ? received.count * 3 : received.count)) {
         for (std::uint32_t i = 0; i < fd_count; ++i) {
             close(fds[i]);
         }
@@ -1125,8 +1252,8 @@ bool HasSet(std::uint32_t set) {
     return (imported && set == message.set) || (have_retired && set == retired_set);
 }
 
-void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, bool have_frame,
-          unsigned width, unsigned height) {
+void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, std::uint32_t inputs,
+          bool have_frame, unsigned width, unsigned height) {
     if (!video) {
         return;
     }
@@ -1146,6 +1273,30 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, bo
         // Nothing to show yet: the frontend draws what it drew last.
         video(nullptr, width, height, 0);
         return;
+    }
+    // What the frontend's temporal upscaler takes beside the picture, before the picture: a
+    // frame of the set in use that has them. Any other frame is shown as it is, and the
+    // upscaler starts over at the next it is given.
+    if (gpu_upscaler_active()) {
+        gpu_upscaler_frame_t frame{};
+        if (current && imported_inputs && (inputs & 1u) != 0) {
+            const Imported& entry = images[slot];
+            frame.depth.image = reinterpret_cast<std::uint64_t>(entry.input_image[0]);
+            frame.depth.view = reinterpret_cast<std::uint64_t>(entry.input_view[0]);
+            frame.depth.format = message.depth_format;
+            frame.depth.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            frame.depth.width = message.width;
+            frame.depth.height = message.height;
+            frame.motion_vectors.image = reinterpret_cast<std::uint64_t>(entry.input_image[1]);
+            frame.motion_vectors.view = reinterpret_cast<std::uint64_t>(entry.input_view[1]);
+            frame.motion_vectors.format = message.motion_format;
+            frame.motion_vectors.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            frame.motion_vectors.width = message.width;
+            frame.motion_vectors.height = message.height;
+            // Motion vectors that are all nought are no history to build on
+            frame.flags = (inputs & 2u) != 0 ? RETRO_HW_UPSCALER_RESET : 0u;
+        }
+        (void)gpu_upscaler_submit(&frame);
     }
     vulkan->set_image(vulkan->handle, &from[slot].shown, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
     video(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
@@ -1308,7 +1459,8 @@ void Receive(int, void*) {}
 bool HasSet(std::uint32_t) {
     return false;
 }
-void Show(retro_video_refresh_t, std::uint32_t, std::uint32_t, bool, unsigned, unsigned) {}
+void Show(retro_video_refresh_t, std::uint32_t, std::uint32_t, std::uint32_t, bool, unsigned,
+          unsigned) {}
 void ShowPixels(retro_video_refresh_t, const void*, unsigned, unsigned) {}
 void SetTenBitPixels(bool) {}
 bool Shared() {

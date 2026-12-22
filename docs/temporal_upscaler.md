@@ -100,11 +100,18 @@ Three ways of getting motion vectors were weighed, each read against the code.
      **Not run:** the build machine's software Vulkan driver has no memory another device
      can open, so there frames go through system memory and none of this is reached.
      **Not done:** the same for the Direct3D 12 renderer's images, which are made once.
-   - *A set is three images a slot*: the picture, the depth (one float a pixel) and the
-     motion vectors (two half floats), the last two only while an upscaler takes the
-     frames. What a frame says of itself (flags, frame time) goes beside its size.
-   - The core hands them over (`gpu_upscaler_submit`). Motion vectors nought and the
-     upscaler told to start over at every frame, until they are real.
+   - **In the tree: a set is three images a slot** (Vulkan). A set made while frames are
+     drawn for the upscaler has, for each picture, a depth image (one float a pixel) and
+     an image of motion vectors (two half floats) of the picture's size, made shareable
+     and sent with the pictures; a device that will not make them shares the pictures
+     alone. A frame says what was written of them (`SharedState::frame_size`). The core
+     opens them in the frontend's device and, while an upscaler takes the frames, hands
+     them over before the picture (`gpu_upscaler_submit`), each named as the interface
+     names a Vulkan image.
+     **For now the emulator writes nothing real into them**: the depth is the far plane's
+     everywhere and the motion nought, the frame says so, and the upscaler is told to
+     start over at each such frame. Real depth is step 4, real motion step 6.
+     **Not run**, for the reason above. **Not done:** the Direct3D 12 renderer's.
 4. The frame's main depth target chosen and copied.
    - **In the tree: the choice** (`amdgpu/depth_pick.c`, C89, for both renderers). The
      depth-writing draws of a frame are counted by the target they go into; the picture's

@@ -41,8 +41,8 @@ void SetShared(SharedState* shared, SharedWake* wake);
 void Receive(int socket, void* emulator_process);
 
 /// Shows the image in a slot, or the last one again when there is none to show yet.
-void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, bool have_frame,
-          unsigned width, unsigned height);
+void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, std::uint32_t inputs,
+          bool have_frame, unsigned width, unsigned height);
 /// Whether a frame in an image of @set (SharedState::frame_size) can be shown: the set is the
 /// one opened in the frontend's device, or the one before it, still kept. A frame of a set
 /// the emulator has only just sent is taken at a later retro_run.

@@ -89,6 +89,14 @@ retro_atomic_int_t gpu_image_frame_set[Libretro::FRAME_IMAGES];
 // The picture's size was changed for the frontend's upscaler: the shared images may be made
 // again for it (GpuFramesRestart)
 retro_atomic_int_t gpu_restart_wanted{0};
+// The picture's size while frames are made for the frontend's upscaler, packed as the game's
+// size is; 0 while they are not (UpscalerRefresh)
+retro_atomic_int_t upscaler_picture{0};
+// What ShareImageInputs said of the set ShareImages is about to send
+bool share_inputs = false;
+std::uint32_t share_depth_format = 0;
+std::uint32_t share_motion_format = 0;
+std::uint32_t share_inputs_usage = 0;
 
 // Resolution: Default (SetGameSize): the game's size, packed as width << 16 | height, and
 // whether the presenter has taken it
@@ -567,6 +575,7 @@ static void UpscalerRefresh() {
         if (now != wanted) {
             const bool was = wanted != 0;
             wanted = now;
+            (void)retro_atomic_exchange_int(&upscaler_picture, static_cast<int>(now));
             (void)retro_atomic_exchange_int(&gpu_restart_wanted, 1);
             if (now != 0) {
                 LOG_INFO(Render, "The picture is made %ux%u for the frontend's upscaler",
@@ -761,31 +770,44 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
     std::memcpy(message.allocation_size, allocation_sizes, count * sizeof(std::uint64_t));
     std::memcpy(message.device_uuid, device_uuid, sizeof(message.device_uuid));
     std::memcpy(message.driver_uuid, driver_uuid, sizeof(message.driver_uuid));
+    // With a depth image and an image of motion vectors each (ShareImageInputs): their
+    // handles and sizes follow the pictures'
+    const bool inputs = share_inputs;
+    share_inputs = false;
+    const std::uint32_t handle_count = inputs ? count * 3 : count;
+    if (inputs) {
+        message.inputs = 1;
+        message.depth_format = share_depth_format;
+        message.motion_format = share_motion_format;
+        message.inputs_usage = share_inputs_usage;
+        std::memcpy(message.inputs_allocation_size, allocation_sizes + count,
+                    2 * count * sizeof(std::uint64_t));
+    }
     const int set = retro_atomic_load_seq_cst_int(&gpu_images_sets) + 1;
     message.set = static_cast<std::uint32_t>(set);
 
 #if defined(_WIN32)
     // In the shared memory; the core duplicates the handles into its own process.
     shared->gpu_images = message;
-    std::memcpy(shared->gpu_image_handles, memory_handles, count * sizeof(std::uint64_t));
+    std::memcpy(shared->gpu_image_handles, memory_handles, handle_count * sizeof(std::uint64_t));
     (void)retro_atomic_exchange_int(&shared->gpu_images_ready, 1);
 #else
-    int descriptors[FRAME_IMAGES];
-    for (std::uint32_t i = 0; i < count; ++i) {
+    int descriptors[FRAME_IMAGE_HANDLES];
+    for (std::uint32_t i = 0; i < handle_count; ++i) {
         descriptors[i] = static_cast<int>(memory_handles[i]);
     }
     iovec data{&message, sizeof(message)};
-    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * FRAME_IMAGES)]{};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * FRAME_IMAGE_HANDLES)]{};
     msghdr header{};
     header.msg_iov = &data;
     header.msg_iovlen = 1;
     header.msg_control = control;
-    header.msg_controllen = CMSG_SPACE(sizeof(int) * count);
+    header.msg_controllen = CMSG_SPACE(sizeof(int) * handle_count);
     cmsghdr* part = CMSG_FIRSTHDR(&header);
     part->cmsg_level = SOL_SOCKET;
     part->cmsg_type = SCM_RIGHTS;
-    part->cmsg_len = CMSG_LEN(sizeof(int) * count);
-    std::memcpy(CMSG_DATA(part), descriptors, sizeof(int) * count);
+    part->cmsg_len = CMSG_LEN(sizeof(int) * handle_count);
+    std::memcpy(CMSG_DATA(part), descriptors, sizeof(int) * handle_count);
     if (sendmsg(shared->options.gpu_socket, &header, MSG_NOSIGNAL) !=
         static_cast<ssize_t>(sizeof(message))) {
         LOG_ERROR(Render_Vulkan, "The images could not be sent to the frontend: %s",
@@ -902,7 +924,7 @@ int GpuFramesRestart() {
 #if defined(_WIN32)
     // The handles of the set before stayed open for the core to duplicate, which it has
     // done: closed now, or the memory of that set would never be freed
-    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
+    for (std::uint32_t i = 0; i < FRAME_IMAGE_HANDLES; ++i) {
         if (shared->gpu_image_handles[i] != 0) {
             CloseImageMemory(shared->gpu_image_handles[i]);
             shared->gpu_image_handles[i] = 0;
@@ -918,20 +940,33 @@ void RetryGameSize() {
     (void)retro_atomic_exchange_int(&game_size_new, 1);
 }
 
-void PushImage(std::uint32_t image, int generation, std::uint32_t width,
-               std::uint32_t height) {
-  if (!shared || image >= FRAME_IMAGES ||
-      !frame_images_publish(&emulator_frame_images, image, generation)) {
-    // A newer frame took its image over: that one is published once it is done
-    return;
-  }
-  shared->frame_size[image].width = width;
-  shared->frame_size[image].height = height;
-  // The frame that is this image's now is the one acquired last for it
-  shared->frame_size[image].set =
-      static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&gpu_image_frame_set[image]));
-  frame_images_published(&emulator_frame_images, image);
-  (void)retro_atomic_exchange_int(&frame_seen, 1);
+bool UpscalerPicture() {
+    return retro_atomic_load_seq_cst_int(&upscaler_picture) != 0;
+}
+
+void ShareImageInputs(std::uint32_t depth_format, std::uint32_t motion_format,
+                      std::uint32_t usage) {
+    share_inputs = true;
+    share_depth_format = depth_format;
+    share_motion_format = motion_format;
+    share_inputs_usage = usage;
+}
+
+void PushImage(std::uint32_t image, int generation, std::uint32_t width, std::uint32_t height,
+               std::uint32_t inputs) {
+    if (!shared || image >= FRAME_IMAGES ||
+        !frame_images_publish(&emulator_frame_images, image, generation)) {
+        // A newer frame took its image over: that one is published once it is done
+        return;
+    }
+    shared->frame_size[image].width = width;
+    shared->frame_size[image].height = height;
+    // The frame that is this image's now is the one acquired last for it
+    shared->frame_size[image].set =
+        static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&gpu_image_frame_set[image]));
+    shared->frame_size[image].inputs = inputs;
+    frame_images_published(&emulator_frame_images, image);
+    (void)retro_atomic_exchange_int(&frame_seen, 1);
 }
 
 void ApplyCoreOptions() {

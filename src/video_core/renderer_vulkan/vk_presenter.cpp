@@ -1005,6 +1005,34 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0,
                              nullptr, 0, nullptr, 1, &post_barrier);
     }
+    // What the frontend's temporal upscaler is handed beside the picture. The renderer has
+    // no depth or motion vectors of its own for it yet: the depth is the far plane's
+    // everywhere and the motion nought, and the frame says so (the upscaler starts over at
+    // each such frame).
+    u32 frame_inputs = 0;
+    if (Libretro::GpuFramesActive() && output_images.HasInputs()) {
+        const VkImage inputs[2] = {output_images.DepthImage(), output_images.MotionImage()};
+        const VkClearColorValue cleared[2] = {{{1.0f, 0.0f, 0.0f, 0.0f}},
+                                              {{0.0f, 0.0f, 0.0f, 0.0f}}};
+        const VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        for (u32 kind = 0; kind < 2; ++kind) {
+            const VkImageMemoryBarrier to_clear =
+                ImageBarrier(inputs[kind], VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
+                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1);
+            vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &to_clear);
+            vkCmdClearColorImage(cmdbuf, inputs[kind], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &cleared[kind], 1, &whole);
+            const VkImageMemoryBarrier to_read = ImageBarrier(
+                inputs[kind], VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_NONE,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1);
+            vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &to_read);
+        }
+        frame_inputs = 1u | 2u;
+    }
     if (emu_settings_get_vkhost_markers()) {
         vkCmdEndDebugUtilsLabelEXT(cmdbuf);
     }
@@ -1014,8 +1042,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         // The frame is the image: published once the GPU has drawn it.
         scheduler.DeferPriorityOperation(
             [image = output_images.Index(), generation = output_images.Generation(),
-             width = extent.width,
-             height = extent.height]() { Libretro::PushImage(image, generation, width, height); });
+             width = extent.width, height = extent.height, frame_inputs]() {
+                Libretro::PushImage(image, generation, width, height, frame_inputs);
+            });
     }
     if (frame_readback && frame_slot.buffer) {
         // In the shared memory already: published once the GPU has written it

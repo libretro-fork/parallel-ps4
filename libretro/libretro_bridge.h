@@ -95,6 +95,15 @@ bool ExportImageMemory(void* device, std::uint64_t memory, void* get_device_proc
 /// Lets go of such a handle.
 void CloseImageMemory(std::uint64_t handle);
 
+/// Whether frames are being made for the frontend's temporal upscaler: the shared images are
+/// then made with a depth image and an image of motion vectors each.
+bool UpscalerPicture();
+/// Before ShareImages, when the set has those: their formats and usage (Vulkan's values) and
+/// their allocations, the @count depth images' first, then the motion images'. The handles
+/// and sizes ShareImages is then given are 3 * @count: the pictures', the depth images', the
+/// motion images'. For that one call.
+void ShareImageInputs(std::uint32_t depth_format, std::uint32_t motion_format, std::uint32_t usage);
+
 /// The images that stand in for a swapchain, made of exportable memory: a handle to each one's
 /// memory (ExportImageMemory). On Linux they are sent and can be closed afterwards; on Windows
 /// the core duplicates them later, and they stay open. The format and usage are Vulkan's
@@ -127,9 +136,11 @@ void GpuFramesFailed(const char* why);
 std::uint32_t AcquireImage(int &generation);
 
 /// A frame is finished in an image, the GPU's work on it done: published unless
-/// a newer frame took the image over. Called from the renderer.
-void PushImage(std::uint32_t image, int generation, std::uint32_t width,
-               std::uint32_t height);
+/// a newer frame took the image over. Called from the renderer. @inputs: what
+/// was written of the frame's depth image and its image of motion vectors
+/// (SharedState::frame_size), 0 for nothing.
+void PushImage(std::uint32_t image, int generation, std::uint32_t width, std::uint32_t height,
+               std::uint32_t inputs = 0);
 
 /// A pad's motors, 0 to 255 each, as the game set them. The pad is the controller's index.
 void SetRumble(std::uint32_t pad, std::uint8_t small_motor, std::uint8_t large_motor);

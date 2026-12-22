@@ -42,6 +42,11 @@ void OutputImages::DestroySet(VkDevice device, const Set& set) {
         vkDestroyImageView(device, set.views[i], nullptr);
         vkDestroyImage(device, set.images[i], nullptr);
         vkFreeMemory(device, set.memory[i], nullptr);
+        for (u32 kind = 0; kind < 2 && set.has_inputs; ++kind) {
+            vkDestroyImageView(device, set.input_views[kind][i], nullptr);
+            vkDestroyImage(device, set.input_images[kind][i], nullptr);
+            vkFreeMemory(device, set.input_memory[kind][i], nullptr);
+        }
     }
 }
 
@@ -55,7 +60,17 @@ OutputImages::Set OutputImages::Take() {
         images[i] = VK_NULL_HANDLE;
         views[i] = VK_NULL_HANDLE;
         memory[i] = VK_NULL_HANDLE;
+        for (u32 kind = 0; kind < 2; ++kind) {
+            set.input_images[kind][i] = input_images[kind][i];
+            set.input_views[kind][i] = input_views[kind][i];
+            set.input_memory[kind][i] = input_memory[kind][i];
+            input_images[kind][i] = VK_NULL_HANDLE;
+            input_views[kind][i] = VK_NULL_HANDLE;
+            input_memory[kind][i] = VK_NULL_HANDLE;
+        }
     }
+    set.has_inputs = has_inputs;
+    has_inputs = false;
     count = 0;
     return set;
 }
@@ -81,8 +96,13 @@ void OutputImages::Create(u32 width, u32 height, Scheduler& scheduler) {
     // The images so far, destroyed once the GPU has drawn the last frame into them: the
     // frames already submitted go on without waiting
     if (count != 0) {
-        scheduler.DeferOperation(
-            [device = device, set = Take()] { OutputImages::DestroySet(device, set); });
+        // (kept apart from the operation, which has room for a few words: this happens when
+        // the picture's size changes, not as frames are drawn)
+        Set* const old = new Set(Take());
+        scheduler.DeferOperation([device = device, old] {
+            OutputImages::DestroySet(device, *old);
+            delete old;
+        });
     }
 
     extent = VkExtent2D{width > 1 ? width : 1u, height > 1 ? height : 1u};
@@ -104,15 +124,16 @@ void OutputImages::Acquire() {
     index = Libretro::GpuFramesActive() ? Libretro::AcquireImage(generation) : (index + 1) % count;
 }
 
-bool OutputImages::CreateImage(u32 i, const VkImageCreateInfo& image_ci, const void* allocate_next,
+bool OutputImages::CreateImage(VkImage& image, VkDeviceMemory& image_memory,
+                               const VkImageCreateInfo& image_ci, const void* allocate_next,
                                VkDeviceSize* out_size) {
-    VkResult result = vkCreateImage(device, &image_ci, nullptr, &images[i]);
+    VkResult result = vkCreateImage(device, &image_ci, nullptr, &image);
     if (result != VK_SUCCESS) {
         LOG_WARNING(Render_Vulkan, "No image for the frames: %s", ResultName(result));
         return false;
     }
     VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(device, images[i], &requirements);
+    vkGetImageMemoryRequirements(device, image, &requirements);
     if (memory_type == ~0u) {
         VkPhysicalDeviceMemoryProperties memory_properties;
         vkGetPhysicalDeviceMemoryProperties(instance.GetPhysicalDevice(), &memory_properties);
@@ -135,12 +156,12 @@ bool OutputImages::CreateImage(u32 i, const VkImageCreateInfo& image_ci, const v
         .allocationSize = requirements.size,
         .memoryTypeIndex = memory_type,
     };
-    result = vkAllocateMemory(device, &allocate_info, nullptr, &memory[i]);
+    result = vkAllocateMemory(device, &allocate_info, nullptr, &image_memory);
     if (result != VK_SUCCESS) {
         LOG_WARNING(Render_Vulkan, "No memory for the frames' images: %s", ResultName(result));
         return false;
     }
-    result = vkBindImageMemory(device, images[i], memory[i], 0);
+    result = vkBindImageMemory(device, image, image_memory, 0);
     if (result != VK_SUCCESS) {
         LOG_WARNING(Render_Vulkan, "The frames' image memory could not be bound: %s",
                     ResultName(result));
@@ -205,9 +226,11 @@ bool OutputImages::CreateSharedImages() {
         }
     }
 
-    u64 handles[MaxCount]{};
-    u64 sizes[MaxCount]{};
+    // The pictures', then, when the set has them, the depth images' and the motion images'
+    u64 handles[3 * MaxCount]{};
+    u64 sizes[3 * MaxCount]{};
     u32 num_handles = 0;
+    u32 num_input_handles = 0;
     bool made = true;
     for (u32 i = 0; i < count && made; ++i) {
         const VkExternalMemoryImageCreateInfo external_info = {
@@ -233,7 +256,7 @@ bool OutputImages::CreateSharedImages() {
             .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type),
         };
         VkDeviceSize size = 0;
-        made = CreateImage(i, image_ci, &export_info, &size);
+        made = CreateImage(images[i], memory[i], image_ci, &export_info, &size);
         if (made) {
             made = Libretro::ExportImageMemory(device, reinterpret_cast<u64>(memory[i]),
                                                reinterpret_cast<void*>(vkGetDeviceProcAddr),
@@ -246,7 +269,76 @@ bool OutputImages::CreateSharedImages() {
         }
     }
 
+    // While frames are made for the frontend's temporal upscaler: a depth image and an image
+    // of motion vectors for each picture, shared the same way. A device that will not make
+    // them shareable shares the pictures alone, and the frames are shown without upscaling.
+    bool inputs = made && Libretro::UpscalerPicture();
+    const VkImageUsageFlags inputs_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                           VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                           VK_IMAGE_USAGE_SAMPLED_BIT;
+    for (u32 kind = 0; kind < 2 && inputs; ++kind) {
+        for (u32 i = 0; i < count && inputs; ++i) {
+            const VkExternalMemoryImageCreateInfo external_info = {
+                .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type),
+            };
+            const VkImageCreateInfo image_ci = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = &external_info,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = kind == 0 ? DepthFormat : MotionFormat,
+                .extent = {extent.width, extent.height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = inputs_usage,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+            const VkExportMemoryAllocateInfo export_info = {
+                .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type),
+            };
+            VkDeviceSize size = 0;
+            inputs =
+                CreateImage(input_images[kind][i], input_memory[kind][i], image_ci, &export_info,
+                            &size) &&
+                Libretro::ExportImageMemory(device, reinterpret_cast<u64>(input_memory[kind][i]),
+                                            reinterpret_cast<void*>(vkGetDeviceProcAddr),
+                                            handles[count + num_input_handles]);
+            if (inputs) {
+                sizes[count + num_input_handles++] = size;
+            }
+        }
+    }
+    if (made && !inputs) {
+        // None, or not all of them: the pictures alone
+        for (u32 i = 0; i < num_input_handles; ++i) {
+            Libretro::CloseImageMemory(handles[count + i]);
+        }
+        num_input_handles = 0;
+        for (u32 kind = 0; kind < 2; ++kind) {
+            for (u32 i = 0; i < count; ++i) {
+                if (input_images[kind][i] != VK_NULL_HANDLE) {
+                    vkDestroyImage(device, input_images[kind][i], nullptr);
+                    input_images[kind][i] = VK_NULL_HANDLE;
+                }
+                if (input_memory[kind][i] != VK_NULL_HANDLE) {
+                    vkFreeMemory(device, input_memory[kind][i], nullptr);
+                    input_memory[kind][i] = VK_NULL_HANDLE;
+                }
+            }
+        }
+    }
+    has_inputs = inputs;
+
     if (made) {
+        if (inputs) {
+            Libretro::ShareImageInputs(static_cast<u32>(DepthFormat),
+                                       static_cast<u32>(MotionFormat),
+                                       static_cast<u32>(inputs_usage));
+        }
         VkPhysicalDeviceIDProperties ids = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
         };
@@ -264,6 +356,9 @@ bool OutputImages::CreateSharedImages() {
         for (u32 i = 0; i < num_handles; ++i) {
             Libretro::CloseImageMemory(handles[i]);
         }
+        for (u32 i = 0; i < num_input_handles; ++i) {
+            Libretro::CloseImageMemory(handles[count + i]);
+        }
         // Made just now: the GPU has never seen them
         DestroySet(device, Take());
         memory_type = ~0u;
@@ -274,6 +369,9 @@ bool OutputImages::CreateSharedImages() {
     // duplicates them from this process later, so they stay open.
     for (u32 i = 0; i < num_handles; ++i) {
         Libretro::CloseImageMemory(handles[i]);
+    }
+    for (u32 i = 0; i < num_input_handles; ++i) {
+        Libretro::CloseImageMemory(handles[count + i]);
     }
 #endif
     return true;
@@ -299,7 +397,7 @@ void OutputImages::CreateOffscreenImages() {
     };
     for (u32 i = 0; i < count; ++i) {
         VkDeviceSize size = 0;
-        const bool made = CreateImage(i, image_ci, nullptr, &size);
+        const bool made = CreateImage(images[i], memory[i], image_ci, nullptr, &size);
         ASSERT_MSG(made, "No offscreen image for the frames");
     }
 }
@@ -323,6 +421,26 @@ void OutputImages::CreateViews() {
         ASSERT_MSG(result == VK_SUCCESS, "Failed to create image view: %s", ResultName(result));
         SetObjectName(vk_device, images[i], "Output Image %u", i);
         SetObjectName(vk_device, views[i], "Output ImageView %u", i);
+        for (u32 kind = 0; kind < 2 && has_inputs; ++kind) {
+            const VkImageViewCreateInfo input_view_ci = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = input_images[kind][i],
+                .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                .format = kind == 0 ? DepthFormat : MotionFormat,
+                .subresourceRange =
+                    {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .levelCount = 1,
+                        .layerCount = 1,
+                    },
+            };
+            const VkResult input_result =
+                vkCreateImageView(device, &input_view_ci, nullptr, &input_views[kind][i]);
+            ASSERT_MSG(input_result == VK_SUCCESS, "Failed to create image view: %s",
+                       ResultName(input_result));
+            SetObjectName(vk_device, input_images[kind][i],
+                          kind == 0 ? "Output Depth %u" : "Output Motion %u", i);
+        }
     }
 }
 

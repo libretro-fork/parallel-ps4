@@ -65,6 +65,21 @@ public:
         return index;
     }
 
+    /// What the frontend's temporal upscaler is handed beside each picture, when the images
+    /// are shared and were made while frames are drawn for it: a depth image (one float a
+    /// pixel) and an image of motion vectors (two half floats), of the picture's size
+    static constexpr VkFormat DepthFormat = VK_FORMAT_R32_SFLOAT;
+    static constexpr VkFormat MotionFormat = VK_FORMAT_R16G16_SFLOAT;
+    bool HasInputs() const {
+        return has_inputs;
+    }
+    VkImage DepthImage() const {
+        return input_images[0][index];
+    }
+    VkImage MotionImage() const {
+        return input_images[1][index];
+    }
+
     /// The frame's generation in the image shared with the frontend (Libretro::AcquireImage)
     int Generation() const {
         return generation;
@@ -76,7 +91,11 @@ private:
         VkImage images[MaxCount];
         VkImageView views[MaxCount];
         VkDeviceMemory memory[MaxCount];
+        VkImage input_images[2][MaxCount];
+        VkImageView input_views[2][MaxCount];
+        VkDeviceMemory input_memory[2][MaxCount];
         u32 count;
+        bool has_inputs;
     };
 
     /// Destroys the images, views and memory of @set
@@ -96,9 +115,11 @@ private:
     /// made the plain way
     bool CreateSharedImages();
 
-    /// Makes images[@i] from @image_ci on device-local memory of its own, the allocation
-    /// chained to @allocate_next, its size into *@out_size. False when that cannot be done.
-    bool CreateImage(u32 i, const VkImageCreateInfo& image_ci, const void* allocate_next,
+    /// Makes @image from @image_ci on device-local memory of its own (@image_memory), the
+    /// allocation chained to @allocate_next, its size into *@out_size. False when that
+    /// cannot be done.
+    bool CreateImage(VkImage& image, VkDeviceMemory& image_memory,
+                     const VkImageCreateInfo& image_ci, const void* allocate_next,
                      VkDeviceSize* out_size);
 
     const Instance& instance;
@@ -108,6 +129,11 @@ private:
     VkImage images[MaxCount]{};
     VkImageView views[MaxCount]{};
     VkDeviceMemory memory[MaxCount]{};
+    /// The depth images and the images of motion vectors, when the set has them
+    VkImage input_images[2][MaxCount]{};
+    VkImageView input_views[2][MaxCount]{};
+    VkDeviceMemory input_memory[2][MaxCount]{};
+    bool has_inputs = false;
     u32 count = 0;
     u32 index = 0;
     int generation = 0;
