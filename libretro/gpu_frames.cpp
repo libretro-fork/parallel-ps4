@@ -1294,7 +1294,8 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, st
             frame.motion_vectors.width = message.width;
             frame.motion_vectors.height = message.height;
             // Motion vectors that are all nought are no history to build on
-            frame.flags = (inputs & 2u) != 0 ? RETRO_HW_UPSCALER_RESET : 0u;
+            frame.flags = ((inputs & 2u) != 0 ? RETRO_HW_UPSCALER_RESET : 0u) |
+                          ((inputs & 4u) != 0 ? RETRO_HW_UPSCALER_DEPTH_INVERTED : 0u);
         }
         (void)gpu_upscaler_submit(&frame);
     }

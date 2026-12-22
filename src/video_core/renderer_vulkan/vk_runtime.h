@@ -82,6 +82,11 @@ public:
                           VkColorComponentFlags write_mask, u32 sample, u32 src_layer,
                           u32 dst_layer);
 
+    /// The depth of @src's first layer (its first sample, if it has more) into @dst, an
+    /// R32_SFLOAT image of @src's size on the GPU that is not the game's: whatever @dst held
+    /// goes, and it is left to be copied from
+    void CopyDepthToFrame(VideoCore::Image* src, VkImage dst);
+
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 
     void AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,

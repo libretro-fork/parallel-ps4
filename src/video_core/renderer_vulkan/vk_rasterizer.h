@@ -122,14 +122,14 @@ public:
     void OnFlip();
 
     /// While frames are made for the frontend's temporal upscaler: the depth target that is
-    /// the picture's, as of the frame the game last finished (amdgpu/depth_pick.h). Its
-    /// address in the game's memory, 0 for none, and the image it was last bound as, which
-    /// is none until a frame after it was chosen.
+    /// the picture's, as of the frame the game last finished (amdgpu/depth_pick.h): its
+    /// address in the game's memory, 0 for none
     u64 FrameDepthAddress() const {
         return frame_depth_address;
     }
-    VideoCore::ImageId FrameDepthImage() const {
-        return frame_depth_image;
+    /// Whether its depth is 1 at the near plane and 0 at the far one
+    bool FrameDepthInverted() const {
+        return depth_pick.inverted != 0;
     }
 
     /// The draw pipe (docs/draw_pipe.md), with the Draw Pipe option: the GPU thread (stage
@@ -479,13 +479,11 @@ private:
     depth_pick_t depth_pick{};
     bool depth_counting{};
     // The depth target of the pass being drawn: its address, its size as the game has it,
-    // and its image (BeginRendering, kept while the pass is the same)
+    // kept while the pass is the same (BeginRendering)
     u64 bound_depth_address{};
     u32 bound_depth_width{};
     u32 bound_depth_height{};
-    VideoCore::ImageId bound_depth_image{};
     u64 frame_depth_address{};
-    VideoCore::ImageId frame_depth_image{};
     // The scale the bound targets are made at on the GPU (Image::scale_num / scale_den),
     // which the viewports and scissors follow
     /// With precise readbacks the GPU is given what has been recorded every so many draws and

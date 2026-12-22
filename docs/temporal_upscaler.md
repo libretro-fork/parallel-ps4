@@ -108,9 +108,8 @@ Three ways of getting motion vectors were weighed, each read against the code.
      opens them in the frontend's device and, while an upscaler takes the frames, hands
      them over before the picture (`gpu_upscaler_submit`), each named as the interface
      names a Vulkan image.
-     **For now the emulator writes nothing real into them**: the depth is the far plane's
-     everywhere and the motion nought, the frame says so, and the upscaler is told to
-     start over at each such frame. Real depth is step 4, real motion step 6.
+     **The motion is nought for now**, the frame says so, and the upscaler is told to
+     start over at each such frame: real motion is step 6. The depth is real (step 4).
      **Not run**, for the reason above. **Not done:** the Direct3D 12 renderer's.
 4. The frame's main depth target chosen and copied.
    - **In the tree: the choice** (`amdgpu/depth_pick.c`, C89, for both renderers). The
@@ -123,12 +122,21 @@ Three ways of getting motion vectors were weighed, each read against the code.
      upscaler, each draw that writes depth is counted by the depth target of its pass (the
      target's address and its size as the game has it), on the thread that records the
      draws; when the game finishes a frame the picture's is chosen, against the size of
-     the game's video out buffers, and kept with the image it was last bound as
-     (`Rasterizer::FrameDepthAddress`, `FrameDepthImage`). A draw costs one untaken branch
+     the game's video out buffers (`Rasterizer::FrameDepthAddress`). Which way its depth
+     runs is told by its draws' depth tests: most of a game's pass with a greater depth
+     when the near plane is at 1. A draw costs one untaken branch
      while no upscaler takes the frames. Not run.
-   - To do: the copy of the chosen target into the frame's shared depth image (a depth
-     image cannot be copied into a colour one directly: through a buffer, or a pass of the
-     core's own).
+   - **In the tree: the copy** (Vulkan). As the game's frame is prepared, the depth buffer
+     the game has at the chosen address is looked up and drawn into a float image that
+     goes with the frame (`Presenter::PrepareFrameDepth`, with the depth-to-colour shader
+     the renderer had: 16 or 32 bits, its first sample when it has more). When the frame
+     is presented it is copied into the shared depth image where the picture is, each pixel
+     the nearest of the game's; around the picture, and with no depth buffer or a splash
+     screen, the far plane. The frame says when depth is 1 at the near plane.
+     The shader is run by the suite on the software driver for these formats; the rest is
+     **not run**. Known limit: what is copied is what the depth buffer holds when the frame
+     is finished. A game that clears it or draws something else into it after the scene
+     (a weapon or interface pass) hands over that.
 5. **In the tree: the matching of draws** (`amdgpu/draw_match.c`, C89, for both renderers).
    A draw is given a run of places in a buffer of positions, and the run the draw of the
    frame before with the same signature and ordinal stored its own in, when there is one of

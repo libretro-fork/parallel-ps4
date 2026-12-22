@@ -326,6 +326,9 @@ public:
     /// to be made again at this one when the game next draws into them. What they held is
     /// gone.
     void RescaleTargets();
+    /// The depth buffer of @width by @height that the game has at @address, the one used
+    /// last if there are more; null when there is none that holds anything
+    Image* DepthBufferAt(VAddr address, u32 width, u32 height);
 
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {

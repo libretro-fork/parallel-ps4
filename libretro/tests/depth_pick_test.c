@@ -21,7 +21,7 @@ static void draws(depth_pick_t* pick, uint64_t address, uint32_t width, uint32_t
                   unsigned count) {
     unsigned i;
     for (i = 0; i < count; i++) {
-        depth_pick_draw(pick, address, width, height);
+        depth_pick_draw(pick, address, width, height, DEPTH_PICK_ORDER_LESS);
     }
 }
 
@@ -105,8 +105,32 @@ int main(void) {
     check(pick.target_count == DEPTH_PICK_TARGETS, "no more targets kept than there is room for");
     check(depth_pick_frame(&pick, 1280, 720, &changed) == SCENE && !changed,
           "forty shadow maps do not push the picture's out");
-    depth_pick_draw(&pick, 0, 1280, 720);
+    depth_pick_draw(&pick, 0, 1280, 720, DEPTH_PICK_ORDER_LESS);
     check(pick.target_count == 0, "no address is no target");
+
+    /* Which way the depth runs: by most of the chosen target's draws that say */
+    depth_pick_init(&pick);
+    for (i = 0; i < 30; i++) {
+        depth_pick_draw(&pick, SCENE, 1280, 720, DEPTH_PICK_ORDER_GREATER);
+        depth_pick_draw(&pick, SHADOW, 2048, 2048, DEPTH_PICK_ORDER_LESS);
+        depth_pick_draw(&pick, SHADOW, 2048, 2048, DEPTH_PICK_ORDER_LESS);
+    }
+    draws(&pick, SCENE, 1280, 720, 5);
+    check(depth_pick_frame(&pick, 1280, 720, &changed) == SCENE && changed && pick.inverted,
+          "most of its draws pass with a greater depth: it runs the other way");
+    depth_pick_draw(&pick, SCENE, 1280, 720, DEPTH_PICK_ORDER_NONE);
+    check(depth_pick_frame(&pick, 1280, 720, &changed) == SCENE && !changed && pick.inverted,
+          "a frame whose draws do not say leaves it");
+    draws(&pick, SCENE, 1280, 720, 9);
+    check(depth_pick_frame(&pick, 1280, 720, &changed) == SCENE && changed && !pick.inverted,
+          "turned round: a change, for the upscaler to start over");
+    for (i = 0; i < 9; i++) {
+        depth_pick_draw(&pick, SCENE, 1280, 720, DEPTH_PICK_ORDER_GREATER);
+    }
+    depth_pick_frame(&pick, 1280, 720, &changed);
+    depth_pick_frame(&pick, 1280, 720, &changed);
+    depth_pick_frame(&pick, 1280, 720, &changed);
+    check(pick.chosen == 0 && !pick.inverted, "with no target it runs the usual way");
 
     if (failures) {
         return 1;

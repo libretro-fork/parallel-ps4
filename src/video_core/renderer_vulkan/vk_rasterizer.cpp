@@ -270,12 +270,7 @@ void Rasterizer::OnFlip() {
     // The frontend's temporal upscaler: which depth target was the picture's this frame
     if (depth_counting) {
         const VideoCore::Extent3D frame = texture_cache.FrameExtent();
-        int changed = 0;
-        frame_depth_address = depth_pick_frame(&depth_pick, frame.width, frame.height, &changed);
-        if (changed) {
-            // The image kept is the one chosen before: none until a draw into the new one
-            frame_depth_image = {};
-        }
+        frame_depth_address = depth_pick_frame(&depth_pick, frame.width, frame.height, nullptr);
     }
     const bool counting = Libretro::UpscalerPicture();
     if (counting != depth_counting) {
@@ -283,7 +278,6 @@ void Rasterizer::OnFlip() {
         depth_pick_init(&depth_pick);
         bound_depth_address = 0;
         frame_depth_address = 0;
-        frame_depth_image = {};
         // The pass kept for the next draw was begun without its depth target noted
         target_memo.valid = false;
     }
@@ -295,10 +289,20 @@ void Rasterizer::CountDepthDraw() {
         !regs.depth_control.depth_write_enable) {
         return;
     }
-    depth_pick_draw(&depth_pick, bound_depth_address, bound_depth_width, bound_depth_height);
-    if (bound_depth_address == depth_pick.chosen) {
-        frame_depth_image = bound_depth_image;
+    u32 order = DEPTH_PICK_ORDER_NONE;
+    switch (regs.depth_control.depth_func) {
+    case AmdGpu::CompareFunc::Less:
+    case AmdGpu::CompareFunc::LessEqual:
+        order = DEPTH_PICK_ORDER_LESS;
+        break;
+    case AmdGpu::CompareFunc::Greater:
+    case AmdGpu::CompareFunc::GreaterEqual:
+        order = DEPTH_PICK_ORDER_GREATER;
+        break;
+    default:
+        break;
     }
+    depth_pick_draw(&depth_pick, bound_depth_address, bound_depth_width, bound_depth_height, order);
 }
 
 bool Rasterizer::TargetsDrawnLastFrame() {
@@ -2343,7 +2347,6 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             bound_depth_address = image.info.guest_address;
             bound_depth_width = image.info.size.width;
             bound_depth_height = image.info.size.height;
-            bound_depth_image = image_id;
         }
     } else {
         state.depth_stencil_attachment = {};

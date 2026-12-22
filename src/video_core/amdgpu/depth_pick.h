@@ -25,11 +25,19 @@ extern "C" {
 
 #define DEPTH_PICK_TARGETS 16u
 
+/* Which way a draw's depth test goes: what passes is nearer with a smaller depth or with a
+ * greater one, or the test does not say (always, never, equal) */
+#define DEPTH_PICK_ORDER_NONE 0u
+#define DEPTH_PICK_ORDER_LESS 1u
+#define DEPTH_PICK_ORDER_GREATER 2u
+
 typedef struct depth_pick_target {
     uint64_t address; /* in the game's memory: what tells one target from another */
     uint32_t width;
     uint32_t height;
     uint32_t draw_count;
+    uint32_t less_count; /* of those draws, by DEPTH_PICK_ORDER_* */
+    uint32_t greater_count;
     uint32_t reserved;
 } depth_pick_target_t;
 
@@ -40,17 +48,22 @@ typedef struct depth_pick {
     uint64_t chosen;      /* 0: none */
     uint64_t candidate;   /* the best of the frame before, when it was not the chosen */
     uint32_t has_candidate;
-    uint32_t reserved;
+    /* The chosen target's depth runs from 1 at the near plane to 0 at the far one: most of
+     * its draws that say pass with a greater depth. As it was while none say. */
+    uint32_t inverted;
 } depth_pick_t;
 
 void depth_pick_init(depth_pick_t* pick);
 
-/* A draw that writes depth into the target at @address, @width by @height */
-void depth_pick_draw(depth_pick_t* pick, uint64_t address, uint32_t width, uint32_t height);
+/* A draw that writes depth into the target at @address, @width by @height, its test of
+ * @order (DEPTH_PICK_ORDER_*) */
+void depth_pick_draw(depth_pick_t* pick, uint64_t address, uint32_t width, uint32_t height,
+                     uint32_t order);
 
 /* The frame is done, its picture @width by @height: returns the frame's depth target, 0
  * when it has none, and starts counting the next frame's draws. *@changed is set when it
- * is another than the frame before's (the upscaler then starts over). */
+ * is another than the frame before's, or its depth runs the other way (the upscaler then
+ * starts over). */
 uint64_t depth_pick_frame(depth_pick_t* pick, uint32_t width, uint32_t height, int* changed);
 
 #ifdef __cplusplus

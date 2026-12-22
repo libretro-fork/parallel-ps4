@@ -5,7 +5,8 @@
  * a depth buffer whose samples hold different depth and stencil values comes
  * out, sample by sample, as the colour it should: depth in a float target,
  * stencil in an integer one, stencil as a fraction of 255 in a float one. Run
- * for a depth buffer of one sample and of two. Skipped (exit 0) with no device.
+ * for a depth buffer of one sample and of two, with 32 bits of depth and with 16.
+ * Skipped (exit 0) with no device.
  *
  *   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
  *       build-tests/depth_to_color_device_test */
@@ -346,10 +347,12 @@ static void draw_pass(VkRenderPass pass, VkFramebuffer fb, VkPipeline pipeline,
 /* The plane of @depth_image, sample @sample of @samples, copied by the shader
  * into a target of @format: every texel of it is @want_f (a float target) or
  * @want_u (an integer one) */
-static void copy_and_check(VkImage depth_image, uint32_t samples, int stencil, uint32_t sample,
-                           VkFormat format, float want_f, uint32_t want_u, const char* what) {
+static void copy_and_check(VkImage depth_image, VkFormat depth_format, uint32_t samples,
+                           int stencil, uint32_t sample, VkFormat format, float want_f, uint32_t want_u, const char* what) {
     static uint32_t words[HOST_SPIRV_MAX_WORDS];
     const int uint_out = format == VK_FORMAT_R8_UINT;
+    /* 16 bits of depth hold a value to half of one part in 65535 */
+    const float slack = depth_format == VK_FORMAT_D16_UNORM ? 1e-5f : 1e-6f;
     const size_t n =
         host_spirv_depth_to_color_frag(words, HOST_SPIRV_MAX_WORDS, samples > 1, stencil, uint_out,
                                        sample);
@@ -358,7 +361,7 @@ static void copy_and_check(VkImage depth_image, uint32_t samples, int stencil, u
         format, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     const VkImageView target_view = make_view(target, format, VK_IMAGE_ASPECT_COLOR_BIT);
     const VkImageView plane =
-        make_view(depth_image, VK_FORMAT_D32_SFLOAT_S8_UINT,
+        make_view(depth_image, depth_format,
                   stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT);
     const VkRenderPass pass = make_pass(format, 1, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const VkFramebuffer fb = make_framebuffer(pass, target_view);
@@ -414,7 +417,7 @@ static void copy_and_check(VkImage depth_image, uint32_t samples, int stencil, u
                 ++bad;
         } else {
             const float got = ((const float*)out_data)[i];
-            if (got < want_f - 1e-6f || got > want_f + 1e-6f)
+            if (got < want_f - slack || got > want_f + slack)
                 ++bad;
         }
     }
@@ -424,13 +427,14 @@ static void copy_and_check(VkImage depth_image, uint32_t samples, int stencil, u
     CHECK(bad == 0, what);
 }
 
-/* A depth buffer of @samples: cleared, then its last sample drawn over */
-static void run(uint32_t samples) {
-    const VkFormat format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+/* A depth buffer of @format and @samples: cleared, then its last sample drawn over */
+static void run(VkFormat format, uint32_t samples) {
+    const int has_stencil = format == VK_FORMAT_D32_SFLOAT_S8_UINT;
     const VkImage image = make_image(
         format, samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     const VkImageView view =
-        make_view(image, format, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+        make_view(image, format, VK_IMAGE_ASPECT_DEPTH_BIT |
+                                     (has_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u));
     const VkRenderPass pass =
         make_pass(format, samples, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const VkFramebuffer fb = make_framebuffer(pass, view);
@@ -458,13 +462,15 @@ static void run(uint32_t samples) {
         const int drawn = s == last;
         const float d = drawn ? DRAWN_DEPTH : CLEAR_DEPTH;
         const uint32_t st = drawn ? DRAWN_STENCIL : CLEAR_STENCIL;
-        copy_and_check(image, samples, 0, s, VK_FORMAT_R32_SFLOAT, d, 0,
+        copy_and_check(image, format, samples, 0, s, VK_FORMAT_R32_SFLOAT, d, 0,
                        samples > 1 ? (s ? "2x depth, sample 1" : "2x depth, sample 0")
                                    : "1x depth");
-        copy_and_check(image, samples, 1, s, VK_FORMAT_R8_UINT, 0.0f, st,
+        if (!has_stencil)
+            continue;
+        copy_and_check(image, format, samples, 1, s, VK_FORMAT_R8_UINT, 0.0f, st,
                        samples > 1 ? (s ? "2x stencil, sample 1" : "2x stencil, sample 0")
                                    : "1x stencil");
-        copy_and_check(image, samples, 1, s, VK_FORMAT_R32_SFLOAT, (float)st / 255.0f, 0,
+        copy_and_check(image, format, samples, 1, s, VK_FORMAT_R32_SFLOAT, (float)st / 255.0f, 0,
                        samples > 1 ? (s ? "2x stencil as float, sample 1"
                                         : "2x stencil as float, sample 0")
                                    : "1x stencil as float");
@@ -622,8 +628,10 @@ int main(void) {
         return 1;
     }
 
-    run(1);
-    run(2);
+    run(VK_FORMAT_D32_SFLOAT_S8_UINT, 1);
+    run(VK_FORMAT_D32_SFLOAT_S8_UINT, 2);
+    run(VK_FORMAT_D16_UNORM, 1);
+    run(VK_FORMAT_D16_UNORM, 2);
 
     if (failures) {
         printf("depth_to_color_device: %d failed\n", failures);

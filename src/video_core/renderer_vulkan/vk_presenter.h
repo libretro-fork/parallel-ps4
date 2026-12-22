@@ -35,6 +35,16 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
+    /// The depth the game drew the picture with, for the frontend's temporal upscaler: one
+    /// float a pixel, the size of the game's depth buffer on the GPU, ready to be copied
+    /// from. Made when an upscaler first takes the frames, and again for another size.
+    VkImage depth_image{};
+    vk_heap_span* depth_allocation{};
+    u32 depth_width{};
+    u32 depth_height{};
+    /// Whether it holds this frame's, and whether that is 1 at the near plane
+    bool has_depth{false};
+    bool depth_inverted{false};
 };
 
 enum SchedulerType {
@@ -94,6 +104,9 @@ public:
 private:
     Frame* GetRenderFrame();
 
+    /// The depth of the frame the game has just finished into @frame, while frames are made
+    /// for the frontend's temporal upscaler (Frame::depth_image)
+    void PrepareFrameDepth(Frame* frame);
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 
     void SetExpectedGameSize(s32 width, s32 height);

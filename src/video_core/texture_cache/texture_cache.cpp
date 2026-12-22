@@ -1544,6 +1544,21 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
+Image* TextureCache::DepthBufferAt(VAddr address, u32 width, u32 height) {
+    Image* found = nullptr;
+    ForEachImageWithAddress(address, [&](ImageId, Image& image) {
+        if (image.info.guest_address != address || image.info.size.width != width ||
+            image.info.size.height != height || !image.HasGpuValidData() ||
+            (image.aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0) {
+            return;
+        }
+        if (!found || image.tick_accessed_last > found->tick_accessed_last) {
+            found = &image;
+        }
+    });
+    return found;
+}
+
 void TextureCache::RescaleTargets() {
     const u32 width = static_cast<u32>(retro_atomic_load_seq_cst_int(&render_width));
     if (width == render_width_applied) {
