@@ -534,11 +534,24 @@ for san in address,undefined thread; do
             -Isrc -I$L/include libretro/tests/d3d12_draw_test.c \
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
-                d3d12_pipeline.c liverpool_to_d3d12.c d3d12_guids.c) \
+                d3d12_pipeline.c d3d12_draw_state.c liverpool_to_d3d12.c d3d12_guids.c) \
+            src/video_core/amdgpu/viewports.c \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
                 dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
+        # What a draw sets beside its pipeline: the registers' viewports as Direct3D 12 has
+        # them, set on a command list only where they are other than it has, and vertex
+        # inputs from the fetch shader's attributes
+        name=d3d12_draw_state_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_draw_state_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_draw_state.c d3d12_commands.c \
+                d3d12_device.c liverpool_to_d3d12.c d3d12_guids.c) -o "$OUT/$name" \
+            -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A pipeline: its layout, its root signature made by vkd3d, its state described
         name=d3d12_pipeline_test-$(echo $san | tr , -)
@@ -1117,6 +1130,11 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -Isrc -I$L/include 
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/sample_locs_test.c src/video_core/amdgpu/sample_locs.c -o "$OUT/sample_locs_test"
 "$OUT/sample_locs_test"
+# The viewports and scissors a draw has, from the registers: what both renderers set
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wno-long-long -fsanitize=address,undefined \
+    -Isrc libretro/tests/viewports_test.c src/video_core/amdgpu/viewports.c \
+    -o "$OUT/viewports_test"
+"$OUT/viewports_test"
 # The GPU's texture detail statistics, which a game streams its textures by
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/lod_stats_test.c src/video_core/amdgpu/lod_stats.c -o "$OUT/lod_stats_test"

@@ -6,9 +6,9 @@
 #endif
 
 #include <retro_atomic.h>
-#include "common/thread_name.h"
 #include <rthreads/rthreads.h>
 #include "common/enum_names.h"
+#include "common/thread_name.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "shader_recompiler/resource.h"
@@ -17,6 +17,7 @@
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/sample_locs.h"
 #include "video_core/amdgpu/stencil_fill.h"
+#include "video_core/amdgpu/viewports.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
@@ -1043,6 +1044,8 @@ void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_i
     }
 }
 
+static_assert(DynamicState::MaxVertexInputs == MaxVertexBufferCount);
+
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     const AmdGpu::Regs& regs = Regs();
     VertexInputs<VkVertexInputAttributeDescription2EXT> attributes;
@@ -1052,8 +1055,10 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
                               regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
 
-    if (instance.IsVertexInputDynamicState()) {
-        // Update current vertex inputs.
+    if (instance.IsVertexInputDynamicState() &&
+        scheduler.GetDynamicState().VertexInputsChanged(bindings.data(), attributes.data(),
+                                                        static_cast<u32>(bindings.size()))) {
+        // Other than the command buffer has them: most draws follow one of the same layout
         vkCmdSetVertexInputEXT(scheduler.CommandBuffer(), static_cast<u32>(bindings.size()),
                                bindings.data(), static_cast<u32>(attributes.size()),
                                attributes.data());
@@ -2617,41 +2622,8 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
     dynamic_state.Commit(instance, scheduler.CommandBuffer());
 }
 
-/// A scissor's top left edge: the innermost of the screen's, the window's and the generic one
-static s16 CombinedScissorTopLeft(s16 scr, s16 win, s16 gen, s16 win_offset) {
-    return Common::Max(scr, Common::Max(s16(win + win_offset), s16(gen + win_offset)));
-}
-
-/// A scissor's bottom right edge, the same way
-static s16 CombinedScissorBottomRight(s16 scr, s16 win, s16 gen, s16 win_offset) {
-    return Common::Min(scr, Common::Min(s16(win + win_offset), s16(gen + win_offset)));
-}
-
 void Rasterizer::UpdateViewportScissorState() const {
     const AmdGpu::Regs& regs = Regs();
-
-    const bool enable_offset = !regs.window_scissor.window_offset_disable;
-
-    AmdGpu::Scissor scsr{};
-    scsr.top_left_x =
-        CombinedScissorTopLeft(regs.screen_scissor.top_left_x, s16(regs.window_scissor.top_left_x),
-                               s16(regs.generic_scissor.top_left_x),
-                               enable_offset ? regs.window_offset.window_x_offset : 0);
-    scsr.top_left_y =
-        CombinedScissorTopLeft(regs.screen_scissor.top_left_y, s16(regs.window_scissor.top_left_y),
-                               s16(regs.generic_scissor.top_left_y),
-                               enable_offset ? regs.window_offset.window_y_offset : 0);
-    scsr.bottom_right_x = CombinedScissorBottomRight(
-        regs.screen_scissor.bottom_right_x, regs.window_scissor.bottom_right_x,
-        regs.generic_scissor.bottom_right_x,
-        enable_offset ? regs.window_offset.window_x_offset : 0);
-    scsr.bottom_right_y = CombinedScissorBottomRight(
-        regs.screen_scissor.bottom_right_y, regs.window_scissor.bottom_right_y,
-        regs.generic_scissor.bottom_right_y,
-        enable_offset ? regs.window_offset.window_y_offset : 0);
-
-    Common::StaticVector<VkViewport, AmdGpu::NUM_VIEWPORTS> viewports;
-    Common::StaticVector<VkRect2D, AmdGpu::NUM_VIEWPORTS> scissors;
 
     if (regs.polygon_control.enable_window_offset &&
         (regs.window_offset.window_x_offset != 0 || regs.window_offset.window_y_offset != 0)) {
@@ -2659,97 +2631,56 @@ void Rasterizer::UpdateViewportScissorState() const {
                   "PA_SU_SC_MODE_CNTL.VTX_WINDOW_OFFSET_ENABLE support is not yet implemented.");
     }
 
+    // What the registers say, worked out where the Direct3D 12 renderer's are too
+    // (amdgpu/viewports.h)
+    const bool enable_offset = !regs.window_scissor.window_offset_disable;
     const AmdGpu::ViewportControl& vp_ctl = regs.viewport_control;
-    for (u32 i = 0; i < AmdGpu::NUM_VIEWPORTS; i++) {
-        const AmdGpu::ViewportBounds& vp = regs.viewports[i];
-        const AmdGpu::ViewportDepth& vp_d = regs.viewport_depths[i];
-        if (vp.xscale == 0) {
-            continue;
-        }
+    amdgpu_viewport_regs_t in;
+    in.screen_scissor[0] = regs.screen_scissor.top_left_x;
+    in.screen_scissor[1] = regs.screen_scissor.top_left_y;
+    in.screen_scissor[2] = regs.screen_scissor.bottom_right_x;
+    in.screen_scissor[3] = regs.screen_scissor.bottom_right_y;
+    in.window_scissor[0] = s16(regs.window_scissor.top_left_x);
+    in.window_scissor[1] = s16(regs.window_scissor.top_left_y);
+    in.window_scissor[2] = s16(regs.window_scissor.bottom_right_x);
+    in.window_scissor[3] = s16(regs.window_scissor.bottom_right_y);
+    in.generic_scissor[0] = s16(regs.generic_scissor.top_left_x);
+    in.generic_scissor[1] = s16(regs.generic_scissor.top_left_y);
+    in.generic_scissor[2] = s16(regs.generic_scissor.bottom_right_x);
+    in.generic_scissor[3] = s16(regs.generic_scissor.bottom_right_y);
+    in.window_offset_x = enable_offset ? s16(regs.window_offset.window_x_offset) : s16(0);
+    in.window_offset_y = enable_offset ? s16(regs.window_offset.window_y_offset) : s16(0);
+    in.viewport_control = static_cast<u8>((vp_ctl.xscale_enable ? AMDGPU_VIEWPORT_XSCALE : 0u) |
+                                          (vp_ctl.xoffset_enable ? AMDGPU_VIEWPORT_XOFFSET : 0u) |
+                                          (vp_ctl.yscale_enable ? AMDGPU_VIEWPORT_YSCALE : 0u) |
+                                          (vp_ctl.yoffset_enable ? AMDGPU_VIEWPORT_YOFFSET : 0u) |
+                                          (vp_ctl.zscale_enable ? AMDGPU_VIEWPORT_ZSCALE : 0u) |
+                                          (vp_ctl.zoffset_enable ? AMDGPU_VIEWPORT_ZOFFSET : 0u));
+    in.viewport_scissors_on = regs.mode_control.vport_scissor_enable;
+    in.clip_disabled = regs.IsClipDisabled();
+    in.clip_minus_w_to_w = regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
+    in.depth_range_unrestricted = instance.IsDepthRangeUnrestrictedSupported();
+    in.max_viewport_width = instance.GetMaxViewportWidth();
+    in.max_viewport_height = instance.GetMaxViewportHeight();
+    in.scale_num = target_scale_num;
+    in.scale_den = target_scale_den;
+    in.viewports = &regs.viewports[0].xscale;
+    in.viewport_scissors = regs.viewport_scissors;
 
-        const float zoffset = vp_ctl.zoffset_enable ? vp.zoffset : 0.f;
-        const float zscale = vp_ctl.zscale_enable ? vp.zscale : 1.f;
+    amdgpu_viewport_t set[AmdGpu::NUM_VIEWPORTS];
+    const u32 count = amdgpu_viewports(&in, set);
 
-        VkViewport viewport{};
-
-        // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_pipeline_graphics.c#L688-689
-        // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_cmd_buffer.c#L3103-3109
-        // When the clip space is ranged [-1...1], the zoffset is centered.
-        // By reversing the above viewport calculations, we get the following:
-        if (regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW) {
-            viewport.minDepth = zoffset - zscale;
-            viewport.maxDepth = zoffset + zscale;
-        } else {
-            viewport.minDepth = zoffset;
-            viewport.maxDepth = zoffset + zscale;
-        }
-
-        if (!instance.IsDepthRangeUnrestrictedSupported()) {
-            // Unrestricted depth range not supported by device. Restrict to valid range.
-            viewport.minDepth = Common::Max(viewport.minDepth, 0.f);
-            viewport.maxDepth = Common::Min(viewport.maxDepth, 1.f);
-        }
-
-        if (regs.IsClipDisabled()) {
-            // In case if clipping is disabled we patch the shader to convert vertex position
-            // from screen space coordinates to NDC by defining a render space as full hardware
-            // window range [0..16383, 0..16383] and setting the viewport to its size.
-            viewport.x = 0.f;
-            viewport.y = 0.f;
-            viewport.width = float(Common::Min<u32>(instance.GetMaxViewportWidth(), 16_KB));
-            viewport.height = float(Common::Min<u32>(instance.GetMaxViewportHeight(), 16_KB));
-        } else {
-            const float xoffset = vp_ctl.xoffset_enable ? vp.xoffset : 0.f;
-            const float xscale = vp_ctl.xscale_enable ? vp.xscale : 1.f;
-            const float yoffset = vp_ctl.yoffset_enable ? vp.yoffset : 0.f;
-            const float yscale = vp_ctl.yscale_enable ? vp.yscale : 1.f;
-
-            viewport.x = xoffset - xscale;
-            viewport.y = yoffset - yscale;
-            viewport.width = xscale * 2.0f;
-            viewport.height = yscale * 2.0f;
-        }
-
-        if (target_scale_num != target_scale_den) {
-            const float scale = float(target_scale_num) / float(target_scale_den);
-            viewport.x *= scale;
-            viewport.y *= scale;
-            viewport.width *= scale;
-            viewport.height *= scale;
-        }
-        viewports.push_back(viewport);
-
-        AmdGpu::Scissor vp_scsr = scsr;
-        if (regs.mode_control.vport_scissor_enable) {
-            vp_scsr.top_left_x =
-                Common::Max(vp_scsr.top_left_x, s16(regs.viewport_scissors[i].top_left_x));
-            vp_scsr.top_left_y =
-                Common::Max(vp_scsr.top_left_y, s16(regs.viewport_scissors[i].top_left_y));
-            vp_scsr.bottom_right_x = Common::Min(AmdGpu::Scissor::Clamp(vp_scsr.bottom_right_x),
-                                                 regs.viewport_scissors[i].bottom_right_x);
-            vp_scsr.bottom_right_y = Common::Min(AmdGpu::Scissor::Clamp(vp_scsr.bottom_right_y),
-                                                 regs.viewport_scissors[i].bottom_right_y);
-        }
-        VkRect2D scissor{
-            .offset = {vp_scsr.top_left_x, vp_scsr.top_left_y},
-            .extent = {vp_scsr.GetWidth(), vp_scsr.GetHeight()},
-        };
-        if (target_scale_num != target_scale_den) {
-            // The pixels the guest's rectangle covers, rounded outward
-            const s64 num = target_scale_num;
-            const s64 den = target_scale_den;
-            const s64 x0 = s64(scissor.offset.x) * num / den;
-            const s64 y0 = s64(scissor.offset.y) * num / den;
-            const s64 x1 = (s64(scissor.offset.x) + scissor.extent.width) * num / den + 1;
-            const s64 y1 = (s64(scissor.offset.y) + scissor.extent.height) * num / den + 1;
-            scissor.offset = VkOffset2D{static_cast<s32>(x0), static_cast<s32>(y0)};
-            scissor.extent = VkExtent2D{static_cast<u32>(Common::Max<s64>(x1 - x0, 0)),
-                                        static_cast<u32>(Common::Max<s64>(y1 - y0, 0))};
-        }
-        scissors.push_back(scissor);
+    VkViewport viewports[AmdGpu::NUM_VIEWPORTS];
+    VkRect2D scissors[AmdGpu::NUM_VIEWPORTS];
+    for (u32 i = 0; i < count; i++) {
+        viewports[i] = VkViewport{set[i].x,      set[i].y,         set[i].width,
+                                  set[i].height, set[i].min_depth, set[i].max_depth};
+        scissors[i] = VkRect2D{{set[i].scissor_x, set[i].scissor_y},
+                               {set[i].scissor_width, set[i].scissor_height}};
     }
 
-    if (viewports.empty()) {
+    DynamicState& dynamic_state = scheduler.GetDynamicState();
+    if (count == 0) {
         // Vulkan requires providing at least one viewport.
         constexpr VkViewport empty_viewport = {
             .x = -1.0f,
@@ -2763,13 +2694,12 @@ void Rasterizer::UpdateViewportScissorState() const {
             .offset = {0, 0},
             .extent = {1, 1},
         };
-        viewports.push_back(empty_viewport);
-        scissors.push_back(empty_scissor);
+        dynamic_state.SetViewports(&empty_viewport, 1);
+        dynamic_state.SetScissors(&empty_scissor, 1);
+        return;
     }
-
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-    dynamic_state.SetViewports(viewports.data(), static_cast<u32>(viewports.size()));
-    dynamic_state.SetScissors(scissors.data(), static_cast<u32>(scissors.size()));
+    dynamic_state.SetViewports(viewports, count);
+    dynamic_state.SetScissors(scissors, count);
 }
 
 /// Whether a face's stencil ops write the op value (GCN's REPLACE_OP)

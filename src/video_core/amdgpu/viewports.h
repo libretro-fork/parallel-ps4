@@ -1,0 +1,85 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The viewports and scissors a draw has, worked out from the emulated GPU's registers: what
+ * both renderers set before a draw, said once. Numbers in, numbers out; each renderer puts
+ * the result in its own API's terms (Vulkan takes it as it is; Direct3D 12 has no viewport
+ * of negative height and no depth outside nought to one).
+ *
+ * The registers are read where they lie: the viewports as the register file's floats, the
+ * viewports' scissors as its 16-bit words. */
+
+#ifndef SHADPS4_VIDEO_CORE_AMDGPU_VIEWPORTS_H
+#define SHADPS4_VIDEO_CORE_AMDGPU_VIEWPORTS_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define AMDGPU_VIEWPORTS_MAX 16u
+
+/* A viewport's six floats in the register file (AmdGpu::ViewportBounds) */
+#define AMDGPU_VIEWPORT_FLOATS 6u
+/* A viewport scissor's four words there (AmdGpu::ViewportScissor): left, top (its high bit
+ * is another setting's), right, bottom, 15 bits each */
+#define AMDGPU_VIEWPORT_SCISSOR_WORDS 4u
+
+/* ViewportControl's enables, as its low bits have them */
+#define AMDGPU_VIEWPORT_XSCALE 1u
+#define AMDGPU_VIEWPORT_XOFFSET 2u
+#define AMDGPU_VIEWPORT_YSCALE 4u
+#define AMDGPU_VIEWPORT_YOFFSET 8u
+#define AMDGPU_VIEWPORT_ZSCALE 16u
+#define AMDGPU_VIEWPORT_ZOFFSET 32u
+
+typedef struct amdgpu_viewport_regs {
+    /* The screen, window and generic scissors: left, top, right, bottom */
+    int16_t screen_scissor[4];
+    int16_t window_scissor[4];
+    int16_t generic_scissor[4];
+    /* The window offset, already nought where the window scissor disables it */
+    int16_t window_offset_x;
+    int16_t window_offset_y;
+    uint8_t viewport_control;         /* AMDGPU_VIEWPORT_* */
+    uint8_t viewport_scissors_on;     /* ModeControl's vport_scissor_enable */
+    uint8_t clip_disabled;            /* Regs::IsClipDisabled */
+    uint8_t clip_minus_w_to_w;        /* the clip space is -w to w */
+    uint8_t depth_range_unrestricted; /* the device takes depths outside nought to one */
+    uint8_t reserved[3];
+    /* The widest and tallest viewport the device has */
+    uint32_t max_viewport_width;
+    uint32_t max_viewport_height;
+    /* Targets are scaled by this much (a resolution scale): 1 and 1 for none */
+    uint32_t scale_num;
+    uint32_t scale_den;
+    const float* viewports;        /* AMDGPU_VIEWPORTS_MAX * AMDGPU_VIEWPORT_FLOATS */
+    const void* viewport_scissors; /* AMDGPU_VIEWPORTS_MAX * AMDGPU_VIEWPORT_SCISSOR_WORDS */
+} amdgpu_viewport_regs_t;
+
+typedef struct amdgpu_viewport {
+    /* The viewport: its corner and size (a height below nought for a picture whose y runs
+     * the other way), and the depths of the near and far planes */
+    float x;
+    float y;
+    float width;
+    float height;
+    float min_depth;
+    float max_depth;
+    /* Its scissor */
+    int32_t scissor_x;
+    int32_t scissor_y;
+    uint32_t scissor_width;
+    uint32_t scissor_height;
+} amdgpu_viewport_t;
+
+/* The viewports the registers enable (those with an x scale), in order, into @out (room for
+ * AMDGPU_VIEWPORTS_MAX). Returns how many; none is a draw with nothing to draw into. */
+unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t* out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

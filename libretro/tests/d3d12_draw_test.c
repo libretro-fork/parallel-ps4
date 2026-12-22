@@ -1,16 +1,20 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* A draw, from end to end, with what the Direct3D 12 renderer is made of: a pixel shader
- * translated from a program of the IR (dxil_emit.c) that reads two buffers, the renderer's
- * own vertex shader, a pipeline made from a key (d3d12_pipeline.c) with the root signature
- * its layout describes, the buffers' data in the upload buffer and their descriptors in a
- * table taken from the heap, at the places the layout says; drawn into an image, copied out
- * and every pixel compared with what the buffers hold.
+/* A draw, from end to end, with what the Direct3D 12 renderer is made of: a
+ * pixel shader translated from a program of the IR (dxil_emit.c) that reads two
+ * buffers, the renderer's own vertex shader, a pipeline made from a key
+ * (d3d12_pipeline.c) with the root signature its layout describes, the buffers'
+ * data in the upload buffer and their descriptors in a table taken from the
+ * heap, at the places the layout says; drawn into an image through the viewport
+ * and scissor the emulated GPU's registers describe (amdgpu/viewports.c,
+ * d3d12_draw_state.c), which is the middle of it; copied out, and every pixel
+ * compared with what the buffers hold, or with what the image was cleared to
+ * outside the viewport.
  *
- * It needs a Direct3D 12 that takes DXIL: Windows', or vkd3d-proton (which is what runs it
- * on the build machine, as a Windows program under wine). The distribution's vkd3d takes
- * none, and there the test says so and passes. */
+ * It needs a Direct3D 12 that takes DXIL: Windows', or vkd3d-proton (which is
+ * what runs it on the build machine, as a Windows program under wine). The
+ * distribution's vkd3d takes none, and there the test says so and passes. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -22,6 +26,7 @@
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_descriptors.h"
+#include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
@@ -186,8 +191,14 @@ int main(void) {
     D3D12_CPU_DESCRIPTOR_HANDLE target;
     D3D12_CPU_DESCRIPTOR_HANDLE table_cpu;
     D3D12_GPU_DESCRIPTOR_HANDLE table_gpu;
-    D3D12_VIEWPORT viewport;
-    D3D12_RECT scissor;
+    static d3d12_draw_state_t draw_state;
+    static const float cleared[4] = {0.f, 0.f, 0.f, 0.f};
+    static float viewport_bounds[AMDGPU_VIEWPORTS_MAX * AMDGPU_VIEWPORT_FLOATS];
+    static uint16_t
+        viewport_scissors[AMDGPU_VIEWPORTS_MAX * AMDGPU_VIEWPORT_SCISSOR_WORDS];
+    amdgpu_viewport_regs_t viewport_regs;
+    amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];
+    unsigned viewport_count;
     D3D12_RANGE range;
     ID3D12GraphicsCommandList* list;
     ID3D12Resource* readback;
@@ -328,22 +339,50 @@ int main(void) {
 
     d3d12_image_transition(&image, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
     ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &target, FALSE, NULL);
-    memset(&viewport, 0, sizeof(viewport));
-    viewport.Width = (float)TARGET_SIZE;
-    viewport.Height = (float)TARGET_SIZE;
-    viewport.MaxDepth = 1.0f;
-    scissor.left = 0;
-    scissor.top = 0;
-    scissor.right = (LONG)TARGET_SIZE;
-    scissor.bottom = (LONG)TARGET_SIZE;
-    ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
-    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &scissor);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(list, target, cleared, 0,
+                                                    NULL);
+    /* The registers of a game that draws into the middle of the picture, its
+     * top at the top: a viewport of half the size around the centre, scissored
+     * by the window */
+    memset(&viewport_regs, 0, sizeof(viewport_regs));
+    viewport_regs.screen_scissor[2] = 16383;
+    viewport_regs.screen_scissor[3] = 16383;
+    viewport_regs.window_scissor[2] = (int16_t)TARGET_SIZE;
+    viewport_regs.window_scissor[3] = (int16_t)TARGET_SIZE;
+    viewport_regs.generic_scissor[2] = (int16_t)TARGET_SIZE;
+    viewport_regs.generic_scissor[3] = (int16_t)TARGET_SIZE;
+    viewport_regs.viewport_control =
+        AMDGPU_VIEWPORT_XSCALE | AMDGPU_VIEWPORT_XOFFSET |
+        AMDGPU_VIEWPORT_YSCALE | AMDGPU_VIEWPORT_YOFFSET |
+        AMDGPU_VIEWPORT_ZSCALE | AMDGPU_VIEWPORT_ZOFFSET;
+    viewport_regs.max_viewport_width = 16384;
+    viewport_regs.max_viewport_height = 16384;
+    viewport_regs.scale_num = 1;
+    viewport_regs.scale_den = 1;
+    viewport_regs.viewports = viewport_bounds;
+    viewport_regs.viewport_scissors = viewport_scissors;
+    viewport_bounds[0] = (float)TARGET_SIZE / 4;
+    viewport_bounds[1] = (float)TARGET_SIZE / 2;
+    viewport_bounds[2] = -(float)TARGET_SIZE / 4;
+    viewport_bounds[3] = (float)TARGET_SIZE / 2;
+    viewport_bounds[4] = 1.f;
+    viewport_count = amdgpu_viewports(&viewport_regs, viewports);
+    d3d12_draw_state_invalidate(&draw_state);
+    d3d12_draw_state_viewports(&draw_state, viewports, viewport_count);
+    d3d12_draw_state_topology(&draw_state, (uint32_t)pipeline.info.topology);
+    check(viewport_count == 1 && draw_state.viewports_y_turned == 0,
+          "the registers' viewport, the way round Direct3D 12 has it");
+    check((d3d12_draw_state_commit(&draw_state, list) &
+           (D3D12_DRAW_STATE_VIEWPORTS | D3D12_DRAW_STATE_SCISSORS |
+            D3D12_DRAW_STATE_TOPOLOGY)) ==
+              (D3D12_DRAW_STATE_VIEWPORTS | D3D12_DRAW_STATE_SCISSORS |
+               D3D12_DRAW_STATE_TOPOLOGY),
+          "the draw's state given to the command list");
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, pipeline.root_signature);
     ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &descriptors.heap);
     ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
         list, pipeline.layout.stages[D3D12_PIPELINE_STAGE_PIXEL].resource_table, table_gpu);
     ID3D12GraphicsCommandList_SetPipelineState(list, pipeline.state);
-    ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, pipeline.info.topology);
     ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
     check(d3d12_image_copy_out(&image, &device, list, 0, 0, readback, 0, &placed) != 0,
           "the target copied out");
@@ -356,10 +395,15 @@ int main(void) {
     range.End = 64u * 1024u;
     if (SUCCEEDED(ID3D12Resource_Map(readback, 0, &range, &mapped)) && mapped) {
         uint32_t wrong = 0;
+        uint32_t outside = 0;
         uint32_t x;
         uint32_t y;
         float first[4];
-        memcpy(first, (const uint8_t*)mapped + (size_t)placed.Offset, sizeof(first));
+        memcpy(first,
+               (const uint8_t *)mapped + (size_t)placed.Offset +
+                   (size_t)(TARGET_SIZE / 4) * placed.Footprint.RowPitch +
+                   (size_t)(TARGET_SIZE / 4) * 16u,
+               sizeof(first));
         for (y = 0; y < TARGET_SIZE; y++) {
             for (x = 0; x < TARGET_SIZE; x++) {
                 float pixel[4];
@@ -367,17 +411,25 @@ int main(void) {
                        (const uint8_t*)mapped + (size_t)placed.Offset +
                            (size_t)y * placed.Footprint.RowPitch + (size_t)x * 16u,
                        sizeof(pixel));
-                if (pixel[0] != 0.25f || pixel[1] != 0.5f || pixel[2] != 0.75f ||
-                    pixel[3] != 1.0f) {
+                if (x >= TARGET_SIZE / 4 && x < TARGET_SIZE * 3 / 4 &&
+                    y >= TARGET_SIZE / 4 && y < TARGET_SIZE * 3 / 4) {
+                  if (pixel[0] != 0.25f || pixel[1] != 0.5f ||
+                      pixel[2] != 0.75f || pixel[3] != 1.0f) {
                     wrong++;
+                  }
+                } else if (pixel[0] != 0.f || pixel[1] != 0.f ||
+                           pixel[2] != 0.f || pixel[3] != 0.f) {
+                  outside++;
                 }
             }
         }
         if (wrong) {
-            printf("d3d12_draw_test: the first pixel is %g %g %g %g\n", first[0], first[1],
-                   first[2], first[3]);
+          printf("d3d12_draw_test: the viewport's first pixel is %g %g %g %g\n",
+                 first[0], first[1], first[2], first[3]);
         }
-        check(wrong == 0, "every pixel is what the shader read from the two buffers");
+        check(wrong == 0, "every pixel in the viewport is what the shader read "
+                          "from the two buffers");
+        check(outside == 0, "and none outside it was drawn");
         range.End = 0;
         ID3D12Resource_Unmap(readback, 0, &range);
     } else {
@@ -395,6 +447,8 @@ int main(void) {
     if (failures) {
         return 1;
     }
-    printf("d3d12_draw_test: ok, a translated shader drew what its buffers hold\n");
+    printf("d3d12_draw_test: ok, a translated shader drew what its buffers "
+           "hold, where the "
+           "registers' viewport is\n");
     return 0;
 }

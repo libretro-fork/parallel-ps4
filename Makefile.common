@@ -266,7 +266,8 @@ CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c)
 # The Direct3D 12 renderer: Windows' (the test suite runs these files elsewhere, on vkd3d)
 ifeq ($(OS_WIN),1)
 CORE_SOURCES_C += $(addprefix src/video_core/renderer_d3d12/,d3d12_commands.c d3d12_descriptors.c \
-	d3d12_device.c d3d12_guids.c d3d12_image.c d3d12_ring.c d3d12_stream_buffer.c \
+	d3d12_device.c d3d12_draw_state.c d3d12_guids.c d3d12_image.c d3d12_ring.c \
+	d3d12_stream_buffer.c \
 	d3d12_output_images.c d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_presenter.c \
 	liverpool_to_d3d12.c)
 endif
@@ -282,7 +283,7 @@ CORE_SOURCES_C += $(addprefix src/video_core/renderer_vulkan/,vk_heap.c vk_devic
 	vk_format_traits.c)
 CORE_SOURCES_C += src/video_core/blob_pack.c
 CORE_SOURCES_C += src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_copy_ring.c \
-	src/video_core/amdgpu/lod_stats.c
+	src/video_core/amdgpu/lod_stats.c src/video_core/amdgpu/viewports.c
 CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c)
 CORE_SOURCES_C += src/video_core/texture_cache/info_memo.c src/video_core/amdgpu/reg_blocks.c \
                   src/video_core/amdgpu/draw_ring.c src/common/target_addrs.c \

@@ -4,6 +4,7 @@
 #include <cstring>
 #include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/resource.h"
+#include "video_core/amdgpu/viewports.h"
 #define LIVERPOOL_TO_D3D12_VALUES_ONLY
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
@@ -307,5 +308,13 @@ LIVERPOOL_SAME(LIVERPOOL_STENCIL_FORMAT_INVALID, DepthBuffer::StencilFormat::Inv
 LIVERPOOL_SAME(LIVERPOOL_STENCIL_FORMAT_8, DepthBuffer::StencilFormat::Stencil8);
 #undef LIVERPOOL_SAME
 static_assert(LIVERPOOL_FORMAT_COUNT == 64 && LIVERPOOL_NUMBER_COUNT == 16);
+
+// amdgpu/viewports.h reads the viewports and their scissors where the register file has them
+static_assert(sizeof(ViewportBounds) == AMDGPU_VIEWPORT_FLOATS * sizeof(float));
+static_assert(sizeof(ViewportScissor) == AMDGPU_VIEWPORT_SCISSOR_WORDS * sizeof(u16));
+static_assert(NUM_VIEWPORTS == AMDGPU_VIEWPORTS_MAX);
+static_assert(offsetof(ViewportBounds, xscale) == 0 && offsetof(ViewportBounds, xoffset) == 4 &&
+              offsetof(ViewportBounds, yscale) == 8 && offsetof(ViewportBounds, yoffset) == 12 &&
+              offsetof(ViewportBounds, zscale) == 16 && offsetof(ViewportBounds, zoffset) == 20);
 
 } // namespace AmdGpu

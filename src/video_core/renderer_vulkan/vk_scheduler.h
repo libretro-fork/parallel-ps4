@@ -126,6 +126,7 @@ struct DynamicState {
         bool line_width : 1;
         bool feedback_loop_enabled : 1;
         bool sample_locations : 1;
+        bool vertex_inputs : 1;
     } dirty_state{};
 
     VkViewport viewports[AmdGpu::NUM_VIEWPORTS]{};
@@ -171,6 +172,18 @@ struct DynamicState {
     u8 sample_locs_samples{};
     u8 sample_locs[64]{};
 
+    /// The vertex inputs the command buffer was last given (vkCmdSetVertexInputEXT): a
+    /// binding and an attribute each
+    static constexpr u32 MaxVertexInputs = 32;
+    struct VertexInput {
+        u32 stride;
+        u32 input_rate;
+        u32 divisor;
+        u32 format;
+    };
+    VertexInput vertex_inputs[MaxVertexInputs]{};
+    u32 num_vertex_inputs{};
+
     /// Commits the dynamic state to the provided command buffer.
     void Commit(const Instance& instance, VkCommandBuffer cmdbuf);
 
@@ -179,7 +192,27 @@ struct DynamicState {
         memset(&dirty_state, 0xFF, sizeof(dirty_state));
     }
 
-    /// The @count viewports at @viewports_, no more than AmdGpu::NUM_VIEWPORTS
+    /// Whether the @count vertex inputs at @bindings and @attributes (input i at binding and
+    /// location i, at offset 0, as GraphicsPipeline::GetVertexInputs makes them) are other
+    /// than the command buffer has. They are kept as the ones it has: the caller sets them.
+    bool VertexInputsChanged(const VkVertexInputBindingDescription2EXT* bindings,
+                             const VkVertexInputAttributeDescription2EXT* attributes, u32 count) {
+        bool changed = dirty_state.vertex_inputs || num_vertex_inputs != count;
+        for (u32 i = 0; i < count; ++i) {
+            const VertexInput input{bindings[i].stride, static_cast<u32>(bindings[i].inputRate),
+                                    bindings[i].divisor, static_cast<u32>(attributes[i].format)};
+            VertexInput& kept = vertex_inputs[i];
+            if (kept.stride != input.stride || kept.input_rate != input.input_rate ||
+                kept.divisor != input.divisor || kept.format != input.format) {
+                kept = input;
+                changed = true;
+            }
+        }
+        num_vertex_inputs = count;
+        dirty_state.vertex_inputs = false;
+        return changed;
+    }
+
     void SetViewports(const VkViewport* viewports_, u32 count) {
         if (num_viewports != count ||
             memcmp(viewports, viewports_, count * sizeof(VkViewport)) != 0) {

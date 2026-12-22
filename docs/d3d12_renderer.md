@@ -480,10 +480,53 @@ the held/busy protocol do not change.
    another device opens, so the hand-over to the frontend is still unrun), and anything a
    real GPU's driver does differently.
 
-   **To do:** the compiler thread's jobs for this renderer and the warm-up from the records
-   at the game's start (both shared with the Vulkan renderer's, to be moved down); the
-   vertex input from the fetch shader; the buffer and texture caches; descriptors; the draw
-   itself.
+   **In the tree, a sixth part: what a draw sets beside its pipeline.**
+   - The viewports and scissors a draw has are worked out from the registers in one place,
+     `amdgpu/viewports.c` (C89), which the Vulkan renderer now calls where it had the
+     arithmetic itself: the innermost of the three scissors and the window offset, each
+     viewport's own scissor, the depth range by clip space, the whole hardware window when
+     clipping is off, the resolution scale. Its test has the cases by hand.
+   - `d3d12_draw_state.c` puts the result as Direct3D 12 has it and keeps what the command
+     list was last given (viewports, scissors, blend factor, stencil reference, topology),
+     so that a draw gives the list only what is other than the draw before had. A game's
+     usual viewport has its top at the top; Vulkan is given that as a height below nought,
+     Direct3D 12 as it is. A viewport the other way up (and the hardware-window one of a
+     draw with clipping off) Direct3D 12 has none for: the state says which those are,
+     and the vertex stage will have to turn y round for them. **Not done:** that turn in
+     the translator, and the depth bounds.
+   - Vertex inputs from the fetch shader's attributes, the same file: the pipeline key's
+     inputs (attribute n is `TEXCOORD<n>` in slot n, as the Vulkan renderer's), the
+     stretches of the game's memory the attributes' buffers cover with those that touch
+     made one (so that a vertex buffer read by five attributes is put before the GPU once),
+     and the views to bind.
+   The draw test on the rig now draws through a viewport that comes from registers, into
+   the middle of its target, and checks every pixel inside and outside it.
+
+   **Decided, for what comes next** (three ways were weighed, each read against the code):
+   - *The shader front is shared through a seam in the class that has it.* Finding a
+     game's shaders, telling permutations apart, the snapshot of what a shader reads and
+     the compiler thread's jobs stay in `PipelineCache`, once. What is Vulkan's in it goes
+     behind three things, in this order, each a patch that leaves the Vulkan renderer
+     doing exactly what it does: the module becomes a handle the front does not look
+     into; what the front asks the device (geometry and tessellation stages, mixed sample
+     counts, the sample grid, depth clip control) becomes a struct filled once; making
+     and freeing a module, then making a pipeline, become calls the renderer in use
+     supplies. The Direct3D 12 renderer's are the translator and `d3d12_pipeline.c`.
+     A second front for Direct3D 12 was the other way: no risk to Vulkan at all, but the
+     rules for permutations, the resource walkers and tessellation, which took long to
+     get right, would then be kept twice.
+   - *Buffers are the Direct3D 12 renderer's own.* The buffer cache's arenas, staging and
+     copies are Vulkan in every line; what is not (the tracker of what the game wrote, the
+     region manager, the write snapshots) is used as it is. First every draw's vertex,
+     index and constant data is copied into the upload buffer as the draw is recorded;
+     then a cache of arenas over the same tracker, so that what the game has not written
+     is not copied again.
+   - *Textures are decided when geometry draws.* Targets come first, made from the
+     registers.
+
+   **To do, in that order:** the seam's three patches; the draw itself with targets from
+   the registers and streamed buffers, no textures (geometry on screen); the warm-up from
+   the records; textures; the buffer arenas.
 8. The host passes in DXIL.
 
 ## What can be checked where
