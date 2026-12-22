@@ -40,27 +40,33 @@ static int d3d12_pipeline_range_type(uint32_t resource_type, D3D12_DESCRIPTOR_RA
     }
 }
 
-int d3d12_pipeline_layout_build(const d3d12_pipeline_shader_t* shaders,
-                                d3d12_pipeline_layout_t* layout,
-                                d3d12_pipeline_layout_scratch_t* scratch,
-                                D3D12_ROOT_SIGNATURE_DESC* desc) {
+/* @stage_count of @shaders laid out: a graphics pipeline's five, each visible to its own
+ * stage, or (@compute) a compute pipeline's one */
+static int d3d12_pipeline_layout_stages(const d3d12_pipeline_shader_t* shaders,
+                                        uint32_t stage_count, int compute,
+                                        d3d12_pipeline_layout_t* layout,
+                                        d3d12_pipeline_layout_scratch_t* scratch,
+                                        D3D12_ROOT_SIGNATURE_DESC* desc) {
     static const D3D12_ROOT_SIGNATURE_FLAGS deny[D3D12_PIPELINE_STAGES] = {
         D3D12_ROOT_SIGNATURE_FLAG_DENY_VERTEX_SHADER_ROOT_ACCESS,
         D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS,
         D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS,
         D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS,
         D3D12_ROOT_SIGNATURE_FLAG_DENY_PIXEL_SHADER_ROOT_ACCESS};
-    uint32_t flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    uint32_t flags =
+        compute ? 0u : (uint32_t)D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     uint32_t range_count = 0;
     uint32_t stage;
     memset(layout, 0, sizeof(*layout));
     memset(desc, 0, sizeof(*desc));
     for (stage = 0; stage < D3D12_PIPELINE_STAGES; stage++) {
+        layout->stages[stage].resource_table = D3D12_PIPELINE_NO_TABLE;
+        layout->stages[stage].sampler_table = D3D12_PIPELINE_NO_TABLE;
+    }
+    for (stage = 0; stage < stage_count; stage++) {
         const d3d12_pipeline_shader_t* const shader = &shaders[stage];
         const uint32_t count = shader->bytecode ? shader->resource_count : 0;
         uint32_t pass;
-        layout->stages[stage].resource_table = D3D12_PIPELINE_NO_TABLE;
-        layout->stages[stage].sampler_table = D3D12_PIPELINE_NO_TABLE;
         if (count > DXIL_EMIT_RESOURCES_MAX) {
             return 0;
         }
@@ -100,7 +106,8 @@ int d3d12_pipeline_layout_build(const d3d12_pipeline_shader_t* shaders,
                 parameter->ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
                 parameter->DescriptorTable.NumDescriptorRanges = range_count - first_range;
                 parameter->DescriptorTable.pDescriptorRanges = &scratch->ranges[first_range];
-                parameter->ShaderVisibility = d3d12_pipeline_visibility[stage];
+                parameter->ShaderVisibility =
+                    compute ? D3D12_SHADER_VISIBILITY_ALL : d3d12_pipeline_visibility[stage];
                 if (pass == 0) {
                     layout->stages[stage].resource_table = (uint8_t)layout->parameter_count;
                     layout->stages[stage].resource_descriptors = (uint16_t)descriptors;
@@ -111,7 +118,7 @@ int d3d12_pipeline_layout_build(const d3d12_pipeline_shader_t* shaders,
                 layout->parameter_count++;
             }
         }
-        if (layout->stages[stage].resource_table == D3D12_PIPELINE_NO_TABLE &&
+        if (!compute && layout->stages[stage].resource_table == D3D12_PIPELINE_NO_TABLE &&
             layout->stages[stage].sampler_table == D3D12_PIPELINE_NO_TABLE) {
             /* Said, so that the device need not look */
             flags |= (uint32_t)deny[stage];
@@ -121,6 +128,20 @@ int d3d12_pipeline_layout_build(const d3d12_pipeline_shader_t* shaders,
     desc->pParameters = layout->parameter_count ? scratch->parameters : NULL;
     desc->Flags = (D3D12_ROOT_SIGNATURE_FLAGS)flags;
     return 1;
+}
+
+int d3d12_pipeline_layout_build(const d3d12_pipeline_shader_t* shaders,
+                                d3d12_pipeline_layout_t* layout,
+                                d3d12_pipeline_layout_scratch_t* scratch,
+                                D3D12_ROOT_SIGNATURE_DESC* desc) {
+    return d3d12_pipeline_layout_stages(shaders, D3D12_PIPELINE_STAGES, 0, layout, scratch, desc);
+}
+
+int d3d12_pipeline_layout_build_compute(const d3d12_pipeline_shader_t* shader,
+                                        d3d12_pipeline_layout_t* layout,
+                                        d3d12_pipeline_layout_scratch_t* scratch,
+                                        D3D12_ROOT_SIGNATURE_DESC* desc) {
+    return d3d12_pipeline_layout_stages(shader, 1, 1, layout, scratch, desc);
 }
 
 static const char d3d12_pipeline_input_semantic[] = "TEXCOORD";
@@ -303,6 +324,7 @@ ID3D12PipelineState* d3d12_pipeline_state_create(d3d12_device_t* device,
 int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
                           const d3d12_pipeline_key_t* key,
                           const d3d12_pipeline_shader_t* shaders, int has_alpha_factor,
+                          const d3d12_pipeline_driver_blob_t* driver_blob,
                           d3d12_pipeline_layout_scratch_t* scratch) {
     D3D12_INPUT_ELEMENT_DESC elements[D3D12_PIPELINE_VERTEX_INPUTS];
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc;
@@ -327,13 +349,78 @@ int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
         return D3D12_PIPELINE_NO_ROOT_SIGNATURE;
     }
     desc.pRootSignature = pipeline->root_signature;
-    pipeline->state = d3d12_pipeline_state_create(device, &desc);
+    if (driver_blob && driver_blob->bytes && driver_blob->size) {
+        desc.CachedPSO.pCachedBlob = driver_blob->bytes;
+        desc.CachedPSO.CachedBlobSizeInBytes = driver_blob->size;
+        pipeline->state = d3d12_pipeline_state_create(device, &desc);
+        desc.CachedPSO.pCachedBlob = NULL;
+        desc.CachedPSO.CachedBlobSizeInBytes = 0;
+    }
+    if (!pipeline->state) {
+        pipeline->state = d3d12_pipeline_state_create(device, &desc);
+    }
     if (!pipeline->state) {
         ID3D12RootSignature_Release(pipeline->root_signature);
         memset(pipeline, 0, sizeof(*pipeline));
         return D3D12_PIPELINE_REFUSED;
     }
     return D3D12_PIPELINE_OK;
+}
+
+int d3d12_pipeline_create_compute(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
+                                  const d3d12_pipeline_shader_t* shader,
+                                  const d3d12_pipeline_driver_blob_t* driver_blob,
+                                  d3d12_pipeline_layout_scratch_t* scratch) {
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc;
+    D3D12_ROOT_SIGNATURE_DESC root_desc;
+    HRESULT hr = E_FAIL;
+    memset(pipeline, 0, sizeof(*pipeline));
+    if (!shader->bytecode) {
+        return D3D12_PIPELINE_NO_VERTEX_SHADER;
+    }
+    if (!d3d12_pipeline_layout_build_compute(shader, &pipeline->layout, scratch, &root_desc)) {
+        memset(pipeline, 0, sizeof(*pipeline));
+        return D3D12_PIPELINE_NO_LAYOUT;
+    }
+    pipeline->root_signature = d3d12_pipeline_root_signature_create(device, &root_desc);
+    if (!pipeline->root_signature) {
+        memset(pipeline, 0, sizeof(*pipeline));
+        return D3D12_PIPELINE_NO_ROOT_SIGNATURE;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.pRootSignature = pipeline->root_signature;
+    desc.CS.pShaderBytecode = shader->bytecode;
+    desc.CS.BytecodeLength = shader->bytecode_size;
+    if (driver_blob && driver_blob->bytes && driver_blob->size) {
+        desc.CachedPSO.pCachedBlob = driver_blob->bytes;
+        desc.CachedPSO.CachedBlobSizeInBytes = driver_blob->size;
+        hr = ID3D12Device_CreateComputePipelineState(device->device, &desc,
+                                                     &IID_ID3D12PipelineState,
+                                                     (void**)&pipeline->state);
+        desc.CachedPSO.pCachedBlob = NULL;
+        desc.CachedPSO.CachedBlobSizeInBytes = 0;
+    }
+    if (FAILED(hr) || !pipeline->state) {
+        pipeline->state = NULL;
+        hr = ID3D12Device_CreateComputePipelineState(device->device, &desc,
+                                                     &IID_ID3D12PipelineState,
+                                                     (void**)&pipeline->state);
+    }
+    if (FAILED(hr) || !pipeline->state) {
+        ID3D12RootSignature_Release(pipeline->root_signature);
+        memset(pipeline, 0, sizeof(*pipeline));
+        return D3D12_PIPELINE_REFUSED;
+    }
+    return D3D12_PIPELINE_OK;
+}
+
+ID3DBlob* d3d12_pipeline_driver_blob(const d3d12_pipeline_t* pipeline) {
+    ID3DBlob* blob = NULL;
+    if (!pipeline->state ||
+        FAILED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob))) {
+        return NULL;
+    }
+    return blob;
 }
 
 void d3d12_pipeline_destroy(d3d12_pipeline_t* pipeline) {

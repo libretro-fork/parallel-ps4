@@ -385,9 +385,33 @@ the held/busy protocol do not change.
    - `d3d12_pipeline_create`: all of it, the root signature serialized by the system's
      own function (loaded with the device's library, not linked).
 
-   **To do:** compute pipelines; the cache of pipelines, with its file and its making
-   ahead of the draws; the vertex input from the fetch shader; the buffer and texture
-   caches; descriptors; the draw itself.
+   - Compute pipelines (`d3d12_pipeline_create_compute`): one shader, its resources laid
+     out as a graphics stage's are and seen by every stage.
+   - What the driver made of a pipeline's shaders is taken from it
+     (`d3d12_pipeline_driver_blob`) and given back when the pipeline is made again: the
+     driver then compiles nothing. A blob it no longer takes is left aside and the pipeline
+     made without.
+
+   **In the tree, a third part** (`d3d12_pipeline_cache.c`, C89, no device): the table of
+   pipelines, and the record one is kept in.
+   - The table is the drawing thread's alone, as the Vulkan renderer's are: a draw finds
+     its pipeline by its key, or adds it as one being made; the compiler thread makes it
+     and never touches the table; what it made is filed by the drawing thread. Nothing is
+     locked. An entry never moves. Graphics pipelines by their whole key, compute
+     pipelines by their shader's hash.
+   - Memory: the table's index is made once for every entry there can be (32768); entries
+     are made 256 at a time, a block allocated when a pipeline is added that there is no
+     room for, never when one is looked up.
+   - The record (`d3d12_pipeline_record_*`): a pipeline's key and the driver's blob, to go
+     in the cache's one file (`blob_pack.h`, through `cache_storage.cpp`) one record a
+     pipeline. Read where it lies in the file's mapping, key and blob lent, nothing
+     copied. It names the adapter and driver the blob is good for: on another the key is
+     still read, so the pipeline is made ahead all the same, and the blob left aside.
+
+   **To do:** the compiler thread's jobs for this renderer and the warm-up from the records
+   at the game's start (both shared with the Vulkan renderer's, to be moved down); the
+   vertex input from the fetch shader; the buffer and texture caches; descriptors; the draw
+   itself.
 8. The host passes in DXIL.
 
 ## What can be checked where
@@ -422,7 +446,9 @@ walks every table and builds each state from register words made bit by bit (it 
 headers alone, and is also compiled against Windows' own); `d3d12_pipeline_test` lays out
 two stages' resources, has vkd3d make the root signature, and reads the state a key comes
 to (no pipeline is made there: vkd3d takes no DXIL; the Windows check program makes one
-from a key with the renderer's own two shaders); and the emulator's side
+from a key with the renderer's own two shaders, and again from the driver's blob);
+`d3d12_pipeline_cache_test` fills the table to its last entry and reads records back whole,
+cut short, and on another adapter; and the emulator's side
 of the hand-over (images made when the game's size is known, handles sent once, frames drawn
 into the image said and published with no copy, read back again when the other side gives
 up, each reason not to share said once). The distribution's vkd3d is old: it has no shared

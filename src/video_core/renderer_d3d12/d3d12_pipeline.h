@@ -181,13 +181,41 @@ typedef struct d3d12_pipeline {
 #define D3D12_PIPELINE_NO_ROOT_SIGNATURE 5 /* the device took no root signature of them */
 #define D3D12_PIPELINE_REFUSED 6           /* the device refused the pipeline itself */
 
+/* What the driver made of a pipeline's shaders the last time, as it gave it then
+ * (d3d12_pipeline_driver_blob): with it the driver compiles nothing. NULL and 0 for none. A
+ * blob the driver no longer takes (another driver, another adapter) is left aside and the
+ * pipeline made without it. */
+typedef struct d3d12_pipeline_driver_blob {
+    const void* bytes;
+    size_t size;
+} d3d12_pipeline_driver_blob_t;
+
 /* Makes the pipeline of @key and @shaders, layout and root signature and state. @scratch is
- * working memory for the call. Returns D3D12_PIPELINE_OK, or the reason with nothing made
- * and @pipeline zero. */
+ * working memory for the call; @driver_blob may be NULL. Returns D3D12_PIPELINE_OK, or the
+ * reason with nothing made and @pipeline zero. */
 int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
                           const d3d12_pipeline_key_t* key,
                           const d3d12_pipeline_shader_t* shaders, int has_alpha_factor,
+                          const d3d12_pipeline_driver_blob_t* driver_blob,
                           d3d12_pipeline_layout_scratch_t* scratch);
+
+/* A compute pipeline of one translated shader: its resources in tables as a graphics
+ * stage's are, in the layout's first stage. The same results. */
+int d3d12_pipeline_create_compute(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
+                                  const d3d12_pipeline_shader_t* shader,
+                                  const d3d12_pipeline_driver_blob_t* driver_blob,
+                                  d3d12_pipeline_layout_scratch_t* scratch);
+
+/* Lays out a compute shader's resources (d3d12_pipeline_layout_build for a pipeline of one
+ * stage, which every stage sees). */
+int d3d12_pipeline_layout_build_compute(const d3d12_pipeline_shader_t* shader,
+                                        d3d12_pipeline_layout_t* layout,
+                                        d3d12_pipeline_layout_scratch_t* scratch,
+                                        D3D12_ROOT_SIGNATURE_DESC* desc);
+
+/* What the driver made of @pipeline's shaders, to keep for the next run: a blob the caller
+ * releases (ID3D10Blob_Release). NULL when the driver gives none. */
+ID3DBlob* d3d12_pipeline_driver_blob(const d3d12_pipeline_t* pipeline);
 
 /* Lets it go: once the GPU is done with the draws that used it, which is the caller's to
  * know. */

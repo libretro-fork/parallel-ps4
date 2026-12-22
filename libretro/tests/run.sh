@@ -526,6 +526,17 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_pipeline.c liverpool_to_d3d12.c \
                 d3d12_device.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
+        # The table of pipelines and the record one is kept in between runs: no device
+        name=d3d12_pipeline_cache_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_pipeline_cache_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_pipeline_cache.c \
+                d3d12_pipeline.c liverpool_to_d3d12.c d3d12_guids.c) src/common/u64_map.c \
+            $L/encodings/encoding_xxh3.c $L/features/features_cpu.c -o "$OUT/$name" \
+            -lvkd3d-utils -lvkd3d
+        "$OUT/$name"
         # And the emulated GPU's registers as Direct3D 12 says them: tables and whole
         # states, no device (the headers are what it needs)
         name=liverpool_to_d3d12_test-$(echo $san | tr , -)

@@ -167,16 +167,48 @@ static void test_layout(void) {
             shaders_init(shaders);
             key_fill(&key);
             key.primitive_type = LIVERPOOL_PRIMITIVE_NONE;
-            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, &scratch) ==
+            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL,
+                                        &scratch) ==
                           D3D12_PIPELINE_NO_TOPOLOGY &&
                       !pipeline.state && !pipeline.root_signature,
                   "a pipeline that cannot be described is not asked for");
             key_fill(&key);
-            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, &scratch) ==
+            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL,
+                                        &scratch) ==
                           D3D12_PIPELINE_REFUSED &&
                       !pipeline.state && !pipeline.root_signature,
                   "a pipeline the device refuses leaves nothing behind");
             d3d12_pipeline_destroy(&pipeline);
+        }
+        /* A compute shader's resources: one stage's, seen by every stage there is */
+        {
+            static d3d12_pipeline_t pipeline;
+            d3d12_pipeline_shader_t compute;
+            ID3D12RootSignature* root_signature;
+            memset(&compute, 0, sizeof(compute));
+            compute.bytecode = stand_in_bytecode;
+            compute.bytecode_size = sizeof(stand_in_bytecode);
+            compute.resources = pixel_resources;
+            compute.resource_count = 6;
+            check(d3d12_pipeline_layout_build_compute(&compute, &layout, &scratch, &desc) &&
+                      layout.parameter_count == 2 && layout.stages[0].resource_table == 0 &&
+                      layout.stages[0].sampler_table == 1 &&
+                      layout.stages[0].resource_descriptors == 5 &&
+                      layout.stages[1].resource_table == D3D12_PIPELINE_NO_TABLE &&
+                      desc.pParameters[0].ShaderVisibility == D3D12_SHADER_VISIBILITY_ALL &&
+                      desc.Flags == 0,
+                  "a compute shader's layout");
+            root_signature = d3d12_pipeline_root_signature_create(&device, &desc);
+            check(root_signature != NULL, "and its root signature");
+            if (root_signature) {
+                ID3D12RootSignature_Release(root_signature);
+            }
+            check(d3d12_pipeline_create_compute(&pipeline, &device, &compute, NULL, &scratch) ==
+                          D3D12_PIPELINE_REFUSED &&
+                      !pipeline.state && !pipeline.root_signature,
+                  "a compute pipeline the device refuses leaves nothing behind");
+            check(d3d12_pipeline_driver_blob(&pipeline) == NULL,
+                  "nothing of the driver's to keep of a pipeline that is not");
         }
         d3d12_device_destroy(&device);
     } else {

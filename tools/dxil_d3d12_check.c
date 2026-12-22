@@ -217,7 +217,7 @@ static int check_adapter(IDXGIAdapter1* adapter, const check_shaders_t* shaders)
         key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
         key.depth_clip_enable = 1;
         made = d3d12_pipeline_create(&renderer_pipeline, &renderer_device, &key, stage_shaders, 0,
-                                     &layout_scratch);
+                                     NULL, &layout_scratch);
         if (renderer_device.d3d12_module) {
             FreeLibrary(renderer_device.d3d12_module);
         }
@@ -226,9 +226,36 @@ static int check_adapter(IDXGIAdapter1* adapter, const check_shaders_t* shaders)
             say_messages(info);
             goto done;
         }
-        d3d12_pipeline_destroy(&renderer_pipeline);
         say("  ok    the pipeline as the renderer makes it, from a key\n");
         say_messages(info);
+        /* And again from what the driver made of it, as the cache keeps it between runs */
+        {
+            ID3DBlob* const driver_blob = d3d12_pipeline_driver_blob(&renderer_pipeline);
+            d3d12_pipeline_destroy(&renderer_pipeline);
+            if (!driver_blob) {
+                say("  note  the driver gives nothing to keep of a pipeline\n");
+            } else {
+                d3d12_pipeline_driver_blob_t kept;
+                kept.bytes = ID3D10Blob_GetBufferPointer(driver_blob);
+                kept.size = ID3D10Blob_GetBufferSize(driver_blob);
+                renderer_device.d3d12_module = LoadLibraryA("d3d12.dll");
+                made = d3d12_pipeline_create(&renderer_pipeline, &renderer_device, &key,
+                                             stage_shaders, 0, &kept, &layout_scratch);
+                if (renderer_device.d3d12_module) {
+                    FreeLibrary(renderer_device.d3d12_module);
+                }
+                say(made == D3D12_PIPELINE_OK
+                        ? "  ok    the pipeline again, from the %lu bytes the driver kept\n"
+                        : "  FAIL  the pipeline again, from the %lu bytes the driver kept\n",
+                    (unsigned long)kept.size);
+                say_messages(info);
+                ID3D10Blob_Release(driver_blob);
+                if (made != D3D12_PIPELINE_OK) {
+                    goto done;
+                }
+                d3d12_pipeline_destroy(&renderer_pipeline);
+            }
+        }
     }
 
     /* The target, and a buffer to read it back into */
