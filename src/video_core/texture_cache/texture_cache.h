@@ -176,6 +176,10 @@ public:
 
     /// Changes whenever an image is registered or unregistered: the images found for a
     /// question stay the answer, and stay there, while it is the same
+    /// The size of the game's video out buffers (its picture), nought until it has shown one
+    Extent3D FrameExtent() const {
+        return frame_extent;
+    }
     u64 ImageGeneration() const {
         return image_generation;
     }

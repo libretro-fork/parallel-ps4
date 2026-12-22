@@ -119,8 +119,16 @@ Three ways of getting motion vectors were weighed, each read against the code.
      frames running before it is taken, and two frames with nothing of the picture's size
      before there is none, so that one odd frame does not start the upscaler over. Nothing
      calls it yet.
-   - To do: the renderer counting its draws with it while an upscaler takes the frames,
-     and the copy of the chosen target into the frame's shared depth image.
+   - **In the tree: the Vulkan renderer counts with it.** While frames are made for the
+     upscaler, each draw that writes depth is counted by the depth target of its pass (the
+     target's address and its size as the game has it), on the thread that records the
+     draws; when the game finishes a frame the picture's is chosen, against the size of
+     the game's video out buffers, and kept with the image it was last bound as
+     (`Rasterizer::FrameDepthAddress`, `FrameDepthImage`). A draw costs one untaken branch
+     while no upscaler takes the frames. Not run.
+   - To do: the copy of the chosen target into the frame's shared depth image (a depth
+     image cannot be copied into a colour one directly: through a buffer, or a pass of the
+     core's own).
 5. **In the tree: the matching of draws** (`amdgpu/draw_match.c`, C89, for both renderers).
    A draw is given a run of places in a buffer of positions, and the run the draw of the
    frame before with the same signature and ordinal stored its own in, when there is one of

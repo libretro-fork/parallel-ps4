@@ -14,6 +14,7 @@
 #include "common/interval_set.h"
 #include "common/published.h"
 #include "common/target_addrs.h"
+#include "video_core/amdgpu/depth_pick.h"
 #include "video_core/amdgpu/draw_ring.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_labels.h"
@@ -119,6 +120,17 @@ public:
     void OnFence();
     /// A frame of the game's is done
     void OnFlip();
+
+    /// While frames are made for the frontend's temporal upscaler: the depth target that is
+    /// the picture's, as of the frame the game last finished (amdgpu/depth_pick.h). Its
+    /// address in the game's memory, 0 for none, and the image it was last bound as, which
+    /// is none until a frame after it was chosen.
+    u64 FrameDepthAddress() const {
+        return frame_depth_address;
+    }
+    VideoCore::ImageId FrameDepthImage() const {
+        return frame_depth_image;
+    }
 
     /// The draw pipe (docs/draw_pipe.md), with the Draw Pipe option: the GPU thread (stage
     /// A) decodes, keeps the registers and picks each draw's pipeline, and a thread of the
@@ -461,6 +473,19 @@ private:
     TargetKey target_key{};
     /// PrepareRenderState took the targets from target_memo
     bool target_memo_hit{};
+    // The frontend's temporal upscaler: the frame's depth-writing draws counted by the depth
+    // target they go into, while frames are made for it (OnFlip, CountDepthDraw)
+    void CountDepthDraw();
+    depth_pick_t depth_pick{};
+    bool depth_counting{};
+    // The depth target of the pass being drawn: its address, its size as the game has it,
+    // and its image (BeginRendering, kept while the pass is the same)
+    u64 bound_depth_address{};
+    u32 bound_depth_width{};
+    u32 bound_depth_height{};
+    VideoCore::ImageId bound_depth_image{};
+    u64 frame_depth_address{};
+    VideoCore::ImageId frame_depth_image{};
     // The scale the bound targets are made at on the GPU (Image::scale_num / scale_den),
     // which the viewports and scissors follow
     /// With precise readbacks the GPU is given what has been recorded every so many draws and

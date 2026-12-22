@@ -11,6 +11,7 @@
 #include "common/thread_name.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "libretro/libretro_bridge.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -266,6 +267,38 @@ void Rasterizer::DescribeProgress(char* buf, size_t size) const {
 
 void Rasterizer::OnFlip() {
     texture_cache.NextDrawFrame();
+    // The frontend's temporal upscaler: which depth target was the picture's this frame
+    if (depth_counting) {
+        const VideoCore::Extent3D frame = texture_cache.FrameExtent();
+        int changed = 0;
+        frame_depth_address = depth_pick_frame(&depth_pick, frame.width, frame.height, &changed);
+        if (changed) {
+            // The image kept is the one chosen before: none until a draw into the new one
+            frame_depth_image = {};
+        }
+    }
+    const bool counting = Libretro::UpscalerPicture();
+    if (counting != depth_counting) {
+        depth_counting = counting;
+        depth_pick_init(&depth_pick);
+        bound_depth_address = 0;
+        frame_depth_address = 0;
+        frame_depth_image = {};
+        // The pass kept for the next draw was begun without its depth target noted
+        target_memo.valid = false;
+    }
+}
+
+void Rasterizer::CountDepthDraw() {
+    const AmdGpu::Regs& regs = Regs();
+    if (bound_depth_address == 0 || !regs.depth_control.depth_enable ||
+        !regs.depth_control.depth_write_enable) {
+        return;
+    }
+    depth_pick_draw(&depth_pick, bound_depth_address, bound_depth_width, bound_depth_height);
+    if (bound_depth_address == depth_pick.chosen) {
+        frame_depth_image = bound_depth_image;
+    }
 }
 
 bool Rasterizer::TargetsDrawnLastFrame() {
@@ -654,6 +687,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);
+    if (depth_counting) [[unlikely]] {
+        CountDepthDraw();
+    }
 
     if (VertexCapture::Active()) [[unlikely]] {
         CaptureDrawVertices(pipeline, is_indexed, index_offset);
@@ -736,6 +772,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         return;
     }
     const Vulkan::RenderState state = BeginRendering(pipeline);
+    if (depth_counting) [[unlikely]] {
+        CountDepthDraw();
+    }
 
     BindVertexBuffers(pipeline);
     if (is_indexed) {
@@ -2300,8 +2339,17 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         }
 
         image.usage.depth_target = true;
+        if (depth_counting) [[unlikely]] {
+            bound_depth_address = image.info.guest_address;
+            bound_depth_width = image.info.size.width;
+            bound_depth_height = image.info.size.height;
+            bound_depth_image = image_id;
+        }
     } else {
         state.depth_stencil_attachment = {};
+        if (depth_counting) [[unlikely]] {
+            bound_depth_address = 0;
+        }
     }
 
     if (state.num_layers == 0xffff) {
