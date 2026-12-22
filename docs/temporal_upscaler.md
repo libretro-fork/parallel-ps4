@@ -106,6 +106,14 @@ Three ways of getting motion vectors were weighed, each read against the code.
    - The core hands them over (`gpu_upscaler_submit`). Motion vectors nought and the
      upscaler told to start over at every frame, until they are real.
 4. The frame's main depth target chosen and copied.
+   - **In the tree: the choice** (`amdgpu/depth_pick.c`, C89, for both renderers). The
+     depth-writing draws of a frame are counted by the target they go into; the picture's
+     is the one of the picture's size with the most. Another has to be the best two
+     frames running before it is taken, and two frames with nothing of the picture's size
+     before there is none, so that one odd frame does not start the upscaler over. Nothing
+     calls it yet.
+   - To do: the renderer counting its draws with it while an upscaler takes the frames,
+     and the copy of the chosen target into the frame's shared depth image.
 5. **In the tree: the matching of draws** (`amdgpu/draw_match.c`, C89, for both renderers).
    A draw is given a run of places in a buffer of positions, and the run the draw of the
    frame before with the same signature and ordinal stored its own in, when there is one of

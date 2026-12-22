@@ -726,6 +726,11 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -fsanitize=address,undefined -Isrc libretro/tests/draw_match_test.c \
     src/video_core/amdgpu/draw_match.c -o "$OUT/draw_match_test"
 "$OUT/draw_match_test"
+# And which of a frame's depth targets is the picture's
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc libretro/tests/depth_pick_test.c \
+    src/video_core/amdgpu/depth_pick.c -o "$OUT/depth_pick_test"
+"$OUT/depth_pick_test"
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \
