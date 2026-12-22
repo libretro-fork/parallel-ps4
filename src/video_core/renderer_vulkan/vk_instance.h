@@ -79,6 +79,13 @@ public:
         return features.shaderFloat64;
     }
 
+    /// Returns true if a vertex shader can store to a buffer it is given the address of
+    /// (what the motion vectors are made with, vk_motion.h)
+    bool IsVertexAddressStoreSupported() const {
+        return vk12_features.bufferDeviceAddress && features.vertexPipelineStoresAndAtomics &&
+               features.shaderInt64;
+    }
+
     /// Returns true if 64-bit ints are supported in shaders
     bool IsShaderInt64Supported() const {
         return features.shaderInt64;

@@ -12,6 +12,7 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "libretro/libretro_bridge.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -81,6 +82,10 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     cb_extent_view = liverpool->last_cb_extent;
     db_extent_view = &liverpool->last_db_extent;
     OcclusionStart();
+    // The frontend's temporal upscaler can be fed: what it asks for is passed on from here on
+    if (instance.IsVertexAddressStoreSupported()) {
+        Libretro::UpscalerReady(true);
+    }
     if (!emu_settings_get_null_gpu()) {
         if (emu_settings_get_draw_pipe()) {
             PipeStart();
@@ -98,6 +103,10 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
 Rasterizer::~Rasterizer() {
     PipeStop();
     OcclusionStop();
+    vk_motion_destroy(&motion);
+    draw_match_destroy(&motion_match);
+    index_range_destroy(&motion_ranges);
+    delete motion_positions;
 }
 
 namespace {
@@ -270,7 +279,9 @@ void Rasterizer::OnFlip() {
     // The frontend's temporal upscaler: which depth target was the picture's this frame
     if (depth_counting) {
         const VideoCore::Extent3D frame = texture_cache.FrameExtent();
+        const u64 noted_for = frame_depth_address;
         frame_depth_address = depth_pick_frame(&depth_pick, frame.width, frame.height, nullptr);
+        motion_usable = noted_for != 0 && noted_for == frame_depth_address;
     }
     const bool counting = Libretro::UpscalerPicture();
     if (counting != depth_counting) {
@@ -280,7 +291,139 @@ void Rasterizer::OnFlip() {
         frame_depth_address = 0;
         // The pass kept for the next draw was begun without its depth target noted
         target_memo.valid = false;
+        motion_usable = false;
+        if (counting) {
+            MotionStart();
+        }
     }
+    pipeline_cache.StorePositionsFor(motion_positions ? frame_depth_address : 0);
+}
+
+void Rasterizer::MotionStart() {
+    if (motion_positions || motion_failed) {
+        return;
+    }
+    if (!instance.IsVertexAddressStoreSupported() ||
+        !vk_motion_create(&motion, instance.GetDevice(), instance.IsDepthClipControlSupported(),
+                          instance.IsDepthClipEnableSupported(), MotionDraws) ||
+        !draw_match_create(&motion_match, MotionDraws, MotionPositions) ||
+        !index_range_create(&motion_ranges, MotionRanges)) {
+        LOG_WARNING(Render_Vulkan, "No motion vectors for the frontend's upscaler");
+        motion_failed = true;
+        return;
+    }
+    // A place in front of the two frames' for the draws that keep none
+    motion_positions = new VideoCore::Buffer(instance, 0, (2ull * MotionPositions + 1) * 16,
+                                             VideoCore::MemoryType::DeviceLocal, "Positions");
+}
+
+bool Rasterizer::DrawMotion(VideoCore::Image* depth, VkImage image, VkImageView view) {
+    if (!motion_positions) {
+        return false;
+    }
+    bool drawn = false;
+    if (depth && image && motion_usable && depth->backing->num_samples == 1) {
+        runtime.DrawMotion(&motion, depth, image, view);
+        // In the first frame nothing has a frame before to be compared with
+        drawn = motion_match.has_before != 0;
+    }
+    const bool follows = motion_usable;
+    vk_motion_clear(&motion);
+    index_range_frame(&motion_ranges);
+    draw_match_frame(&motion_match);
+    if (!follows) {
+        draw_match_reset(&motion_match);
+    }
+    return drawn;
+}
+
+void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
+                                u32 vertex_offset, u32 instance_offset) {
+    const AmdGpu::Regs& regs = Regs();
+    const VkDeviceAddress places = motion_positions->BufferDeviceAddress();
+    // Told a count of none, every vertex goes to the run's spare place: the buffer's first
+    spv_positions_push_t push{};
+    push.run = places;
+    push.base_vertex = vertex_offset;
+    push.base_instance = instance_offset;
+
+    const u32 instances = regs.num_instances.NumInstances();
+    u32 count = regs.num_indices;
+    u32 lowest = 0;
+    u32 vertices = count;
+    VAddr index_address = 0;
+    // The pipeline was picked for the target chosen then; another may have been since
+    bool noted = depth_counting && frame_depth_address != 0 &&
+                 bound_depth_address == frame_depth_address && count != 0;
+    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    if (noted && is_indexed) {
+        const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
+        index_address = regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+        // Indices the GPU wrote are not in the game's memory to be looked at
+        const u32 readable = Common::Min(count, bound_index_bytes / index_size);
+        noted = readable != 0 &&
+                !buffer_cache.IsRegionGpuModified(index_address, u64(readable) * index_size) &&
+                index_range_of(&motion_ranges, index_address,
+                               reinterpret_cast<const void*>(index_address), readable, !is_index16,
+                               &lowest, &vertices) != 0;
+        count = readable;
+    }
+    if (noted) {
+        const u64 wanted = SPV_POSITIONS_PLACES(vertices, instances);
+        const Shader::Info& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+        const Shader::Gcn::FetchShaderData& fetch = pipeline->GetFetchShader();
+        const u64 vertex_buffer =
+            fetch.attributes.empty() ? 0 : u64(fetch.attributes[0].GetSharp(vs_info).base_address);
+        // Which mesh it is: its buffers and where in them it starts
+        const u64 mesh = draw_match_signature(vertex_buffer, index_address,
+                                              u64(vertex_offset) << 32 | lowest, vertices, 0);
+        const u64 signature =
+            draw_match_signature(vs_info.pgm_hash, pipeline->StageHash(Shader::SwStage::Fragment),
+                                 mesh, count, instances);
+        draw_match_run_t now{};
+        draw_match_run_t before{};
+        if (wanted <= MotionPositions &&
+            draw_match_draw(&motion_match, signature, static_cast<u32>(wanted), &now, &before)) {
+            push.run = places + (1ull + now.first) * 16;
+            push.base_vertex = vertex_offset + lowest;
+            push.count = vertices;
+            if (vk_motion_draw_t* const draw = vk_motion_add(&motion)) {
+                const GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
+                const DynamicState& state = scheduler.GetDynamicState();
+                draw->push.now = push.run;
+                draw->push.before =
+                    before.count != 0 ? places + (1ull + before.first) * 16 : push.run;
+                draw->push.count = vertices;
+                draw->viewport = state.viewports[0];
+                draw->scissor = state.scissors[0];
+                if (is_indexed) {
+                    draw->index_buffer = bound_index_buffer;
+                    draw->index_offset = bound_index_offset;
+                    draw->index_type = is_index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+                    draw->lowest_index = lowest;
+                }
+                draw->count = count;
+                draw->instances = instances;
+                draw->bias = state.depth_bias_enabled;
+                draw->bias_constant = state.depth_bias_constant;
+                draw->bias_clamp = state.depth_bias_clamp;
+                draw->bias_slope = state.depth_bias_slope;
+                draw->topology = static_cast<u8>(LiverpoolToVK::PrimitiveType(regs.primitive_type));
+                draw->cull_mode = static_cast<u8>(state.cull_mode);
+                draw->front_face = static_cast<u8>(state.front_face);
+                draw->restart = state.primitive_restart_enable;
+                draw->clip_minus_w_to_w = instance.IsDepthClipControlSupported() &&
+                                          key.clip_space == AmdGpu::ClipSpace::MinusWToW;
+                // As the game's pipeline has them (GraphicsPipeline)
+                draw->depth_clip = key.depth_clip_enable;
+                draw->depth_clamp =
+                    key.depth_clamp_enable &&
+                    (!key.depth_clip_enable || instance.IsDepthClipEnableSupported());
+            }
+        }
+    }
+    vkCmdPushConstants(scheduler.CommandBuffer(), pipeline->GetLayout(), AllGraphicsStageBits,
+                       SPV_POSITIONS_PUSH_OFFSET, sizeof(push), &push);
 }
 
 void Rasterizer::CountDepthDraw() {
@@ -716,6 +859,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     u32 vertex_offset;
     u32 instance_offset;
     GetDrawOffsets(regs, vs_info, fetch_shader, &vertex_offset, &instance_offset);
+    if (pipeline->StoresPositions()) [[unlikely]] {
+        StorePositions(pipeline, is_indexed, index_offset, vertex_offset, instance_offset);
+    }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
@@ -1285,6 +1431,10 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
         bound_buffers.emplace_back(null_buffer, 0, index_buffer_size, VK_ACCESS_2_INDEX_READ_BIT);
         index_buffer = null_buffer->Handle();
     }
+
+    bound_index_buffer = index_buffer;
+    bound_index_offset = buffer_offset;
+    bound_index_bytes = mapped_size != 0 ? index_buffer_size : 0;
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     if (instance.IsMaintenance5Supported()) {

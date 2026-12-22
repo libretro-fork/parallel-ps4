@@ -944,6 +944,12 @@ bool UpscalerPicture() {
     return retro_atomic_load_seq_cst_int(&upscaler_picture) != 0;
 }
 
+void UpscalerReady(bool ready) {
+    if (shared) {
+        (void)retro_atomic_exchange_int(&shared->upscaler_ready, ready ? 1 : 0);
+    }
+}
+
 void ShareImageInputs(std::uint32_t depth_format, std::uint32_t motion_format,
                       std::uint32_t usage) {
     share_inputs = true;
@@ -953,7 +959,7 @@ void ShareImageInputs(std::uint32_t depth_format, std::uint32_t motion_format,
 }
 
 void PushImage(std::uint32_t image, int generation, std::uint32_t width, std::uint32_t height,
-               std::uint32_t inputs) {
+               const FrameInputs& inputs) {
     if (!shared || image >= FRAME_IMAGES ||
         !frame_images_publish(&emulator_frame_images, image, generation)) {
         // A newer frame took its image over: that one is published once it is done
@@ -964,7 +970,9 @@ void PushImage(std::uint32_t image, int generation, std::uint32_t width, std::ui
     // The frame that is this image's now is the one acquired last for it
     shared->frame_size[image].set =
         static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&gpu_image_frame_set[image]));
-    shared->frame_size[image].inputs = inputs;
+    shared->frame_size[image].inputs = inputs.written;
+    shared->frame_size[image].motion_scale_x = inputs.motion_scale_x;
+    shared->frame_size[image].motion_scale_y = inputs.motion_scale_y;
     frame_images_published(&emulator_frame_images, image);
     (void)retro_atomic_exchange_int(&frame_seen, 1);
 }

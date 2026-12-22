@@ -290,10 +290,13 @@ struct SharedState {
         /// With gpu_frames: the set of images the frame's image is of (GpuImagesMessage::set)
         std::uint32_t set;
         /// And whether the frame's depth image and its image of motion vectors were written
-        /// for it. Bit 0: they were. Bit 1: the motion vectors are all nought (the renderer
-        /// has none yet): the upscaler is told to start over at such a frame. Bit 2: the
-        /// depth is 1 at the near plane and 0 at the far one.
+        /// for it. Bit 0: they were. Bit 1: the motion vectors are all nought because how the
+        /// frame moved is not known: the upscaler is told to start over at such a frame. Bit
+        /// 2: the depth is 1 at the near plane and 0 at the far one.
         std::uint32_t inputs;
+        /// What the motion vectors are multiplied by to be in pixels of the picture
+        float motion_scale_x;
+        float motion_scale_y;
     } frame_size[FRAME_IMAGES];
 
     /// With gpu_frames: the GPU the frontend's Vulkan device is on, for the

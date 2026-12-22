@@ -108,6 +108,12 @@ public:
         return key;
     }
 
+    /// Its vertex shader keeps where its vertices landed (spv_positions.h), and is to be told
+    /// where at each draw
+    bool StoresPositions() const noexcept {
+        return stores_positions;
+    }
+
     /// Gets the attributes and bindings for vertex inputs.
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
@@ -121,6 +127,7 @@ private:
 private:
     GraphicsPipelineKey key;
     Shader::Gcn::FetchShaderData fetch_shader{};
+    bool stores_positions{};
 };
 
 } // namespace Vulkan

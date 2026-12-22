@@ -99,8 +99,9 @@ protected:
     void CreateDescSetLayout(const VkDescriptorSetLayoutBinding* bindings, u32 num_bindings,
                              const char* kind);
 
-    /// Creates pipeline_layout over desc_layout, with the push data visible to @stage_flags
-    void CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind);
+    /// Creates pipeline_layout over desc_layout, with the push data, and @more_push bytes
+    /// behind them, visible to @stage_flags
+    void CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind, u32 more_push = 0);
 
     const Instance& instance;
     Scheduler& scheduler;

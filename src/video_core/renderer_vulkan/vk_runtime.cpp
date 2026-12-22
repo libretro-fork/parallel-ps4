@@ -775,6 +775,35 @@ void Runtime::CopyDepthToFrame(VideoCore::Image* src, VkImage dst) {
     vkCmdPipelineBarrier2(scheduler.CommandBuffer(), &dependency);
 }
 
+void Runtime::DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage motion_image,
+                         VkImageView motion_view) {
+    scheduler.EndRendering();
+    const VkImageLayout layout = depth->info.props.has_stencil
+                                     ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    Transit(depth, layout,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+    FlushBarriers();
+    const VideoCore::Extent3D size = depth->HostSize();
+    const VkFormat format = static_cast<VkFormat>(instance.GetSupportedFormat(
+        depth->info.pixel_format, VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
+    const vk_motion_target_t target = {
+        .depth_view =
+            blit_helper->TransientView(depth->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0),
+        .depth_layout = layout,
+        .depth_format = format,
+        .motion_image = motion_image,
+        .motion_view = motion_view,
+        .width = size.width,
+        .height = size.height,
+    };
+    vk_motion_record(motion, scheduler.CommandBuffer(), &target);
+    scheduler.GetDynamicState().Invalidate();
+}
+
 void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                            const VideoCore::SubresourceRange& src_range,
                            const VideoCore::SubresourceRange& dst_range) {

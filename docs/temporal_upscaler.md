@@ -42,8 +42,8 @@ Three ways of getting motion vectors were weighed, each read against the code.
   draw that writes depth into the frame's main depth target is matched with the draw of the
   frame before that had the same signature (vertex shader, pixel shader, vertex buffer,
   counts) and the same ordinal among those. A variant of the game's vertex shader stores
-  each vertex's clip position in a buffer by its index. When the game leaves the depth
-  target, a pass of the core's own draws the same triangles again from the two runs of
+  each vertex's clip position in a buffer by its index. When the game's frame is
+  done, a pass of the core's own draws the same triangles again from the two runs of
   stored positions, this frame's and the one before's, where the depth is equal, and writes
   the difference into a two-channel image. (First planned as a second draw in the game's own
   pass. This way the game's vertex shader is not run twice, its pipelines need no attachment
@@ -73,8 +73,7 @@ Three ways of getting motion vectors were weighed, each read against the code.
    (`SharedState::upscaler`, written under a serial the emulator reads without waiting); a
    frame's inputs are handed over before its picture, with the upscaler told to start over
    whenever frames do not follow one another (a new size, a frame shown without inputs, a
-   context made again). Its test plays the frontend. **Nothing reads the request yet and no
-   inputs are handed over: every frame is shown as it was, at the size it was.**
+   context made again). Its test plays the frontend.
 2. **In the tree: the emulator takes the request** (`libretro/host.cpp`, for both
    renderers; `TextureCache::RescaleTargets` for the Vulkan one). Once a frame, on the
    presenter's thread, the request is read from the shared memory without waiting; when it
@@ -86,10 +85,9 @@ Three ways of getting motion vectors were weighed, each read against the code.
    made again when the game draws into them, so the scale changes while the game runs.
    When the upscaler stops, both go back to what the options say.
    The images the picture is handed over in are made again for the new size (step 3).
-   **Held back:** the core passes a request on only once the emulator says its renderer
-   feeds an upscaler (`SharedState::upscaler_ready`), which nothing sets until steps 3 to 6
-   are in: a smaller picture with nothing to upscale it by would only be worse. So this is
-   in the tree and does not run yet. The size rule has its test; the rest is not run.
+   The core passes a request on only when the emulator says its renderer feeds an upscaler
+   (`SharedState::upscaler_ready`, step 6): a smaller picture with nothing to upscale it by
+   would only be worse. The size rule has its test; the rest is **not run**.
 3. The shared images made again, and two more of them a frame.
    - **In the tree: a set of images replaces the one before** (Vulkan). When the picture's
      size changes for the upscaler while the images are shared, the emulator makes a new
@@ -112,16 +110,15 @@ Three ways of getting motion vectors were weighed, each read against the code.
      opens them in the frontend's device and, while an upscaler takes the frames, hands
      them over before the picture (`gpu_upscaler_submit`), each named as the interface
      names a Vulkan image.
-     **The motion is nought for now**, the frame says so, and the upscaler is told to
-     start over at each such frame: real motion is step 6. The depth is real (step 4).
+     Where how a frame moved is not known it says so, and the upscaler is told to start over
+     there. The depth is step 4, the motion step 6.
      **Not run**, for the reason above. **Not done:** the Direct3D 12 renderer's.
 4. The frame's main depth target chosen and copied.
    - **In the tree: the choice** (`amdgpu/depth_pick.c`, C89, for both renderers). The
      depth-writing draws of a frame are counted by the target they go into; the picture's
      is the one of the picture's size with the most. Another has to be the best two
      frames running before it is taken, and two frames with nothing of the picture's size
-     before there is none, so that one odd frame does not start the upscaler over. Nothing
-     calls it yet.
+     before there is none, so that one odd frame does not start the upscaler over.
    - **In the tree: the Vulkan renderer counts with it.** While frames are made for the
      upscaler, each draw that writes depth is counted by the depth target of its pass (the
      target's address and its size as the game has it), on the thread that records the
@@ -146,7 +143,7 @@ Three ways of getting motion vectors were weighed, each read against the code.
    frame before with the same signature and ordinal stored its own in, when there is one of
    the same size. The buffer is two frames' halves; a cut (`draw_match_reset`) leaves
    nothing matched until a whole frame is in. Made once at full size, nothing allocated as
-   draws are made, a draw matched in a step or two of a table. Nothing calls it yet.
+   draws are made, a draw matched in a step or two of a table.
 6. The motion vectors.
    - **In the tree: the vertex shader variant** (`HwVertexRuntimeInfo::store_positions`, a
      permutation of the shader as any other: compiled beside the game and kept in the
@@ -158,11 +155,30 @@ Three ways of getting motion vectors were weighed, each read against the code.
      for what was behind the eye, and for more than a screen.
    - The two are run together by the suite on the software driver: two frames of a tilted
      quad, two instances, a base vertex, a part covered, a cut, an index past the count.
-   - To do: the renderer's side. The buffer of positions; which positions a draw's indices
-     reach (a vertex buffer can be a whole level's); the runs, by `draw_match`; the list of
-     draws and the pass itself; the motion image with the frame, copied as the depth is;
-     then `upscaler_ready`. While a variant is being made the draw uses the shader without.
-     **Nothing sets `store_positions` yet.**
+   - **In the tree: the renderer's side** (Vulkan). A draw straight from a vertex shader, of
+     triangles, that writes depth into the picture's target, is given the variant
+     (`PipelineCache::WantsPositions`); while that is being compiled it is drawn without. Its
+     run in the buffer (two frames of 2M positions, 64 MiB, made when an upscaler first takes
+     the frames) is as long as the vertices its indices reach, which are read off the indices
+     and kept some frames (`amdgpu/index_range.c`, C89); `draw_match` gives it the run and
+     its match by its shaders, buffers and counts. The draws are noted
+     (`Rasterizer::StorePositions`), and when the game's frame is done drawn again over its
+     depth buffer into the frame's motion image (`renderer_vulkan/vk_motion.c`, C89: the
+     suite runs it on the software driver). When the frame is presented the image is copied
+     to where the picture is, as the depth is.
+   - A frame says whether its motion is known (`SharedState::frame_size`): not in the first
+     frame, nor when the picture's depth target has changed; the upscaler starts over at
+     those. Its number tells the core when a frame is shown again (no motion then) and when
+     some between were not (as many times as far).
+   - `upscaler_ready` is set, by the Vulkan renderer on a device whose vertex shaders can
+     store by address: **what a frontend's upscaler asks for is now met.** It is taken back
+     when the images cannot be shared with their depth and motion.
+   - **Not run**: all of the renderer's side in a game, and any of it with an upscaler.
+   - Stand still for now: indirect draws, quads and rectangles, tessellated and geometry
+     shader draws, multisampled depth, meshes whose vertex buffer moves from frame to frame
+     (skinned on the CPU), whatever is past the buffer's room, and everything that writes no
+     depth. Known limit, as the depth's: a target reused after the scene.
+   - To do: the mip bias of the request.
 7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer, as its draw path reaches them: the
    vertex shader variant in the DXIL translator, the motion image and the depth copy as
    Direct3D 12 resources shared with the frontend's device.

@@ -275,6 +275,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             !front.depth_clip_control &&
             regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
         info.hw.vs.clip_disable = regs.IsClipDisabled();
+        info.hw.vs.store_positions = store_positions && l_stage == SwStage::Vertex;
         break;
     }
     case HwStage::Fragment: {
@@ -694,6 +695,25 @@ void PipelineCache::Defer(DeferFn fn, void* a, void* b) {
     scheduler->DeferOperation([fn, a, b] { fn(a, b); });
 }
 
+bool PipelineCache::WantsPositions() const {
+    const u64 wanted = retro_atomic_load_acquire_size(&positions_depth);
+    if (wanted == 0) [[likely]] {
+        return false;
+    }
+    // Triangles straight from a vertex shader, one sample a pixel, that write depth into it
+    const AmdGpu::Regs& regs = liverpool->regs;
+    const AmdGpu::PrimitiveType prim = regs.primitive_type;
+    return !draw_indirect_params.is_indirect &&
+           regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs &&
+           (prim == AmdGpu::PrimitiveType::TriangleList ||
+            prim == AmdGpu::PrimitiveType::TriangleStrip ||
+            prim == AmdGpu::PrimitiveType::TriangleFan) &&
+           regs.polygon_control.PolyMode() == AmdGpu::PolygonMode::Fill &&
+           regs.depth_control.depth_enable && regs.depth_control.depth_write_enable &&
+           !regs.depth_render_control.depth_clear_enable && regs.depth_buffer.DepthValid() &&
+           regs.depth_buffer.DepthAddress() == wanted && regs.depth_buffer.NumSamples() == 1;
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            MaySkip may_skip, void* ctx) {
     draw_indirect_params = params;
@@ -704,10 +724,17 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     // for it, as compute work does. Worked out only if the pipeline turns out not to be
     // ready: a draw whose pipeline is made pays nothing for the option.
     int skip = -1;
+    // Tried first with the vertex shader that keeps its positions, when that is wanted; while
+    // that one is being made the draw is made without, never waited for or left out
+    store_positions = WantsPositions();
     for (;;) {
         DrainCompiled();
         stage_pending = false;
         if (!RefreshGraphicsKey()) {
+            if (store_positions) {
+                store_positions = false;
+                continue;
+            }
             if (!stage_pending) {
                 // Its stages are ones the core does not draw with: say which, for frame notes
                 const AmdGpu::Regs& regs = liverpool->regs;
@@ -732,6 +759,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         }
         if (!IsPipelinePending(pipeline_hash)) {
             if (num_pending_pipelines == MaxPendingPipelines) {
+                if (store_positions) {
+                    store_positions = false;
+                    continue;
+                }
                 // As many in the making as there is room for: this one waits its turn
                 if (SkipUnready(skip, may_skip, ctx)) {
                     NoteSkipped();
@@ -787,6 +818,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             }
             pending_pipelines[num_pending_pipelines++] = pipeline_hash;
             Submit(job);
+        }
+        if (store_positions) {
+            store_positions = false;
+            continue;
         }
         if (SkipUnready(skip, may_skip, ctx)) {
             NoteSkipped();

@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <variant>
 #include <queues/mpsc_stack.h>
+#include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
 #include "common/io_file.h"
 #include "common/ptr_table.h"
@@ -175,6 +176,14 @@ public:
 
     const ComputePipeline* GetComputePipeline();
 
+    /// The draws into the depth target at @depth_address, whose vertex shaders are to keep
+    /// where their vertices land for the motion vectors (docs/temporal_upscaler.md); 0 for
+    /// none. A draw is made without while the variant that does is being compiled. From any
+    /// thread.
+    void StorePositionsFor(u64 depth_address) {
+        retro_atomic_store_release_size(&positions_depth, static_cast<size_t>(depth_address));
+    }
+
     /// For the shader front of another renderer: the stages of the draw the registers
     /// describe, found and translated, or sent to the compiler thread. What that thread
     /// has finished is filed first. False when the draw cannot be made now: because a
@@ -317,6 +326,10 @@ private:
     retro_eventcount_t compile_jobs_ec{};
     retro_eventcount_t compile_results_ec{};
     stop_thread_t compiler = STOP_THREAD_INIT;
+    /// StorePositionsFor's depth target, and whether the draw being picked is one of them
+    retro_atomic_size_t positions_depth{};
+    bool store_positions = false;
+    bool WantsPositions() const;
     /// Set by GetProgram when the stage it was asked for is being compiled
     bool stage_pending = false;
     /// Asynchronous: a draw whose pipeline is being made is skipped rather than waited for

@@ -1253,7 +1253,8 @@ bool HasSet(std::uint32_t set) {
 }
 
 void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, std::uint32_t inputs,
-          bool have_frame, unsigned width, unsigned height) {
+          const float motion_scale[2], std::uint32_t number, bool have_frame, unsigned width,
+          unsigned height) {
     if (!video) {
         return;
     }
@@ -1293,7 +1294,10 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, st
             frame.motion_vectors.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             frame.motion_vectors.width = message.width;
             frame.motion_vectors.height = message.height;
-            // Motion vectors that are all nought are no history to build on
+            frame.mv_scale_x = motion_scale[0];
+            frame.mv_scale_y = motion_scale[1];
+            frame.number = number;
+            // How the frame moved is not known: no history to build on
             frame.flags = ((inputs & 2u) != 0 ? RETRO_HW_UPSCALER_RESET : 0u) |
                           ((inputs & 4u) != 0 ? RETRO_HW_UPSCALER_DEPTH_INVERTED : 0u);
         }
@@ -1460,8 +1464,8 @@ void Receive(int, void*) {}
 bool HasSet(std::uint32_t) {
     return false;
 }
-void Show(retro_video_refresh_t, std::uint32_t, std::uint32_t, std::uint32_t, bool, unsigned,
-          unsigned) {}
+void Show(retro_video_refresh_t, std::uint32_t, std::uint32_t, std::uint32_t, const float[2],
+          std::uint32_t, bool, unsigned, unsigned) {}
 void ShowPixels(retro_video_refresh_t, const void*, unsigned, unsigned) {}
 void SetTenBitPixels(bool) {}
 bool Shared() {

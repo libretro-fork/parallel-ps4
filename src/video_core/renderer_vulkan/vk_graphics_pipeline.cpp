@@ -6,6 +6,7 @@
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -83,7 +84,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     char debug_str[DebugStringSize];
     GetDebugString(debug_str, sizeof(debug_str));
 
-    CreatePipelineLayout(AllGraphicsStageBits, "graphics");
+    const u32 vs_stage = u32(Shader::SwStage::Vertex);
+    stores_positions = infos[vs_stage] && infos[vs_stage]->hw_stage == Shader::HwStage::Vertex &&
+                       runtime_infos[vs_stage].hw.vs.store_positions;
+    CreatePipelineLayout(AllGraphicsStageBits, "graphics",
+                         stores_positions ? static_cast<u32>(sizeof(spv_positions_push_t)) : 0u);
     SetObjectName(vk_device, pipeline_layout, "Graphics PipelineLayout %s", debug_str);
 
     const Shader::HwFragmentRuntimeInfo& fs_info =

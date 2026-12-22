@@ -98,6 +98,9 @@ void CloseImageMemory(std::uint64_t handle);
 /// Whether frames are being made for the frontend's temporal upscaler: the shared images are
 /// then made with a depth image and an image of motion vectors each.
 bool UpscalerPicture();
+/// The renderer hands over what an upscaler needs beside the picture, or does not: what the
+/// frontend's asks for is passed on, or is not (SharedState::upscaler_ready).
+void UpscalerReady(bool ready);
 /// Before ShareImages, when the set has those: their formats and usage (Vulkan's values) and
 /// their allocations, the @count depth images' first, then the motion images'. The handles
 /// and sizes ShareImages is then given are 3 * @count: the pictures', the depth images', the
@@ -135,12 +138,19 @@ void GpuFramesFailed(const char* why);
 /// @generation is the frame's, for PushImage.
 std::uint32_t AcquireImage(int &generation);
 
+/// What a frame in an image brings beside its picture, for the frontend's temporal upscaler
+/// (SharedState::frame_size)
+struct FrameInputs {
+    std::uint32_t written = 0; ///< bits, 0 for nothing (frame_size's inputs)
+    float motion_scale_x = 1.f;
+    float motion_scale_y = 1.f;
+};
+
 /// A frame is finished in an image, the GPU's work on it done: published unless
 /// a newer frame took the image over. Called from the renderer. @inputs: what
-/// was written of the frame's depth image and its image of motion vectors
-/// (SharedState::frame_size), 0 for nothing.
+/// was written of the frame's depth image and its image of motion vectors.
 void PushImage(std::uint32_t image, int generation, std::uint32_t width, std::uint32_t height,
-               std::uint32_t inputs = 0);
+               const FrameInputs& inputs = {});
 
 /// A pad's motors, 0 to 255 each, as the game set them. The pad is the controller's index.
 void SetRumble(std::uint32_t pad, std::uint8_t small_motor, std::uint8_t large_motor);

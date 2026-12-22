@@ -81,7 +81,12 @@ VkImageView BlitHelper::TransientView(VkImage image, VkFormat format, VkImageAsp
     view_ci.pNext = &usage_ci;
     view_ci.image = image;
     view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_ci.format = format;
+    // A depth buffer of a format the device has not is of the one the cache took for it
+    // (NVIDIA has no 16 bit depth with stencil)
+    view_ci.format =
+        aspect == VK_IMAGE_ASPECT_COLOR_BIT
+            ? format
+            : instance.GetSupportedFormat(format, VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT);
     view_ci.subresourceRange.aspectMask = aspect;
     view_ci.subresourceRange.baseMipLevel = 0U;
     view_ci.subresourceRange.levelCount = 1U;

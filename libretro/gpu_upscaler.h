@@ -45,6 +45,14 @@ typedef struct gpu_upscaler_frame {
     float jitter_x;
     float jitter_y;
     float frame_time_ms; /* 0: not known */
+    /* What the motion vectors are multiplied by to be pixels of the picture; 0 for 1 */
+    float mv_scale_x;
+    float mv_scale_y;
+    /* Which of the core's frames it is, counted by one; 0: not known. The motion vectors are
+     * from the frame before it: they are taken as nought when the same frame is handed over
+     * again, and as so many times as long when frames between were not. More than a few,
+     * and the upscaler starts over. */
+    uint32_t number;
 } gpu_upscaler_frame_t;
 
 /* In retro_load_game, beside SET_HW_RENDER and only when that was taken: the frontend is

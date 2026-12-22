@@ -313,6 +313,10 @@ bool OutputImages::CreateSharedImages() {
         }
     }
     if (made && !inputs) {
+        if (Libretro::UpscalerPicture()) {
+            // Nothing to feed an upscaler with: frames are not to be made for one
+            Libretro::UpscalerReady(false);
+        }
         // None, or not all of them: the pictures alone
         for (u32 i = 0; i < num_input_handles; ++i) {
             Libretro::CloseImageMemory(handles[count + i]);

@@ -6,6 +6,7 @@
 #include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/types.h"
@@ -86,6 +87,11 @@ public:
     /// R32_SFLOAT image of @src's size on the GPU that is not the game's: whatever @dst held
     /// goes, and it is left to be copied from
     void CopyDepthToFrame(VideoCore::Image* src, VkImage dst);
+
+    /// The motion pass (vk_motion.h) over @depth, the frame's depth buffer (one sample a
+    /// pixel), into @motion_image, of its size on the GPU, which is left to be copied from
+    void DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage motion_image,
+                    VkImageView motion_view);
 
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 

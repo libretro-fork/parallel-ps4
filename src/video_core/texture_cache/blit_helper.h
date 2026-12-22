@@ -40,6 +40,10 @@ public:
                           VkColorComponentFlags write_mask, u32 sample, VkImage source,
                           u32 src_layer, VkImage dest, u32 dst_layer);
 
+    /// A view of one mip and layer of @image, to be destroyed once the GPU is done with it
+    VkImageView TransientView(VkImage image, VkFormat format, VkImageAspectFlags aspect,
+                              VkImageUsageFlags usage, u32 layer);
+
 private:
     void CreateShaders();
     void CreatePipelineLayouts();
@@ -89,10 +93,6 @@ private:
     VkPipeline CreateDepthToColorPipeline(const DepthToColorKey& key);
     VkPipeline CreateColorToMSDepthPipeline(const MsPipelineKey& key);
     VkPipeline CreateMsCopyPipeline(const MsPipelineKey& key);
-
-    /// A view of one mip and layer of @image, to be destroyed once the GPU is done with it
-    VkImageView TransientView(VkImage image, VkFormat format, VkImageAspectFlags aspect,
-                              VkImageUsageFlags usage, u32 layer);
 
     /// Draws the full-screen triangle with @pipeline, sampling @src_view, into @state
     void Draw(const Vulkan::RenderState& state, VkPipeline pipeline, VkImageView src_view);

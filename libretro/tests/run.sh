@@ -731,6 +731,11 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -fsanitize=address,undefined -Isrc libretro/tests/depth_pick_test.c \
     src/video_core/amdgpu/depth_pick.c -o "$OUT/depth_pick_test"
 "$OUT/depth_pick_test"
+# The vertices a draw's indices reach, against a plain loop over them, and how long it is kept
+build $CC -std=c89 -O2 -g -Wall -Wextra -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -Isrc libretro/tests/index_range_test.c \
+    src/video_core/amdgpu/index_range.c -o "$OUT/index_range_test"
+"$OUT/index_range_test"
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \
@@ -1229,12 +1234,14 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/
     -o "$OUT/depth_to_color_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/depth_to_color_device_test"
 # Motion vectors on a device: a vertex shader that stores its positions as the recompiler's does,
-# two frames of it, and the motion pass over the second's depth; no store outside its run
+# two frames of it, and the renderer's motion pass (vk_motion.c) over the second's depth; no store outside its run
 build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
     -isystem externals/vulkan-headers/include -isystem externals/spirv-headers/include -Isrc \
-    -I$L/include libretro/tests/motion_device_test.c src/video_core/host_shaders/host_spirv.c \
+    -isystem $L/include libretro/tests/motion_device_test.c \
+    src/video_core/renderer_vulkan/vk_motion.c src/video_core/host_shaders/host_spirv.c \
     src/shader_recompiler/backend/spirv/spv_module.c \
-    src/shader_recompiler/backend/spirv/spv_positions.c -o "$OUT/motion_device_test" -ldl
+    src/shader_recompiler/backend/spirv/spv_positions.c $L/vulkan/vulkan_symbol_wrapper.c \
+    -o "$OUT/motion_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/motion_device_test"
 # The output pass on a device: SDR unchanged, PQ for an HDR frontend, a game's HDR passed through
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \

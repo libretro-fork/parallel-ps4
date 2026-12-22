@@ -154,6 +154,7 @@ uint32_t shown_image = 0;
 uint32_t shown_set = 0;
 // And what was written of its depth image and its image of motion vectors
 uint32_t shown_inputs = 0;
+float shown_motion_scale[2] = {1.f, 1.f};
 // The core's end of the socket the images' descriptors come over, and the emulator's until it
 // is started.
 int gpu_socket = -1;
@@ -1373,6 +1374,7 @@ void StopEmulator() {
 // What the frontend's temporal upscaler wants of the frames to come, asked each
 // frame and passed to the emulator when it is other than the emulator was last
 // told. The emulator reads it without waiting (SharedState::upscaler_serial).
+bool GpuUploads();
 void PollUpscaler() {
     static SharedState* told = nullptr;
     static gpu_upscaler_request_t passed;
@@ -1382,8 +1384,9 @@ void PollUpscaler() {
     if (!shared) {
         return;
     }
-    // Passed on only to an emulator whose renderer feeds an upscaler (upscaler_ready)
-    if (retro_atomic_load_seq_cst_int(&shared->upscaler_ready) == 0) {
+    // Passed on only to an emulator whose renderer feeds an upscaler (upscaler_ready), and
+    // while its images reach the frontend: an uploaded frame has nothing beside its picture
+    if (retro_atomic_load_seq_cst_int(&shared->upscaler_ready) == 0 || GpuUploads()) {
         std::memset(&request, 0, sizeof(request));
     }
     const bool first = told != shared;
@@ -1614,6 +1617,8 @@ void TakeFrame() {
             shown_image = slot;
             shown_set = set;
             shown_inputs = shared->frame_size[slot].inputs;
+            shown_motion_scale[0] = shared->frame_size[slot].motion_scale_x;
+            shown_motion_scale[1] = shared->frame_size[slot].motion_scale_y;
         } else {
             shown_frame = Libretro::SharedFrame(shared, slot);
         }
@@ -2229,7 +2234,8 @@ RETRO_API void retro_run(void) {
             shown_height = output_height;
         }
         AnnounceSize(shown_width, shown_height);
-        Libretro::GpuFrames::Show(video_cb, shown_image, shown_set, shown_inputs, shown_latest != 0,
+        Libretro::GpuFrames::Show(video_cb, shown_image, shown_set, shown_inputs, shown_motion_scale,
+                                  shown_latest >> Libretro::FRAME_SLOT_BITS, shown_latest != 0,
                                   shown_width, shown_height);
         if (shown_latest != 0 && Libretro::GpuFrames::Shared()) {
             MarkImagesBusy(shown_image);

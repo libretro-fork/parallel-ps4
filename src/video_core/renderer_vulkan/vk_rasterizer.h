@@ -15,7 +15,9 @@
 #include "common/published.h"
 #include "common/target_addrs.h"
 #include "video_core/amdgpu/depth_pick.h"
+#include "video_core/amdgpu/draw_match.h"
 #include "video_core/amdgpu/draw_ring.h"
+#include "video_core/amdgpu/index_range.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_labels.h"
 #include "video_core/amdgpu/pending_writes.h"
@@ -23,6 +25,7 @@
 #include "video_core/buffer_cache/const_ring.h"
 #include "video_core/gpu_backend.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -131,6 +134,12 @@ public:
     bool FrameDepthInverted() const {
         return depth_pick.inverted != 0;
     }
+
+    /// After OnFlip, once for each frame of the game's: how far every pixel of it moved since
+    /// the frame before into @image, of @depth's size on the GPU; @depth is the frame's depth
+    /// buffer (null: there is none, or no image). False when there is nothing to tell it by,
+    /// and @image is then as it was. The next frame's draws are noted from here on.
+    bool DrawMotion(VideoCore::Image* depth, VkImage image, VkImageView view);
 
     /// The draw pipe (docs/draw_pipe.md), with the Draw Pipe option: the GPU thread (stage
     /// A) decodes, keeps the registers and picks each draw's pipeline, and a thread of the
@@ -484,6 +493,28 @@ private:
     u32 bound_depth_width{};
     u32 bound_depth_height{};
     u64 frame_depth_address{};
+    // Its motion vectors (docs/temporal_upscaler.md, vk_motion.h): the frame's draws into the
+    // picture's depth target keep where their vertices land, two frames' worth in one buffer.
+    // Made when an upscaler first takes the frames, and kept.
+    static constexpr u32 MotionPositions = 2 * 1024 * 1024; // a frame: 32 MiB
+    static constexpr u32 MotionDraws = 8192;
+    static constexpr u32 MotionRanges = 16384;
+    void MotionStart();
+    /// For a pipeline that keeps positions: where this draw's go, told to its shader, and the
+    /// draw noted for the motion pass. After its state is set, before it is drawn.
+    void StorePositions(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
+                        u32 vertex_offset, u32 instance_offset);
+    vk_motion_t motion{};
+    draw_match_t motion_match{};
+    index_range_t motion_ranges{};
+    VideoCore::Buffer* motion_positions{};
+    bool motion_failed{};
+    /// The target the frame's draws were noted for is still the picture's
+    bool motion_usable{};
+    // The index buffer the draw being recorded has bound
+    VkBuffer bound_index_buffer{};
+    u64 bound_index_offset{};
+    u32 bound_index_bytes{};
     // The scale the bound targets are made at on the GPU (Image::scale_num / scale_den),
     // which the viewports and scissors follow
     /// With precise readbacks the GPU is given what has been recorded every so many draws and

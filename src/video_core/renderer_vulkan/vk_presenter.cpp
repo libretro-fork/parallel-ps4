@@ -579,9 +579,7 @@ Presenter::~Presenter() {
         Frame& frame = present_frames[i];
         instance.GetAllocator()->DestroyImage(frame.image, frame.allocation);
         vkDestroyImageView(device, frame.image_view, nullptr);
-        if (frame.depth_image) {
-            instance.GetAllocator()->DestroyImage(frame.depth_image, frame.depth_allocation);
-        }
+        DestroyFrameInputs(&frame);
         vkDestroyFence(device, frame.present_done, nullptr);
     }
     delete rasterizer;
@@ -677,57 +675,109 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     frame->height = height;
 }
 
-void Presenter::PrepareFrameDepth(Frame* frame) {
-    frame->has_depth = false;
-    const u64 address = rasterizer->FrameDepthAddress();
-    if (address == 0) {
-        return;
+void Presenter::DestroyFrameInputs(Frame* frame) {
+    if (frame->motion_view) {
+        vkDestroyImageView(instance.GetDevice(), frame->motion_view, nullptr);
     }
-    const VideoCore::Extent3D game = texture_cache.FrameExtent();
-    VideoCore::Image* const depth = texture_cache.DepthBufferAt(address, game.width, game.height);
-    if (!depth) {
-        return;
+    if (frame->motion_image) {
+        instance.GetAllocator()->DestroyImage(frame->motion_image, frame->motion_allocation);
     }
-    const VideoCore::Extent3D size = depth->HostSize();
-    if (frame->depth_width != size.width || frame->depth_height != size.height) {
-        // The frame is free: its last presentation, the last to read this, is done
-        if (frame->depth_image) {
-            instance.GetAllocator()->DestroyImage(frame->depth_image, frame->depth_allocation);
-            frame->depth_image = VK_NULL_HANDLE;
-        }
-        frame->depth_width = 0;
-        frame->depth_height = 0;
-        const VkImageCreateInfo image_info = {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .imageType = VK_IMAGE_TYPE_2D,
-            .format = OutputImages::DepthFormat,
-            .extent = {size.width, size.height, 1},
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = VK_SAMPLE_COUNT_1_BIT,
-            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        };
-        const VkResult result = instance.GetAllocator()->CreateImage(
-            image_info, true, frame->depth_image, frame->depth_allocation);
-        if (result != VK_SUCCESS) {
-            LOG_WARNING(Render_Vulkan, "No image for a frame's depth: %s", ResultName(result));
-            frame->depth_image = VK_NULL_HANDLE;
-            return;
-        }
-        SetObjectName(instance.GetDevice(), frame->depth_image, "Frame depth #%d", frame->id);
-        frame->depth_width = size.width;
-        frame->depth_height = size.height;
+    if (frame->depth_image) {
+        instance.GetAllocator()->DestroyImage(frame->depth_image, frame->depth_allocation);
     }
-    runtime.CopyDepthToFrame(depth, frame->depth_image);
-    frame->has_depth = true;
-    frame->depth_inverted = rasterizer->FrameDepthInverted();
+    frame->motion_view = VK_NULL_HANDLE;
+    frame->motion_image = VK_NULL_HANDLE;
+    frame->depth_image = VK_NULL_HANDLE;
+    frame->inputs_width = 0;
+    frame->inputs_height = 0;
 }
 
-/// A frame's depth into @image, the frontend's, at @rect, where the frame's picture is: each
-/// pixel the nearest of the game's, as depths are not to be mixed. @image is in
-/// TransferDstOptimal and already the far plane's everywhere.
-static void CopyFrameDepth(VkCommandBuffer cmdbuf, const Frame& frame, VkImage image,
-                           const VkRect2D& rect) {
+bool Presenter::CreateFrameInputs(Frame* frame, u32 width, u32 height) {
+    if (frame->inputs_width == width && frame->inputs_height == height) {
+        return true;
+    }
+    // The frame is free: its last presentation, the last to read these, is done
+    DestroyFrameInputs(frame);
+    VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = OutputImages::DepthFormat,
+        .extent = {width, height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    };
+    VkResult result = instance.GetAllocator()->CreateImage(image_info, true, frame->depth_image,
+                                                           frame->depth_allocation);
+    if (result != VK_SUCCESS) {
+        frame->depth_image = VK_NULL_HANDLE;
+    } else {
+        SetObjectName(instance.GetDevice(), frame->depth_image, "Frame depth #%d", frame->id);
+        static_assert(OutputImages::MotionFormat == VK_MOTION_FORMAT);
+        image_info.format = OutputImages::MotionFormat;
+        result = instance.GetAllocator()->CreateImage(image_info, true, frame->motion_image,
+                                                      frame->motion_allocation);
+        if (result != VK_SUCCESS) {
+            frame->motion_image = VK_NULL_HANDLE;
+        }
+    }
+    if (result == VK_SUCCESS) {
+        SetObjectName(instance.GetDevice(), frame->motion_image, "Frame motion #%d", frame->id);
+        const VkImageViewCreateInfo view_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = frame->motion_image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = OutputImages::MotionFormat,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+        result = vkCreateImageView(instance.GetDevice(), &view_info, nullptr, &frame->motion_view);
+        if (result != VK_SUCCESS) {
+            frame->motion_view = VK_NULL_HANDLE;
+        }
+    }
+    if (result != VK_SUCCESS) {
+        LOG_WARNING(Render_Vulkan, "No images for a frame's depth and motion: %s",
+                    ResultName(result));
+        DestroyFrameInputs(frame);
+        return false;
+    }
+    frame->inputs_width = width;
+    frame->inputs_height = height;
+    return true;
+}
+
+void Presenter::PrepareFrameInputs(Frame* frame) {
+    frame->has_depth = false;
+    frame->has_motion = false;
+    const u64 address = rasterizer->FrameDepthAddress();
+    VideoCore::Image* depth = nullptr;
+    if (address != 0) {
+        const VideoCore::Extent3D game = texture_cache.FrameExtent();
+        depth = texture_cache.DepthBufferAt(address, game.width, game.height);
+    }
+    if (depth) {
+        const VideoCore::Extent3D size = depth->HostSize();
+        if (!CreateFrameInputs(frame, size.width, size.height)) {
+            depth = nullptr;
+        }
+    }
+    // The motion first, over the depth buffer as the game left it; without one too, as the
+    // draws of the frame end here
+    frame->has_motion = rasterizer->DrawMotion(depth, depth ? frame->motion_image : VK_NULL_HANDLE,
+                                               depth ? frame->motion_view : VK_NULL_HANDLE);
+    if (depth) {
+        runtime.CopyDepthToFrame(depth, frame->depth_image);
+        frame->has_depth = true;
+        frame->depth_inverted = rasterizer->FrameDepthInverted();
+    }
+}
+
+/// A frame's depth or motion vectors, @source, into @image, the frontend's, at @rect, where the
+/// frame's picture is: each pixel the nearest of the game's, as neither is to be mixed. @image
+/// is in TransferDstOptimal and already cleared.
+static void CopyFrameInput(VkCommandBuffer cmdbuf, const Frame& frame, VkImage source,
+                           VkImage image, const VkRect2D& rect) {
     const VkImageMemoryBarrier cleared =
         ImageBarrier(image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -737,12 +787,12 @@ static void CopyFrameDepth(VkCommandBuffer cmdbuf, const Frame& frame, VkImage i
         .srcSubresource = ColorLayers,
         .dstSubresource = ColorLayers,
     };
-    BlitCorners(blit.srcOffsets, 0, 0, static_cast<s32>(frame.depth_width),
-                static_cast<s32>(frame.depth_height));
+    BlitCorners(blit.srcOffsets, 0, 0, static_cast<s32>(frame.inputs_width),
+                static_cast<s32>(frame.inputs_height));
     BlitCorners(blit.dstOffsets, rect.offset.x, rect.offset.y,
                 rect.offset.x + static_cast<s32>(rect.extent.width),
                 rect.offset.y + static_cast<s32>(rect.extent.height));
-    vkCmdBlitImage(cmdbuf, frame.depth_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
+    vkCmdBlitImage(cmdbuf, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
 }
 
@@ -839,7 +889,7 @@ Frame* Presenter::PrepareFrame(const BufferAttributeGroup& attribute, VAddr cpu_
     texture_cache.UpdateImage(image_id);
 
     Frame* frame = GetRenderFrame();
-    PrepareFrameDepth(frame);
+    PrepareFrameInputs(frame);
 
     draw_scheduler.EndRendering();
     const VkCommandBuffer cmdbuf = draw_scheduler.CommandBuffer();
@@ -892,6 +942,7 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
     frame->has_depth = false;
+    frame->has_motion = false;
 
     Scheduler& scheduler = present_thread ? present_scheduler : draw_scheduler;
     scheduler.EndRendering();
@@ -1087,14 +1138,15 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                              nullptr, 0, nullptr, 1, &post_barrier);
     }
     // What the frontend's temporal upscaler is handed beside the picture: the depth the game
-    // drew it with, the far plane's where there is none. The renderer has no motion vectors
-    // yet: they are nought, and the frame says so (the upscaler starts over at each such
-    // frame).
-    u32 frame_inputs = 0;
+    // drew it with, the far plane's where there is none, and how far each pixel moved since
+    // the frame before. A frame that cannot tell says so, and the upscaler starts over at it;
+    // one shown again has not moved, and says that.
+    Libretro::FrameInputs frame_inputs{};
     if (Libretro::GpuFramesActive() && output_images.HasInputs()) {
         const VkImage inputs[2] = {output_images.DepthImage(), output_images.MotionImage()};
         const bool has_depth = frame->has_depth && picture_shown;
         const bool inverted = has_depth && frame->depth_inverted;
+        const bool has_motion = has_depth && frame->has_motion;
         const VkClearColorValue cleared[2] = {{{inverted ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f}},
                                               {{0.0f, 0.0f, 0.0f, 0.0f}}};
         const VkImageSubresourceRange whole = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1108,7 +1160,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             vkCmdClearColorImage(cmdbuf, inputs[kind], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                  &cleared[kind], 1, &whole);
             if (kind == 0 && has_depth) {
-                CopyFrameDepth(cmdbuf, *frame, inputs[kind], picture_rect);
+                CopyFrameInput(cmdbuf, *frame, frame->depth_image, inputs[kind], picture_rect);
+            } else if (kind == 1 && has_motion && !is_reusing_frame) {
+                CopyFrameInput(cmdbuf, *frame, frame->motion_image, inputs[kind], picture_rect);
             }
             const VkImageMemoryBarrier to_read = ImageBarrier(
                 inputs[kind], VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_NONE,
@@ -1117,7 +1171,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
                                  &to_read);
         }
-        frame_inputs = 1u | 2u | (inverted ? 4u : 0u);
+        frame_inputs.written = 1u | (has_motion ? 0u : 2u) | (inverted ? 4u : 0u);
+        if (has_motion) {
+            // They are in pixels of the game's depth buffer, the picture in its own
+            frame_inputs.motion_scale_x = static_cast<float>(picture_rect.extent.width) /
+                                          static_cast<float>(frame->inputs_width);
+            frame_inputs.motion_scale_y = static_cast<float>(picture_rect.extent.height) /
+                                          static_cast<float>(frame->inputs_height);
+        }
     }
     if (emu_settings_get_vkhost_markers()) {
         vkCmdEndDebugUtilsLabelEXT(cmdbuf);

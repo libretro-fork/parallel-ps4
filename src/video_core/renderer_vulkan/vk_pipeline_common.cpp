@@ -37,11 +37,12 @@ void Pipeline::CreateDescSetLayout(const VkDescriptorSetLayoutBinding* bindings,
                ResultName(result));
 }
 
-void Pipeline::CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind) {
+void Pipeline::CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind,
+                                    u32 more_push) {
     VkPushConstantRange push_constants{};
     push_constants.stageFlags = stage_flags;
     push_constants.offset = 0;
-    push_constants.size = sizeof(Shader::PushData);
+    push_constants.size = static_cast<u32>(sizeof(Shader::PushData)) + more_push;
     VkPipelineLayoutCreateInfo layout_info{};
     layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layout_info.setLayoutCount = 1U;

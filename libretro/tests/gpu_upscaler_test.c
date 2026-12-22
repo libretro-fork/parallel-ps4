@@ -152,6 +152,39 @@ int main(void) {
     check(gpu_upscaler_submit(&frame) == 1 && (last_inputs.flags & RETRO_HW_UPSCALER_RESET),
           "so does the frame after a state is loaded");
 
+    /* Frames counted: the motion is of so many frames as have gone by since the last */
+    frame.mv_scale_x = 2.f;
+    frame.mv_scale_y = 0.5f;
+    frame.number = 100;
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x == 2.f &&
+              last_inputs.mv_scale_y == 0.5f,
+          "the picture's scale");
+    frame.number = 101;
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x == 2.f &&
+              !(last_inputs.flags & RETRO_HW_UPSCALER_RESET),
+          "the next frame's motion as it is");
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x > 0.f &&
+              last_inputs.mv_scale_x < 1e-6f && last_inputs.mv_scale_y > 0.f &&
+              last_inputs.mv_scale_y < 1e-6f && !(last_inputs.flags & RETRO_HW_UPSCALER_RESET),
+          "a frame shown again has not moved");
+    frame.number = 103;
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x == 4.f &&
+              last_inputs.mv_scale_y == 1.f && !(last_inputs.flags & RETRO_HW_UPSCALER_RESET),
+          "one frame missing: twice as far");
+    frame.number = 120;
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x == 2.f &&
+              (last_inputs.flags & RETRO_HW_UPSCALER_RESET),
+          "many missing: the upscaler starts over");
+    frame.number = 121;
+    check(gpu_upscaler_submit(&frame) == 1 && !(last_inputs.flags & RETRO_HW_UPSCALER_RESET),
+          "and goes on from there");
+    frame.number = 0;
+    frame.mv_scale_x = 0.f;
+    frame.mv_scale_y = 0.f;
+    check(gpu_upscaler_submit(&frame) == 1 && last_inputs.mv_scale_x == 1.f &&
+              last_inputs.mv_scale_y == 1.f,
+          "not counted: as it is");
+
     /* Another mode: a change, and the frames start over */
     gpu_upscaler_submit(&frame);
     frontend_request.render_width = 1920;
