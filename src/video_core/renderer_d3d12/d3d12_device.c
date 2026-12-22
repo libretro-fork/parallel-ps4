@@ -1,0 +1,240 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include <string.h>
+
+#include "video_core/renderer_d3d12/d3d12_device.h"
+
+/* @text and @code in hexadecimal, as much as fits */
+static void d3d12_device_why(char* why, size_t why_size, const char* text, long code) {
+    static const char digits[] = "0123456789abcdef";
+    const size_t length = strlen(text);
+    size_t at = 0;
+    int shift;
+    if (!why || why_size == 0) {
+        return;
+    }
+    while (at < length && at + 1 < why_size) {
+        why[at] = text[at];
+        at++;
+    }
+    if (at + 14 <= why_size) {
+        why[at++] = ' ';
+        why[at++] = '(';
+        why[at++] = '0';
+        why[at++] = 'x';
+        for (shift = 28; shift >= 0; shift -= 4) {
+            why[at++] = digits[((unsigned long)code >> shift) & 15u];
+        }
+        why[at++] = ')';
+    }
+    why[at] = 0;
+}
+
+/* What the device says it can do, each asked on its own: one it does not know of is one it
+ * cannot do */
+static void d3d12_device_read_caps(d3d12_device_t* device) {
+    D3D12_FEATURE_DATA_SHADER_MODEL model;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3;
+    memset(&device->caps, 0, sizeof(device->caps));
+
+    /* The highest shader model the device takes, asked from 6.2 down: a device says no to
+     * a model it has not heard of, not what it does have */
+    model.HighestShaderModel = (D3D_SHADER_MODEL)0x62;
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_SHADER_MODEL,
+                                                   &model, sizeof(model)))) {
+        device->caps.shader_model = (uint32_t)model.HighestShaderModel;
+    }
+    memset(&options, 0, sizeof(options));
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS,
+                                                   &options, sizeof(options)))) {
+        device->caps.doubles = options.DoublePrecisionFloatShaderOps != 0;
+        device->caps.typed_uav_load_formats = options.TypedUAVLoadAdditionalFormats != 0;
+        device->caps.layer_from_any_stage =
+            options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation !=
+            0;
+    }
+    memset(&options1, 0, sizeof(options1));
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS1,
+                                                   &options1, sizeof(options1)))) {
+        device->caps.wave_ops = options1.WaveOps != 0;
+        device->caps.wave_lanes_min = options1.WaveLaneCountMin;
+        device->caps.wave_lanes_max = options1.WaveLaneCountMax;
+        device->caps.int64_ops = options1.Int64ShaderOps != 0;
+    }
+    memset(&options3, 0, sizeof(options3));
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS3,
+                                                   &options3, sizeof(options3)))) {
+        device->caps.barycentrics = options3.BarycentricsSupported != 0;
+    }
+}
+
+#ifdef _WIN32
+typedef HRESULT(WINAPI* d3d12_create_device_fn)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+typedef HRESULT(WINAPI* d3d12_create_factory_fn)(REFIID, void**);
+
+/* The device on the adapter asked for. The two libraries are loaded here, not linked: the
+ * core loads on a system without them, and says so when this renderer is asked for. */
+static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                             size_t why_size) {
+    d3d12_create_device_fn create_device;
+    d3d12_create_factory_fn create_factory;
+    IDXGIFactory1* factory = NULL;
+    IDXGIAdapter1* adapter = NULL;
+    HRESULT hr;
+    UINT i;
+    device->d3d12_module = LoadLibraryA("d3d12.dll");
+    device->dxgi_module = LoadLibraryA("dxgi.dll");
+    if (!device->d3d12_module || !device->dxgi_module) {
+        d3d12_device_why(why, why_size, "Direct3D 12 is not on this system",
+                         (long)GetLastError());
+        return 0;
+    }
+    create_device =
+        (d3d12_create_device_fn)(void*)GetProcAddress(device->d3d12_module, "D3D12CreateDevice");
+    create_factory =
+        (d3d12_create_factory_fn)(void*)GetProcAddress(device->dxgi_module, "CreateDXGIFactory1");
+    if (!create_device || !create_factory) {
+        d3d12_device_why(why, why_size, "Direct3D 12 is not on this system", 0);
+        return 0;
+    }
+    hr = create_factory(&IID_IDXGIFactory1, (void**)&factory);
+    if (FAILED(hr)) {
+        d3d12_device_why(why, why_size, "no list of adapters", (long)hr);
+        return 0;
+    }
+    hr = E_FAIL;
+    for (i = 0; IDXGIFactory1_EnumAdapters1(factory, i, &adapter) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 desc;
+        memset(&desc, 0, sizeof(desc));
+        IDXGIAdapter1_GetDesc1(adapter, &desc);
+        /* The one asked for; or, none asked for, the first that is hardware and will do */
+        if (adapter_luid ? memcmp(&desc.AdapterLuid, adapter_luid, 8) == 0
+                         : !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            hr = create_device((IUnknown*)adapter, D3D_FEATURE_LEVEL_12_0, &IID_ID3D12Device,
+                               (void**)&device->device);
+            if (SUCCEEDED(hr)) {
+                memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
+            }
+            if (SUCCEEDED(hr) || adapter_luid) {
+                IDXGIAdapter1_Release(adapter);
+                break;
+            }
+        }
+        IDXGIAdapter1_Release(adapter);
+    }
+    IDXGIFactory1_Release(factory);
+    if (FAILED(hr) || !device->device) {
+        d3d12_device_why(why, why_size,
+                         adapter_luid ? "the frontend's adapter gives no Direct3D 12 device"
+                                      : "no adapter gives a Direct3D 12 device",
+                         (long)hr);
+        return 0;
+    }
+    return 1;
+}
+#else
+/* Through vkd3d there is one device, whatever Vulkan's first is */
+static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                             size_t why_size) {
+    const HRESULT hr = D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device,
+                                         (void**)&device->device);
+    (void)adapter_luid;
+    if (FAILED(hr) || !device->device) {
+        d3d12_device_why(why, why_size, "no Direct3D 12 device", (long)hr);
+        return 0;
+    }
+    return 1;
+}
+#endif
+
+int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                        size_t why_size) {
+    D3D12_COMMAND_QUEUE_DESC queue_desc;
+    HRESULT hr;
+    memset(device, 0, sizeof(*device));
+    if (!d3d12_device_open(device, adapter_luid, why, why_size)) {
+        d3d12_device_destroy(device);
+        return 0;
+    }
+    d3d12_device_read_caps(device);
+#ifdef _WIN32
+    /* The translated shaders are shader model 6.2 (vkd3d, which the tests run on, takes no
+     * shaders of this kind at all, and is asked for none) */
+    if (device->caps.shader_model < 0x62) {
+        d3d12_device_why(why, why_size, "the adapter's driver has no shader model 6.2",
+                         (long)device->caps.shader_model);
+        d3d12_device_destroy(device);
+        return 0;
+    }
+#endif
+    memset(&queue_desc, 0, sizeof(queue_desc));
+    queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    hr = ID3D12Device_CreateCommandQueue(device->device, &queue_desc, &IID_ID3D12CommandQueue,
+                                         (void**)&device->queue);
+    if (SUCCEEDED(hr)) {
+        hr = ID3D12Device_CreateFence(device->device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence,
+                                      (void**)&device->fence);
+    }
+    if (SUCCEEDED(hr)) {
+        device->fence_event = d3d12_event_create();
+        if (!device->fence_event) {
+            hr = E_FAIL;
+        }
+    }
+    if (FAILED(hr)) {
+        d3d12_device_why(why, why_size, "the device gives no queue or fence", (long)hr);
+        d3d12_device_destroy(device);
+        return 0;
+    }
+    return 1;
+}
+
+void d3d12_device_destroy(d3d12_device_t* device) {
+    if (device->queue && device->fence && device->fence_event) {
+        d3d12_device_wait(device, d3d12_device_mark(device));
+    }
+    if (device->fence_event) {
+        d3d12_event_destroy(device->fence_event);
+    }
+    if (device->fence) {
+        ID3D12Fence_Release(device->fence);
+    }
+    if (device->queue) {
+        ID3D12CommandQueue_Release(device->queue);
+    }
+    if (device->device) {
+        ID3D12Device_Release(device->device);
+    }
+#ifdef _WIN32
+    if (device->dxgi_module) {
+        FreeLibrary(device->dxgi_module);
+    }
+    if (device->d3d12_module) {
+        FreeLibrary(device->d3d12_module);
+    }
+#endif
+    memset(device, 0, sizeof(*device));
+}
+
+uint64_t d3d12_device_mark(d3d12_device_t* device) {
+    ++device->fence_submitted;
+    ID3D12CommandQueue_Signal(device->queue, device->fence, device->fence_submitted);
+    return device->fence_submitted;
+}
+
+int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark) {
+    return ID3D12Fence_GetCompletedValue(device->fence) >= mark;
+}
+
+void d3d12_device_wait(d3d12_device_t* device, uint64_t mark) {
+    if (d3d12_device_reached(device, mark)) {
+        return;
+    }
+    /* The event is set when the fence gets there: one wait, on that */
+    if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(device->fence, mark, device->fence_event))) {
+        d3d12_event_wait(device->fence_event);
+    }
+}

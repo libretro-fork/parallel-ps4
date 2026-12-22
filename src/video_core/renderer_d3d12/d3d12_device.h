@@ -1,0 +1,78 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The Direct3D 12 device the renderer draws with: the adapter it is on, its one queue of
+ * commands, and the fence that says how far the GPU has got.
+ *
+ * Used by one thread, the one that submits. Nothing here sleeps or looks at a clock: a wait
+ * for the GPU is a wait on the fence's event. */
+
+#ifndef SHADPS4_VIDEO_CORE_RENDERER_D3D12_DEVICE_H
+#define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DEVICE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <retro_common_api.h>
+
+#include "video_core/renderer_d3d12/d3d12_platform.h"
+
+RETRO_BEGIN_DECLS
+
+/* What the device can do of what the translated shaders may ask (the feature bits a shader's
+ * container names: dxil_shader.c) */
+typedef struct d3d12_device_caps {
+    uint32_t shader_model;           /* 0x62 for 6.2, the least the renderer takes */
+    uint32_t wave_lanes_min;         /* 0 with no wave operations */
+    uint32_t wave_lanes_max;
+    uint8_t wave_ops;
+    uint8_t int64_ops;
+    uint8_t doubles;
+    uint8_t barycentrics;
+    uint8_t typed_uav_load_formats;  /* four values a texel loaded from a written texture */
+    uint8_t layer_from_any_stage;    /* a vertex shader may write the render target's index */
+    uint8_t reserved[2];
+} d3d12_device_caps_t;
+
+typedef struct d3d12_device {
+    ID3D12Device* device;
+    ID3D12CommandQueue* queue;
+    ID3D12Fence* fence;
+    HANDLE fence_event;
+    /* The last value the queue was told to set the fence to: work submitted before it is
+     * done when the fence has reached it */
+    uint64_t fence_submitted;
+    d3d12_device_caps_t caps;
+    /* Which adapter, as DXGI numbers them (a LUID's eight bytes); zeros where there is no
+     * telling */
+    uint8_t adapter_luid[8];
+#ifdef _WIN32
+    HMODULE d3d12_module;
+    HMODULE dxgi_module;
+#endif
+} d3d12_device_t;
+
+/* Makes the device on the adapter numbered @adapter_luid (eight bytes; NULL: the system's
+ * first that will do). The frontend's adapter is the one to give: images are shared with its
+ * device, and two devices share only on one adapter. Returns 0 with the reason in @why (may
+ * be NULL) when there is no such adapter, or it has no Direct3D 12 at the level needed, or
+ * no shader model 6.2. */
+int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                        size_t why_size);
+
+/* Waits for everything submitted, then lets it all go. */
+void d3d12_device_destroy(d3d12_device_t* device);
+
+/* Marks the queue here: the value the fence has when the GPU is done with all submitted so
+ * far. */
+uint64_t d3d12_device_mark(d3d12_device_t* device);
+
+/* Whether the GPU has got to @mark: asked of the fence, no wait. */
+int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark);
+
+/* Waits on the fence's event until the GPU has got to @mark. */
+void d3d12_device_wait(d3d12_device_t* device, uint64_t mark);
+
+RETRO_END_DECLS
+
+#endif

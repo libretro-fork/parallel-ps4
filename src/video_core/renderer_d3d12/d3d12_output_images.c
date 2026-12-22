@@ -1,0 +1,283 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include <string.h>
+
+#include "video_core/renderer_d3d12/d3d12_output_images.h"
+
+int d3d12_output_images_init(d3d12_output_images_t* images, d3d12_device_t* device) {
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc;
+    memset(images, 0, sizeof(*images));
+    memset(&heap_desc, 0, sizeof(heap_desc));
+    heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    heap_desc.NumDescriptors = D3D12_OUTPUT_IMAGES_MAX;
+    if (FAILED(ID3D12Device_CreateDescriptorHeap(device->device, &heap_desc,
+                                                 &IID_ID3D12DescriptorHeap,
+                                                 (void**)&images->target_heap))) {
+        return 0;
+    }
+    images->target_stride = ID3D12Device_GetDescriptorHandleIncrementSize(
+        device->device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    return 1;
+}
+
+/* Lets the replaced images go if the GPU is done with them; @wait: waits for it to be */
+static void d3d12_output_images_collect(d3d12_output_images_t* images, d3d12_device_t* device,
+                                        int wait) {
+    uint32_t i;
+    if (images->retired_count == 0) {
+        return;
+    }
+    if (wait) {
+        d3d12_device_wait(device, images->retired_mark);
+    } else if (!d3d12_device_reached(device, images->retired_mark)) {
+        return;
+    }
+    for (i = 0; i < images->retired_count; i++) {
+#ifdef _WIN32
+        if (images->retired_handles[i]) {
+            CloseHandle(images->retired_handles[i]);
+        }
+#endif
+        ID3D12Resource_Release(images->retired[i]);
+        images->retired[i] = NULL;
+        images->retired_handles[i] = NULL;
+    }
+    images->retired_count = 0;
+}
+
+static D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_slot(const d3d12_output_images_t* images,
+                                                            uint32_t index) {
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = d3d12_heap_cpu_start(images->target_heap);
+    handle.ptr += (size_t)index * images->target_stride;
+    return handle;
+}
+
+int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
+                               uint32_t width, uint32_t height, uint32_t count,
+                               DXGI_FORMAT format, int shared) {
+    ID3D12Resource* made[D3D12_OUTPUT_IMAGES_MAX];
+    HANDLE handles[D3D12_OUTPUT_IMAGES_MAX];
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_RESOURCE_DESC desc;
+    uint32_t i;
+    int ok = 1;
+    if (count == 0 || count > D3D12_OUTPUT_IMAGES_MAX || width == 0 || height == 0) {
+        return 0;
+    }
+#ifndef _WIN32
+    if (shared) {
+        /* A handle another process opens is Windows' */
+        return 0;
+    }
+#endif
+    memset(made, 0, sizeof(made));
+    memset(handles, 0, sizeof(handles));
+    memset(&heap, 0, sizeof(heap));
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    memset(&desc, 0, sizeof(desc));
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    /* Drawn into here; and, shared, read by the frontend's device while this one goes on to
+     * the next, which an image has to be made for */
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (shared) {
+        desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    }
+    for (i = 0; i < count && ok; i++) {
+        ok = SUCCEEDED(ID3D12Device_CreateCommittedResource(
+            device->device, &heap, shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE,
+            &desc, D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void**)&made[i]));
+#ifdef _WIN32
+        if (ok && shared) {
+            ok = SUCCEEDED(ID3D12Device_CreateSharedHandle(
+                device->device, (ID3D12DeviceChild*)made[i], NULL, GENERIC_ALL, NULL,
+                &handles[i]));
+        }
+#endif
+    }
+    if (!ok) {
+        for (i = 0; i < count; i++) {
+#ifdef _WIN32
+            if (handles[i]) {
+                CloseHandle(handles[i]);
+            }
+#endif
+            if (made[i]) {
+                ID3D12Resource_Release(made[i]);
+            }
+        }
+        return 0;
+    }
+    /* The ones there were: the GPU may still be drawing the last frame into one. Two changes
+     * of size in a row wait for the first's to go. */
+    d3d12_output_images_collect(images, device, 1);
+    for (i = 0; i < images->count; i++) {
+        images->retired[i] = images->images[i];
+        images->retired_handles[i] = images->shared_handles[i];
+    }
+    images->retired_count = images->count;
+    images->retired_mark = d3d12_device_mark(device);
+    for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+        images->images[i] = made[i];
+        images->shared_handles[i] = handles[i];
+        if (made[i]) {
+            ID3D12Device_CreateRenderTargetView(device->device, made[i], NULL,
+                                                d3d12_output_images_slot(images, i));
+        }
+    }
+    images->format = format;
+    images->width = width;
+    images->height = height;
+    images->count = count;
+    /* The first taken is the first of them */
+    images->index = count - 1;
+    return 1;
+}
+
+void d3d12_output_images_acquire(d3d12_output_images_t* images, d3d12_device_t* device) {
+    d3d12_output_images_collect(images, device, 0);
+    if (images->count != 0) {
+        images->index = (images->index + 1u) % images->count;
+    }
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_target(const d3d12_output_images_t* images) {
+    return d3d12_output_images_slot(images, images->index);
+}
+
+static void d3d12_output_images_transition(ID3D12GraphicsCommandList* list,
+                                           ID3D12Resource* resource,
+                                           D3D12_RESOURCE_STATES before,
+                                           D3D12_RESOURCE_STATES after) {
+    D3D12_RESOURCE_BARRIER barrier;
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = resource;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
+}
+
+void d3d12_output_images_blank(const d3d12_output_images_t* images,
+                               ID3D12GraphicsCommandList* list, const float* rgba) {
+    ID3D12Resource* const image = images->images[images->index];
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COMMON,
+                                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(
+        list, d3d12_output_images_target(images), rgba, 0, NULL);
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                   D3D12_RESOURCE_STATE_COMMON);
+}
+
+void d3d12_output_images_destroy(d3d12_output_images_t* images, d3d12_device_t* device) {
+    uint32_t i;
+    if (device->queue) {
+        d3d12_device_wait(device, d3d12_device_mark(device));
+    }
+    d3d12_output_images_collect(images, device, 1);
+    for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+#ifdef _WIN32
+        if (images->shared_handles[i]) {
+            CloseHandle(images->shared_handles[i]);
+        }
+#endif
+        if (images->images[i]) {
+            ID3D12Resource_Release(images->images[i]);
+        }
+    }
+    if (images->target_heap) {
+        ID3D12DescriptorHeap_Release(images->target_heap);
+    }
+    memset(images, 0, sizeof(*images));
+}
+
+/* A row of a copy into a buffer starts at a multiple of this many bytes */
+#define D3D12_READBACK_ROW_ALIGN 256u
+
+int d3d12_readback_record(d3d12_readback_t* readback, d3d12_device_t* device,
+                          const d3d12_output_images_t* images, uint32_t index,
+                          ID3D12GraphicsCommandList* list) {
+    D3D12_TEXTURE_COPY_LOCATION from;
+    D3D12_TEXTURE_COPY_LOCATION to;
+    ID3D12Resource* const image = images->images[index];
+    if (!readback->buffer || readback->width != images->width ||
+        readback->height != images->height) {
+        D3D12_HEAP_PROPERTIES heap;
+        D3D12_RESOURCE_DESC desc;
+        d3d12_readback_destroy(readback);
+        /* Four bytes a pixel: the formats the output images are made in */
+        readback->row_pitch = (images->width * 4u + D3D12_READBACK_ROW_ALIGN - 1u) &
+                              ~(D3D12_READBACK_ROW_ALIGN - 1u);
+        memset(&heap, 0, sizeof(heap));
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        memset(&desc, 0, sizeof(desc));
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = (UINT64)readback->row_pitch * images->height;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(ID3D12Device_CreateCommittedResource(
+                device->device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource,
+                (void**)&readback->buffer))) {
+            readback->buffer = NULL;
+            return 0;
+        }
+        readback->width = images->width;
+        readback->height = images->height;
+    }
+    memset(&from, 0, sizeof(from));
+    from.pResource = image;
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    memset(&to, 0, sizeof(to));
+    to.pResource = readback->buffer;
+    to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    to.PlacedFootprint.Footprint.Format = images->format;
+    to.PlacedFootprint.Footprint.Width = images->width;
+    to.PlacedFootprint.Footprint.Height = images->height;
+    to.PlacedFootprint.Footprint.Depth = 1;
+    to.PlacedFootprint.Footprint.RowPitch = readback->row_pitch;
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COMMON,
+                                   D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &from, NULL);
+    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                   D3D12_RESOURCE_STATE_COMMON);
+    return 1;
+}
+
+const uint8_t* d3d12_readback_map(d3d12_readback_t* readback) {
+    void* pixels = NULL;
+    D3D12_RANGE range;
+    if (!readback->buffer) {
+        return NULL;
+    }
+    range.Begin = 0;
+    range.End = (SIZE_T)readback->row_pitch * readback->height;
+    if (FAILED(ID3D12Resource_Map(readback->buffer, 0, &range, &pixels))) {
+        return NULL;
+    }
+    return (const uint8_t*)pixels;
+}
+
+void d3d12_readback_unmap(d3d12_readback_t* readback) {
+    D3D12_RANGE nothing_written;
+    nothing_written.Begin = 0;
+    nothing_written.End = 0;
+    ID3D12Resource_Unmap(readback->buffer, 0, &nothing_written);
+}
+
+void d3d12_readback_destroy(d3d12_readback_t* readback) {
+    if (readback->buffer) {
+        ID3D12Resource_Release(readback->buffer);
+    }
+    memset(readback, 0, sizeof(*readback));
+}

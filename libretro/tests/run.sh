@@ -494,6 +494,21 @@ for san in address,undefined thread; do
         done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
+    # The Direct3D 12 renderer's device, command batches and output images, run for real:
+    # through vkd3d (Direct3D 12 made of Vulkan) where its headers and libraries are, over
+    # the software Vulkan driver the suite is given. A machine without them skips it.
+    if [ -f /usr/include/vkd3d/vkd3d_d3d12.h ] && [ -f /usr/include/vkd3d/vkd3d_utils.h ]; then
+        name=d3d12_device_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_device_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_device.c d3d12_commands.c \
+                d3d12_output_images.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
+    else
+        echo "d3d12_device_test: skipped, no vkd3d headers on this machine"
+    fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
     # the tool a game's dumped shaders are run through), on a sample in the dump's form
     name=dxil_ir_text-$(echo $san | tr , -)

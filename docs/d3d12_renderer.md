@@ -86,7 +86,27 @@ the held/busy protocol do not change.
    (step 5). The texture and buffer caches are still Vulkan's own and sit under the Vulkan
    rasterizer: their shared logic moves down in step 7.
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
-   frontend. A blank frame and the overlays, no guest draws.
+   frontend. A blank frame and the overlays, no guest draws. **In the tree, a first part**
+   (`src/video_core/renderer_d3d12/`, C89, built into the Windows core, nothing calling it
+   yet):
+   - `d3d12_platform.h`: the system's Direct3D 12 headers on Windows, vkd3d's anywhere
+     else; an event to wait on; and the one method whose C declaration differs between
+     headers (where a descriptor heap starts), called as it is built.
+   - `d3d12_device.c`: the device on the adapter the frontend is on (by its LUID; the two
+     libraries loaded, not linked), what it can do of what a translated shader may ask
+     (`d3d12_device_caps_t`), one queue, and one fence: `d3d12_device_mark` marks the queue,
+     `d3d12_device_reached` asks without waiting, `d3d12_device_wait` waits on the fence's
+     event. No shader model 6.2, no renderer.
+   - `d3d12_commands.c`: the batches of commands, four allocators taken in turn; taking one
+     again waits only if the GPU is a whole round behind.
+   - `d3d12_output_images.c`: the images frames are drawn into, with a shared handle each
+     where the frontend is to open them, kept across a change of size until the GPU is done
+     with them; the blank frame; and a frame read back.
+   - `d3d12_guids.c`: the interfaces' identifiers, so that no library is linked for them.
+
+   **To do:** the presenter and a rasterizer that draws nothing behind the seam, the
+   hand-over of the images' handles to the core and their opening in the frontend's device
+   (`libretro_d3d12.h`), the Renderer core option.
 6. The IR to DXIL. **In the tree, a first part** (`dxil_ir.h`, `dxil_emit.c`): the flat C
    view of a program (blocks, instructions, operands and the structure's nodes, with the IR's
    own numbers; the opcodes as C are generated from `opcodes.inc` and checked against it), and
@@ -303,6 +323,14 @@ shader into GLSL and looks for what the shader was written to do. It is built fr
 step. It does not check the digest or the validation data. When the IR is translated (step 6),
 its SPIR-V is also what a game's shader as DXIL can be drawn with on lavapipe, beside the same
 shader from the SPIR-V backend.
+
+And where vkd3d's headers and libraries are (Ubuntu's `libvkd3d-dev`): the renderer's own
+Direct3D 12 code, run. vkd3d makes Direct3D 12 of Vulkan as a plain library, so
+`d3d12_device_test` makes a device over the software Vulkan driver, draws frames into the
+output images and reads them back, changes their size under work, and submits more batches
+than there is memory for, under the address and thread sanitizers. The distribution's vkd3d
+is old: it has no shared handles and takes no DXIL, so the hand-over and every pipeline are
+still for Windows to show.
 
 And where `DXIL_VALIDATOR` names its library: Microsoft's own validator, `libdxil.so` built
 from github.com/microsoft/DirectXShaderCompiler (the `dxildll` target; about 600 files, no
