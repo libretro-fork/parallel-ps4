@@ -663,6 +663,25 @@ static void build_lanes(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A buffer the program writes: words and floats stored (a vector in one go), a 64-bit value
+ * as its two words, and a word read back from the same buffer; beside it a buffer that is
+ * only read */
+static void build_stores(void) {
+    uint32_t word, pair, wide;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    word = add(DXIL_IR_OP_LoadBufferU32, DXIL_IR_TYPE_U32, 2, U32(1), U32(6));
+    pair = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, INST(word), U32(9));
+    add(DXIL_IR_OP_StoreBufferU32x2, DXIL_IR_TYPE_VOID, 3, U32(1), U32(2), INST(pair));
+    add(DXIL_IR_OP_StoreBufferF32, DXIL_IR_TYPE_VOID, 3, U32(1), INST(word), F32(HALF));
+    wide = add(DXIL_IR_OP_LoadBufferU64, DXIL_IR_TYPE_U64, 2, U32(3), U32(1));
+    add(DXIL_IR_OP_StoreBufferU64, DXIL_IR_TYPE_VOID, 3, U32(1), U32(5), INST(wide));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), F32(ONE), U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -759,6 +778,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int written = which == 7;
     const int widths = which == 8;
     const int lanes = which == 9;
+    const int stores = which == 10;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -787,7 +807,14 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (lanes) {
+        if (stores) {
+            check(result.shader.resource_count == 2 &&
+                      result.resources[0].type == DXIL_RESOURCE_UAV_RAW &&
+                      result.resources[0].lower == 1 &&
+                      result.resources[1].type == DXIL_RESOURCE_SRV_RAW &&
+                      result.resources[1].lower == 3,
+                  "stores: the buffer written among what is written, the other read");
+        } else if (lanes) {
             /* Parameter 0 in register 1, the layer in the one after it */
             check(result.shader.input_count == 2 && result.inputs[0].row == 1 &&
                       result.inputs[1].semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX &&
@@ -974,6 +1001,8 @@ int main(int argc, char** argv) {
     translate(dir, "widths_ps.dxil", 1, 8);
     build_lanes();
     translate(dir, "lanes_ps.dxil", 1, 9);
+    build_stores();
+    translate(dir, "stores_ps.dxil", 1, 10);
     refusals();
     if (failures) {
         return 1;

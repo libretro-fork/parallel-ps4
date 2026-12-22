@@ -223,6 +223,14 @@ the held/busy protocol do not change.
    With these every one of the dumped game's 482 vertex and pixel shaders translates, is
    accepted by the validator and read by dxil-spirv; the caution about that count stands
    (the text dump's images are taken for 2D textures of floats).
+   **Then:** buffers written. A buffer the program stores to anywhere is a raw buffer in
+   the registers of what is written (`u` of its number, space 0), and its reads go there
+   too; which buffers those are is read off the program. Words and floats are stored with
+   `rawBufferStore`, a vector in one store, a 64-bit value as its two words. Stores of
+   bytes and 16-bit values are refused: a raw buffer is written a 32-bit word at a time,
+   so one would be a read and a write that another pixel's could fall between.
+   **To do** for buffers: those narrow stores, the atomic operations, the memory compute
+   shaders share.
    **To do** for images: the atomic operations, textures of integers sampled, a compared
    sample with a bias or at a level past the first, writes at other levels.
 

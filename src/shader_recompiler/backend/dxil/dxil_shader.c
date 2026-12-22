@@ -10,6 +10,7 @@
 #define DXIL_OP_STORE_OUTPUT 5u
 #define DXIL_OP_CREATE_HANDLE 57u
 #define DXIL_OP_RAW_BUFFER_LOAD 139u
+#define DXIL_OP_RAW_BUFFER_STORE 140u
 #define DXIL_OP_SAMPLE 60u /* then with a bias, then at a level */
 #define DXIL_OP_SAMPLE_GRADIENT 63u
 #define DXIL_OP_SAMPLE_COMPARE 64u /* then at level zero */
@@ -85,6 +86,8 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->level_of_detail = DXIL_NONE;
     ops->texture_store[0] = DXIL_NONE;
     ops->texture_store[1] = DXIL_NONE;
+    ops->raw_buffer_store[0] = DXIL_NONE;
+    ops->raw_buffer_store[1] = DXIL_NONE;
 }
 
 /* What a load or a sample gives: four values and a status */
@@ -402,6 +405,46 @@ dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* 
         arguments[6 + i] = dxil_const_undef(module, ops->type_i32);
     }
     return dxil_inst_call(module, ops->texture_load[is_float], arguments, 9);
+}
+
+dxil_value_t dxil_shader_raw_buffer_store(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                          unsigned type, dxil_value_t handle,
+                                          dxil_value_t offset, const dxil_value_t* values,
+                                          unsigned mask) {
+    const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
+    const dxil_type_t value_type = is_float ? ops->type_float : ops->type_i32;
+    dxil_value_t arguments[10];
+    unsigned i;
+    if (ops->raw_buffer_store[is_float] == DXIL_NONE) {
+        /* The operation, the buffer, the byte to start at, the place in an element (none),
+         * four values, which of them, and how the bytes are aligned */
+        dxil_type_t parameters[10];
+        parameters[0] = ops->type_i32;
+        parameters[1] = shader_handle_type(module, ops);
+        parameters[2] = ops->type_i32;
+        parameters[3] = ops->type_i32;
+        for (i = 0; i < 4; i++) {
+            parameters[4 + i] = value_type;
+        }
+        parameters[8] = ops->type_i8;
+        parameters[9] = ops->type_i32;
+        ops->raw_buffer_store[is_float] = dxil_function(
+            module, is_float ? "dx.op.rawBufferStore.f32" : "dx.op.rawBufferStore.i32",
+            dxil_type_function(module, ops->type_void, parameters, 10), 0);
+        dxil_function_attributes(module, ops->raw_buffer_store[is_float],
+                                 DXIL_FUNCTION_NOUNWIND);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_RAW_BUFFER_STORE);
+    arguments[1] = handle;
+    arguments[2] = offset;
+    arguments[3] = dxil_const_undef(module, ops->type_i32);
+    for (i = 0; i < 4; i++) {
+        arguments[4 + i] =
+            (mask & (1u << i)) ? values[i] : dxil_const_undef(module, value_type);
+    }
+    arguments[8] = dxil_const_int(module, ops->type_i8, mask & 0xfu);
+    arguments[9] = dxil_const_int(module, ops->type_i32, 4);
+    return dxil_inst_call(module, ops->raw_buffer_store[is_float], arguments, 10);
 }
 
 dxil_value_t dxil_shader_texture_store(dxil_module_t* module, dxil_shader_ops_t* ops,
@@ -745,6 +788,7 @@ static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
     dxil_md_t classes[4];
     dxil_type_t textures[80];
     dxil_type_t buffer = DXIL_NONE;
+    dxil_type_t written_buffer = DXIL_NONE;
     dxil_type_t sampler = DXIL_NONE;
     const dxil_type_t type_float = dxil_type_float(module, 32);
     unsigned resource_class;
@@ -781,6 +825,13 @@ static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
                         dxil_type_struct(module, "struct.ByteAddressBuffer", &type_i32, 1));
                 }
                 ops[n++] = dxil_md_value(module, dxil_const_undef(module, buffer));
+            } else if (resource->type == DXIL_RESOURCE_UAV_RAW) {
+                if (written_buffer == DXIL_NONE) {
+                    written_buffer = dxil_type_pointer(
+                        module,
+                        dxil_type_struct(module, "struct.RWByteAddressBuffer", &type_i32, 1));
+                }
+                ops[n++] = dxil_md_value(module, dxil_const_undef(module, written_buffer));
             } else {
                 ops[n++] = dxil_md_value(
                     module, dxil_const_undef(module, shader_texture_type(module, textures,
@@ -800,7 +851,8 @@ static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
                 /* Its shape, a sample count (none), and for a texture what it holds: (0)
                  * the component's type */
                 ops[n++] = shader_md_int(module, type_i32, resource->kind);
-                if (resource->type == DXIL_RESOURCE_UAV_TYPED) {
+                if (resource->type == DXIL_RESOURCE_UAV_TYPED ||
+                    resource->type == DXIL_RESOURCE_UAV_RAW) {
                     /* Of what is written, in the sample count's place: not coherent across
                      * the whole device, no counter, not ordered by the rasterizer */
                     const dxil_type_t type_i1 = dxil_type_int(module, 1);
@@ -848,7 +900,8 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     dxil_md_t empty;
     for (i = 0; i < shader->resource_count; i++) {
         const dxil_resource_binding_t* const resource = &shader->resources[i];
-        const int raw = resource->type == DXIL_RESOURCE_SRV_RAW &&
+        const int raw = (resource->type == DXIL_RESOURCE_SRV_RAW ||
+                         resource->type == DXIL_RESOURCE_UAV_RAW) &&
                         resource->kind == DXIL_RESOURCE_KIND_RAW_BUFFER;
         const int texture = (resource->type == DXIL_RESOURCE_SRV_TYPED ||
                              resource->type == DXIL_RESOURCE_UAV_TYPED) &&

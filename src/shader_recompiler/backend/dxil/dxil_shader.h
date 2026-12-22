@@ -55,6 +55,7 @@ typedef struct dxil_shader_ops {
     dxil_value_t dimensions;
     dxil_value_t level_of_detail;
     dxil_value_t texture_store[2]; /* of i32, of float */
+    dxil_value_t raw_buffer_store[2];
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -163,6 +164,13 @@ dxil_value_t dxil_shader_texture_load(dxil_module_t* module, dxil_shader_ops_t* 
                                       unsigned type, dxil_value_t texture,
                                       dxil_value_t level_or_sample,
                                       const dxil_value_t* coordinates);
+
+/* Up to four 32-bit values (i32 or float by @type; @mask says which of @values, from the
+ * first on) written to a raw buffer the shader writes, from byte @offset on. */
+dxil_value_t dxil_shader_raw_buffer_store(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                          unsigned type, dxil_value_t handle,
+                                          dxil_value_t offset, const dxil_value_t* values,
+                                          unsigned mask);
 
 /* One texel of a texture the shader writes: four values (i32 or float by @type) at whole
  * coordinates (three, DXIL_NONE those the texture's kind has not). */

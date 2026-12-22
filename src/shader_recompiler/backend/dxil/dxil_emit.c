@@ -679,6 +679,7 @@ static int emit_signatures(emit_context_t* ctx) {
     unsigned weights = 0;
     unsigned next_row = 0;
     uint32_t buffers_read = 0;
+    uint32_t buffers_written = 0;
     uint32_t images_read = 0;
     uint32_t samplers_read = 0;
     uint32_t comparers_read = 0;
@@ -735,6 +736,21 @@ static int emit_signatures(emit_context_t* ctx) {
                 return emit_refuse(ctx, i);
             }
             buffers_read |= 1u << component;
+            break;
+        case DXIL_IR_OP_StoreBufferU32:
+        case DXIL_IR_OP_StoreBufferU32x2:
+        case DXIL_IR_OP_StoreBufferU32x3:
+        case DXIL_IR_OP_StoreBufferU32x4:
+        case DXIL_IR_OP_StoreBufferF32:
+        case DXIL_IR_OP_StoreBufferF32x2:
+        case DXIL_IR_OP_StoreBufferF32x3:
+        case DXIL_IR_OP_StoreBufferF32x4:
+        case DXIL_IR_OP_StoreBufferU64:
+            if (inst->arg_count != 3 || !emit_small(&args[0], EMIT_BUFFERS, &component)) {
+                return emit_refuse(ctx, i);
+            }
+            buffers_read |= 1u << component;
+            buffers_written |= 1u << component;
             break;
         case DXIL_IR_OP_ImageSampleImplicitLod:
         case DXIL_IR_OP_ImageSampleExplicitLod:
@@ -820,7 +836,10 @@ static int emit_signatures(emit_context_t* ctx) {
     for (i = 0; i < EMIT_BUFFERS; i++) {
         if (buffers_read & (1u << i)) {
             dxil_resource_binding_t* const resource = &result->resources[resources];
-            resource->type = DXIL_RESOURCE_SRV_RAW;
+            /* One the program writes anywhere is in the registers of what is written (u),
+             * the same number, and read from there too */
+            resource->type = (buffers_written & (1u << i)) ? DXIL_RESOURCE_UAV_RAW
+                                                           : DXIL_RESOURCE_SRV_RAW;
             resource->space = 0;
             resource->lower = i;
             resource->upper = i;
@@ -1296,6 +1315,67 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             out[i] = dxil_inst_extract(m, c, i);
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+
+    /* Writes to buffers: the place counted in the values written, as a read's is */
+    case DXIL_IR_OP_StoreBufferU32:
+    case DXIL_IR_OP_StoreBufferU32x2:
+    case DXIL_IR_OP_StoreBufferU32x3:
+    case DXIL_IR_OP_StoreBufferU32x4:
+    case DXIL_IR_OP_StoreBufferF32:
+    case DXIL_IR_OP_StoreBufferF32x2:
+    case DXIL_IR_OP_StoreBufferF32x3:
+    case DXIL_IR_OP_StoreBufferF32x4: {
+        const unsigned count = emit_components(args[2].type == DXIL_IR_TYPE_OPAQUE &&
+                                                       args[2].payload < ctx->program->inst_count
+                                                   ? ctx->program->insts[args[2].payload].type
+                                                   : args[2].type);
+        const int is_float = opcode >= DXIL_IR_OP_StoreBufferF32;
+        dxil_value_t values[4];
+        if (count == 0 || !emit_buffer(ctx, &args[0], &a)) {
+            return emit_refuse(ctx, index);
+        }
+        b = emit_operand(ctx, &args[1], 0);
+        if (b == DXIL_NONE) {
+            return emit_refuse(ctx, index);
+        }
+        for (i = 0; i < 4; i++) {
+            values[i] = DXIL_NONE;
+            if (i < count) {
+                values[i] = emit_operand(ctx, &args[2], i);
+                if (values[i] == DXIL_NONE) {
+                    return emit_refuse(ctx, index);
+                }
+            }
+        }
+        /* One store for all of a vector's components */
+        dxil_shader_raw_buffer_store(m, &ctx->ops,
+                                     is_float ? DXIL_SIGNATURE_FLOAT32 : DXIL_SIGNATURE_UINT32,
+                                     a, emit_word_offset(ctx, b), values, (1u << count) - 1u);
+        return dxil_module_ok(m) || emit_refuse(ctx, index);
+    }
+    case DXIL_IR_OP_StoreBufferU64: {
+        /* Two words, the lower first */
+        dxil_value_t values[4];
+        if (!emit_buffer(ctx, &args[0], &a)) {
+            return emit_refuse(ctx, index);
+        }
+        b = emit_operand(ctx, &args[1], 0);
+        c = emit_operand(ctx, &args[2], 0);
+        if (b == DXIL_NONE || c == DXIL_NONE) {
+            return emit_refuse(ctx, index);
+        }
+        values[0] = dxil_inst_cast(m, DXIL_TRUNC, c, ctx->ops.type_i32);
+        values[1] = dxil_inst_cast(
+            m, DXIL_TRUNC,
+            dxil_inst_binop(m, DXIL_LSHR, c, dxil_const_int(m, ctx->type_i64, 32)),
+            ctx->ops.type_i32);
+        values[2] = values[3] = DXIL_NONE;
+        dxil_shader_raw_buffer_store(
+            m, &ctx->ops, DXIL_SIGNATURE_UINT32, a,
+            dxil_inst_binop(m, DXIL_SHL, b, dxil_const_int(m, ctx->ops.type_i32, 3)), values,
+            3u);
+        return dxil_module_ok(m) || emit_refuse(ctx, index);
+    }
 
     /* Reads of other widths, from the same raw buffers. The place is counted in values of
      * the width read. A buffer is read a 32-bit word at a time, so a byte or a 16-bit value
