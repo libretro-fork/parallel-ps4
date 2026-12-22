@@ -3,6 +3,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/ir/debug_print.h"
 #include "shader_recompiler/ir/microinstruction.h"
 
@@ -77,6 +78,11 @@ void EmitEpilogue(EmitContext& ctx) {
     }
     if (ctx.hw_stage == HwStage::Vertex && ctx.runtime_info.hw.vs.clip_disable) {
         ConvertPositionToClipSpace(ctx);
+    }
+    // Last: the position as the rasterizer gets it
+    if (ctx.StoresPositions()) {
+        spv_positions_store(&ctx.m, ctx.push_data_block, ctx.positions_member, ctx.vertex_index,
+                            ctx.instance_id, ctx.output_position);
     }
 }
 

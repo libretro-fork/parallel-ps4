@@ -262,7 +262,7 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	web_browser_dialog/webbrowserdialog.c zlib/zlib.c music/music_player_service.c \
 	hmd/hmd.c hmd/hmd_distortion.c hmd/hmd_reprojection.c hmd/hmd_setup_dialog.c \
 	videodec/vdecsw.c videodec/video_utils.c videodec/videodec.c videodec/videodec2.c)
-CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c spv_positions.c)
 # The Direct3D 12 renderer: Windows' (the test suite runs these files elsewhere, on vkd3d)
 ifeq ($(OS_WIN),1)
 CORE_SOURCES_C += $(addprefix src/video_core/renderer_d3d12/,d3d12_commands.c d3d12_descriptors.c \

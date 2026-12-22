@@ -7,6 +7,7 @@
 #include "common/div_ceil.h"
 #include "common/string_util.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/microinstruction.h"
@@ -62,7 +63,7 @@ EmitContext::EmitContext(spv_module_t& module, const Profile& profile_,
     // A shader has a few dozen blocks; the table grows for more
     u64_map_init(&first_to_last_label_map, sizeof(Id), 64);
     ASSERT_MSG(spv_module_reset(&m, 4096), "SPIR-V module: out of memory");
-    if (info.uses_dma) {
+    if (info.uses_dma || StoresPositions()) {
         spv_SetMemoryModel(&m, u32(SpvAddressingModelPhysicalStorageBuffer64),
                            u32(SpvMemoryModelGLSL450));
     } else {
@@ -779,10 +780,28 @@ void EmitContext::DefineOutputs() {
 
 void EmitContext::DefinePushDataBlock() {
     // Create push constants block for instance steps rates
-    const Id struct_type{spv_Name(
-        &m,
-        spv_TypeStruct(&m, Words<7>{{F32[1], F32[1], F32[1], F32[1], U32[4], U32[4], U32[2]}}.v, 7),
-        "AuxData")};
+    // The last of the buffers' offsets, and the positions' block behind them, only in a shader
+    // that has them: every other's binary stays what the cache has of it
+    const bool positions = StoresPositions();
+    const bool many_buffers =
+        profile.needs_buffer_offsets && binding.buffer + info.buffers.size() > 40;
+    Id members[8 + SPV_POSITIONS_PUSH_MEMBERS]{F32[1],
+                                               F32[1],
+                                               F32[1],
+                                               F32[1],
+                                               U32[4],
+                                               U32[4],
+                                               positions || many_buffers ? U32[4] : U32[2]};
+    u32 num_members = 7;
+    if (positions || many_buffers) {
+        members[num_members++] = U32[2];
+    }
+    if (positions) {
+        positions_member = num_members;
+        spv_positions_push_types(&m, &members[num_members]);
+        num_members += SPV_POSITIONS_PUSH_MEMBERS;
+    }
+    const Id struct_type{spv_Name(&m, spv_TypeStruct(&m, members, num_members), "AuxData")};
     spv_Decorate0(&m, struct_type, u32(SpvDecorationBlock));
     spv_MemberName(&m, struct_type, u32(PushData::XOffsetIndex), "xoffset");
     spv_MemberName(&m, struct_type, u32(PushData::YOffsetIndex), "yoffset");
@@ -801,6 +820,21 @@ void EmitContext::DefinePushDataBlock() {
                         u32(SpvDecorationOffset), 32U);
     spv_MemberDecorate1(&m, struct_type, u32(PushData::BufOffsetIndex + 2),
                         u32(SpvDecorationOffset), 48U);
+    if (positions || many_buffers) {
+        spv_MemberName(&m, struct_type, u32(PushData::BufOffsetIndex + 3), "buf_offsets3");
+        spv_MemberDecorate1(&m, struct_type, u32(PushData::BufOffsetIndex + 3),
+                            u32(SpvDecorationOffset), 64U);
+    }
+    if (positions) {
+        static constexpr u32 offsets[SPV_POSITIONS_PUSH_MEMBERS] = {
+            offsetof(spv_positions_push_t, run), offsetof(spv_positions_push_t, base_vertex),
+            offsetof(spv_positions_push_t, base_instance), offsetof(spv_positions_push_t, count),
+            offsetof(spv_positions_push_t, reserved)};
+        for (u32 i = 0; i < SPV_POSITIONS_PUSH_MEMBERS; ++i) {
+            spv_MemberDecorate1(&m, struct_type, positions_member + i, u32(SpvDecorationOffset),
+                                SPV_POSITIONS_PUSH_OFFSET + offsets[i]);
+        }
+    }
     push_data_block = DefineVar(struct_type, SpvStorageClassPushConstant);
     spv_Name(&m, push_data_block, "push_data");
     interfaces.push_back(push_data_block);

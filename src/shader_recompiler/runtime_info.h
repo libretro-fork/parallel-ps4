@@ -102,6 +102,9 @@ struct HwVertexRuntimeInfo {
     std::array<OutputMap, 3> outputs;
     bool emulate_depth_negative_one_to_one{};
     bool clip_disable{};
+    /// Each vertex's position is stored for the motion vectors (spv_positions.h): in what was
+    /// padding, nought in every shader kept before there was one
+    bool store_positions{};
     u32 user_clip_plane_mask{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;

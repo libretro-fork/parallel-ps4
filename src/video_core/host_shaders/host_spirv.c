@@ -9,6 +9,7 @@
 #include <spirv/unified1/spirv.h>
 
 #include "shader_recompiler/backend/spirv/spv_module.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "video_core/host_shaders/host_spirv.h"
 
 /* ------------------------------------------------------------------------ */
@@ -335,7 +336,7 @@ static uint32_t u_bit(hspv_t* m, uint32_t v, uint32_t bit) {
 
 /* The builder lives on the caller's stack (some 48 KiB): making a module
  * allocates nothing */
-static void spv_begin(hspv_t* m) {
+static void spv_begin_addressing(hspv_t* m, SpvAddressingModel addressing) {
     uint32_t v[2];
     memset(m, 0, offsetof(hspv_t, mem));
     m->arena.base = (uint8_t*)m->mem;
@@ -347,7 +348,7 @@ static void spv_begin(hspv_t* m) {
 
     spv_capability(m, SpvCapabilityShader);
     m->glsl = spv_module_import(&m->sm, "GLSL.std.450");
-    v[0] = SpvAddressingModelLogical;
+    v[0] = (uint32_t)addressing;
     v[1] = SpvMemoryModelGLSL450;
     spv_emit(m, SPV_SEC_MEMORY_MODEL, SpvOpMemoryModel, 2, v);
 
@@ -362,6 +363,10 @@ static void spv_begin(hspv_t* m) {
     m->t_s32x2 = t2(m, SpvOpTypeVector, m->t_s32, 2);
     m->t_u32x3 = t2(m, SpvOpTypeVector, m->t_u32, 3);
     m->t_bool3 = t2(m, SpvOpTypeVector, m->t_bool, 3);
+}
+
+static void spv_begin(hspv_t* m) {
+    spv_begin_addressing(m, SpvAddressingModelLogical);
 }
 
 /* Opens main(); the code that follows is its body */
@@ -751,6 +756,109 @@ size_t host_spirv_depth_to_color_frag(uint32_t* out, size_t cap, int msaa, int s
     parts[2] = value;
     parts[3] = value;
     store(m, out_color, opn(m, SpvOpCompositeConstruct, out_t, 4, parts));
+    spv_mode(m, SpvExecutionModeOriginUpperLeft, 0, NULL);
+    return spv_end(m, SpvExecutionModelFragment, out, cap);
+}
+
+static uint32_t load_position(hspv_t* m, uint32_t place) {
+    return op3(m, SpvOpLoad, m->t_f32x4, place, SpvMemoryAccessAlignedMask, 16);
+}
+
+/* A clip position's x, y and w */
+static uint32_t clip_xyw(hspv_t* m, uint32_t position) {
+    uint32_t v[5];
+    v[0] = position;
+    v[1] = position;
+    v[2] = 0;
+    v[3] = 1;
+    v[4] = 3;
+    return opn(m, SpvOpVectorShuffle, m->t_f32x3, 5, v);
+}
+
+size_t host_spirv_motion_vert(uint32_t* out, size_t cap) {
+    static const uint32_t offsets[6] = {0, 8, 16, 20, 24, 28};
+    uint32_t vertex_index, instance_index, position, o_now, o_before, o_half, pc_t, pc, pc_f32;
+    uint32_t t_u64, pc_u64, vertex, instance, count, inside, now, before, z, members[6], half[2];
+    uint32_t i;
+    hspv_t module, *m = &module;
+    spv_begin_addressing(m, SpvAddressingModelPhysicalStorageBuffer64);
+    spv_positions_enable(&m->sm);
+    t_u64 = t_int(m, 64, 0);
+    vertex_index = spv_builtin(m, SpvStorageClassInput, m->t_u32, SpvBuiltInVertexIndex);
+    instance_index = spv_builtin(m, SpvStorageClassInput, m->t_u32, SpvBuiltInInstanceIndex);
+    position = spv_builtin(m, SpvStorageClassOutput, m->t_f32x4, SpvBuiltInPosition);
+    spv_decorate(m, position, SpvDecorationInvariant, 0, 0);
+    o_now = spv_io(m, SpvStorageClassOutput, m->t_f32x3, 0);
+    o_before = spv_io(m, SpvStorageClassOutput, m->t_f32x3, 1);
+    o_half = spv_io(m, SpvStorageClassOutput, m->t_f32x2, 2);
+    spv_decorate(m, o_half, SpvDecorationFlat, 0, 0);
+    members[0] = t_u64;
+    members[1] = t_u64;
+    members[2] = m->t_u32;
+    members[3] = m->t_u32;
+    members[4] = m->t_f32;
+    members[5] = m->t_f32;
+    pc_t = spv_type_own(m, SpvOpTypeStruct, 6, members);
+    spv_decorate(m, pc_t, SpvDecorationBlock, 0, 0);
+    for (i = 0; i < 6; i++)
+        spv_member_offset(m, pc_t, i, offsets[i]);
+    pc = spv_global(m, SpvStorageClassPushConstant, pc_t);
+    spv_main(m);
+    pc_u64 = t_ptr(m, SpvStorageClassPushConstant, t_u64);
+    pc_f32 = t_ptr(m, SpvStorageClassPushConstant, m->t_f32);
+    vertex = load(m, m->t_u32, vertex_index);
+    instance = load(m, m->t_u32, instance_index);
+    count = load(
+        m, m->t_u32,
+        op2(m, SpvOpAccessChain, t_ptr(m, SpvStorageClassPushConstant, m->t_u32), pc, k_s32(m, 2)));
+    now = load(m, t_u64, op2(m, SpvOpAccessChain, pc_u64, pc, k_s32(m, 0)));
+    now = load_position(m, spv_positions_place(&m->sm, now, vertex, instance, count, &inside));
+    before = load(m, t_u64, op2(m, SpvOpAccessChain, pc_u64, pc, k_s32(m, 1)));
+    before = load_position(m, spv_positions_place(&m->sm, before, vertex, instance, count, NULL));
+    /* A vertex that was not stored: far beyond the far plane, where nothing is drawn */
+    z = op2(m, SpvOpCompositeExtract, m->t_f32, now, 2);
+    z = op3(m, SpvOpSelect, m->t_f32, inside, z, k_f32(m, 1.0e30f));
+    store(m, position, op3(m, SpvOpCompositeInsert, m->t_f32x4, z, now, 2));
+    store(m, o_now, clip_xyw(m, now));
+    store(m, o_before, clip_xyw(m, before));
+    for (i = 0; i < 2; i++)
+        half[i] = load(m, m->t_f32, op2(m, SpvOpAccessChain, pc_f32, pc, k_s32(m, 4 + (int)i)));
+    store(m, o_half, opn(m, SpvOpCompositeConstruct, m->t_f32x2, 2, half));
+    return spv_end(m, SpvExecutionModelVertex, out, cap);
+}
+
+size_t host_spirv_motion_frag(uint32_t* out, size_t cap) {
+    uint32_t v_now, v_before, v_half, color, now, before, now_w, before_w, moved, axis, ok, out2[2];
+    uint32_t i;
+    hspv_t module, *m = &module;
+    spv_begin(m);
+    v_now = spv_io(m, SpvStorageClassInput, m->t_f32x3, 0);
+    v_before = spv_io(m, SpvStorageClassInput, m->t_f32x3, 1);
+    v_half = spv_io(m, SpvStorageClassInput, m->t_f32x2, 2);
+    spv_decorate(m, v_half, SpvDecorationFlat, 0, 0);
+    color = spv_io(m, SpvStorageClassOutput, m->t_f32x2, 0);
+    spv_main(m);
+    now = load(m, m->t_f32x3, v_now);
+    before = load(m, m->t_f32x3, v_before);
+    now_w = op2(m, SpvOpCompositeExtract, m->t_f32, now, 2);
+    before_w = op2(m, SpvOpCompositeExtract, m->t_f32, before, 2);
+    ok = op2(m, SpvOpFOrdGreaterThan, m->t_bool, before_w, k_f32(m, 0.0f));
+    for (i = 0; i < 2; i++) {
+        /* In halves of the viewport: from -1 to 1 across it, so 2 is the whole screen */
+        moved =
+            op2(m, SpvOpFSub, m->t_f32,
+                op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, now, i), now_w),
+                op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, before, i),
+                    before_w));
+        axis = ext(m, m->t_f32, GLSLstd450FAbs, 1, &moved);
+        ok = op2(m, SpvOpLogicalAnd, m->t_bool, ok,
+                 op2(m, SpvOpFOrdLessThan, m->t_bool, axis, k_f32(m, 2.0f)));
+        out2[i] = op2(m, SpvOpFMul, m->t_f32, moved,
+                      op2(m, SpvOpCompositeExtract, m->t_f32, load(m, m->t_f32x2, v_half), i));
+    }
+    for (i = 0; i < 2; i++)
+        out2[i] = op3(m, SpvOpSelect, m->t_f32, ok, out2[i], k_f32(m, 0.0f));
+    store(m, color, opn(m, SpvOpCompositeConstruct, m->t_f32x2, 2, out2));
     spv_mode(m, SpvExecutionModeOriginUpperLeft, 0, NULL);
     return spv_end(m, SpvExecutionModelFragment, out, cap);
 }

@@ -222,6 +222,12 @@ public:
         return spv_OpLoad(&m, U32[1], ptr);
     }
 
+    /// A vertex shader that keeps where its vertices landed (spv_positions.h)
+    bool StoresPositions() const {
+        return hw_stage == HwStage::Vertex && sw_stage == SwStage::Vertex &&
+               runtime_info.hw.vs.store_positions;
+    }
+
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
@@ -285,6 +291,7 @@ public:
     Id vertex_index{};
     Id instance_id{};
     Id push_data_block{};
+    u32 positions_member{}; ///< the first of the positions' members in it
     Id base_vertex{};
     Id base_instance{};
     Id frag_coord{};

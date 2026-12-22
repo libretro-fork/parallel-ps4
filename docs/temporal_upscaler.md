@@ -42,9 +42,13 @@ Three ways of getting motion vectors were weighed, each read against the code.
   draw that writes depth into the frame's main depth target is matched with the draw of the
   frame before that had the same signature (vertex shader, pixel shader, vertex buffer,
   counts) and the same ordinal among those. A variant of the game's vertex shader stores
-  each vertex's clip position in a buffer by its index, and reads back where the matched
-  draw of the frame before put the same vertex; a second draw in the same pass, with a pixel
-  shader of the core's own, writes the difference into a two-channel image. What the game's
+  each vertex's clip position in a buffer by its index. When the game leaves the depth
+  target, a pass of the core's own draws the same triangles again from the two runs of
+  stored positions, this frame's and the one before's, where the depth is equal, and writes
+  the difference into a two-channel image. (First planned as a second draw in the game's own
+  pass. This way the game's vertex shader is not run twice, its pipelines need no attachment
+  more, one or two pipelines do for every draw, and the positions being the same to the bit,
+  the equal depth finds just the pixels that are seen, holes in foliage too.) What the game's
   shader does to a vertex (skinning, morphing, anything its constants drive) is in the
   position it stored, so it is in the vector. A draw without a match stands still, as do
   translucent draws; a vector longer than anything moves in a frame is taken for a cut.
@@ -143,8 +147,22 @@ Three ways of getting motion vectors were weighed, each read against the code.
    the same size. The buffer is two frames' halves; a cut (`draw_match_reset`) leaves
    nothing matched until a whole frame is in. Made once at full size, nothing allocated as
    draws are made, a draw matched in a step or two of a table. Nothing calls it yet.
-6. The vertex shader variant in the SPIR-V backend, the motion image as one more attachment
-   of the pass, the second draw.
+6. The motion vectors.
+   - **In the tree: the vertex shader variant** (`HwVertexRuntimeInfo::store_positions`, a
+     permutation of the shader as any other: compiled beside the game and kept in the
+     cache; `backend/spirv/spv_positions.c`, C89). The buffer is reached by its address, in
+     push constants behind the game's, so no descriptor moves. A vertex past the run's count
+     goes into a spare place: no branch, and no store into another draw's run.
+   - **In the tree: the motion pass's shaders** (`host_spirv_motion_vert`, `_frag`). Pixels,
+     right and down, from the frame before to this one; nought for a draw without a match,
+     for what was behind the eye, and for more than a screen.
+   - The two are run together by the suite on the software driver: two frames of a tilted
+     quad, two instances, a base vertex, a part covered, a cut, an index past the count.
+   - To do: the renderer's side. The buffer of positions; which positions a draw's indices
+     reach (a vertex buffer can be a whole level's); the runs, by `draw_match`; the list of
+     draws and the pass itself; the motion image with the frame, copied as the depth is;
+     then `upscaler_ready`. While a variant is being made the draw uses the shader without.
+     **Nothing sets `store_positions` yet.**
 7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer, as its draw path reaches them: the
    vertex shader variant in the DXIL translator, the motion image and the depth copy as
    Direct3D 12 resources shared with the frontend's device.

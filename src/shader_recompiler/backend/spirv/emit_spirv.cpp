@@ -11,6 +11,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/program.h"
@@ -481,6 +482,9 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     if (info.uses_dma) {
         spv_AddCapability(&ctx.m, u32(SpvCapabilityPhysicalStorageBufferAddresses));
         spv_AddExtension(&ctx.m, "SPV_KHR_physical_storage_buffer");
+    }
+    if (ctx.StoresPositions()) {
+        spv_positions_enable(&ctx.m);
     }
     const int shared_type_count =
         static_cast<int>(Common::PopCount(static_cast<u32>(info.shared_types)));

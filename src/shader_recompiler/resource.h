@@ -238,6 +238,7 @@ struct PushData {
         buf_offsets[binding] = offset;
     }
 };
+static_assert(sizeof(PushData) == 72, "The positions' push constants follow (spv_positions.h)");
 static_assert(sizeof(PushData) <= 128,
               "PushData size is greater than minimum size guaranteed by Vulkan spec");
 

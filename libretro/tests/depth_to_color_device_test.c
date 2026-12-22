@@ -26,12 +26,12 @@
 
 static int failures = 0;
 
-#define CHECK(cond, what)                                                                      \
-    do {                                                                                       \
-        if (!(cond)) {                                                                         \
-            printf("FAIL %s (line %d)\n", what, __LINE__);                                     \
-            ++failures;                                                                        \
-        }                                                                                      \
+#define CHECK(cond, what)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            printf("FAIL %s (line %d)\n", what, __LINE__);                                         \
+            ++failures;                                                                            \
+        }                                                                                          \
     } while (0)
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
@@ -98,8 +98,7 @@ static VkDeviceMemory alloc(const VkMemoryRequirements* req, VkMemoryPropertyFla
     ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = req->size;
     for (i = 0; i < mem.memoryTypeCount; i++)
-        if ((req->memoryTypeBits & (1u << i)) &&
-            (mem.memoryTypes[i].propertyFlags & want) == want)
+        if ((req->memoryTypeBits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & want) == want)
             break;
     ai.memoryTypeIndex = i;
     if (i == mem.memoryTypeCount || p_vkAllocateMemory(device, &ai, NULL, &memory) != VK_SUCCESS)
@@ -324,8 +323,8 @@ static void submit(void) {
     p_vkQueueWaitIdle(queue);
 }
 
-static void draw_pass(VkRenderPass pass, VkFramebuffer fb, VkPipeline pipeline,
-                      VkDescriptorSet set, const VkClearValue* clear) {
+static void draw_pass(VkRenderPass pass, VkFramebuffer fb, VkPipeline pipeline, VkDescriptorSet set,
+                      const VkClearValue* clear) {
     VkRenderPassBeginInfo rb;
     memset(&rb, 0, sizeof(rb));
     rb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -338,8 +337,7 @@ static void draw_pass(VkRenderPass pass, VkFramebuffer fb, VkPipeline pipeline,
     p_vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     if (set)
-        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0,
-                                  NULL);
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
     p_vkCmdDraw(cb, 3, 1, 0, 0);
     p_vkCmdEndRenderPass(cb);
 }
@@ -348,14 +346,14 @@ static void draw_pass(VkRenderPass pass, VkFramebuffer fb, VkPipeline pipeline,
  * into a target of @format: every texel of it is @want_f (a float target) or
  * @want_u (an integer one) */
 static void copy_and_check(VkImage depth_image, VkFormat depth_format, uint32_t samples,
-                           int stencil, uint32_t sample, VkFormat format, float want_f, uint32_t want_u, const char* what) {
+                           int stencil, uint32_t sample, VkFormat format, float want_f,
+                           uint32_t want_u, const char* what) {
     static uint32_t words[HOST_SPIRV_MAX_WORDS];
     const int uint_out = format == VK_FORMAT_R8_UINT;
     /* 16 bits of depth hold a value to half of one part in 65535 */
     const float slack = depth_format == VK_FORMAT_D16_UNORM ? 1e-5f : 1e-6f;
-    const size_t n =
-        host_spirv_depth_to_color_frag(words, HOST_SPIRV_MAX_WORDS, samples > 1, stencil, uint_out,
-                                       sample);
+    const size_t n = host_spirv_depth_to_color_frag(words, HOST_SPIRV_MAX_WORDS, samples > 1,
+                                                    stencil, uint_out, sample);
     const VkShaderModule frag = n ? make_module(words, n) : VK_NULL_HANDLE;
     const VkImage target = make_image(
         format, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -408,8 +406,7 @@ static void copy_and_check(VkImage depth_image, VkFormat depth_format, uint32_t 
     region.imageExtent.width = SIZE;
     region.imageExtent.height = SIZE;
     region.imageExtent.depth = 1;
-    p_vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out_buf, 1,
-                             &region);
+    p_vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out_buf, 1, &region);
     submit();
     for (i = 0; i < SIZE * SIZE; i++) {
         if (uint_out) {
@@ -433,8 +430,8 @@ static void run(VkFormat format, uint32_t samples) {
     const VkImage image = make_image(
         format, samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     const VkImageView view =
-        make_view(image, format, VK_IMAGE_ASPECT_DEPTH_BIT |
-                                     (has_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u));
+        make_view(image, format,
+                  VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u));
     const VkRenderPass pass =
         make_pass(format, samples, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const VkFramebuffer fb = make_framebuffer(pass, view);
@@ -471,9 +468,9 @@ static void run(VkFormat format, uint32_t samples) {
                        samples > 1 ? (s ? "2x stencil, sample 1" : "2x stencil, sample 0")
                                    : "1x stencil");
         copy_and_check(image, format, samples, 1, s, VK_FORMAT_R32_SFLOAT, (float)st / 255.0f, 0,
-                       samples > 1 ? (s ? "2x stencil as float, sample 1"
-                                        : "2x stencil as float, sample 0")
-                                   : "1x stencil as float");
+                       samples > 1
+                           ? (s ? "2x stencil as float, sample 1" : "2x stencil as float, sample 0")
+                           : "1x stencil as float");
     }
 }
 
@@ -580,7 +577,8 @@ int main(void) {
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     p_vkCreateBuffer(device, &bi, NULL, &out_buf);
     p_vkGetBufferMemoryRequirements(device, out_buf, &req);
-    memory = alloc(&req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    memory =
+        alloc(&req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (!memory) {
         printf("depth_to_color_device: no memory the host can see, skipped\n");
         return 0;
