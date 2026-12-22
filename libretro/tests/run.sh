@@ -546,6 +546,18 @@ for san in address,undefined thread; do
                 liverpool_to_d3d12.c d3d12_guids.c) $L/encodings/encoding_xxh3.c \
             $L/features/features_cpu.c -o "$OUT/$name" -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
+        # An image: texels written into the upload buffer, copied in and out by the GPU and
+        # compared; a level and depth cleared through views and read back
+        name=d3d12_image_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/d3d12_image_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
+                d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
+                liverpool_to_d3d12.c d3d12_guids.c) $L/encodings/encoding_xxh3.c \
+            $L/features/features_cpu.c -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # The table of pipelines and the record one is kept in between runs: no device
         name=d3d12_pipeline_cache_test-$(echo $san | tr , -)
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \

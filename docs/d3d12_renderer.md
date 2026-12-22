@@ -424,6 +424,27 @@ the held/busy protocol do not change.
      names (target and depth views, views kept for copying), taken and given back.
    All made once at full size: nothing is allocated as draws are made.
 
+   **In the tree, a fifth part** (`d3d12_image.c`, C89): an image, what the texture cache
+   keeps for each of the game's textures and targets.
+   - Its resource, from a description of its own (size, levels, layers or depth, samples,
+     DXGI format, what it is used for). A depth image's resource is typeless, so that its
+     depth can be sampled as well as tested against; so is one viewed under more than one
+     number format.
+   - Its state, and the transition recorded when it is needed in another. One state for
+     the whole image for now; levels and layers each in their own is to come with draws
+     that read one level while writing another.
+   - Texels in, with one copy: an upload is begun (room in the upload buffer, laid out as
+     the device wants that level's rows), the caller writes or decodes the level straight
+     into it, and the upload is ended (the GPU's copy into the image recorded). Texels out
+     for the game to read back, into a buffer.
+   - Its views: sampled (with the component mapping), drawn into, depth (also read-only,
+     for depth sampled while it is tested against), written by shaders; 1D, 2D, arrays,
+     cubes and volumes, and multisampled ones.
+
+   On the build machine wine runs the Windows check program (`dxil_d3d12_check.exe`) when
+   it is given an environment of its own and a virtual display, but wine's own Direct3D 12
+   offers shader model 5.1 and takes no DXIL, so the check stops at its first step there.
+
    **To do:** the compiler thread's jobs for this renderer and the warm-up from the records
    at the game's start (both shared with the Vulkan renderer's, to be moved down); the
    vertex input from the fetch shader; the buffer and texture caches; descriptors; the draw
@@ -467,7 +488,9 @@ from a key with the renderer's own two shaders, and again from the driver's blob
 cut short, and on another adapter; `d3d12_ring_test` hands out a circle 200000 times at
 random against a record of who holds every unit of it; `d3d12_resources_test` writes into
 the upload buffer, has the GPU copy it and reads it back, round the buffer's end eleven
-times, and takes tables and sampler tables from real heaps; and the emulator's side
+times, and takes tables and sampler tables from real heaps; `d3d12_image_test` uploads
+levels and layers, clears a level and a depth image through views, copies all of it out
+and compares, and makes views of every shape; and the emulator's side
 of the hand-over (images made when the game's size is known, handles sent once, frames drawn
 into the image said and published with no copy, read back again when the other side gives
 up, each reason not to share said once). The distribution's vkd3d is old: it has no shared
