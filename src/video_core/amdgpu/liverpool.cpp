@@ -20,6 +20,9 @@
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/gpu_backend.h"
+#ifdef _WIN32
+#include "libretro/libretro_bridge.h"
+#endif
 
 namespace {
 
@@ -1715,11 +1718,89 @@ static_assert(GNM_GPU_NUM_COMPUTE_RINGS == AmdGpu::Liverpool::NumComputeRings);
 
 // The GPU's side of libSceGnmDriver (gnm_gpu_c.h)
 
+#ifdef _WIN32
+// What the Direct3D 12 renderer needs of the core (gpu_d3d12_host_t): its C names none of this
+static int D3D12TakeGameSize(uint32_t* width, uint32_t* height) {
+    u32 game_width;
+    u32 game_height;
+    if (!Libretro::TakeGameSize(game_width, game_height)) {
+        return 0;
+    }
+    *width = game_width;
+    *height = game_height;
+    return 1;
+}
+
+static void D3D12DefaultSize(uint32_t* width, uint32_t* height) {
+    *width = emu_settings_get_window_width();
+    *height = emu_settings_get_window_height();
+}
+
+static void D3D12SetGameSize(uint32_t width, uint32_t height) {
+    Libretro::SetGameSize(width, height);
+}
+
+static uint8_t* D3D12AcquireFrameSlot(uint32_t* slot) {
+    u32 taken = 0;
+    uint8_t* const place = Libretro::AcquireFrameSlot(taken);
+    *slot = taken;
+    return place;
+}
+
+static void D3D12PublishFrameSlot(uint32_t slot, uint32_t width, uint32_t height) {
+    Libretro::PublishFrameSlot(slot, width, height);
+}
+
+static void D3D12ReleaseFrameSlot(uint32_t slot) {
+    Libretro::ReleaseFrameSlot(slot);
+}
+
+static void D3D12PushFrame(const void* pixels, uint32_t width, uint32_t height) {
+    Libretro::PushFrame(pixels, width, height, false);
+}
+
+static void D3D12FramesNotShared(const char* why) {
+    // Only where the frontend asked for the picture on the GPU, and has not been told yet
+    if (Libretro::GpuFramesWanted() && !Libretro::GpuFramesActive()) {
+        Libretro::GpuFramesFailed(why);
+    }
+}
+
+static const gpu_d3d12_host_t d3d12_host = {
+    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize, D3D12AcquireFrameSlot,
+    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,   D3D12FramesNotShared,
+};
+
+// The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for
+// it; its rasterizer bound where the Vulkan one binds itself
+static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
+    char why[128]{};
+    gpu_presenter* const made = gpu_d3d12_presenter_create(&d3d12_host, why, sizeof(why));
+    if (!made) {
+        LOG_ERROR(Render, "No Direct3D 12 renderer, Vulkan is used: %s", why);
+        return nullptr;
+    }
+    gpu_rasterizer* const rasterizer = gpu_d3d12_presenter_rasterizer(made);
+    gpu->BindRasterizer(rasterizer);
+    Core::Memory::Instance()->SetRasterizer(rasterizer);
+    LOG_INFO(Render, "The Direct3D 12 renderer: it draws nothing yet, the picture is black");
+    return made;
+}
+#endif
+
 extern "C" void gnm_gpu_create(void) {
     liverpool = std::make_unique<AmdGpu::Liverpool>();
-    // The one renderer there is; where a second can be chosen, here is where
+    // The renderer the Renderer option names, where there is more than one (Windows)
     gpu_presenter* const before = presenter.gpu;
-    presenter.gpu = gpu_vk_presenter_create(liverpool.get());
+    presenter.gpu = nullptr;
+#ifdef _WIN32
+    if (emu_settings_get_renderer() == EMU_RENDERER_D3D12) {
+        presenter.gpu = CreateD3D12Renderer(liverpool.get());
+    }
+#endif
+    if (!presenter.gpu) {
+        presenter.gpu = gpu_vk_presenter_create(liverpool.get());
+    }
     if (before) {
         gpu_presenter_destroy(before);
     }

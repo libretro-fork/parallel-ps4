@@ -37,6 +37,13 @@ enum emu_usb_backend {
     EMU_USB_BACKEND_DIMENSIONS_TOYPAD
 };
 
+/* What draws the emulated GPU's picture (the Renderer option). The second is Windows', and
+ * being written: docs/d3d12_renderer.md */
+enum emu_renderer {
+    EMU_RENDERER_VULKAN = 0,
+    EMU_RENDERER_D3D12 = 1
+};
+
 enum emu_readbacks_mode {
     EMU_READBACKS_DISABLED = 0,
     EMU_READBACKS_RELAXED,
@@ -157,6 +164,7 @@ enum emu_settings_section {
     EMU_SETTING(internal_screen_width, "internal_screen_width", GPU, UINT, 1280, 0, GEN)           \
     EMU_SETTING(internal_screen_height, "internal_screen_height", GPU, UINT, 720, 0, GEN)          \
     EMU_SETTING(null_gpu, "null_gpu", GPU, BOOL, false, OVR, GEN)                                  \
+    EMU_SETTING(renderer, "renderer", GPU, UINT, EMU_RENDERER_VULKAN, OVR, GEN)                    \
     EMU_SETTING(copy_gpu_buffers, "copy_gpu_buffers", GPU, BOOL, false, OVR, GEN)                  \
     EMU_SETTING(draw_pipe, "draw_pipe", GPU, BOOL, false, OVR, GEN)                                \
     EMU_SETTING(async_shaders, "async_shaders", GPU, BOOL, true, OVR, GEN)                         \

@@ -414,6 +414,24 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          {NULL, NULL},
      },
      "enabled"},
+#ifdef _WIN32
+    {// The second renderer is being written (docs/d3d12_renderer.md): it is here so that each
+     // step of it can be run, and says what it does not do yet.
+     "shadps4_renderer",
+     "Renderer",
+     NULL,
+     "What the emulated GPU's picture is drawn with. Direct3D 12 is being "
+     "written: it does not draw the game yet and shows a black picture while "
+     "the game runs. Takes effect at the next start.",
+     NULL,
+     "video",
+     {
+         {"vulkan", "Vulkan"},
+         {"d3d12", "Direct3D 12 (unfinished)"},
+         {NULL, NULL},
+     },
+     "vulkan"},
+#endif
     {// Off by default until it has been run in games (docs/draw_pipe.md).
      "shadps4_draw_pipe",
      "Draw Pipe (experimental)",

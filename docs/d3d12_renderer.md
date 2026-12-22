@@ -104,9 +104,26 @@ the held/busy protocol do not change.
      with them; the blank frame; and a frame read back.
    - `d3d12_guids.c`: the interfaces' identifiers, so that no library is linked for them.
 
-   **To do:** the presenter and a rasterizer that draws nothing behind the seam, the
-   hand-over of the images' handles to the core and their opening in the frontend's device
-   (`libretro_d3d12.h`), the Renderer core option.
+   - `d3d12_presenter.c`: the renderer behind the seam. Its presenter owns the device and
+     shows a black frame for every frame the game shows, read back and put straight into a
+     place of the memory shared with the frontend (one copy, the rows closed up on the way;
+     pushed when no place is free). Its rasterizer takes every draw and does none; what the
+     emulated GPU does to the game's memory by itself it still does, on the CPU: fills and
+     copies, its data store, work kept in order with the draws, and occlusion queries, which
+     are answered at once with no pixels. What the presenter needs of the core's C++ it is
+     given as functions (`gpu_d3d12_host_t`), filled in where the renderer is made
+     (`amdgpu/liverpool.cpp`), which also binds the rasterizer to the emulated GPU and the
+     memory manager.
+   - The **Renderer** core option (Windows): Vulkan, or Direct3D 12, which says of itself
+     that it is unfinished and shows a black picture. Chosen, the game runs with the
+     emulated GPU's commands processed and nothing drawn. No device for it: Vulkan is used
+     and the log says why. `Auto` comes with the hand-over below, as it needs the frontend
+     asked.
+
+   **To do:** frames handed over on the GPU (the images' handles sent to the core and
+   opened in the frontend's device, `libretro_d3d12.h`, the device made on the frontend's
+   adapter); until then the frontend is told once that frames come through memory. The
+   overlays. The wait for each frame's GPU work, which goes when frames are the game's.
 6. The IR to DXIL. **In the tree, a first part** (`dxil_ir.h`, `dxil_emit.c`): the flat C
    view of a program (blocks, instructions, operands and the structure's nodes, with the IR's
    own numbers; the opcodes as C are generated from `opcodes.inc` and checked against it), and
@@ -328,7 +345,10 @@ And where vkd3d's headers and libraries are (Ubuntu's `libvkd3d-dev`): the rende
 Direct3D 12 code, run. vkd3d makes Direct3D 12 of Vulkan as a plain library, so
 `d3d12_device_test` makes a device over the software Vulkan driver, draws frames into the
 output images and reads them back, changes their size under work, and submits more batches
-than there is memory for, under the address and thread sanitizers. The distribution's vkd3d
+than there is memory for, under the address and thread sanitizers. `d3d12_presenter_test`
+runs the renderer through the seam's tables with a stand-in for the core: frames presented
+and looked at where the frontend gets them, the picture following the game's size, and the
+emulated GPU's own writes done by the rasterizer that draws nothing. The distribution's vkd3d
 is old: it has no shared handles and takes no DXIL, so the hand-over and every pipeline are
 still for Windows to show.
 

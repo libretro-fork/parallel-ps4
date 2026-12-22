@@ -662,6 +662,9 @@ void ReadCoreOptions(Libretro::SharedOptions& options) {
     options.sample_positions = enabled("shadps4_game_sample_positions", "disabled");
     options.copy_gpu_buffers = enabled("shadps4_copy_gpu_buffers", "enabled");
     options.draw_pipe = enabled("shadps4_draw_pipe", "disabled");
+    // Only the Windows core has the option, and the second renderer
+    options.renderer =
+        OptionValue("shadps4_renderer", "vulkan") == "d3d12" ? 1 : 0;
     options.async_shaders = OptionValue("shadps4_shader_compilation", "async") != "wait" ? 1 : 0;
     options.audio_float = (audio_multi_int16_cb ? audio_multi_float_cb != nullptr
                                                 : audio_batch_float_cb != nullptr)

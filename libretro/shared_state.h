@@ -129,6 +129,8 @@ struct SharedOptions {
     std::uint32_t copy_gpu_buffers;
     /// Draw Pipe: each draw on two threads (docs/draw_pipe.md). Fixed for the session.
     std::uint32_t draw_pipe;
+    /// Renderer: Vulkan (0) or Direct3D 12 (1, Windows). Fixed for the session.
+    std::uint32_t renderer;
     /// Shader Compilation: Asynchronous (1), a draw whose pipeline is being made is skipped;
     /// Wait (0)
     std::uint32_t async_shaders;

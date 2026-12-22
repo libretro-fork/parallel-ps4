@@ -248,6 +248,37 @@ extern const gpu_presenter_ops_t gpu_vk_presenter_ops;
  * Until gpu_presenter_destroy. */
 gpu_presenter_t* gpu_vk_presenter_create(void* liverpool);
 
+/* The Direct3D 12 renderer (video_core/renderer_d3d12, Windows): what it needs of the rest
+ * of the core, given to it as functions so that its C names nothing of the core's C++. Any
+ * may be called from the thread that presents. */
+typedef struct gpu_d3d12_host {
+    /* The size the game said its picture is, once after it said so (0: nothing new), and
+     * the size to show at until it does */
+    int (*take_game_size)(uint32_t* width, uint32_t* height);
+    void (*default_size)(uint32_t* width, uint32_t* height);
+    /* A buffer the game registered to show frames from is this big */
+    void (*set_game_size)(uint32_t width, uint32_t height);
+    /* A place in the memory shared with the frontend to put a finished frame's pixels
+     * (4 bytes each: B, G, R, X; rows top to bottom with nothing between them), NULL when
+     * none is free; then the frame is there, or the place is not wanted after all */
+    uint8_t* (*acquire_frame_slot)(uint32_t* slot);
+    void (*publish_frame_slot)(uint32_t slot, uint32_t width, uint32_t height);
+    void (*release_frame_slot)(uint32_t slot);
+    /* A finished frame that had no such place, copied from @pixels */
+    void (*push_frame)(const void* pixels, uint32_t width, uint32_t height);
+    /* The frontend asked for the picture on the GPU and this renderer cannot give it so:
+     * said once, with why. Frames then go through the shared memory. */
+    void (*frames_not_shared)(const char* why);
+} gpu_d3d12_host_t;
+
+/* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,
+ * with the reason in @why (may be NULL), when there is no device to make it on.
+ * Until gpu_presenter_destroy. Its rasterizer is for the caller to bind to the emulated GPU
+ * and the memory manager, which this C does not name. */
+gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* why,
+                                            size_t why_size);
+gpu_rasterizer_t* gpu_d3d12_presenter_rasterizer(gpu_presenter_t* p);
+
 /* gpu_presenter_<name>(p, ...) */
 #if defined(_WIN32) || defined(GPU_BACKEND_DISPATCH)
 #define GPU_PRESENTER_TARGET(name) p->ops->name

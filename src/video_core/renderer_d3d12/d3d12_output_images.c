@@ -147,6 +147,14 @@ void d3d12_output_images_acquire(d3d12_output_images_t* images, d3d12_device_t* 
     }
 }
 
+void d3d12_output_images_take(d3d12_output_images_t* images, d3d12_device_t* device,
+                              uint32_t index) {
+    d3d12_output_images_collect(images, device, 0);
+    if (index < images->count) {
+        images->index = index;
+    }
+}
+
 D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_target(const d3d12_output_images_t* images) {
     return d3d12_output_images_slot(images, images->index);
 }

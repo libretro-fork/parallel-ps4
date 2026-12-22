@@ -54,6 +54,10 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
  * is done with. */
 void d3d12_output_images_acquire(d3d12_output_images_t* images, d3d12_device_t* device);
 
+/* The same, the image to take said (the frontend draws from them and says which is free). */
+void d3d12_output_images_take(d3d12_output_images_t* images, d3d12_device_t* device,
+                              uint32_t index);
+
 /* The image taken as a target */
 D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_target(const d3d12_output_images_t* images);
 

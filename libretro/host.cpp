@@ -741,6 +741,7 @@ void ApplyCoreOptions() {
     emu_settings_set_sample_positions(options.sample_positions != 0, false);
     emu_settings_set_copy_gpu_buffers(options.copy_gpu_buffers != 0, false);
     emu_settings_set_draw_pipe(options.draw_pipe != 0, false);
+    emu_settings_set_renderer(options.renderer, false);
     occ_book_set_all_visible(options.occlusion_visible != 0);
     kernel_spin_park_set(options.gpu_wait_spin == 0);
     emu_settings_set_async_shaders(options.async_shaders != 0, false);
