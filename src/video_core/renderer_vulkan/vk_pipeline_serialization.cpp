@@ -174,7 +174,7 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
 
     ASSERT(!FindComputePipeline(compute_key));
     ptr_table_insert(&compute_pipelines, compute_key.value,
-                     new ComputePipeline(instance, scheduler, desc_heap, profile,
+                     new ComputePipeline(*instance, *scheduler, *desc_heap, profile,
                                          static_cast<VkPipelineCache>(pipeline_cache), compute_key,
                                          *infos[0], static_cast<VkShaderModule>(modules[0]), sdata,
                                          true));
@@ -264,7 +264,7 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     const u64 pipeline_hash = graphics_key.Hash();
     ASSERT(!FindGraphicsPipeline(graphics_key, pipeline_hash));
     ptr_table_insert(&graphics_pipelines, pipeline_hash,
-                     new GraphicsPipeline(instance, scheduler, desc_heap, profile, graphics_key,
+                     new GraphicsPipeline(*instance, *scheduler, *desc_heap, profile, graphics_key,
                                           static_cast<VkPipelineCache>(pipeline_cache), infos,
                                           runtime_infos, fetch_shader, modules, sdata, true));
 
@@ -304,7 +304,7 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
 
     Program* cached = FindProgram(program->info.pgm_hash);
     if (!cached) {
-        module = CompileSPV(spv, instance.GetDevice());
+        module = CompileSPV(spv, instance->GetDevice());
         cached = program.release();
         ptr_table_insert(&program_cache, cached->info.pgm_hash, cached);
     } else {
@@ -326,7 +326,7 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
             }
             module = cached->modules[idx].module;
         } else {
-            module = CompileSPV(spv, instance.GetDevice());
+            module = CompileSPV(spv, instance->GetDevice());
         }
     }
     cached->InsertPermut(module, std::move(spec), perm_idx, true);

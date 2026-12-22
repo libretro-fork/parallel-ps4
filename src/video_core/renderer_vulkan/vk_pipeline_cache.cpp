@@ -397,24 +397,20 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_, u32 sparse_page_shift)
-    : instance{instance_}, scheduler{scheduler_}, liverpool{liverpool_},
-      desc_heap{instance, scheduler.GetWorkSemaphore(), DescriptorHeapSizes,
-                sizeof(DescriptorHeapSizes) / sizeof(DescriptorHeapSizes[0])} {
-    // Sized for a large game's shaders and pipelines, so they seldom grow mid-game
-    ptr_table_init(&program_cache, 4096);
-    ptr_table_init(&compute_pipelines, 1024);
-    ptr_table_init(&graphics_pipelines, 8192);
-    front.geometry_stage = instance.IsGeometryStageSupported();
-    front.tessellation = instance.IsTessellationSupported();
-    front.mixed_any_samples = instance.IsMixedAnySamplesSupported();
-    front.mixed_depth_samples = instance.IsMixedDepthSamplesSupported();
-    front.depth_clip_control = instance.IsDepthClipControlSupported();
-    front.vertex_input_dynamic = instance.IsVertexInputDynamicState();
+    : instance{&instance_}, scheduler{&scheduler_}, liverpool{liverpool_},
+      desc_heap{new DescriptorHeap(instance_, scheduler_.GetWorkSemaphore(), DescriptorHeapSizes,
+                                   sizeof(DescriptorHeapSizes) / sizeof(DescriptorHeapSizes[0]))} {
+    front.geometry_stage = instance->IsGeometryStageSupported();
+    front.tessellation = instance->IsTessellationSupported();
+    front.mixed_any_samples = instance->IsMixedAnySamplesSupported();
+    front.mixed_depth_samples = instance->IsMixedDepthSamplesSupported();
+    front.depth_clip_control = instance->IsDepthClipControlSupported();
+    front.vertex_input_dynamic = instance->IsVertexInputDynamicState();
     front.sample_location_grids[0] = 0;
-    front.sample_location_grids[1] = instance.SampleLocationGrid(2);
-    front.sample_location_grids[2] = instance.SampleLocationGrid(4);
-    front.sample_location_grids[3] = instance.SampleLocationGrid(8);
-    front.ctx = instance.GetDevice();
+    front.sample_location_grids[1] = instance->SampleLocationGrid(2);
+    front.sample_location_grids[2] = instance->SampleLocationGrid(4);
+    front.sample_location_grids[3] = instance->SampleLocationGrid(8);
+    front.ctx = instance->GetDevice();
     front.make_module = [](void* ctx, const u32* code, size_t num_words) {
         return static_cast<ShaderModuleHandle>(
             CompileSPV(code, num_words, static_cast<VkDevice>(ctx)));
@@ -423,19 +419,19 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         vkDestroyShaderModule(static_cast<VkDevice>(ctx), static_cast<VkShaderModule>(module),
                               nullptr);
     };
-    const VkPhysicalDeviceVulkan12Properties& vk12_props = instance.GetVk12Properties();
+    const VkPhysicalDeviceVulkan12Properties& vk12_props = instance->GetVk12Properties();
     profile = Shader::Profile{
-        .max_viewport_width = instance.GetMaxViewportWidth(),
-        .max_viewport_height = instance.GetMaxViewportHeight(),
-        .max_shared_memory_size = instance.MaxComputeSharedMemorySize(),
+        .max_viewport_width = instance->GetMaxViewportWidth(),
+        .max_viewport_height = instance->GetMaxViewportHeight(),
+        .max_shared_memory_size = instance->MaxComputeSharedMemorySize(),
         .supported_spirv = SpirvVersion1_6,
-        .subgroup_size = instance.SubgroupSize(),
+        .subgroup_size = instance->SubgroupSize(),
         .sparse_page_shift = sparse_page_shift,
-        .support_int8 = instance.IsShaderInt8Supported(),
-        .support_int16 = instance.IsShaderInt16Supported(),
-        .support_int64 = instance.IsShaderInt64Supported(),
-        .support_float16 = instance.IsShaderFloat16Supported(),
-        .support_float64 = instance.IsShaderFloat64Supported(),
+        .support_int8 = instance->IsShaderInt8Supported(),
+        .support_int16 = instance->IsShaderInt16Supported(),
+        .support_int64 = instance->IsShaderInt64Supported(),
+        .support_float16 = instance->IsShaderFloat16Supported(),
+        .support_float64 = instance->IsShaderFloat64Supported(),
         .supports_denorm_behavior_independence =
             vk12_props.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
         .supports_rounding_mode_independence =
@@ -455,30 +451,46 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             bool(vk12_props.shaderSignedZeroInfNanPreserveFloat32),
         .support_fp64_signed_zero_inf_nan_preserve =
             bool(vk12_props.shaderSignedZeroInfNanPreserveFloat64),
-        .supports_image_load_store_lod = instance_.IsImageLoadStoreLodSupported(),
-        .supports_native_cube_calc = instance_.IsAmdGcnShaderSupported(),
-        .supports_trinary_minmax = instance_.IsAmdShaderTrinaryMinMaxSupported(),
+        .supports_image_load_store_lod = instance->IsImageLoadStoreLodSupported(),
+        .supports_native_cube_calc = instance->IsAmdGcnShaderSupported(),
+        .supports_trinary_minmax = instance->IsAmdShaderTrinaryMinMaxSupported(),
         .supports_buffer_fp32_atomic_min_max =
-            instance_.IsShaderAtomicFloatBuffer32MinMaxSupported(),
-        .supports_image_fp32_atomic_min_max = instance_.IsShaderAtomicFloatImage32MinMaxSupported(),
-        .supports_buffer_int64_atomics = instance_.IsBufferInt64AtomicsSupported(),
-        .supports_shared_int64_atomics = instance_.IsSharedInt64AtomicsSupported(),
+            instance->IsShaderAtomicFloatBuffer32MinMaxSupported(),
+        .supports_image_fp32_atomic_min_max = instance->IsShaderAtomicFloatImage32MinMaxSupported(),
+        .supports_buffer_int64_atomics = instance->IsBufferInt64AtomicsSupported(),
+        .supports_shared_int64_atomics = instance->IsSharedInt64AtomicsSupported(),
         .supports_workgroup_explicit_memory_layout =
-            instance_.IsWorkgroupMemoryExplicitLayoutSupported(),
+            instance->IsWorkgroupMemoryExplicitLayoutSupported(),
         .supports_amd_shader_explicit_vertex_parameter =
-            instance_.IsAmdShaderExplicitVertexParameterSupported(),
-        .supports_fragment_shader_barycentric = instance_.IsFragmentShaderBarycentricSupported(),
-        .supports_shader_subgroup_clock = instance_.IsShaderSubgroupClockSupported(),
-        .needs_manual_interpolation = instance.IsFragmentShaderBarycentricSupported() &&
-                                      instance.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
-        .needs_lds_barriers = instance.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
-                              instance.GetDriverID() == VK_DRIVER_ID_MESA_KOSMICKRISP,
-        .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
-        .needs_unorm_fixup = instance.GetDriverID() == VK_DRIVER_ID_MESA_KOSMICKRISP,
-        .needs_clip_distance_emulation = instance.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
-        .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
+            instance->IsAmdShaderExplicitVertexParameterSupported(),
+        .supports_fragment_shader_barycentric = instance->IsFragmentShaderBarycentricSupported(),
+        .supports_shader_subgroup_clock = instance->IsShaderSubgroupClockSupported(),
+        .needs_manual_interpolation = instance->IsFragmentShaderBarycentricSupported() &&
+                                      instance->GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
+        .needs_lds_barriers = instance->GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
+                              instance->GetDriverID() == VK_DRIVER_ID_MESA_KOSMICKRISP,
+        .needs_buffer_offsets = instance->StorageMinAlignment() > 4,
+        .needs_unorm_fixup = instance->GetDriverID() == VK_DRIVER_ID_MESA_KOSMICKRISP,
+        .needs_clip_distance_emulation = instance->GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
+        .supports_shader_stencil_export = instance->IsShaderStencilExportSupported(),
         .fast_shader_math = emu_settings_get_fast_shader_math(),
     };
+    StartFront();
+}
+
+PipelineCache::PipelineCache(const ShaderFrontDevice& device, const Shader::Profile& profile_,
+                             AmdGpu::Liverpool* liverpool_)
+    : front{device}, liverpool{liverpool_}, profile{profile_} {
+    ASSERT_MSG(front.module_from_program && front.free_module,
+               "A shader front without a Vulkan device makes its modules itself");
+    StartFront();
+}
+
+void PipelineCache::StartFront() {
+    // Sized for a large game's shaders and pipelines, so they seldom grow mid-game
+    ptr_table_init(&program_cache, 4096);
+    ptr_table_init(&compute_pipelines, 1024);
+    ptr_table_init(&graphics_pipelines, 8192);
     // The shader patches, looked for once: a game's shaders are compiled while it plays, and
     // with none to find each one went to the disk for its patch
     {
@@ -491,16 +503,18 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             has_shader_patches = has_shader_patches || !is_dir;
         });
     }
-    WarmUp();
-    if (!pipeline_cache) {
-        CreateDriverCache(false);
-    }
-    // What the driver built is kept for the next start, written as the disk cache closes (the
-    // emulator's process is ended then, and this cache with it)
-    if (Storage::DataBase::Instance().IsOpened()) {
-        driver_cache_hook = {
-            [](void* self) { static_cast<PipelineCache*>(self)->SaveDriverCache(); }, this};
-        Storage::DataBase::Instance().SetCloseHook(&driver_cache_hook);
+    if (instance) {
+        WarmUp();
+        if (!pipeline_cache) {
+            CreateDriverCache(false);
+        }
+        // What the driver built is kept for the next start, written as the disk cache closes
+        // (the emulator's process is ended then, and this cache with it)
+        if (Storage::DataBase::Instance().IsOpened()) {
+            driver_cache_hook = {
+                [](void* self) { static_cast<PipelineCache*>(self)->SaveDriverCache(); }, this};
+            Storage::DataBase::Instance().SetCloseHook(&driver_cache_hook);
+        }
     }
 
     async_compile = emu_settings_get_async_shaders();
@@ -513,7 +527,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 }
 
 PipelineCache::~PipelineCache() {
-    Storage::DataBase::Instance().SetCloseHook(nullptr);
+    if (instance) {
+        Storage::DataBase::Instance().SetCloseHook(nullptr);
+    }
     stop_thread_request(&compiler);
     retro_eventcount_notify(&compile_jobs_ec);
     stop_thread_join(&compiler);
@@ -551,11 +567,15 @@ PipelineCache::~PipelineCache() {
     ptr_table_free(&graphics_pipelines);
     ptr_table_free(&compute_pipelines);
     ptr_table_free(&program_cache);
-    vkDestroyPipelineCache(instance.GetDevice(), pipeline_cache, nullptr);
+    if (instance) {
+        vkDestroyPipelineCache(instance->GetDevice(), pipeline_cache, nullptr);
+    }
+    // After the pipelines, which took their descriptor sets from it
+    delete desc_heap;
 }
 
 void PipelineCache::CreateDriverCache(bool from_disk) {
-    const VkDevice device = instance.GetDevice();
+    const VkDevice device = instance->GetDevice();
     VkPipelineCacheCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
     if (from_disk) {
@@ -563,8 +583,8 @@ void PipelineCache::CreateDriverCache(bool from_disk) {
         const Common::Span<const u8> kept =
             Storage::DataBase::Instance().Load(Storage::BlobType::DriverCache, "driver");
         if (!kept.empty() &&
-            pipeline_cache_blob_fits(kept.data(), kept.size(), instance.GetVendorID(),
-                                     instance.GetDeviceID(), instance.GetPipelineCacheUUID())) {
+            pipeline_cache_blob_fits(kept.data(), kept.size(), instance->GetVendorID(),
+                                     instance->GetDeviceID(), instance->GetPipelineCacheUUID())) {
             info.initialDataSize = kept.size();
             info.pInitialData = kept.data();
             const VkResult result = vkCreatePipelineCache(device, &info, nullptr, &pipeline_cache);
@@ -590,7 +610,7 @@ void PipelineCache::SaveDriverCache() {
     }
     // The driver's cache is its own to lock: read while pipelines are made into it. The driver
     // writes it straight into the buffer handed to the disk cache.
-    const VkDevice device = instance.GetDevice();
+    const VkDevice device = instance->GetDevice();
     u8* data = nullptr;
     size_t size = 0;
     VkResult result;
@@ -658,11 +678,11 @@ bool PipelineCache::DrawsIntoSmallTargets() const {
 
 void PipelineCache::NoteSkipped() const {
     const AmdGpu::Regs& regs = liverpool->regs;
-    instance.Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
-                  "pixel shader<<32",
-                  1,
-                  u64(regs.vs_program.Address<VAddr>() & 0xffffffffu) |
-                      u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32);
+    instance->Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
+                   "pixel shader<<32",
+                   1,
+                   u64(regs.vs_program.Address<VAddr>() & 0xffffffffu) |
+                       u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32);
 }
 
 void PipelineCache::Defer(DeferFn fn, void* a, void* b) {
@@ -670,7 +690,8 @@ void PipelineCache::Defer(DeferFn fn, void* a, void* b) {
         defer_sink(defer_ctx, fn, a, b);
         return;
     }
-    scheduler.DeferOperation([fn, a, b] { fn(a, b); });
+    ASSERT_MSG(scheduler, "A shader front without a scheduler defers through its sink");
+    scheduler->DeferOperation([fn, a, b] { fn(a, b); });
 }
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
@@ -690,11 +711,12 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             if (!stage_pending) {
                 // Its stages are ones the core does not draw with: say which, for frame notes
                 const AmdGpu::Regs& regs = liverpool->regs;
-                instance.Note("draw left out: reason (2 stages refused), stage enable, gs onchip|"
-                              "streamout config<<32, geometry supported|tessellation supported<<1",
-                              2, regs.stage_enable.raw,
-                              u64(regs.vgt_gs_mode.onchip) | u64(regs.vgt_strmout_config.raw) << 32,
-                              u64(front.geometry_stage) | u64(front.tessellation) << 1);
+                instance->Note("draw left out: reason (2 stages refused), stage enable, gs onchip|"
+                               "streamout config<<32, geometry supported|tessellation supported<<1",
+                               2, regs.stage_enable.raw,
+                               u64(regs.vgt_gs_mode.onchip) | u64(regs.vgt_strmout_config.raw)
+                                                                  << 32,
+                               u64(front.geometry_stage) | u64(front.tessellation) << 1);
                 return nullptr;
             }
             if (SkipUnready(skip, may_skip, ctx)) {
@@ -792,9 +814,10 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
                  static_cast<unsigned long long>(pipeline_hash));
 
         ComputePipeline::SerializationSupport sdata{};
-        pipeline = new ComputePipeline(
-            instance, scheduler, desc_heap, profile, static_cast<VkPipelineCache>(pipeline_cache),
-            compute_key, *infos[0], static_cast<VkShaderModule>(modules[0]), sdata, false);
+        pipeline =
+            new ComputePipeline(*instance, *scheduler, *desc_heap, profile,
+                                static_cast<VkPipelineCache>(pipeline_cache), compute_key,
+                                *infos[0], static_cast<VkShaderModule>(modules[0]), sdata, false);
         ptr_table_insert(&compute_pipelines, compute_key.value, pipeline);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
@@ -1065,6 +1088,10 @@ ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
                                                     const Shader::IR::Program& ir_program,
                                                     size_t perm_idx,
                                                     Shader::Backend::Bindings& binding) {
+    if (front.module_from_program) {
+        // Another renderer's binary: all its own
+        return front.module_from_program(front.ctx, info, runtime_info, ir_program, perm_idx);
+    }
     const Common::Span<const u32> spv =
         Shader::Backend::SPIRV::EmitSPIRV(pools.spv, profile, runtime_info, ir_program, binding);
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
@@ -1090,7 +1117,7 @@ ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
 
     char name[ShaderNameSize];
     GetShaderName(name, sizeof(name), info.hw_stage, info.pgm_hash, static_cast<int>(perm_idx));
-    Vulkan::SetObjectName(instance.GetDevice(), static_cast<VkShaderModule>(module), "%s", name);
+    Vulkan::SetObjectName(instance->GetDevice(), static_cast<VkShaderModule>(module), "%s", name);
     return module;
 }
 
@@ -1375,7 +1402,9 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         const ShaderModuleHandle module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
         Shader::StageSpecialization spec(info, runtime, profile, job.start);
         info.snapshot = nullptr;
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
+        if (KeepsShaders()) {
+            RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
+        }
         job.program->AddPermut(module, static_cast<Shader::StageSpecialization&&>(spec));
         break;
     }
@@ -1394,7 +1423,9 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
             front.free_module(front.ctx, module);
             break;
         }
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
+        if (KeepsShaders()) {
+            RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
+        }
         job.program->AddPermut(module, static_cast<Shader::StageSpecialization&&>(spec));
         break;
     }
@@ -1451,7 +1482,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
             stage_ptrs[stage] = job.has_stage[stage] ? &job.stage_infos[stage] : nullptr;
         }
         job.pipeline = new GraphicsPipeline(
-            instance, scheduler, desc_heap, profile, job.key,
+            *instance, *scheduler, *desc_heap, profile, job.key,
             static_cast<VkPipelineCache>(pipeline_cache), stage_ptrs, job.runtimes,
             job.has_fetch ? &job.fetch : nullptr, job.modules, job.sdata, false);
         ++driver_cache_unsaved;
@@ -1563,8 +1594,10 @@ void PipelineCache::FileJob(CompileJob& job) {
         }
         module.module = job.module;
         module.pending = false;
-        RegisterShaderMeta(program->info, module.spec.fetch_shader_data, module.spec,
-                           HashCombine(job.hash, job.perm_idx), job.perm_idx);
+        if (KeepsShaders()) {
+            RegisterShaderMeta(program->info, module.spec.fetch_shader_data, module.spec,
+                               HashCombine(job.hash, job.perm_idx), job.perm_idx);
+        }
         break;
     }
     case CompileJob::Kind::Check:

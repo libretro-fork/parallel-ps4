@@ -61,6 +61,15 @@ struct ShaderFrontDevice {
     ShaderModuleHandle (*make_module)(void* ctx, const u32* code, size_t num_words);
     /// Lets go of one; of the shape the cache defers things in (PipelineCache::DeferFn)
     void (*free_module)(void* ctx, void* module);
+    /// Null for a renderer whose binary is SPIR-V, which the front then emits, dumps, keeps
+    /// and gives to make_module. Otherwise the whole of it: the module of a translated
+    /// program in the renderer's own binary, or none for a program it cannot take (the
+    /// stage is then drawn without, as one whose module failed). Called on the compiler
+    /// thread, and on the drawing thread when shaders are compiled as they are met.
+    ShaderModuleHandle (*module_from_program)(void* ctx, const Shader::Info& info,
+                                              const Shader::RuntimeInfo& runtime_info,
+                                              const Shader::IR::Program& ir_program,
+                                              size_t perm_idx);
 
     u32 SampleLocationGrid(u32 num_samples) const {
         return num_samples == 2 || num_samples == 4 || num_samples == 8
@@ -129,6 +138,13 @@ class PipelineCache {
 public:
     explicit PipelineCache(const Instance& instance, Scheduler& scheduler,
                            AmdGpu::Liverpool* liverpool, u32 sparse_page_shift);
+    /// The shader front alone, for a renderer that is not Vulkan's: @device's answers and
+    /// calls (module_from_program set), @profile as its device has it. Of what the class
+    /// has, such a renderer uses RefreshStages and what it leaves (Stage*), DrainCompiled,
+    /// WaitCompiled and SetDeferSink, which it must call: the pipelines, the driver's cache
+    /// and the warm-up are the Vulkan renderer's.
+    explicit PipelineCache(const ShaderFrontDevice& device, const Shader::Profile& profile,
+                           AmdGpu::Liverpool* liverpool);
     ~PipelineCache();
 
     void WarmUp();
@@ -158,6 +174,52 @@ public:
                                                 MaySkip may_skip = nullptr, void* ctx = nullptr);
 
     const ComputePipeline* GetComputePipeline();
+
+    /// For the shader front of another renderer: the stages of the draw the registers
+    /// describe, found and translated, or sent to the compiler thread. What that thread
+    /// has finished is filed first. False when the draw cannot be made now: because a
+    /// stage is being compiled (StagePending; WaitForStages waits for the next to finish)
+    /// or, if not, because it has stages the front does not draw with.
+    bool RefreshStages() {
+        DrainCompiled();
+        stage_pending = false;
+        return RefreshGraphicsKey();
+    }
+    /// The same for the dispatch's compute shader, which is stage 0
+    bool RefreshComputeStage() {
+        DrainCompiled();
+        stage_pending = false;
+        RefreshComputeKey();
+        return !stage_pending && infos[0] != nullptr;
+    }
+    bool StagePending() const {
+        return stage_pending;
+    }
+    void WaitForStages() {
+        WaitCompiled();
+    }
+    /// What the refresh left for a stage (Shader::SwStage): its description (null for a
+    /// stage the draw has not), its module (none for a shader the renderer could not
+    /// take), the hash of its permutation, and what it was translated with
+    const Shader::Info* StageInfo(u32 stage) const {
+        return infos[stage];
+    }
+    ShaderModuleHandle StageModule(u32 stage) const {
+        return modules[stage];
+    }
+    u64 StageHash(u32 stage) const {
+        return graphics_key.stage_hashes[stage];
+    }
+    u64 ComputeStageHash() const {
+        return compute_key.value;
+    }
+    const Shader::RuntimeInfo& StageRuntimeInfo(u32 stage) const {
+        return runtime_infos[stage];
+    }
+    /// The vertex stage's fetch shader, or null
+    const Shader::Gcn::FetchShaderData* FetchShader() const {
+        return fetch_shader;
+    }
 
     /// What the cache lets go of once the GPU is done with it (a pipeline, a shader module):
     /// @fn(@a, @b), deferred on the scheduler, or handed to @sink(@ctx, ...) when one is set
@@ -278,15 +340,23 @@ private:
     }
 
 private:
-    const Instance& instance;
-    Scheduler& scheduler;
+    /// Null when the cache is the shader front of another renderer
+    const Instance* instance{};
+    Scheduler* scheduler{};
+    /// The cache's file holds the Vulkan renderer's shaders: the front of another renderer
+    /// keeps none of its own there, and is given none from it
+    bool KeepsShaders() const {
+        return instance != nullptr;
+    }
+    /// What both constructors do: the tables, the shader patches, the compiler thread
+    void StartFront();
     /// The device as the shader front knows it
     ShaderFrontDevice front{};
     DeferSink defer_sink{};
     void* defer_ctx{};
     void Defer(DeferFn fn, void* a, void* b = nullptr);
     AmdGpu::Liverpool* liverpool;
-    DescriptorHeap desc_heap;
+    DescriptorHeap* desc_heap{};
     VkPipelineCache pipeline_cache{VK_NULL_HANDLE};
     Shader::Profile profile{};
     Shader::Pools pools;

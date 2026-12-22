@@ -540,8 +540,20 @@ the held/busy protocol do not change.
    Direct3D 12 renderer's is the translator's container), the pipelines, the driver's
    cache, and the constructor's device.
 
-   **To do, in that order:** the rest of the seam (the binary, the pipelines, a cache made
-   without a Vulkan device); the draw itself with targets from
+   **In the tree, the seam's second part: a front without a Vulkan device.** The cache has
+   a second constructor, taking a `ShaderFrontDevice` and a profile: it starts the tables
+   and the compiler thread and nothing of Vulkan's (no warm-up from the cache's file, no
+   driver's cache, no descriptor heap). `module_from_program` in the struct is the whole
+   of making a module for a renderer whose binary is not SPIR-V; with it set the front
+   emits no SPIR-V, and keeps none of that renderer's shaders in the cache's file, which
+   holds the Vulkan renderer's. Such a renderer asks for a draw's stages with
+   `RefreshStages` and reads what it left (`StageInfo`, `StageModule`, `StageHash`,
+   `StageRuntimeInfo`, `FetchShader`). The Vulkan device and scheduler are pointers in
+   the class now, null in a front alone; the Vulkan constructor does what it did, in the
+   order it did it.
+
+   **To do, in that order:** the Direct3D 12 renderer's front made and asked at each draw;
+   the draw itself with targets from
    the registers and streamed buffers, no textures (geometry on screen); the warm-up from
    the records; textures; the buffer arenas.
 8. The host passes in DXIL.
