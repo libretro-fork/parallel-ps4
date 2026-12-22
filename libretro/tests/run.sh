@@ -455,6 +455,15 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/stores_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/threads_cs.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/threads_cs.glsl"
+        for line in \
+            'layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;' \
+            'ivec2(uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y)), vec4(1.0, 0.5, 0.0, 1.0));' \
+            'int(ByteAddressMask(gl_LocalInvocationIndex, 4u)), uvec4(gl_WorkGroupID.z + gl_LocalInvocationID.y));'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/threads_cs.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -484,7 +493,7 @@ for san in address,undefined thread; do
     # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
     # file the shader the test made of the program
     for shader in reads_ps lowered_ps asked_ps written_ps written_vs widths_ps lanes_ps \
-        stores_ps loop_vs; do
+        stores_ps threads_cs loop_vs; do
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
             "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
             { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
@@ -506,6 +515,7 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/asked_ps.dxil" "$OUT/dxil_emit/written_ps.dxil" \
             "$OUT/dxil_emit/written_vs.dxil" "$OUT/dxil_emit/widths_ps.dxil" \
             "$OUT/dxil_emit/lanes_ps.dxil" "$OUT/dxil_emit/stores_ps.dxil" \
+            "$OUT/dxil_emit/threads_cs.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header

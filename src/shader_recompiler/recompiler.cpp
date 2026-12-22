@@ -161,7 +161,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);
     Shader::Optimization::CollectShaderInfoPass(program, profile);
-    Shader::IR::DumpProgram(program, info);
+    Shader::IR::DumpProgram(program, info, "", &runtime_info);
 
     return program;
 }

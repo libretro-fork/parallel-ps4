@@ -21,7 +21,7 @@
 
 RETRO_BEGIN_DECLS
 
-#define DXIL_IR_FILE_VERSION 1u
+#define DXIL_IR_FILE_VERSION 2u /* 2: a compute shader's group size */
 
 /* How many bytes @program is as a file. */
 size_t dxil_ir_file_size(const dxil_ir_program_t* program);

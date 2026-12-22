@@ -23,7 +23,10 @@ struct Program {
     Info& info;
 };
 
-void DumpProgram(const Program& program, const Info& info, const std::string& type = "");
+/// @runtime_info: what the finished program's dump also needs of the draw or dispatch it is
+/// for (a compute shader's group size); null for the dumps of a program still being made.
+void DumpProgram(const Program& program, const Info& info, const std::string& type = "",
+                 const RuntimeInfo* runtime_info = nullptr);
 
 /// A program laid flat for the C backends (dxil_ir.h): the arrays, and the view of them the
 /// backends take. Kept by whoever translates and filled again for each program, so that the
@@ -39,6 +42,9 @@ struct FlatProgram {
 
 /// Fills @flat from @program as it is after the recompiler's passes, with what @info says of
 /// its images. Blocks and instructions are numbered in the order the program lists them.
-void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat);
+/// A compute shader's group size is @runtime_info's; without one it is left 0, and no
+/// backend takes the program.
+void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
+                    const RuntimeInfo* runtime_info = nullptr);
 
 } // namespace Shader::IR

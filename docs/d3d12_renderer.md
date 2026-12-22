@@ -240,6 +240,15 @@ the held/busy protocol do not change.
    and a program is checked (`dxil_ir_file_check`) before it is translated, as one read
    from a file is. This path is compiled on both systems and has not run: nothing on the
    build machine makes a game's program.
+   **Then:** compute shaders. One has no signatures: which thread it is comes from four
+   operations (`threadId`, `groupId`, `threadIdInGroup`, `flattenedThreadIdInGroup`), and
+   the size of a group of threads is said in the entry point's properties and in the
+   validation data. The flat view carries that size (the file form is version 2 for it),
+   filled from the dispatch's runtime info; a size Direct3D does not run (none, or more
+   than 1024 threads) is refused. Of the dumped game's 12 compute shaders 6 translate and
+   are accepted by the validator; 5 stop at the user data registers (`GetUserData`, which
+   need a constant buffer, the next thing to do) and 1 at an atomic add on a buffer. The
+   text dump does not say a group's size, so the count takes one thread.
    **To do** for buffers: those narrow stores, the atomic operations, the memory compute
    shaders share.
    **To do** for images: the atomic operations, textures of integers sampled, a compared

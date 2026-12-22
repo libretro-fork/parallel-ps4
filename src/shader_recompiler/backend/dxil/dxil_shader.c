@@ -999,13 +999,26 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
         shader->kind != DXIL_SHADER_COMPUTE) {
         flags |= DXIL_FLAG_UAVS_AT_EVERY_STAGE;
     }
-    if (flags != 0) {
-        /* The properties: (0) the shader's flags */
-        dxil_md_t property[2];
-        property[0] = shader_md_int(module, type_i32, 0);
-        property[1] =
-            dxil_md_value(module, dxil_const_int(module, dxil_type_int(module, 64), flags));
-        ops[4] = dxil_md_node(module, property, 2);
+    {
+        /* The properties: (0) the shader's flags, (4) a compute shader's group size */
+        dxil_md_t property[4];
+        unsigned count = 0;
+        if (flags != 0) {
+            property[count++] = shader_md_int(module, type_i32, 0);
+            property[count++] =
+                dxil_md_value(module, dxil_const_int(module, dxil_type_int(module, 64), flags));
+        }
+        if (shader->kind == DXIL_SHADER_COMPUTE) {
+            dxil_md_t size[3];
+            size[0] = shader_md_int(module, type_i32, shader->group_size[0]);
+            size[1] = shader_md_int(module, type_i32, shader->group_size[1]);
+            size[2] = shader_md_int(module, type_i32, shader->group_size[2]);
+            property[count++] = shader_md_int(module, type_i32, 4);
+            property[count++] = dxil_md_node(module, size, 3);
+        }
+        if (count != 0) {
+            ops[4] = dxil_md_node(module, property, count);
+        }
     }
     node = dxil_md_node(module, ops, 5);
     dxil_md_named(module, "dx.entryPoints", &node, 1);

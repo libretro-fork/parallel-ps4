@@ -682,6 +682,43 @@ static void build_stores(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A compute shader: no signatures, a group's size, and which thread it is four ways; it
+ * writes a texel and a word by them */
+static dxil_ir_image_t compute_images[1];
+
+static void build_compute(void) {
+    uint32_t at, x, sum;
+    begin(DXIL_SHADER_COMPUTE);
+    program.group_size[0] = 8;
+    program.group_size[1] = 4;
+    program.group_size[2] = 1;
+    compute_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    compute_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    compute_images[0].written = 1;
+    program.images = compute_images;
+    program.image_count = 1;
+    block();
+    x = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID), U32(0));
+    at = add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, INST(x),
+             INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                      ATTRIBUTE(DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID), U32(1))));
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(0), INST(at), U32(0), FROM(0),
+        INST(add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, F32(ONE), F32(HALF),
+                 F32(0), F32(ONE))));
+    sum = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2,
+              INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                       ATTRIBUTE(DXIL_IR_ATTRIBUTE_WORKGROUP_ID), U32(2))),
+              INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                       ATTRIBUTE(DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_ID), U32(1))));
+    add(DXIL_IR_OP_StoreBufferU32, DXIL_IR_TYPE_VOID, 3, U32(0),
+        INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                 ATTRIBUTE(DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_INDEX), U32(0))),
+        INST(sum));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -707,7 +744,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
               read.image_count == program.image_count &&
               memcmp(read.insts, program.insts, read.inst_count * sizeof(*read.insts)) == 0 &&
               memcmp(read.args, program.args, read.arg_count * sizeof(*read.args)) == 0 &&
-              (const void*)read.nodes == (const void*)((const unsigned char*)words + 40),
+              (const void*)read.nodes == (const void*)((const unsigned char*)words + 48),
           "the file read back is the program, its arrays the file's own bytes");
     dxil_module_reset(module);
     if (!dxil_emit(&read, module, scratch, scratch_size, &result)) {
@@ -758,7 +795,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
     memcpy(damaged, words, size);
     {
         dxil_ir_block_t* const file_blocks =
-            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 40 +
+            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 48 +
                                       program.node_count * sizeof(dxil_ir_node_t));
         file_blocks[0].inst_count = program.inst_count + 1;
         check(!dxil_ir_file_read(damaged, size, &read),
@@ -779,6 +816,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int widths = which == 8;
     const int lanes = which == 9;
     const int stores = which == 10;
+    const int compute = which == 11;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -805,9 +843,17 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
         size = dxil_shader_write(out, sizeof(out) - 1, &result.shader, module);
         check(size != 0 && dxil_container_valid(out, size) && out[size] == 0xee,
               "the translated shader makes a container that holds together");
-        check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
+        check(result.shader.kind ==
+                  (compute ? DXIL_SHADER_COMPUTE : pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (stores) {
+        if (compute) {
+            check(result.shader.input_count == 0 && result.shader.output_count == 0 &&
+                      result.shader.resource_count == 2 && result.shader.group_size[0] == 8 &&
+                      result.shader.group_size[1] == 4 && result.shader.group_size[2] == 1 &&
+                      result.resources[0].type == DXIL_RESOURCE_UAV_RAW &&
+                      result.resources[1].type == DXIL_RESOURCE_UAV_TYPED,
+                  "compute: no signatures, the group's size, a buffer and a texture written");
+        } else if (stores) {
             check(result.shader.resource_count == 2 &&
                       result.resources[0].type == DXIL_RESOURCE_UAV_RAW &&
                       result.resources[0].lower == 1 &&
@@ -1003,6 +1049,35 @@ int main(int argc, char** argv) {
     translate(dir, "lanes_ps.dxil", 1, 9);
     build_stores();
     translate(dir, "stores_ps.dxil", 1, 10);
+    build_compute();
+    translate(dir, "threads_cs.dxil", 0, 11);
+    /* A group Direct3D does not run is refused whole */
+    program.group_size[2] = 0;
+    {
+        static dxil_emit_result_t refused;
+        dxil_limits_t sized;
+        dxil_module_t* module;
+        void* room;
+        void* working = malloc(dxil_emit_scratch_size(&program));
+        dxil_emit_limits(&program, &sized);
+        room = malloc(dxil_module_storage(&sized));
+        module = room ? dxil_module_init(room, dxil_module_storage(&sized), &sized) : NULL;
+        check(module != NULL && working != NULL, "room by the translator's own sizing");
+        check(module != NULL && working != NULL &&
+                  !dxil_emit(&program, module, working, dxil_emit_scratch_size(&program),
+                             &refused),
+              "a compute shader with no group size is refused");
+        program.group_size[2] = 1;
+        if (module) {
+            dxil_module_reset(module);
+        }
+        check(module != NULL && working != NULL &&
+                  dxil_emit(&program, module, working, dxil_emit_scratch_size(&program),
+                            &refused),
+              "and with one it is translated, in a module of that size");
+        free(working);
+        free(room);
+    }
     refusals();
     if (failures) {
         return 1;

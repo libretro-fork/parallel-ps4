@@ -5,7 +5,7 @@
  * irprogram.txt and .asl.txt), read back into the flat view and given to the IR to DXIL
  * translator: for running the translator over the shaders of a real game without the game.
  *
- *   dxil_ir_text <vs|fs> <file.irprogram.txt> <file.asl.txt> [container to write]
+ *   dxil_ir_text <vs|fs|cs> <file.irprogram.txt> <file.asl.txt> [container to write]
  *   dxil_ir_text flat <file.irflat.bin> [container to write]
  *
  * The second form reads the program itself, which the same option writes beside the text
@@ -171,6 +171,7 @@ static dxil_ir_node_t* text_nodes;
 static uint32_t* text_number_of; /* a printed %number's instruction, ~0u: none */
 static uint32_t text_numbers;
 static dxil_ir_program_t text_program;
+static dxil_ir_image_t text_images[DXIL_EMIT_IMAGES_MAX];
 /* A phi's operand that was a value of its own: typed once the phi's type is known */
 static unsigned char* text_untyped;
 
@@ -634,8 +635,9 @@ int main(int argc, char** argv) {
     size_t capacity;
     size_t size;
     const int flat = argc >= 3 && strcmp(argv[1], "flat") == 0;
-    if (!flat && (argc < 4 || (strcmp(argv[1], "vs") != 0 && strcmp(argv[1], "fs") != 0))) {
-        printf("usage: dxil_ir_text <vs|fs> <file.irprogram.txt> <file.asl.txt> [container]\n"
+    if (!flat && (argc < 4 || (strcmp(argv[1], "vs") != 0 && strcmp(argv[1], "fs") != 0 &&
+                               strcmp(argv[1], "cs") != 0))) {
+        printf("usage: dxil_ir_text <vs|fs|cs> <file.irprogram.txt> <file.asl.txt> [container]\n"
                "       dxil_ir_text flat <file.irflat.bin> [container]\n");
         return 2;
     }
@@ -659,24 +661,40 @@ int main(int argc, char** argv) {
             return 3;
         }
     } else {
-        text_program.stage = argv[1][0] == 'v' ? DXIL_SHADER_VERTEX : DXIL_SHADER_PIXEL;
+        text_program.stage = argv[1][0] == 'v'   ? DXIL_SHADER_VERTEX
+                             : argv[1][0] == 'c' ? DXIL_SHADER_COMPUTE
+                                                 : DXIL_SHADER_PIXEL;
+        /* Nor does the text say how big a compute shader's group is: one thread */
+        text_program.group_size[0] = 1;
+        text_program.group_size[1] = 1;
+        text_program.group_size[2] = 1;
     }
     /* The text does not say what an image is: every one is taken for a 2D texture of floats,
      * which is the commonest and enough to see what else stops a shader */
     if (!flat) {
-        static dxil_ir_image_t images[DXIL_EMIT_IMAGES_MAX];
         unsigned i;
         for (i = 0; i < DXIL_EMIT_IMAGES_MAX; i++) {
-            images[i].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
-            images[i].component = DXIL_SIGNATURE_FLOAT32;
+            text_images[i].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+            text_images[i].component = DXIL_SIGNATURE_FLOAT32;
         }
-        text_program.images = images;
+        text_program.images = text_images;
         text_program.image_count = DXIL_EMIT_IMAGES_MAX;
     }
     if (!flat) {
+        uint32_t n;
         read_program(read_text(argv[2]));
         type_phis();
         read_structure(read_text(argv[3]));
+        /* What the text does say of an image: one a write names is written */
+        for (n = 0; n < text_program.inst_count; n++) {
+            const dxil_ir_inst_t* const inst = &text_program.insts[n];
+            const dxil_ir_value_t* const first = &text_program.args[inst->first_arg];
+            if (inst->opcode == DXIL_IR_OP_ImageWrite && inst->arg_count != 0 &&
+                first->type == DXIL_IR_TYPE_U32 &&
+                (first->payload & 0xffffu) < DXIL_EMIT_IMAGES_MAX) {
+                text_images[first->payload & 0xffffu].written = 1;
+            }
+        }
     }
 
     /* Room by the program's size */

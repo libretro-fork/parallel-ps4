@@ -17,12 +17,12 @@ typedef struct dxil_ir_file_header {
     uint32_t inst_count;
     uint32_t arg_count;
     uint32_t image_count;
-    uint32_t reserved;
+    uint32_t group_size[3];
 } dxil_ir_file_header_t;
 
 /* The file is the structures as the compiler lays them out: these are the sizes it has to
  * give them for a file to be read back by another build */
-typedef char dxil_ir_file_header_is_40[sizeof(dxil_ir_file_header_t) == 40 ? 1 : -1];
+typedef char dxil_ir_file_header_is_48[sizeof(dxil_ir_file_header_t) == 48 ? 1 : -1];
 typedef char dxil_ir_file_node_is_32[sizeof(dxil_ir_node_t) == 32 ? 1 : -1];
 typedef char dxil_ir_file_block_is_8[sizeof(dxil_ir_block_t) == 8 ? 1 : -1];
 typedef char dxil_ir_file_inst_is_16[sizeof(dxil_ir_inst_t) == 16 ? 1 : -1];
@@ -72,7 +72,9 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->inst_count = program->inst_count;
     header->arg_count = program->arg_count;
     header->image_count = program->image_count;
-    header->reserved = 0;
+    header->group_size[0] = program->group_size[0];
+    header->group_size[1] = program->group_size[1];
+    header->group_size[2] = program->group_size[2];
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -136,6 +138,9 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     }
     at += sizeof(header);
     program->stage = (enum dxil_shader_kind)header.stage;
+    program->group_size[0] = header.group_size[0];
+    program->group_size[1] = header.group_size[1];
+    program->group_size[2] = header.group_size[2];
     program->nodes = (const dxil_ir_node_t*)(const void*)at;
     program->node_count = header.node_count;
     at += sizes[0];

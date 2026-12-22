@@ -33,6 +33,7 @@
 #define OP_IBFE 51u
 #define OP_UBFE 52u
 #define OP_DISCARD 82u
+#define OP_THREAD_ID 93u /* then the group's, the thread's in its group, and that as one */
 #define OP_LANE_INDEX 111u
 #define OP_READ_LANE_AT 117u
 #define OP_READ_LANE_FIRST 118u
@@ -62,6 +63,10 @@ enum emit_function {
     EMIT_FN_READ_LANE_AT,
     EMIT_FN_READ_LANE_FIRST,
     EMIT_FN_QUAD_READ_LANE_AT,
+    EMIT_FN_THREAD_ID,
+    EMIT_FN_GROUP_ID,
+    EMIT_FN_THREAD_ID_IN_GROUP,
+    EMIT_FN_FLATTENED_THREAD_ID,
     EMIT_FN_COUNT
 };
 
@@ -201,7 +206,9 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         "dx.op.isSpecialFloat.f32", "dx.op.discard", "dx.op.tertiary.f32",
         "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32", "dx.op.legacyF16ToF32",
         "dx.op.legacyF32ToF16", "dx.op.waveGetLaneIndex", "dx.op.waveReadLaneAt.i32",
-        "dx.op.waveReadLaneFirst.i32", "dx.op.quadReadLaneAt.i32"};
+        "dx.op.waveReadLaneFirst.i32", "dx.op.quadReadLaneAt.i32", "dx.op.threadId.i32",
+        "dx.op.groupId.i32", "dx.op.threadIdInGroup.i32",
+        "dx.op.flattenedThreadIdInGroup.i32"};
     dxil_type_t parameters[4];
     dxil_type_t result;
     unsigned count;
@@ -259,6 +266,19 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         parameters[1] = ctx->ops.type_float;
         result = ctx->ops.type_i32;
         count = 2;
+        break;
+    /* Which thread of a compute shader this is: one of three numbers by its place, or all
+     * in one */
+    case EMIT_FN_THREAD_ID:
+    case EMIT_FN_GROUP_ID:
+    case EMIT_FN_THREAD_ID_IN_GROUP:
+        parameters[1] = ctx->ops.type_i32;
+        result = ctx->ops.type_i32;
+        count = 2;
+        break;
+    case EMIT_FN_FLATTENED_THREAD_ID:
+        result = ctx->ops.type_i32;
+        count = 1;
         break;
     /* What looks at the lanes the shader is run in beside this one: not the same for every
      * call with the same operands, so only said not to unwind */
@@ -560,6 +580,27 @@ static int emit_barycentric(unsigned attribute) {
            attribute < DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + 6;
 }
 
+/* The operation that gives a compute shader's attribute; 0 if it is not one of them.
+ * @function: which of the translator's functions, as a number. */
+static int emit_thread_function(unsigned attribute, unsigned* function) {
+    switch (attribute) {
+    case DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID:
+        *function = EMIT_FN_THREAD_ID;
+        return 1;
+    case DXIL_IR_ATTRIBUTE_WORKGROUP_ID:
+        *function = EMIT_FN_GROUP_ID;
+        return 1;
+    case DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_ID:
+        *function = EMIT_FN_THREAD_ID_IN_GROUP;
+        return 1;
+    case DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_INDEX:
+        *function = EMIT_FN_FLATTENED_THREAD_ID;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* The number of the lane this run of the shader is */
 static dxil_value_t emit_lane_index(emit_context_t* ctx) {
     dxil_value_t operation = dxil_const_int(ctx->module, ctx->ops.type_i32, OP_LANE_INDEX);
@@ -703,6 +744,16 @@ static int emit_signatures(emit_context_t* ctx) {
                 !emit_small(&args[1], 4, &component)) {
                 return emit_refuse(ctx, i);
             }
+            if (program->stage == DXIL_SHADER_COMPUTE) {
+                /* A compute shader has no inputs but which thread it is, and those are
+                 * operations, not a signature's elements */
+                if (!emit_thread_function(attribute, &component)) {
+                    result->refused_attribute = attribute;
+                    result->refused_attribute_output = 0;
+                    return emit_refuse(ctx, program->inst_count);
+                }
+                break;
+            }
             if (emit_barycentric(attribute)) {
                 /* The program's two weights are the second and third of the three */
                 if (component > 1) {
@@ -717,6 +768,12 @@ static int emit_signatures(emit_context_t* ctx) {
             if (inst->arg_count < 3 || !emit_attribute(ctx, &args[0], &attribute) ||
                 !emit_small(&args[2], 4, &component)) {
                 return emit_refuse(ctx, i);
+            }
+            if (program->stage == DXIL_SHADER_COMPUTE) {
+                /* And no outputs at all */
+                result->refused_attribute = attribute;
+                result->refused_attribute_output = 1;
+                return emit_refuse(ctx, program->inst_count);
             }
             ctx->output_used[attribute] |= (uint8_t)(1u << component);
             break;
@@ -956,6 +1013,9 @@ static int emit_signatures(emit_context_t* ctx) {
         }
     }
     result->shader.kind = program->stage;
+    result->shader.group_size[0] = program->group_size[0];
+    result->shader.group_size[1] = program->group_size[1];
+    result->shader.group_size[2] = program->group_size[2];
     result->shader.inputs = result->inputs;
     result->shader.input_count = inputs;
     result->shader.outputs = result->outputs;
@@ -1241,6 +1301,27 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
     case DXIL_IR_OP_GetAttribute:
     case DXIL_IR_OP_GetAttributeU32:
     case DXIL_IR_OP_GetAttributeU1:
+        if (ctx->program->stage == DXIL_SHADER_COMPUTE) {
+            /* Which thread this is: the operation's number goes with the function's place
+             * among the four */
+            unsigned function;
+            if (opcode != DXIL_IR_OP_GetAttributeU32 ||
+                !emit_attribute(ctx, &args[0], &attribute) ||
+                !emit_small(&args[1], 3, &component) ||
+                !emit_thread_function(attribute, &function)) {
+                return emit_refuse(ctx, index);
+            }
+            if (function == EMIT_FN_FLATTENED_THREAD_ID) {
+                dxil_value_t operation = dxil_const_int(m, ctx->ops.type_i32, OP_THREAD_ID + 3u);
+                out[0] = dxil_inst_call(m, emit_function(ctx, EMIT_FN_FLATTENED_THREAD_ID),
+                                        &operation, 1);
+            } else {
+                out[0] = emit_op(ctx, (enum emit_function)function,
+                                 OP_THREAD_ID + (function - EMIT_FN_THREAD_ID),
+                                 dxil_const_int(m, ctx->ops.type_i32, component), DXIL_NONE);
+            }
+            return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+        }
         if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[1], 4, &component) ||
             ctx->input_of[attribute] == EMIT_NO_ELEMENT ||
             component >= ctx->result->inputs[ctx->input_of[attribute]].columns) {
@@ -2360,7 +2441,15 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     result->refused_attribute = DXIL_EMIT_NO_ATTRIBUTE;
     result->refused_attribute_output = 0;
     if (!scratch || scratch_size < dxil_emit_scratch_size(program) ||
-        (program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_PIXEL)) {
+        (program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_PIXEL &&
+         program->stage != DXIL_SHADER_COMPUTE) ||
+        /* A group of compute threads is at least one each way, and no more than Direct3D
+         * runs: 1024 by 1024 by 64, 1024 in all */
+        (program->stage == DXIL_SHADER_COMPUTE &&
+         (program->group_size[0] == 0 || program->group_size[1] == 0 ||
+          program->group_size[2] == 0 || program->group_size[0] > 1024 ||
+          program->group_size[1] > 1024 || program->group_size[2] > 64 ||
+          program->group_size[0] * program->group_size[1] * program->group_size[2] > 1024))) {
         return 0;
     }
     ctx.program = program;

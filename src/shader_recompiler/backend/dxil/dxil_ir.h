@@ -56,6 +56,10 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
 #define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
 #define DXIL_IR_ATTRIBUTE_IS_FRONT_FACE 71u
+#define DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID 73u /* a compute shader's four */
+#define DXIL_IR_ATTRIBUTE_WORKGROUP_ID 74u
+#define DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_ID 76u
+#define DXIL_IR_ATTRIBUTE_LOCAL_INVOCATION_INDEX 77u
 #define DXIL_IR_ATTRIBUTE_FRAG_COORD 78u
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP 79u /* then its centroid and sample forms */
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH 82u   /* and the same three */
@@ -147,6 +151,8 @@ typedef struct dxil_ir_program {
     uint32_t arg_count;
     const dxil_ir_image_t* images;
     uint32_t image_count;
+    /* A compute shader's: how many threads a group is, each way */
+    uint32_t group_size[3];
 } dxil_ir_program_t;
 
 RETRO_END_DECLS

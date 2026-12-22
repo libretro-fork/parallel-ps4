@@ -255,8 +255,21 @@ int main(void) {
           "pixel: the resource");
     check(word_at(out, 84) == 4 && word_at(out, 88) == 0, "pixel: an empty string table");
     check(out[115] == DXIL_SEMANTIC_TARGET, "pixel: the target");
-    v.kind = DXIL_SHADER_COMPUTE;
+    v.kind = DXIL_SHADER_GEOMETRY;
     check(dxil_validation_write(out, sizeof(out), &v) == 0, "a stage not written yet is refused");
+    /* A compute shader: no signatures, and its group's size at the end of the runtime info */
+    v.kind = DXIL_SHADER_COMPUTE;
+    v.inputs = NULL;
+    v.input_count = 0;
+    v.outputs = NULL;
+    v.output_count = 0;
+    v.group_size[0] = 8;
+    v.group_size[1] = 4;
+    v.group_size[2] = 2;
+    check(dxil_validation_write(out, sizeof(out), &v) != 0 && word_at(out, 0) == 48 &&
+              out[4 + 24] == DXIL_SHADER_COMPUTE && word_at(out, 4 + 36) == 8 &&
+              word_at(out, 4 + 40) == 4 && word_at(out, 4 + 44) == 2,
+          "compute: the stage and the group's size");
 
     if (failures) {
         return 1;

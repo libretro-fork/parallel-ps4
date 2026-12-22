@@ -322,7 +322,8 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     uint32_t at;
     unsigned i;
     unsigned group;
-    if ((validation->kind != DXIL_SHADER_VERTEX && validation->kind != DXIL_SHADER_PIXEL) ||
+    if ((validation->kind != DXIL_SHADER_VERTEX && validation->kind != DXIL_SHADER_PIXEL &&
+         validation->kind != DXIL_SHADER_COMPUTE) ||
         validation->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->output_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->resource_count > 0x10000u) {
@@ -368,7 +369,7 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
                 base[at] = 1;
             }
         }
-    } else {
+    } else if (validation->kind == DXIL_SHADER_PIXEL) {
         base[at] = validation->depth_output != 0;
         base[at + 1] = validation->sample_frequency != 0;
     }
@@ -380,6 +381,11 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     base[at + 29] = (uint8_t)validation->output_count;
     base[at + 31] = (uint8_t)input_vectors;
     base[at + 32] = (uint8_t)output_vectors;
+    if (validation->kind == DXIL_SHADER_COMPUTE) {
+        put32(base + at + 36, validation->group_size[0]);
+        put32(base + at + 40, validation->group_size[1]);
+        put32(base + at + 44, validation->group_size[2]);
+    }
     at += RUNTIME_INFO_SIZE;
 
     put32(base + at, validation->resource_count);

@@ -152,7 +152,8 @@ dxil_ir_image_t FlatImage(const ImageResource& desc, const Info& info) {
 
 } // Anonymous namespace
 
-void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat) {
+void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
+                    const RuntimeInfo* runtime_info) {
     FlatInstIndex inst_index;
     FlatBlockIndex block_index;
     flat.nodes.clear();
@@ -246,6 +247,11 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat)
     }
 
     flat.view.stage = FlatStage(info.hw_stage);
+    for (u32 i = 0; i < 3; ++i) {
+        flat.view.group_size[i] = runtime_info && info.hw_stage == HwStage::Compute
+                                      ? runtime_info->hw.cs.workgroup_size[i]
+                                      : 0;
+    }
     flat.view.nodes = flat.nodes.data();
     flat.view.node_count = static_cast<u32>(flat.nodes.size());
     flat.view.blocks = flat.blocks.data();
@@ -258,7 +264,8 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat)
     flat.view.image_count = static_cast<u32>(flat.images.size());
 }
 
-void DumpProgram(const Program& program, const Info& info, const std::string& type) {
+void DumpProgram(const Program& program, const Info& info, const std::string& type,
+                 const RuntimeInfo* runtime_info) {
     using namespace Common::FS;
 
     if (!emu_settings_get_dump_shaders()) {
@@ -303,7 +310,7 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
     // without the game. The earlier dumps are of a program not yet in its final structure.
     if (type.empty()) {
         FlatProgram flat;
-        FlattenProgram(program, info, flat);
+        FlattenProgram(program, info, flat, runtime_info);
         // 8 bytes a word, so that the file's arrays sit where they must
         std::vector<u64> bytes((dxil_ir_file_size(&flat.view) + 7) / 8);
         const size_t size =
@@ -348,8 +355,19 @@ void DumpProgram(const Program& program, const Info& info, const std::string& ty
                     "refused %s attribute %u", result.refused_attribute_output ? "output" : "input",
                     result.refused_attribute);
             } else if (flat.view.stage != DXIL_SHADER_VERTEX &&
-                       flat.view.stage != DXIL_SHADER_PIXEL) {
+                       flat.view.stage != DXIL_SHADER_PIXEL &&
+                       flat.view.stage != DXIL_SHADER_COMPUTE) {
                 refused = "refused Stage";
+            } else if (flat.view.stage == DXIL_SHADER_COMPUTE &&
+                       (flat.view.group_size[0] == 0 || flat.view.group_size[1] == 0 ||
+                        flat.view.group_size[2] == 0 ||
+                        flat.view.group_size[0] * flat.view.group_size[1] *
+                                flat.view.group_size[2] >
+                            1024)) {
+                // More threads a group than Direct3D runs, or none said
+                refused =
+                    Common::StringFromFormat("refused GroupSize %u %u %u", flat.view.group_size[0],
+                                             flat.view.group_size[1], flat.view.group_size[2]);
             } else if (!dxil_module_ok(module)) {
                 refused = "refused NoRoomInModule";
             } else {
