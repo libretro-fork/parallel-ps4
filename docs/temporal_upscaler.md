@@ -81,13 +81,33 @@ Three ways of getting motion vectors were weighed, each read against the code.
    option scales them; targets made at another scale are freed at the next frame's end and
    made again when the game draws into them, so the scale changes while the game runs.
    When the upscaler stops, both go back to what the options say.
+   **Found since, and not yet dealt with:** the images the picture is handed over in are
+   made and sent to the frontend once (`OutputImages::Create` returns at once while they
+   are shared; the core imports one set). So with the picture handed over on the GPU, which
+   is the usual way, its size does not follow a request that comes or changes after the
+   first frame: the frame is scaled into images of the old size. The frontend takes the
+   picture's size from the image, not from a part of it, so a larger image drawn into in
+   part is no way round it. Step 3 has to make the images again; see there.
    **Held back:** the core passes a request on only once the emulator says its renderer
    feeds an upscaler (`SharedState::upscaler_ready`), which nothing sets until steps 3 to 6
    are in: a smaller picture with nothing to upscale it by would only be worse. So this is
    in the tree and does not run yet. The size rule has its test; the rest is not run.
-3. Two more shared images a frame slot, depth and motion vectors, and what a frame says of
-   itself (flags, frame time) beside its size; the core hands them over. Motion vectors
-   nought and the upscaler told to start over at every frame, until they are real.
+3. The shared images made again, and two more of them a frame.
+   - *A set of images replaces the one before.* When the picture's size changes while the
+     images are shared, the emulator makes a new set, sends it as it sent the first, and
+     starts the frame slots over; each frame says which set it is in, so that the core
+     shows no frame of a set it has not opened yet. The core opens the new set and keeps
+     the old one until a frame of the new one has been shown and the frontend's frames
+     that drew from the old one are done (as many as it has in flight), then lets the old
+     one go. Until the first frame of the new set the frontend goes on showing the last
+     of the old. The same for the Direct3D 12 images.
+   - *A set is three images a slot*: the picture, the depth (one float a pixel) and the
+     motion vectors (two half floats), the last two only while an upscaler takes the
+     frames. What a frame says of itself (flags, frame time) goes beside its size.
+   - The core hands them over (`gpu_upscaler_submit`). Motion vectors nought and the
+     upscaler told to start over at every frame, until they are real.
+   None of this can be run on the build machine: its software Vulkan driver has no memory
+   another device can open, so there frames go through system memory.
 4. The frame's main depth target chosen and copied.
 5. **In the tree: the matching of draws** (`amdgpu/draw_match.c`, C89, for both renderers).
    A draw is given a run of places in a buffer of positions, and the run the draw of the
