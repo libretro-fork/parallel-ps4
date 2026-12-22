@@ -209,6 +209,20 @@ the held/busy protocol do not change.
    target index as an input (5) and the lane number (2). Two of the game's shaders also
    showed a mistake in the unpack operations of the step before, corrected here: the forms
    that give integers have to hand them on as a float's bits, as the program has them.
+   **Then:** the lanes, and the layer. The console's shaders look at the pixels they are
+   run beside (a value as the lane with a given number has it, which is how they take
+   differences across the four pixels drawn together): the lane's number is
+   `waveGetLaneIndex`, a value from another lane `waveReadLaneAt`, from the first
+   `waveReadLaneFirst`, from one of the four `quadReadLaneAt`, and the shader says in its
+   flags that it does. Direct3D's lanes are taken for the console's, as the SPIR-V backend
+   takes Vulkan's subgroup; neither promises that four pixels drawn together are four
+   lanes in a row, which the console's code counts on, so this is as right as the Vulkan
+   path and no more. The render target's index as a pixel shader's input is
+   `SV_RenderTargetArrayIndex`, in the register after those shared; whether Direct3D gives
+   it to a pixel shader when the stage before does not write it is to be seen on Windows.
+   With these every one of the dumped game's 482 vertex and pixel shaders translates, is
+   accepted by the validator and read by dxil-spirv; the caution about that count stands
+   (the text dump's images are taken for 2D textures of floats).
    **To do** for images: the atomic operations, textures of integers sampled, a compared
    sample with a bias or at a level past the first, writes at other levels.
 

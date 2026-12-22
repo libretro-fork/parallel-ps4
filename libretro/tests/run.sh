@@ -432,6 +432,17 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/widths_ps.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/lanes_ps.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/lanes_ps.glsl"
+        for line in \
+            'SV_Target.x = uintBitsToFloat(subgroupQuadSwapHorizontal(' \
+            'SV_Target.y = uintBitsToFloat(subgroupQuadSwapVertical(' \
+            'SV_Target.z = uintBitsToFloat(WaveReadFirstLane(' \
+            'SV_Target.w = uintBitsToFloat(subgroupQuadBroadcast(' \
+            ', 3u) + uint(gl_Layer));'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/lanes_ps.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # DXIL: the core's text dump of a program read back and translated (tools/dxil_ir_text.c,
@@ -460,7 +471,8 @@ for san in address,undefined thread; do
     fi
     # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
     # file the shader the test made of the program
-    for shader in reads_ps lowered_ps asked_ps written_ps written_vs widths_ps loop_vs; do
+    for shader in reads_ps lowered_ps asked_ps written_ps written_vs widths_ps lanes_ps \
+        loop_vs; do
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
             "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
             { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
@@ -481,6 +493,7 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/reads_ps.dxil" "$OUT/dxil_emit/lowered_ps.dxil" \
             "$OUT/dxil_emit/asked_ps.dxil" "$OUT/dxil_emit/written_ps.dxil" \
             "$OUT/dxil_emit/written_vs.dxil" "$OUT/dxil_emit/widths_ps.dxil" \
+            "$OUT/dxil_emit/lanes_ps.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
     fi
     # The driver's kept pipeline cache: whose it is, read from its header

@@ -162,7 +162,9 @@ typedef struct dxil_validation {
 enum dxil_shader_feature {
     DXIL_SHADER_FEATURE_BARYCENTRICS = 1, /* a pixel shader reads SV_Barycentrics */
     /* A texture the shader writes is also read, and holds more than one value a texel */
-    DXIL_SHADER_FEATURE_TYPED_UAV_LOAD = 2
+    DXIL_SHADER_FEATURE_TYPED_UAV_LOAD = 2,
+    /* The shader looks at the other pixels or vertices it is run beside */
+    DXIL_SHADER_FEATURE_WAVE_OPS = 4
 };
 
 /* The dependency table of @validation into @table (DXIL_DEPENDENCY_WORDS_MAX words of room),

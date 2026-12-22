@@ -33,6 +33,10 @@
 #define OP_IBFE 51u
 #define OP_UBFE 52u
 #define OP_DISCARD 82u
+#define OP_LANE_INDEX 111u
+#define OP_READ_LANE_AT 117u
+#define OP_READ_LANE_FIRST 118u
+#define OP_QUAD_READ_LANE_AT 122u
 #define OP_F32_TO_F16 130u
 #define OP_F16_TO_F32 131u
 
@@ -54,6 +58,10 @@ enum emit_function {
     EMIT_FN_TWO_OUTS_I32,
     EMIT_FN_F16_TO_F32,
     EMIT_FN_F32_TO_F16,
+    EMIT_FN_LANE_INDEX,
+    EMIT_FN_READ_LANE_AT,
+    EMIT_FN_READ_LANE_FIRST,
+    EMIT_FN_QUAD_READ_LANE_AT,
     EMIT_FN_COUNT
 };
 
@@ -192,7 +200,8 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         "dx.op.unary.f32",    "dx.op.binary.f32",   "dx.op.binary.i32",
         "dx.op.isSpecialFloat.f32", "dx.op.discard", "dx.op.tertiary.f32",
         "dx.op.tertiary.i32", "dx.op.binaryWithTwoOuts.i32", "dx.op.legacyF16ToF32",
-        "dx.op.legacyF32ToF16"};
+        "dx.op.legacyF32ToF16", "dx.op.waveGetLaneIndex", "dx.op.waveReadLaneAt.i32",
+        "dx.op.waveReadLaneFirst.i32", "dx.op.quadReadLaneAt.i32"};
     dxil_type_t parameters[4];
     dxil_type_t result;
     unsigned count;
@@ -250,6 +259,27 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         parameters[1] = ctx->ops.type_float;
         result = ctx->ops.type_i32;
         count = 2;
+        break;
+    /* What looks at the lanes the shader is run in beside this one: not the same for every
+     * call with the same operands, so only said not to unwind */
+    case EMIT_FN_LANE_INDEX:
+        result = ctx->ops.type_i32;
+        count = 1;
+        attributes = DXIL_FUNCTION_NOUNWIND;
+        break;
+    case EMIT_FN_READ_LANE_FIRST:
+        parameters[1] = ctx->ops.type_i32;
+        result = ctx->ops.type_i32;
+        count = 2;
+        attributes = DXIL_FUNCTION_NOUNWIND;
+        break;
+    case EMIT_FN_READ_LANE_AT:
+    case EMIT_FN_QUAD_READ_LANE_AT:
+        parameters[1] = ctx->ops.type_i32;
+        parameters[2] = ctx->ops.type_i32;
+        result = ctx->ops.type_i32;
+        count = 3;
+        attributes = DXIL_FUNCTION_NOUNWIND;
         break;
     case EMIT_FN_TWO_OUTS_I32: {
         /* Two results at once: a product's two halves */
@@ -530,6 +560,12 @@ static int emit_barycentric(unsigned attribute) {
            attribute < DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + 6;
 }
 
+/* The number of the lane this run of the shader is */
+static dxil_value_t emit_lane_index(emit_context_t* ctx) {
+    dxil_value_t operation = dxil_const_int(ctx->module, ctx->ops.type_i32, OP_LANE_INDEX);
+    return dxil_inst_call(ctx->module, emit_function(ctx, EMIT_FN_LANE_INDEX), &operation, 1);
+}
+
 /* A signature element for attribute @attribute, read (@output 0) or written: what it is
  * called, what it holds and the register it is in. Returns 0 for an attribute this stage does
  * not have that way yet.
@@ -558,6 +594,18 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
                               : DXIL_INTERPOLATION_LINEAR);
         }
         return element->row < 32;
+    }
+    if (stage == DXIL_SHADER_PIXEL && !output &&
+        attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX) {
+        /* The layer the triangle is drawn to. A register after those shared, as the front
+         * face below; whether Direct3D gives a pixel shader this when the stage before
+         * does not write it is to be seen on Windows. */
+        element->name = "SV_RenderTargetArrayIndex";
+        element->semantic = DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX;
+        element->type = DXIL_SIGNATURE_UINT32;
+        element->interpolation = DXIL_INTERPOLATION_CONSTANT;
+        element->columns = 1;
+        return 1;
     }
     if (stage == DXIL_SHADER_PIXEL && !output && attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE) {
         /* Made for the pixel shader alone: its register is the one after those it shares
@@ -746,6 +794,14 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->shader.features |= DXIL_SHADER_FEATURE_TYPED_UAV_LOAD;
             }
             break;
+        case DXIL_IR_OP_LaneId:
+        case DXIL_IR_OP_Shuffle:
+        case DXIL_IR_OP_ShuffleXor:
+        case DXIL_IR_OP_ReadLane:
+        case DXIL_IR_OP_ReadFirstLane:
+        case DXIL_IR_OP_QuadBroadcast:
+            result->shader.features |= DXIL_SHADER_FEATURE_WAVE_OPS;
+            break;
         case DXIL_IR_OP_ImageWrite:
             /* Only of an image the table says is written: it is bound as one */
             if (inst->arg_count != 5 || args[0].type != DXIL_IR_TYPE_U32 ||
@@ -844,7 +900,8 @@ static int emit_signatures(emit_context_t* ctx) {
             /* What is made for the pixel shader alone goes in the register after the last
              * it shares: the attributes come in rising order, and this one's number is past
              * the parameters' */
-            if (attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE) {
+            if (attribute == DXIL_IR_ATTRIBUTE_IS_FRONT_FACE ||
+                attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX) {
                 if (next_row > 31) {
                     result->refused_attribute = attribute;
                     return emit_refuse(ctx, program->inst_count);
@@ -1847,6 +1904,11 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         break;
     }
 
+    if (opcode == DXIL_IR_OP_LaneId) {
+        out[0] = emit_lane_index(ctx);
+        return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+    }
+
     /* The rest give one value from one, two or three */
     if (components != 1 || inst->arg_count < 1 || inst->arg_count > 3) {
         return emit_refuse(ctx, index);
@@ -1879,6 +1941,33 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             break;
         case DXIL_IR_OP_INeg32:
             out[0] = dxil_inst_binop(m, DXIL_SUB, dxil_const_int(m, ctx->ops.type_i32, 0), a);
+            break;
+        /* The lanes: the pixels or vertices a shader is run on together. Direct3D's lanes
+         * are taken for the console's, as the SPIR-V backend takes Vulkan's: a value of
+         * this lane's as another lane has it, by that lane's number. */
+        case DXIL_IR_OP_Shuffle:
+        case DXIL_IR_OP_ReadLane:
+            if (inst->arg_count == 2) {
+                out[0] = emit_op(ctx, EMIT_FN_READ_LANE_AT, OP_READ_LANE_AT, a, b);
+            }
+            break;
+        case DXIL_IR_OP_ShuffleXor:
+            /* The lane whose number is this one's with bits turned over */
+            if (inst->arg_count == 2) {
+                out[0] = emit_op(
+                    ctx, EMIT_FN_READ_LANE_AT, OP_READ_LANE_AT, a,
+                    dxil_inst_binop(m, DXIL_XOR, emit_lane_index(ctx), b));
+            }
+            break;
+        case DXIL_IR_OP_ReadFirstLane:
+            out[0] = emit_op(ctx, EMIT_FN_READ_LANE_FIRST, OP_READ_LANE_FIRST, a, DXIL_NONE);
+            break;
+        case DXIL_IR_OP_QuadBroadcast:
+            /* One of the four pixels drawn together, by its place among them: a pixel
+             * shader's */
+            if (inst->arg_count == 2 && ctx->program->stage == DXIL_SHADER_PIXEL) {
+                out[0] = emit_op(ctx, EMIT_FN_QUAD_READ_LANE_AT, OP_QUAD_READ_LANE_AT, a, b);
+            }
             break;
         /* Between the widths: a narrow value is in 32 bits with nothing above it, so
          * widening one without its sign is nothing to do, and narrowing cuts */

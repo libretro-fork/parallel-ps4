@@ -628,6 +628,41 @@ static void build_widths(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* The lanes a pixel shader is run in together, and the layer it draws to: a value as the
+ * lane with this one's number changed has it, as the first lane has it, as one of the four
+ * pixels drawn together has it; and the render target's index read */
+static void build_lanes(void) {
+    uint32_t lane, value, other;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    value = add(DXIL_IR_OP_BitCastU32F32, DXIL_IR_TYPE_U32, 1,
+                INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                         ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0), U32(0), U32(0))));
+    lane = add(DXIL_IR_OP_LaneId, DXIL_IR_TYPE_U32, 0);
+    other = add(DXIL_IR_OP_Shuffle, DXIL_IR_TYPE_U32, 2, INST(value),
+                INST(add(DXIL_IR_OP_BitwiseXor32, DXIL_IR_TYPE_U32, 2, INST(lane), U32(1))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, INST(other))), U32(0));
+    other = add(DXIL_IR_OP_ShuffleXor, DXIL_IR_TYPE_U32, 2, INST(value), U32(2));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, INST(other))), U32(1));
+    other = add(DXIL_IR_OP_ReadFirstLane, DXIL_IR_TYPE_U32, 1, INST(value));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, INST(other))), U32(2));
+    other = add(DXIL_IR_OP_QuadBroadcast, DXIL_IR_TYPE_U32, 2, INST(value), U32(3));
+    other = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(other),
+                INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                         ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX), U32(0))));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0),
+        INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, INST(other))), U32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* The program as a file and back: the same program, so the same shader; and bytes that are
  * not a program are not taken for one */
 static void round_trip(const char* dir, const char* file, dxil_module_t* module, void* scratch,
@@ -723,6 +758,7 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int asked = which == 6;
     const int written = which == 7;
     const int widths = which == 8;
+    const int lanes = which == 9;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -751,7 +787,14 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind == (pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_VERTEX),
               "the stage");
-        if (widths) {
+        if (lanes) {
+            /* Parameter 0 in register 1, the layer in the one after it */
+            check(result.shader.input_count == 2 && result.inputs[0].row == 1 &&
+                      result.inputs[1].semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX &&
+                      result.inputs[1].row == 2 &&
+                      result.shader.features == DXIL_SHADER_FEATURE_WAVE_OPS,
+                  "lanes: the layer after the parameter, and the lanes said to be used");
+        } else if (widths) {
             check(result.shader.resource_count == 1 &&
                       result.resources[0].type == DXIL_RESOURCE_SRV_RAW &&
                       result.resources[0].lower == 2,
@@ -929,6 +972,8 @@ int main(int argc, char** argv) {
     translate(dir, "written_vs.dxil", 0, 7);
     build_widths();
     translate(dir, "widths_ps.dxil", 1, 8);
+    build_lanes();
+    translate(dir, "lanes_ps.dxil", 1, 9);
     refusals();
     if (failures) {
         return 1;
