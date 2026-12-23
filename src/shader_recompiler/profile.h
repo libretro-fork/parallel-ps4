@@ -53,6 +53,9 @@ struct Profile {
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};
     bool fast_shader_math{};
+    /// A vertex's and an instance's number count from the draw's own first, and the shader is
+    /// not told what that is (Direct3D 12): it is in a buffer (BufferType::DrawStart)
+    bool numbers_from_draw_start{};
 
     bool operator==(const Profile&) const = default;
 };

@@ -304,7 +304,9 @@ typedef struct gpu_d3d12_host {
     void (*draws_stop)(void);
     /* The draw of the registers as they stand, into @draw (all nought): D3D12_DRAWN, or why
      * it cannot be made (a D3D12_DRAW_*). What it points at stays until the next. */
-    int (*describe_draw)(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset);
+    int (*describe_draw)(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset,
+                         int is_indirect, uint16_t vertex_sgpr_offset,
+                         uint16_t instance_sgpr_offset);
     /* The dispatch of the registers, the same, into @dispatch */
     int (*describe_dispatch)(struct d3d12_dispatch* dispatch);
     /* The addresses of the buffers the dispatch of the registers writes, up to @room, when it

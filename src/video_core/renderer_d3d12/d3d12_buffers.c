@@ -460,7 +460,7 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
 
 d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  uint64_t address, uint64_t size, int is_written,
+                                  uint64_t address, uint64_t size, int use,
                                   int* needs_submit) {
     const uint64_t begin = address & ~(D3D12_BUFFERS_PAGE - 1);
     const uint64_t end = (address + size + D3D12_BUFFERS_PAGE - 1) & ~(D3D12_BUFFERS_PAGE - 1);
@@ -480,7 +480,7 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
         touches |= other->begin < address + size && other->end > address;
     }
     if (number == ~0u) {
-        if (!is_written && !touches) {
+        if (use == D3D12_BUFFERS_READ && !touches) {
             return NULL;
         }
         number = d3d12_buffers_make(buffers, device, list, begin, end);
@@ -497,7 +497,7 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
     if (!d3d12_buffers_read(buffers, device, list, stream, buffer, first, last, needs_submit)) {
         return NULL;
     }
-    for (; is_written && first <= last; first++) {
+    for (; use == D3D12_BUFFERS_WRITE && first <= last; first++) {
         buffer->pages[first] |= D3D12_BUFFER_PAGE_GPU;
     }
     return buffer;

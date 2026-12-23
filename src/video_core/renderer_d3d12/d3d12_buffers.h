@@ -91,14 +91,16 @@ int d3d12_buffers_gpu_wrote(const d3d12_buffers_t* buffers, uint64_t address, ui
 void d3d12_buffers_begin(d3d12_buffers_t* buffers);
 
 /* The buffer all of @address, @size is in, holding what the game's memory has there where the
- * GPU has not written since. @is_written: it is to be written, and is given a buffer if it has
- * none; else NULL for what has none. Buffers got before can be gone after: everything a draw
- * uses is got first, and then got again, which changes nothing. NULL too with *@needs_submit
- * (d3d12_stream_buffer_take), after which it goes on from there when asked again. */
+ * GPU has not written since. @use: D3D12_BUFFERS_WRITE if it is to be written; it is then given
+ * a buffer if it has none. Only read, NULL for what has none. Buffers got before can be gone after:
+ * everything a draw uses is got first, and then got again, which changes nothing. NULL too with
+ * *@needs_submit (d3d12_stream_buffer_take), after which it goes on from there when asked again. */
+#define D3D12_BUFFERS_READ 0
+#define D3D12_BUFFERS_WRITE 1
+#define D3D12_BUFFERS_KEEP 2 /* only read, and given a buffer all the same */
 d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  uint64_t address, uint64_t size, int is_written,
-                                  int* needs_submit);
+                                  uint64_t address, uint64_t size, int use, int* needs_submit);
 
 /* @buffer is used in @states by what was begun. Read states add up; one that is written is not
  * read as well (d3d12_buffers_is_free_to_read). */

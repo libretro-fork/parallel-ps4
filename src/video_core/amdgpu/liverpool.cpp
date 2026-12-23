@@ -1903,6 +1903,7 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     profile.supports_fragment_shader_barycentric = caps.barycentrics != 0;
     profile.needs_manual_interpolation = caps.barycentrics != 0;
     profile.fast_shader_math = emu_settings_get_fast_shader_math();
+    profile.numbers_from_draw_start = true;
     d3d12_front.leaves_out = emu_settings_get_async_shaders();
     d3d12_front.cache = std::make_unique<Vulkan::PipelineCache>(front, profile, d3d12_front.gpu);
     // What the front would have deferred on a scheduler only puts a module on the list
@@ -2096,6 +2097,9 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
         } else if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
             out.bytes = 64_KB;
             out.is_gds = 1;
+        } else if (desc.buffer_type == Shader::BufferType::DrawStart) {
+            out.bytes = 2 * sizeof(u32);
+            out.is_draw_start = 1;
         } else if (!desc.IsSpecial()) {
             const AmdGpu::Buffer vsharp = desc.GetSharp(info);
             if (vsharp.base_address != 0 && vsharp.GetSize() != 0) {
@@ -2275,7 +2279,9 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     memcpy(&key.stencil_ref_mask_front, &front, sizeof(u32));
 }
 
-static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_offset) {
+static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_offset,
+                             int is_indirect, uint16_t vertex_sgpr_offset,
+                             uint16_t instance_sgpr_offset) {
     Vulkan::PipelineCache& front = *d3d12_front.cache;
     const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
     Core::MemoryManager* const memory = Core::Memory::Instance();
@@ -2285,7 +2291,9 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     if (regs.clipper_control.dx_rasterization_kill) {
         return D3D12_DRAW_NOTHING;
     }
-    while (!front.RefreshStages()) {
+    const Vulkan::DrawIndirectParams params = {vertex_sgpr_offset, instance_sgpr_offset,
+                                               is_indirect != 0};
+    while (!front.RefreshStages(params)) {
         if (!front.StagePending()) {
             return D3D12_DRAW_STAGES;
         }
@@ -2359,7 +2367,7 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     memcpy(draw->blend_constants, regs.blend_constants, sizeof(draw->blend_constants));
 
     // Vertices: the fetch shader's attributes, and where the draw starts in them
-    draw->vertex_offset = regs.index_offset;
+    draw->vertex_offset = is_indirect ? 0 : regs.index_offset;
     if (const Shader::Gcn::FetchShaderData* const fetch = front.FetchShader();
         fetch && !fetch->Empty()) {
         if (fetch->attributes.size() > D3D12_PIPELINE_VERTEX_INPUTS) {
@@ -2380,23 +2388,27 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
             out.step = static_cast<u8>(attrib.GetStepRate());
         }
         draw->attributes = d3d12_front.attributes;
-        if (draw->vertex_offset == 0 && fetch->vertex_offset_sgpr != -1) {
+        // An indirect draw has its own, among its arguments
+        if (!is_indirect && draw->vertex_offset == 0 && fetch->vertex_offset_sgpr != -1) {
             draw->vertex_offset = vs_info->UserData()[fetch->vertex_offset_sgpr];
         }
-        if (fetch->instance_offset_sgpr != -1) {
+        if (!is_indirect && fetch->instance_offset_sgpr != -1) {
             draw->first_instance = vs_info->UserData()[fetch->instance_offset_sgpr];
         }
     }
     draw->step_rate_0 = regs.vgt_instance_step_rate_0;
     draw->step_rate_1 = regs.vgt_instance_step_rate_1;
-    draw->vertex_count = regs.num_indices;
-    draw->instance_count = regs.num_instances.NumInstances();
+    draw->vertex_count = is_indirect ? 0 : regs.num_indices;
+    draw->instance_count = is_indirect ? 0 : regs.num_instances.NumInstances();
     if (is_indexed) {
         const bool is_16bit = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
         const u32 index_size = is_16bit ? 2 : 4;
         const VAddr base = regs.index_base_address.Address<VAddr>();
         const VAddr address = base + u64(index_offset) * index_size;
-        const u64 wanted = u64(Common::Min(regs.num_indices, regs.max_index_size)) * index_size;
+        // All of them, for a draw that says elsewhere which it takes
+        const u32 index_count =
+            is_indirect ? regs.max_index_size : Common::Min(regs.num_indices, regs.max_index_size);
+        const u64 wanted = u64(index_count) * index_size;
         // As far as there is memory: the indices are read where they are
         u64 there = 0;
         while (there < wanted) {

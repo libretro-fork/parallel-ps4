@@ -8,6 +8,7 @@
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/program.h"
+#include "shader_recompiler/profile.h"
 
 namespace Shader::Optimization {
 
@@ -83,6 +84,39 @@ void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info) 
                                         IR::F32{ir.CompositeExtract(equation, comp)}, distance)};
         }
         ir.SetAttribute(IR::Attribute::ClipDistance, distance, plane);
+    }
+}
+
+// An indirect draw's first vertex and instance, read from the draw's own arguments where the
+// device does not tell the shader what they are
+void LowerDrawStart(IR::Program& program, const Profile& profile) {
+    Info& info = program.info;
+    if (!profile.numbers_from_draw_start || info.sw_stage != SwStage::Vertex) {
+        return;
+    }
+    u32 binding = ~0u;
+    for (IR::Block* const block : program.blocks) {
+        for (auto inst = block->begin(); inst != block->end(); ++inst) {
+            if (inst->GetOpcode() != IR::Opcode::GetAttributeU32) {
+                continue;
+            }
+            const IR::Attribute attribute = inst->Arg(0).Attribute();
+            if (attribute != IR::Attribute::BaseVertex &&
+                attribute != IR::Attribute::BaseInstance) {
+                continue;
+            }
+            if (binding == ~0u) {
+                binding = static_cast<u32>(info.buffers.size());
+                info.buffers.push_back(BufferResource{
+                    .used_types = IR::Type::U32,
+                    .buffer_type = BufferType::DrawStart,
+                });
+            }
+            IR::IREmitter ir{*block, inst};
+            inst->ReplaceUsesWith(
+                ir.LoadBufferU32(1, ir.Imm32(binding),
+                                 ir.Imm32(attribute == IR::Attribute::BaseVertex ? 0u : 1u), {}));
+        }
     }
 }
 

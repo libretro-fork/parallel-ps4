@@ -192,7 +192,8 @@ public:
     /// has finished is filed first. False when the draw cannot be made now: because a
     /// stage is being compiled (StagePending; WaitForStages waits for the next to finish)
     /// or, if not, because it has stages the front does not draw with.
-    bool RefreshStages() {
+    bool RefreshStages(const DrawIndirectParams params = {}) {
+        draw_indirect_params = params;
         DrainCompiled();
         stage_pending = false;
         return RefreshGraphicsKey();

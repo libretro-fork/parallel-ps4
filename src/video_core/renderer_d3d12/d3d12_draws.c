@@ -186,19 +186,19 @@ static int d3d12_draws_show_create(d3d12_draws_t* draws) {
 
 /* --- Made and let go --- */
 
-/* How a dispatch's size is read from a buffer: three words, the groups each way */
-static int d3d12_draws_signature_create(d3d12_draws_t* draws) {
+/* How a dispatch's size, or a draw's, is read from a buffer: @words of them */
+static int d3d12_draws_signature_create(d3d12_draws_t* draws, D3D12_INDIRECT_ARGUMENT_TYPE type,
+                                        uint32_t words, ID3D12CommandSignature** signature) {
     D3D12_INDIRECT_ARGUMENT_DESC argument;
     D3D12_COMMAND_SIGNATURE_DESC desc;
     memset(&argument, 0, sizeof(argument));
-    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+    argument.Type = type;
     memset(&desc, 0, sizeof(desc));
-    desc.ByteStride = 12;
+    desc.ByteStride = words * 4u;
     desc.NumArgumentDescs = 1;
     desc.pArgumentDescs = &argument;
-    return SUCCEEDED(ID3D12Device_CreateCommandSignature(draws->device.device, &desc, NULL,
-                                                         &IID_ID3D12CommandSignature,
-                                                         (void**)&draws->dispatch_signature));
+    return SUCCEEDED(ID3D12Device_CreateCommandSignature(
+        draws->device.device, &desc, NULL, &IID_ID3D12CommandSignature, (void**)signature));
 }
 
 int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format) {
@@ -219,7 +219,13 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
-        !d3d12_draws_signature_create(draws) || !d3d12_pipeline_cache_init(&draws->pipelines) ||
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 3u,
+                                      &draws->dispatch_signature) ||
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 4u,
+                                      &draws->draw_signature) ||
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 5u,
+                                      &draws->indexed_signature) ||
+        !d3d12_pipeline_cache_init(&draws->pipelines) ||
         !d3d12_pipeline_maker_start(&draws->maker, &draws->device) ||
         !d3d12_draws_show_create(draws)) {
         d3d12_draws_destroy(draws);
@@ -270,6 +276,12 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     }
     if (draws->dispatch_signature) {
         ID3D12CommandSignature_Release(draws->dispatch_signature);
+    }
+    if (draws->draw_signature) {
+        ID3D12CommandSignature_Release(draws->draw_signature);
+    }
+    if (draws->indexed_signature) {
+        ID3D12CommandSignature_Release(draws->indexed_signature);
     }
     d3d12_buffers_destroy(&draws->buffers);
     d3d12_descriptor_pool_destroy(&draws->depth_views);
@@ -1063,12 +1075,15 @@ static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buf
 
 /* The stage's buffer of @resource; NULL for one that is not there */
 static const d3d12_draw_buffer_t* d3d12_draws_stage_buffer(
-    const d3d12_draw_stage_t* stage, const dxil_resource_binding_t* resource) {
+    const d3d12_draws_t* draws, const d3d12_draw_stage_t* stage,
+    const dxil_resource_binding_t* resource) {
     const int is_buffer =
         resource->type == DXIL_RESOURCE_SRV_RAW || resource->type == DXIL_RESOURCE_UAV_RAW;
-    return is_buffer && resource->space == 0 && resource->lower < stage->buffer_count
-               ? &stage->buffers[resource->lower]
-               : NULL;
+    if (!is_buffer || resource->space != 0 || resource->lower >= stage->buffer_count) {
+        return NULL;
+    }
+    return stage->buffers[resource->lower].is_draw_start ? &draws->draw_start
+                                                         : &stage->buffers[resource->lower];
 }
 
 /* The memory shaders write that a stage has a hand in, found or given buffers before any of it
@@ -1080,7 +1095,7 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
     *needs_submit = 0;
     for (i = 0; stage->shader && i < stage->shader->resource_count; i++) {
         const dxil_resource_binding_t* const resource = &stage->shader->resources[i];
-        const d3d12_draw_buffer_t* const buffer = d3d12_draws_stage_buffer(stage, resource);
+        const d3d12_draw_buffer_t* const buffer = d3d12_draws_stage_buffer(draws, stage, resource);
         const int is_written = resource->type == DXIL_RESOURCE_UAV_RAW;
         if (!buffer || !buffer->data || buffer->is_host || buffer->is_gds || buffer->bytes < 4u ||
             is_written != writes) {
@@ -1130,7 +1145,7 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
             }
             descriptor.ptr = cpu.ptr + (size_t)pipeline->layout.stages[number].offsets[i] *
                                            draws->descriptors.stride;
-            buffer = d3d12_draws_stage_buffer(stage, resource);
+            buffer = d3d12_draws_stage_buffer(draws, stage, resource);
             if (resource->type >= DXIL_RESOURCE_UAV_TYPED) {
                 const int is_image = resource->type == DXIL_RESOURCE_UAV_TYPED &&
                                      resource->space == 1 && resource->lower < stage->image_count &&
@@ -1249,10 +1264,18 @@ static int d3d12_draws_reads_number(const d3d12_shader_t* shader, unsigned seman
 
 /* The draw's indices are given with its offset in them, so that a vertex's number has it */
 static int d3d12_draws_numbers_offset(const d3d12_draw_t* draw) {
-    return draw->vertex_offset != 0 &&
+    return draw->vertex_offset != 0 && draw->arguments_address == 0 &&
            d3d12_draws_reads_number(draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader,
                                     DXIL_SEMANTIC_VERTEX_ID);
 }
+
+/* Draws whose arguments the GPU reads by itself */
+typedef struct d3d12_draws_arguments {
+    uint64_t address;
+    uint32_t bytes; /* of one, which is as far as the next is */
+    uint32_t count;
+    uint64_t count_address; /* 0: @count is how many, not how many at most */
+} d3d12_draws_arguments_t;
 
 /* A draw's vertices as they are to be given to the list */
 typedef struct d3d12_draws_vertices {
@@ -1263,6 +1286,7 @@ typedef struct d3d12_draws_vertices {
     uint32_t index_count;
     int indexed;
     int from_gpu; /* the indices are what a shader wrote: which vertices they name is not known */
+    const d3d12_draws_arguments_t* arguments; /* NULL: how much is drawn is known here */
 } d3d12_draws_vertices_t;
 
 /* How the draw's indices are made anew. A rectangle's are the game's: its fourth vertex is made
@@ -1276,11 +1300,23 @@ static int d3d12_draws_rewrite(const d3d12_pipeline_t* pipeline) {
 /* D3D12_DRAWN, or why there are none */
 static int d3d12_draws_find_vertices(const d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                      const d3d12_pipeline_t* pipeline,
+                                     const d3d12_draws_arguments_t* arguments,
                                      d3d12_draws_vertices_t* out) {
     const int rewrite = d3d12_draws_rewrite(pipeline);
     uint32_t lowest = 0;
     uint32_t vertices = draw->vertex_count;
     memset(out, 0, sizeof(*out));
+    if (arguments) {
+        if (rewrite != LIVERPOOL_D3D12_REWRITE_NONE) {
+            return D3D12_DRAW_ARGUMENTS;
+        }
+        out->arguments = arguments;
+        out->from_gpu = 1;
+        out->indexed = draw->index_size != 0;
+        out->count = ~0u;
+        out->index_count = draw->vertex_count;
+        return D3D12_DRAWN;
+    }
     if (draw->indices && d3d12_buffers_gpu_wrote(&draws->buffers, (uint64_t)(size_t)draw->indices,
                                                  (uint64_t)draw->vertex_count * draw->index_size)) {
         if (rewrite != LIVERPOOL_D3D12_REWRITE_NONE || d3d12_draws_numbers_offset(draw)) {
@@ -1336,7 +1372,7 @@ static int d3d12_draws_put_vertices(d3d12_draws_t* draws, const d3d12_draw_t* dr
             values = vertices->count;
         } else {
             /* From the first there is, as the list counts instances */
-            values = draw->first_instance + draw->instance_count;
+            values = vertices->arguments ? ~0u : draw->first_instance + draw->instance_count;
         }
         /* The last value whole: no attribute is more than 16 bytes */
         bytes = values ? (uint64_t)(values - 1u) * read[i].stride + 16u : 0u;
@@ -1596,22 +1632,23 @@ static int d3d12_draws_find_pipeline(d3d12_draws_t* draws, const d3d12_draw_t* d
 }
 
 /* What can be said of a draw before anything is done for it */
-static int d3d12_draws_refuse(const d3d12_draw_t* draw) {
-    if (draw->vertex_count == 0 || draw->instance_count == 0 ||
-        !draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader) {
+static int d3d12_draws_refuse(const d3d12_draw_t* draw, const d3d12_draws_arguments_t* arguments) {
+    if (!draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader) {
         return D3D12_DRAW_NOTHING;
     }
-    if (draw->first_instance != 0 &&
-        d3d12_draws_reads_number(draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader,
-                                 DXIL_SEMANTIC_INSTANCE_ID)) {
-        return D3D12_DRAW_INSTANCE_NUMBER;
+    if (arguments) {
+        return draw->index_size != 0 && draw->vertex_count == 0 ? D3D12_DRAW_NOTHING : D3D12_DRAWN;
     }
-    return D3D12_DRAWN;
+    return draw->vertex_count == 0 || draw->instance_count == 0 ? D3D12_DRAW_NOTHING : D3D12_DRAWN;
 }
 
 /* All the memory shaders write that the draw has a hand in (d3d12_draws_gather) */
 static int d3d12_draws_gather_all(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                   const d3d12_draws_vertices_t* vertices, int* needs_submit) {
+    const d3d12_draws_arguments_t* const arguments = vertices->arguments;
+    /* Which vertices the GPU will find it has to read is not known, so all of them are read
+     * once and kept there */
+    const int use = arguments ? D3D12_BUFFERS_KEEP : D3D12_BUFFERS_READ;
     unsigned i;
     *needs_submit = 0;
     for (i = 0; i < 2u * D3D12_PIPELINE_STAGES; i++) {
@@ -1623,21 +1660,46 @@ static int d3d12_draws_gather_all(d3d12_draws_t* draws, const d3d12_draw_t* draw
     for (i = 0; i < draw->attribute_count && !*needs_submit; i++) {
         if (draw->attributes[i].size != 0) {
             d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
-                              draw->attributes[i].address, draw->attributes[i].size, 0,
+                              draw->attributes[i].address, draw->attributes[i].size, use,
                               needs_submit);
         }
     }
-    if (vertices->from_gpu && !*needs_submit) {
+    if (vertices->from_gpu && vertices->indexed && !*needs_submit) {
         d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
                           (uint64_t)(size_t)draw->indices,
-                          (uint64_t)draw->vertex_count * draw->index_size, 0, needs_submit);
+                          (uint64_t)draw->vertex_count * draw->index_size, use, needs_submit);
+    }
+    if (arguments && !*needs_submit) {
+        d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
+                          arguments->address, (uint64_t)arguments->count * arguments->bytes,
+                          D3D12_BUFFERS_READ, needs_submit);
+    }
+    if (arguments && arguments->count_address != 0 && !*needs_submit) {
+        d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
+                          arguments->count_address, 4u, D3D12_BUFFERS_READ, needs_submit);
     }
     return *needs_submit == 0;
+}
+
+/* What the GPU reads the arguments from, and how many there are. Returns 0 as d3d12_draws_read
+ * does. */
+static int d3d12_draws_put_arguments(d3d12_draws_t* draws, const d3d12_draws_arguments_t* arguments,
+                                     d3d12_draws_place_t* place, d3d12_draws_place_t* count,
+                                     int* needs_submit) {
+    memset(count, 0, sizeof(*count));
+    return d3d12_draws_read(draws, arguments->address, 0,
+                            (uint64_t)arguments->count * arguments->bytes, 4u,
+                            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, place, needs_submit) &&
+           (arguments->count_address == 0 ||
+            d3d12_draws_read(draws, arguments->count_address, 0, 4u, 4u,
+                             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, count, needs_submit));
 }
 
 static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                               const d3d12_pipeline_t* pipeline,
                               const d3d12_draws_vertices_t* vertices, int* needs_submit) {
+    d3d12_draws_place_t arguments;
+    d3d12_draws_place_t count;
     unsigned i;
     if (!d3d12_draws_bind_targets(draws, draw)) {
         return D3D12_DRAW_NO_TARGET;
@@ -1662,7 +1724,9 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     }
     if (!d3d12_draws_put_vertices(draws, draw, vertices, needs_submit) ||
         (vertices->indexed &&
-         !d3d12_draws_put_indices(draws, draw, pipeline, vertices, needs_submit))) {
+         !d3d12_draws_put_indices(draws, draw, pipeline, vertices, needs_submit)) ||
+        (vertices->arguments && !d3d12_draws_put_arguments(draws, vertices->arguments, &arguments,
+                                                           &count, needs_submit))) {
         return D3D12_DRAW_TOO_LARGE;
     }
     if (pipeline->info.wants_alpha_constant) {
@@ -1678,7 +1742,12 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draw_state_topology(&draws->state, (uint32_t)pipeline->info.topology);
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
-    if (vertices->indexed) {
+    if (vertices->arguments) {
+        ID3D12GraphicsCommandList_ExecuteIndirect(
+            draws->list, vertices->indexed ? draws->indexed_signature : draws->draw_signature,
+            vertices->arguments->count, arguments.resource, arguments.offset, count.resource,
+            count.offset);
+    } else if (vertices->indexed) {
         ID3D12GraphicsCommandList_DrawIndexedInstanced(draws->list, vertices->index_count,
                                                        draw->instance_count, 0, vertices->base,
                                                        draw->first_instance);
@@ -1697,10 +1766,11 @@ static void d3d12_draws_look(d3d12_draws_t* draws) {
     }
 }
 
-static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
+static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
+                           const d3d12_draws_arguments_t* arguments) {
     const d3d12_pipeline_t* pipeline = NULL;
     d3d12_draws_vertices_t vertices;
-    int result = d3d12_draws_refuse(draw);
+    int result = d3d12_draws_refuse(draw, arguments);
     int again;
     if (result != D3D12_DRAWN) {
         return result;
@@ -1722,7 +1792,7 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
         return D3D12_DRAW_NOTHING;
     }
     d3d12_draws_look(draws);
-    result = d3d12_draws_find_vertices(draws, draw, pipeline, &vertices);
+    result = d3d12_draws_find_vertices(draws, draw, pipeline, arguments, &vertices);
     if (result != D3D12_DRAWN) {
         return result;
     }
@@ -1751,8 +1821,129 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     return result;
 }
 
+static void d3d12_draws_words(const d3d12_draws_t* draws, uint32_t* to, uint64_t address,
+                              uint32_t count) {
+    if (draws->copy) {
+        draws->copy(to, address, (uint64_t)count * 4u);
+    } else {
+        memcpy(to, (const void*)(size_t)address, (size_t)count * 4u);
+    }
+}
+
+/* Whether the vertex shader is to be told where an indirect draw starts */
+static int d3d12_draws_reads_start(const d3d12_draw_t* draw) {
+    const d3d12_draw_stage_t* const stage = &draw->stages[D3D12_PIPELINE_STAGE_VERTEX];
+    uint32_t i;
+    for (i = 0; i < stage->buffer_count; i++) {
+        if (stage->buffers[i].is_draw_start) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* One of an indirect draw's, whose arguments are in memory now, made as a draw is that never
+ * was indirect: only the vertices it reads are looked at */
+static int d3d12_draws_indirect_known(d3d12_draws_t* draws, d3d12_draw_t* draw, uint64_t address) {
+    const void* const indices = draw->indices;
+    const uint32_t index_count = draw->vertex_count;
+    uint32_t words[5];
+    uint32_t start[2];
+    int result;
+    memset(words, 0, sizeof(words));
+    if (draw->index_size != 0) {
+        d3d12_draws_words(draws, words, address, 5u);
+        if (words[2] >= index_count) {
+            return D3D12_DRAW_NOTHING;
+        }
+        draw->indices = (const uint8_t*)indices + (size_t)words[2] * draw->index_size;
+        draw->vertex_count = words[0] < index_count - words[2] ? words[0] : index_count - words[2];
+        draw->vertex_offset = words[3];
+        draw->first_instance = words[4];
+    } else {
+        d3d12_draws_words(draws, words, address, 4u);
+        draw->vertex_count = words[0];
+        draw->vertex_offset = words[2];
+        draw->first_instance = words[3];
+    }
+    draw->instance_count = words[1];
+    start[0] = draw->vertex_offset;
+    start[1] = draw->first_instance;
+    draws->draw_start.data = start;
+    draws->draw_start.is_host = 1;
+    result = d3d12_draws_try(draws, draw, NULL);
+    draws->draw_start.data = NULL;
+    draw->indices = indices;
+    draw->vertex_count = index_count;
+    return result;
+}
+
+/* An indirect draw. Where the arguments are the CPU's, and there is one draw or they have to be
+ * made one by one, they are looked at here; else the GPU reads them, all at once if it can. */
+static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
+    const uint32_t bytes = draw->index_size != 0 ? 20u : 16u;
+    const int reads_start = d3d12_draws_reads_start(draw);
+    d3d12_draws_arguments_t arguments;
+    int result = D3D12_DRAW_NOTHING;
+    int is_apart;
+    int is_known;
+    int rewrite;
+    uint32_t count = draw->arguments_count;
+    uint32_t i;
+    d3d12_draws_look(draws);
+    arguments.bytes = bytes;
+    arguments.count_address = draw->count_address;
+    if (draw->count_address != 0 &&
+        !d3d12_buffers_gpu_wrote(&draws->buffers, draw->count_address, 4u)) {
+        uint32_t there = 0;
+        d3d12_draws_words(draws, &there, draw->count_address, 1u);
+        count = there < count ? there : count;
+        arguments.count_address = 0;
+    }
+    if (count == 0) {
+        draws->results[D3D12_DRAW_NOTHING]++;
+        return D3D12_DRAW_NOTHING;
+    }
+    is_known = arguments.count_address == 0 &&
+               !d3d12_buffers_gpu_wrote(&draws->buffers, draw->arguments_address,
+                                        (uint64_t)(count - 1u) * draw->arguments_stride + bytes);
+    liverpool_d3d12_topology(draw->key.primitive_type, draw->key.patch_control_points, &rewrite);
+    is_apart = count > 1u && (reads_start || draw->arguments_stride != bytes ||
+                              (is_known && rewrite != LIVERPOOL_D3D12_REWRITE_NONE &&
+                               rewrite != LIVERPOOL_D3D12_REWRITE_RECT_LIST));
+    if (is_apart && arguments.count_address != 0) {
+        draws->results[D3D12_DRAW_ARGUMENTS]++;
+        return D3D12_DRAW_ARGUMENTS;
+    }
+    memset(&draws->draw_start, 0, sizeof(draws->draw_start));
+    draws->draw_start.bytes = 8u;
+    arguments.count = is_apart ? 1u : count;
+    for (i = 0; i < (is_apart ? count : 1u); i++) {
+        int made;
+        arguments.address = draw->arguments_address + (uint64_t)i * draw->arguments_stride;
+        if (is_known && (is_apart || count == 1u)) {
+            made = d3d12_draws_indirect_known(draws, draw, arguments.address);
+        } else {
+            draws->draw_start.data =
+                (const void*)(size_t)(arguments.address + (draw->index_size != 0 ? 12u : 8u));
+            draws->draw_start.is_host = 0;
+            made = d3d12_draws_try(draws, draw, &arguments);
+        }
+        draws->results[made]++;
+        if (made == D3D12_DRAWN) {
+            draw->depth_clears = 0; /* once, before the first */
+        }
+        result = result == D3D12_DRAWN ? result : made;
+    }
+    return result;
+}
+
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
-    const int result = d3d12_draws_try(draws, draw);
+    int result;
+    if (draw->arguments_address != 0) {
+        return d3d12_draws_indirect(draws, draw);
+    }
+    result = d3d12_draws_try(draws, draw, NULL);
     draws->results[result]++;
     return result;
 }
@@ -1810,11 +2001,7 @@ static int d3d12_draws_record_dispatch(d3d12_draws_t* draws, const d3d12_dispatc
             return D3D12_DRAW_TOO_LARGE;
         }
     } else if (at != 0) {
-        if (draws->copy) {
-            draws->copy(groups, at, sizeof(groups));
-        } else {
-            memcpy(groups, (const void*)(size_t)at, sizeof(groups));
-        }
+        d3d12_draws_words(draws, groups, at, 3u);
     }
     if (!from_gpu && (groups[0] == 0 || groups[1] == 0 || groups[2] == 0)) {
         return D3D12_DRAW_NOTHING;
@@ -2062,7 +2249,7 @@ void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
                                                           "no target",
                                                           "too large",
                                                           "no list",
-                                                          "instance number",
+                                                          "arguments made by a shader",
                                                           "special",
                                                           "shader waited",
                                                           "shader refused",

@@ -570,8 +570,7 @@ the held/busy protocol do not change.
    show. The test (`d3d12_draws_test.c`, drawn on the wine rig) describes draws and compares
    every pixel.
 
-   What it does not do: an instance's number with an offset. Such draws are left out and
-   counted by reason. Two targets of different sizes or formats at one address are two images with nothing shared.
+   What cannot be drawn is left out and counted by reason. Two targets of different sizes or formats at one address are two images with nothing shared.
 
    **In the tree, a game's draws described.** The front is made for this renderer when its
    device is (`D3D12DrawsStart`, `liverpool.cpp`): its modules are the translated program as
@@ -664,7 +663,20 @@ the held/busy protocol do not change.
    16 is not written; a target drawn into over a texture with levels that a shader wrote does
    not have what was in it.
 
-   **To do, in that order:** indirect draws; the warm-up from the
+   **In the tree, indirect draws.** The game's arguments are laid out as Direct3D's own. Where
+   the CPU wrote them, one draw is made as if it never was indirect, so only the vertices it
+   reads are sent, and several are read by the GPU in one go. Where a shader wrote them, or how
+   many there are, the GPU reads them where they are. Which vertices those will want is not
+   known here, so the vertices' and indices' memory is given buffers of the GPU's own, sent once
+   and then only where the game changes it.
+
+   A vertex's and an instance's number count from the draw's own first on Direct3D 12, and
+   before shader model 6.8 a shader cannot ask what that is. A shader that needs it is given a
+   small buffer (`BufferType::DrawStart`), which is the draw's own arguments; its draws are then
+   made one by one. Left out: several of those when a shader wrote how many, and quads, fans and
+   line loops whose arguments a shader wrote, as their indices are made by the CPU.
+
+   **To do, in that order:** the warm-up from the
    records; the buffer arenas; untiling on the GPU, once there are dispatches.
 8. The host passes in DXIL.
 

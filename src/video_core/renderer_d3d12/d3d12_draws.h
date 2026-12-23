@@ -42,6 +42,9 @@ typedef struct d3d12_draw_buffer {
     uint32_t bytes;
     uint32_t is_host; /* it is the core's own, not the game's memory: read as it is */
     uint32_t is_gds;  /* it is the emulated GPU's data store, all of it (d3d12_draws_gds) */
+    /* It is an indirect draw's first vertex and first instance, two words: @data is filled in
+     * here */
+    uint32_t is_draw_start;
 } d3d12_draw_buffer_t;
 
 /* A texture a stage samples, as its descriptor has it. What was drawn into at its address is
@@ -126,6 +129,17 @@ typedef struct d3d12_draw {
     uint32_t vertex_offset;
     uint32_t instance_count;
     uint32_t first_instance;
+    /* An indirect draw, if this is not 0: how much is drawn, and from where, is there in memory,
+     * for up to @arguments_count draws each @arguments_stride bytes on from the last. The
+     * arguments are Direct3D's own (D3D12_DRAW_ARGUMENTS, or with an index_size
+     * D3D12_DRAW_INDEXED_ARGUMENTS). @count_address, if not 0, is where the number of draws is.
+     * The indices are then all there are, @vertex_count of them, and the three above and
+     * @vertex_offset are not looked at: a shader that needs those has a buffer that
+     * is_draw_start. */
+    uint64_t arguments_address;
+    uint32_t arguments_stride;
+    uint32_t arguments_count;
+    uint64_t count_address;
 } d3d12_draw_t;
 
 /* A dispatch */
@@ -148,7 +162,7 @@ typedef struct d3d12_dispatch {
 #define D3D12_DRAW_NO_TARGET 6       /* the device makes none of its targets */
 #define D3D12_DRAW_TOO_LARGE 7       /* it reads more than the upload buffer holds */
 #define D3D12_DRAW_LOST 8            /* the device gives no list */
-#define D3D12_DRAW_INSTANCE_NUMBER 9 /* it reads an instance's number, with an offset */
+#define D3D12_DRAW_ARGUMENTS 9       /* a shader made its arguments, and the CPU has to know */
 #define D3D12_DRAW_SPECIAL 10        /* it only resolves, copies or decompresses a target */
 #define D3D12_DRAW_SHADER_WAITED 11  /* a shader of its is being translated */
 #define D3D12_DRAW_SHADER_REFUSED 12 /* the translator does not take one */
@@ -192,6 +206,10 @@ typedef struct d3d12_draws {
     d3d12_buffers_t buffers;
     uint64_t gds; /* what the data store is known by; 0: there is none */
     ID3D12CommandSignature* dispatch_signature;
+    ID3D12CommandSignature* draw_signature;
+    ID3D12CommandSignature* indexed_signature;
+    /* The indirect draw's first vertex and instance, for its shader */
+    d3d12_draw_buffer_t draw_start;
     /* The images the draw or dispatch writes */
     struct {
         d3d12_image_t* image;

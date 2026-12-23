@@ -283,9 +283,14 @@ static void host_draws_stop(void) {
     drawn_pixel = NULL;
 }
 
-static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset) {
+static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset,
+                              int is_indirect, uint16_t vertex_sgpr_offset,
+                              uint16_t instance_sgpr_offset) {
     (void)is_indexed;
     (void)index_offset;
+    (void)is_indirect;
+    (void)vertex_sgpr_offset;
+    (void)instance_sgpr_offset;
     if (describe_result != D3D12_DRAWN) {
         return describe_result;
     }

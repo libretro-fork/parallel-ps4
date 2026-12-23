@@ -122,7 +122,19 @@ void Translator::EmitPrologue(IR::Block* first_block) {
         }
 
         IR::U32 instance_id = ir.GetAttributeU32(IR::Attribute::InstanceId);
-        if (is_indirect && (fetch_data.Empty() || fetch_data.instance_offset_sgpr == -1)) {
+        if (profile.numbers_from_draw_start) {
+            // Where the others take the draw's first off again there is nothing to take off. A
+            // direct draw's first vertex is in its indices already.
+            vertex_id = ir.GetAttributeU32(IR::Attribute::VertexId);
+            if (is_indirect && !fetch_data.Empty() && fetch_data.vertex_offset_sgpr != -1) {
+                vertex_id = ir.IAdd(vertex_id,
+                                    ir.GetScalarReg(IR::ScalarReg(fetch_data.vertex_offset_sgpr)));
+            }
+            if (!fetch_data.Empty() && fetch_data.instance_offset_sgpr != -1) {
+                instance_id = ir.IAdd(
+                    instance_id, ir.GetScalarReg(IR::ScalarReg(fetch_data.instance_offset_sgpr)));
+            }
+        } else if (is_indirect && (fetch_data.Empty() || fetch_data.instance_offset_sgpr == -1)) {
             instance_id = ir.ISub(instance_id, ir.GetAttributeU32(IR::Attribute::BaseInstance));
         } else if (base_instance_sgpr != -1) {
             ASSERT_MSG(fetch_data.instance_offset_sgpr == base_instance_sgpr,

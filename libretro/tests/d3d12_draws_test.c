@@ -103,8 +103,8 @@ static void set(unsigned attribute, dxil_ir_value_t value, unsigned component) {
 
 /* The position: attribute 0's two floats, x moved by attribute 2's first, the depth the
  * second word of the shader's buffer 0. The colour, attribute 1's four floats, handed on;
- * with @numbered, its red is the vertex's number. @changes: what is done to the position
- * (DXIL_IR_POSITION_*). */
+ * with @numbered 1, its red is the vertex's number, with 2, where an indirect draw starts.
+ * @changes: what is done to the position (DXIL_IR_POSITION_*). */
 static void build_vertex_program(int numbered, uint32_t changes) {
     dxil_ir_value_t x;
     dxil_ir_value_t y;
@@ -124,7 +124,15 @@ static void build_vertex_program(int numbered, uint32_t changes) {
     set(DXIL_IR_ATTRIBUTE_POSITION0, F32(0x3f800000u), 3);
     for (i = 0; i < 4; i++) {
         dxil_ir_value_t part = get(DXIL_IR_ATTRIBUTE_PARAM0 + 1, i);
-        if (numbered && i == 0) {
+        if (numbered == 2 && i == 0) {
+            /* Where an indirect draw starts: its first vertex and a thousand first instances */
+            dxil_ir_value_t instance =
+                INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(2), U32(1)));
+            instance = INST(add(DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, 2, instance, U32(1000)));
+            part = INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(2), U32(0)));
+            part = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, part, instance));
+            part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
+        } else if (numbered && i == 0) {
             part = INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
                             ATTRIBUTE(DXIL_IR_ATTRIBUTE_VERTEX_ID), U32(0)));
             part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
@@ -316,7 +324,7 @@ static void put_quarter(uint32_t first, unsigned quarter, float red) {
 }
 
 static d3d12_draws_t draws;
-static d3d12_draw_buffer_t vertex_buffers[2];
+static d3d12_draw_buffer_t vertex_buffers[3];
 /* Pixels to the clip space of a window as large as the target */
 static const float window_constants[4] = {2.0f / TARGET_SIZE, -1.0f, 2.0f / TARGET_SIZE, -1.0f};
 static d3d12_draw_buffer_t pixel_buffers[1];
@@ -932,7 +940,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 16u
+#define TEXTURE_PAGES 32u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -1419,9 +1427,145 @@ static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t*
 #undef DRAW_WRITTEN
 }
 
+/* --- Indirect draws --- */
+
+#define ARGUMENTS_PAGE (WORDS_PAGE + 9u)
+
+/* @count words of the game's memory, or with @adding, made those by the GPU: the game's are
+ * then nought */
+static void put_arguments(uint32_t* at, const uint32_t* words, uint32_t count,
+                          const d3d12_shader_t* adding) {
+    static const uint32_t nought[64] = {0};
+    uint32_t* const from = (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 2u) * PAGE);
+    if (!adding) {
+        texture_write((uint8_t*)at, words, count * 4u);
+    } else {
+        d3d12_draw_buffer_t buffers[2];
+        d3d12_draws_fill(&draws, (uint64_t)(size_t)at, 256, 0);
+        memset(buffers, 0, sizeof(buffers));
+        texture_write((uint8_t*)from, nought, sizeof(nought));
+        texture_write((uint8_t*)from, words, count * 4u);
+        buffers[0].data = from;
+        buffers[0].bytes = 256;
+        buffers[1].data = at;
+        buffers[1].bytes = 256;
+        dispatch_it(adding, buffers, NULL, 0, 0, "arguments made");
+    }
+}
+
+static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* starting,
+                          const d3d12_shader_t* pixel, const d3d12_shader_t* adding,
+                          ID3D12Resource* readback) {
+    /* Vertices, instances, first vertex, first instance: a quarter each, the last the second
+     * instance's, two quarters on */
+    static const uint32_t plain[12] = {4, 1, 0, 0, 4, 1, 8, 0, 4, 1, 4, 1};
+    /* Indices, instances, first index, base vertex, first instance */
+    static const uint32_t indexed[10] = {4, 1, 0, 8, 0, 4, 1, 4, 3, 1};
+    static const char* const names[2] = {"by the game", "by the GPU"};
+    uint64_t to = COLOUR_ADDRESS + 0x5000000u;
+    /* The first eight are for the game's words, the next for the GPU's: a page is one's */
+    test_vertex_t* const vertices = (test_vertex_t*)(void*)(texture_memory + ARGUMENTS_PAGE * PAGE);
+    uint32_t* const indices = (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 1u) * PAGE);
+    d3d12_vertex_attribute_t moved[3];
+    unsigned way;
+    uint32_t i;
+    for (i = 0; i < 3; i++) {
+        put_quarter(i * 4u, i, 0.25f * (float)(i + 1u));
+    }
+    texture_write((uint8_t*)vertices, vertex_memory, 32u * sizeof(*vertices));
+    for (i = 0; i < 8; i++) {
+        /* With the base added, the third quarter's and the second's */
+        const uint32_t index = i < 4 ? i : i - 3u;
+        texture_write((uint8_t*)(indices + i), &index, 4);
+    }
+    memcpy(moved, attributes, sizeof(moved));
+    for (i = 0; i < 2; i++) {
+        moved[i].address =
+            moved[i].address - (uint64_t)(size_t)vertex_memory + (uint64_t)(size_t)vertices;
+        moved[i].size = 32u * sizeof(*vertices) - (i ? 2u * sizeof(float) : 0u);
+    }
+    for (way = 0; way < 2; way++) {
+        const d3d12_shader_t* const by = way ? adding : NULL;
+        uint32_t* const arguments =
+            (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 3u + way * 2u) * PAGE + 16u);
+        uint32_t* const counts =
+            (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 4u + way * 2u) * PAGE);
+        const uint32_t two = 2;
+        float reds[4];
+        d3d12_draw_t draw;
+#define INDIRECT(shader, bytes, many)                                                              \
+    to += 0x10000u;                                                                                \
+    describe(&draw, shader, pixel, to);                                                            \
+    draw.attributes = moved;                                                                       \
+    draw.vertex_count = draw.instance_count = 0;                                                   \
+    draw.arguments_address = (uint64_t)(size_t)arguments;                                          \
+    draw.arguments_stride = (bytes);                                                               \
+    draw.arguments_count = (many)
+        printf("d3d12_draws_test: arguments written %s\n", names[way]);
+        put_arguments(arguments, plain, 12, by);
+        INDIRECT(vertex[0], 16, 1);
+        draw_it(&draw, "one indirect draw");
+        reds[0] = 0.25f;
+        reds[1] = reds[2] = reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "one indirect draw");
+        INDIRECT(vertex[0], 16, 3);
+        draw_it(&draw, "three indirect draws");
+        reds[2] = 0.75f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "three indirect draws, one of the second instance");
+        /* As many as memory says */
+        put_arguments(counts, &two, 1, by);
+        INDIRECT(vertex[0], 16, 3);
+        draw.count_address = (uint64_t)(size_t)counts;
+        draw_it(&draw, "two of three");
+        reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "two of three indirect draws");
+        /* Told where they start */
+        INDIRECT(starting, 16, 3);
+        vertex_buffers[2].is_draw_start = 1;
+        vertex_buffers[2].bytes = 8;
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 3;
+        draw_it(&draw, "told where they start");
+        reds[0] = 0.0f;
+        reds[2] = 8.0f;
+        reds[3] = 1004.0f;
+        expect(to, readback, reds, 0.75f, "indirect draws whose shader knows where they start");
+        /* Indexed, told as well */
+        put_arguments(arguments, indexed, 10, by);
+        INDIRECT(starting, 20, 2);
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 3;
+        draw.indices = indices;
+        draw.index_size = 4;
+        draw.vertex_count = 8;
+        draw_it(&draw, "indexed indirect draws");
+        reds[0] = reds[1] = -1.0f;
+        reds[2] = 8.0f;
+        reds[3] = 1003.0f;
+        expect(to, readback, reds, 0.75f, "indexed indirect draws");
+        INDIRECT(vertex[0], 20, 2);
+        draw.indices = indices;
+        draw.index_size = 4;
+        draw.vertex_count = 8;
+        draw_it(&draw, "indexed, all at once");
+        reds[2] = 0.75f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "indexed indirect draws, all at once");
+        /* Quads are made of the indices by the CPU */
+        put_arguments(arguments, plain, 12, by);
+        INDIRECT(vertex[0], 16, 1);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+        d3d12_draws_draw(&draws, &draw);
+        d3d12_pipeline_maker_finish(&draws.maker);
+        check(d3d12_draws_draw(&draws, &draw) == (way ? D3D12_DRAW_ARGUMENTS : D3D12_DRAWN),
+              "an indirect quad, where the CPU knows of it");
+    }
+#undef INDIRECT
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
+    d3d12_shader_t* starting;
     d3d12_shader_t* pixel;
     const d3d12_shader_t* pixels[2];
     d3d12_shader_t* reading;
@@ -1456,6 +1600,8 @@ int main(void) {
     vertex[2] = translate();
     build_vertex_program(0, DXIL_IR_POSITION_DEPTH_FROM_MINUS_W | DXIL_IR_POSITION_TURN_Y);
     vertex[3] = translate();
+    build_vertex_program(2, 0);
+    starting = translate();
     build_pixel_program(PIXEL_WORDS - 1u, 0);
     pixel = translate();
     build_pixel_program(PIXEL_WORDS - 1u, 1);
@@ -1472,7 +1618,7 @@ int main(void) {
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && sampling &&
-              adding && writing && halving && readback,
+              adding && writing && halving && starting && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -1488,6 +1634,7 @@ int main(void) {
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_textures(vertex, sampling, readback);
         draw_dispatched(vertex, sampling, adding, writing, halving, readback);
+        draw_indirect(vertex, starting, pixel, adding, readback);
     }
     d3d12_draws_destroy(&draws);
     if (readback) {
@@ -1497,6 +1644,7 @@ int main(void) {
     d3d12_shader_free(vertex[1]);
     d3d12_shader_free(vertex[2]);
     d3d12_shader_free(vertex[3]);
+    d3d12_shader_free(starting);
     d3d12_shader_free(reading);
     d3d12_shader_free(sampling);
     d3d12_shader_free(adding);

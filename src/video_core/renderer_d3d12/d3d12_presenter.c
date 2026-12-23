@@ -110,15 +110,8 @@ static void gpu_d3d12_rasterizer_describe_progress(const gpu_rasterizer_t* r, ch
     }
 }
 
-static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
-    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
-    int result;
-    if (!presenter->draws) {
-        return;
-    }
-    memset(&presenter->draw, 0, sizeof(presenter->draw));
-    d3d12_pipeline_key_init(&presenter->draw.key);
-    result = presenter->host->describe_draw(&presenter->draw, is_indexed, index_offset);
+/* The draw of the registers, as presenter->draw has begun to be filled in */
+static void d3d12_presenter_draw(d3d12_presenter_t* presenter, int result) {
     if (result != D3D12_DRAWN) {
         d3d12_draws_left_out(presenter->draws, result);
         return;
@@ -127,21 +120,36 @@ static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint3
     presenter->drew = 1;
 }
 
+static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    if (!presenter->draws) {
+        return;
+    }
+    memset(&presenter->draw, 0, sizeof(presenter->draw));
+    d3d12_pipeline_key_init(&presenter->draw.key);
+    d3d12_presenter_draw(presenter, presenter->host->describe_draw(&presenter->draw, is_indexed,
+                                                                   index_offset, 0, 0, 0));
+}
+
 static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_indexed,
-                                               uint64_t arg_address, uint32_t offset,
-                                               uint32_t size, uint32_t max_count,
-                                               uint64_t count_address,
+                                               uint64_t arg_address, uint32_t offset, uint32_t size,
+                                               uint32_t max_count, uint64_t count_address,
                                                uint16_t vertex_sgpr_offset,
                                                uint16_t instance_sgpr_offset) {
-    (void)r;
-    (void)is_indexed;
-    (void)arg_address;
-    (void)offset;
-    (void)size;
-    (void)max_count;
-    (void)count_address;
-    (void)vertex_sgpr_offset;
-    (void)instance_sgpr_offset;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    int result;
+    if (!presenter->draws) {
+        return;
+    }
+    memset(&presenter->draw, 0, sizeof(presenter->draw));
+    d3d12_pipeline_key_init(&presenter->draw.key);
+    result = presenter->host->describe_draw(&presenter->draw, is_indexed, 0, 1, vertex_sgpr_offset,
+                                            instance_sgpr_offset);
+    presenter->draw.arguments_address = arg_address + offset;
+    presenter->draw.arguments_stride = size;
+    presenter->draw.arguments_count = max_count;
+    presenter->draw.count_address = count_address;
+    d3d12_presenter_draw(presenter, result);
 }
 
 static int d3d12_presenter_is_meta(void* ctx, uint64_t address) {
@@ -307,8 +315,7 @@ static int d3d12_presenter_memory_written(gpu_rasterizer_t* r, uint64_t address,
     return 1;
 }
 
-static void gpu_d3d12_rasterizer_map_memory(gpu_rasterizer_t* r, uint64_t address,
-                                            uint64_t size) {
+static void gpu_d3d12_rasterizer_map_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
     d3d12_presenter_memory_changes(r, address, size, GPU_D3D12_MEMORY_MAPPED);
 }
 
@@ -356,16 +363,15 @@ static void gpu_d3d12_rasterizer_pipe_note_label(gpu_rasterizer_t* r, uint64_t a
 
 /* Work to be done in order with the draws: there are none to order it with, so now */
 static void gpu_d3d12_rasterizer_in_order(gpu_rasterizer_t* r, gpu_in_order_fn fn, void* ctx,
-                                          const void* data, uint32_t words,
-                                          uint64_t write_address, uint64_t write_size) {
+                                          const void* data, uint32_t words, uint64_t write_address,
+                                          uint64_t write_size) {
     (void)r;
     (void)write_address;
     (void)write_size;
     fn(ctx, (const uint32_t*)data, words);
 }
 
-static uint32_t gpu_d3d12_rasterizer_read_data_from_gds(gpu_rasterizer_t* r,
-                                                        uint32_t gds_offset) {
+static uint32_t gpu_d3d12_rasterizer_read_data_from_gds(gpu_rasterizer_t* r, uint32_t gds_offset) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     uint32_t value = 0;
     if (gds_offset <= D3D12_PRESENTER_GDS_BYTES - 4) {
@@ -386,8 +392,8 @@ static int gpu_d3d12_rasterizer_on_write_fault(gpu_rasterizer_t* r, uint64_t add
     return d3d12_presenter_memory_written(r, address, size);
 }
 
-static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t address,
-                                            uint64_t size, int assume_locks) {
+static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                            int assume_locks) {
     (void)r;
     (void)address;
     (void)size;
@@ -395,8 +401,7 @@ static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t addres
     return 0;
 }
 
-static int gpu_d3d12_rasterizer_is_mapped(gpu_rasterizer_t* r, uint64_t address,
-                                          uint64_t size) {
+static int gpu_d3d12_rasterizer_is_mapped(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     return d3d12_presenter_textures(presenter) && presenter->host->memory_is_mapped(address, size);
 }
@@ -454,11 +459,9 @@ static uint32_t gpu_d3d12_rasterizer_gpu_thread_id(gpu_rasterizer_t* r) {
 }
 
 #define GPU_D3D12_RASTERIZER_ENTRY_VOID(name, parameters, arguments) gpu_d3d12_rasterizer_##name,
-#define GPU_D3D12_RASTERIZER_ENTRY(result, name, parameters, arguments)                       \
-    gpu_d3d12_rasterizer_##name,
-static const gpu_rasterizer_ops_t gpu_d3d12_rasterizer_ops = {
-    GPU_RASTERIZER_VOID_ENTRIES(GPU_D3D12_RASTERIZER_ENTRY_VOID)
-    GPU_RASTERIZER_VALUE_ENTRIES(GPU_D3D12_RASTERIZER_ENTRY)};
+#define GPU_D3D12_RASTERIZER_ENTRY(result, name, parameters, arguments) gpu_d3d12_rasterizer_##name,
+static const gpu_rasterizer_ops_t gpu_d3d12_rasterizer_ops = {GPU_RASTERIZER_VOID_ENTRIES(
+    GPU_D3D12_RASTERIZER_ENTRY_VOID) GPU_RASTERIZER_VALUE_ENTRIES(GPU_D3D12_RASTERIZER_ENTRY)};
 #undef GPU_D3D12_RASTERIZER_ENTRY_VOID
 #undef GPU_D3D12_RASTERIZER_ENTRY
 
@@ -551,8 +554,7 @@ static int d3d12_presenter_picture(d3d12_presenter_t* presenter, struct videoout
 }
 
 static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
-    gpu_presenter_t* p, const struct BufferAttributeGroup* group, uint64_t address,
-    int game_hdr) {
+    gpu_presenter_t* p, const struct BufferAttributeGroup* group, uint64_t address, int game_hdr) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of(p);
     struct videoout_frame* const frame = d3d12_presenter_frame(presenter);
     d3d12_drawn_target_t* target;
@@ -598,8 +600,7 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_last_frame(gpu_present
 /* Makes the output images @width by @height if they are not that already. */
 /* Makes the images as ones the frontend's device opens, and sends it their handles. Returns
  * 0 when that cannot be done: frames are read back from then on. */
-static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width,
-                                 uint32_t height) {
+static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width, uint32_t height) {
     const gpu_d3d12_host_t* const host = presenter->host;
     uint64_t handles[D3D12_OUTPUT_IMAGES_MAX];
     uint32_t count = host->frame_images();
@@ -607,8 +608,8 @@ static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width,
     if (count > D3D12_OUTPUT_IMAGES_MAX) {
         count = D3D12_OUTPUT_IMAGES_MAX;
     }
-    if (!d3d12_output_images_create(&presenter->images, &presenter->device, width, height,
-                                    count, DXGI_FORMAT_B8G8R8A8_UNORM, 1)) {
+    if (!d3d12_output_images_create(&presenter->images, &presenter->device, width, height, count,
+                                    DXGI_FORMAT_B8G8R8A8_UNORM, 1)) {
         presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
         presenter->why_not_shared = "the Direct3D 12 device makes no images to share";
         return 0;
@@ -616,8 +617,7 @@ static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width,
     for (i = 0; i < count; i++) {
         handles[i] = (uint64_t)(size_t)presenter->images.shared_handles[i];
     }
-    if (!host->share_images(handles, count, width, height,
-                            (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM,
+    if (!host->share_images(handles, count, width, height, (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM,
                             presenter->device.adapter_luid)) {
         /* The images made are good for reading back from: no others are made */
         presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
@@ -653,8 +653,7 @@ static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, ui
     /* The buffer a frame is read back into may still be the GPU's: every frame is waited
      * for before the next (present), so it is not */
     if (!d3d12_output_images_create(&presenter->images, &presenter->device, width, height,
-                                    D3D12_OUTPUT_IMAGES_OFFSCREEN, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    0)) {
+                                    D3D12_OUTPUT_IMAGES_OFFSCREEN, DXGI_FORMAT_B8G8R8A8_UNORM, 0)) {
         return 0;
     }
     bytes = (size_t)width * height * 4u;
@@ -782,11 +781,9 @@ static int gpu_d3d12_presenter_is_hdr_supported(const gpu_presenter_t* p) {
 }
 
 #define GPU_D3D12_PRESENTER_ENTRY_VOID(name, parameters, arguments) gpu_d3d12_presenter_##name,
-#define GPU_D3D12_PRESENTER_ENTRY(result, name, parameters, arguments)                        \
-    gpu_d3d12_presenter_##name,
-static const gpu_presenter_ops_t gpu_d3d12_presenter_ops = {
-    GPU_PRESENTER_VOID_ENTRIES(GPU_D3D12_PRESENTER_ENTRY_VOID)
-    GPU_PRESENTER_VALUE_ENTRIES(GPU_D3D12_PRESENTER_ENTRY)};
+#define GPU_D3D12_PRESENTER_ENTRY(result, name, parameters, arguments) gpu_d3d12_presenter_##name,
+static const gpu_presenter_ops_t gpu_d3d12_presenter_ops = {GPU_PRESENTER_VOID_ENTRIES(
+    GPU_D3D12_PRESENTER_ENTRY_VOID) GPU_PRESENTER_VALUE_ENTRIES(GPU_D3D12_PRESENTER_ENTRY)};
 #undef GPU_D3D12_PRESENTER_ENTRY_VOID
 #undef GPU_D3D12_PRESENTER_ENTRY
 

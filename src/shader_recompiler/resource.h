@@ -83,6 +83,7 @@ enum class BufferType : u8 {
     GdsBuffer,
     SharedMemory,
     ClipPlanes,
+    DrawStart, ///< An indirect draw's first vertex and first instance
 };
 
 struct BufferResource {
