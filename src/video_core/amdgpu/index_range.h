@@ -44,11 +44,19 @@ void index_range_destroy(index_range_t* ranges);
 /* A frame has gone by */
 void index_range_frame(index_range_t* ranges);
 
-/* The range of the @count indices at @indices, which are at @address in the game's memory:
+/* Where the game's memory at @address is to be read: a pointer good for the first *@run of
+ * the @size bytes there (at least one), or NULL when the game has no memory in those. The
+ * game may let go of the memory, or have it watched, while a draw that names it is still on
+ * its way to the GPU: it is never read at the game's own address. */
+typedef const void* (*index_range_source_t)(void* ctx, uint64_t address, uint64_t size,
+                                            uint64_t* run);
+
+/* The range of the @count indices at @address in the game's memory, read through @source:
  * *@lowest, and *@vertices from it to the highest. The highest index there is restarts a
- * strip and names no vertex. Returns 0 when there is no index that names one. */
-int index_range_of(index_range_t* ranges, uint64_t address, const void* indices, uint32_t count,
-                   int is_32bit, uint32_t* lowest, uint32_t* vertices);
+ * strip and names no vertex. An index without memory is nought, as the GPU is given it.
+ * Returns 0 when there is no index that names one. */
+int index_range_of(index_range_t* ranges, index_range_source_t source, void* ctx, uint64_t address,
+                   uint32_t count, int is_32bit, uint32_t* lowest, uint32_t* vertices);
 
 /* The same read off the indices now, nothing kept: for a draw whose vertices are copied, where
  * one left out would be seen */

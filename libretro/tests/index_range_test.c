@@ -25,6 +25,80 @@ static uint32_t rnd(void) {
     return seed >> 8;
 }
 
+/* The game's memory, as the test has it: @split bytes at a time, none in [gone, gone_end) */
+typedef struct {
+    const uint8_t* memory;
+    uint64_t base, split, gone, gone_end;
+    unsigned calls;
+} source_t;
+
+static const void* read_from(void* ctx, uint64_t address, uint64_t size, uint64_t* run) {
+    source_t* const s = (source_t*)ctx;
+    const uint64_t at = address - s->base;
+    uint64_t end = s->split ? (at / s->split + 1) * s->split : at + size;
+    const int gone = at >= s->gone && at < s->gone_end;
+    if (gone && end > s->gone_end)
+        end = s->gone_end;
+    if (!gone && at < s->gone && end > s->gone)
+        end = s->gone;
+    *run = end - at < size ? end - at : size;
+    s->calls++;
+    /* Memory that is gone is never pointed to: a read of it would be seen by the sanitizer */
+    return gone ? NULL : s->memory + at;
+}
+
+static int range_of(index_range_t* ranges, uint64_t address, const void* indices, uint32_t count,
+                    int is_32bit, uint32_t* low, uint32_t* vertices) {
+    source_t s;
+    memset(&s, 0, sizeof(s));
+    s.memory = (const uint8_t*)indices;
+    s.base = address;
+    /* Whole, or in runs as long as a page of the test's */
+    s.split = (address >> 12) & 1 ? 64 : 0;
+    return index_range_of(ranges, read_from, &s, address, count, is_32bit, low, vertices);
+}
+
+/* A game that lets go of the memory its indices are in while the draw is on its way */
+static void test_gone(void) {
+    static uint32_t wide[256];
+    static uint16_t narrow[256];
+    index_range_t ranges;
+    source_t s;
+    uint32_t low, vertices, i;
+    for (i = 0; i < 256; i++) {
+        wide[i] = 1000 + i;
+        narrow[i] = (uint16_t)(500 + i);
+    }
+    CHECK(index_range_create(&ranges, 64));
+    memset(&s, 0, sizeof(s));
+    s.memory = (const uint8_t*)wide;
+    s.split = 128;
+    /* All of it */
+    s.base = 0x1000;
+    s.gone_end = sizeof(wide);
+    CHECK(index_range_of(&ranges, read_from, &s, s.base, 256, 1, &low, &vertices));
+    CHECK(low == 0 && vertices == 1);
+    CHECK(s.calls == sizeof(wide) / 128);
+    /* The middle: nought there, the rest as it is */
+    s.base = 0x2000;
+    s.gone = 256;
+    s.gone_end = 512;
+    CHECK(index_range_of(&ranges, read_from, &s, s.base, 256, 1, &low, &vertices));
+    CHECK(low == 0 && vertices == 1256);
+    /* None of it, in runs */
+    s.base = 0x3000;
+    s.gone = s.gone_end = 0;
+    CHECK(index_range_of(&ranges, read_from, &s, s.base, 256, 1, &low, &vertices));
+    CHECK(low == 1000 && vertices == 256);
+    /* Runs that cut an index in two end, and read nothing beside the memory */
+    s.memory = (const uint8_t*)narrow;
+    s.base = 0x4000;
+    s.split = 33;
+    CHECK(index_range_of(&ranges, read_from, &s, s.base, 256, 0, &low, &vertices));
+    CHECK(low == 0 && vertices == 756);
+    index_range_destroy(&ranges);
+}
+
 int main(void) {
     static uint16_t narrow[1000];
     static uint32_t wide[1000];
@@ -53,7 +127,7 @@ int main(void) {
             wide[i] = index;
         }
         /* Every round at a place of its own: nothing kept is another's */
-        found = index_range_of(&ranges, 0x10000u + round * 4096u,
+        found = range_of(&ranges, 0x10000u + round * 4096u,
                                is_32bit ? (const void*)wide : (const void*)narrow, count, is_32bit,
                                &low, &vertices);
         CHECK(found == any);
@@ -68,27 +142,28 @@ int main(void) {
     narrow[1] = 20;
     narrow[2] = 12;
     ranges.read = 0;
-    CHECK(index_range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && low == 10 &&
+    CHECK(range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && low == 10 &&
           vertices == 11);
     narrow[1] = 90;
-    CHECK(index_range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && vertices == 11);
+    CHECK(range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && vertices == 11);
     CHECK(ranges.read == 1);
-    CHECK(index_range_of(&ranges, 0x100, narrow, 2, 0, &low, &vertices) && vertices == 81);
+    CHECK(range_of(&ranges, 0x100, narrow, 2, 0, &low, &vertices) && vertices == 81);
     CHECK(ranges.read == 2);
-    CHECK(index_range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices));
+    CHECK(range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices));
     ranges.read = 0;
     for (i = 0; i < INDEX_RANGE_FRAMES; i++)
         index_range_frame(&ranges);
     /* The game wrote others there since: read again now */
-    CHECK(index_range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && low == 10 &&
+    CHECK(range_of(&ranges, 0x100, narrow, 3, 0, &low, &vertices) && low == 10 &&
           vertices == 81);
     CHECK(ranges.read == 1);
     /* No indices, or only the one that restarts */
-    CHECK(!index_range_of(&ranges, 0x200, narrow, 0, 0, &low, &vertices));
+    CHECK(!range_of(&ranges, 0x200, narrow, 0, 0, &low, &vertices));
     narrow[0] = 0xffff;
-    CHECK(!index_range_of(&ranges, 0x300, narrow, 1, 0, &low, &vertices) && vertices == 0);
-    CHECK(!index_range_of(&ranges, 0x300, narrow, 1, 0, &low, &vertices));
+    CHECK(!range_of(&ranges, 0x300, narrow, 1, 0, &low, &vertices) && vertices == 0);
+    CHECK(!range_of(&ranges, 0x300, narrow, 1, 0, &low, &vertices));
     index_range_destroy(&ranges);
+    test_gone();
     if (failures) {
         printf("index_range_test: %d failed\n", failures);
         return 1;

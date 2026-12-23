@@ -338,6 +338,17 @@ bool Rasterizer::DrawMotion(VideoCore::Image* depth, VkImage image, VkImageView 
     return drawn;
 }
 
+/// Where a draw's indices are read (index_range_source_t): from the memory behind the game's
+/// addresses. At those themselves they may be gone by the time the draw is recorded (a game
+/// frees a level's meshes as it loads another), which was a fault on the thread that records;
+/// or watched for reads, whose handler waits for that very thread.
+static const void* IndexMemory(void* ctx, u64 address, u64 size, u64* run) {
+    const auto* const memory = static_cast<const Core::MemoryManager*>(ctx);
+    u64 offset = 0;
+    *run = memory->BackingRun(address, size, &offset);
+    return offset != ~u64{0} ? memory->BackingBase() + offset : nullptr;
+}
+
 void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
                                 u32 vertex_offset, u32 instance_offset) {
     const AmdGpu::Regs& regs = Regs();
@@ -364,9 +375,8 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
         const u32 readable = Common::Min(count, bound_index_bytes / index_size);
         noted = readable != 0 &&
                 !buffer_cache.IsRegionGpuModified(index_address, u64(readable) * index_size) &&
-                index_range_of(&motion_ranges, index_address,
-                               reinterpret_cast<const void*>(index_address), readable, !is_index16,
-                               &lowest, &vertices) != 0;
+                index_range_of(&motion_ranges, IndexMemory, memory, index_address, readable,
+                               !is_index16, &lowest, &vertices) != 0;
         count = readable;
     }
     if (noted) {

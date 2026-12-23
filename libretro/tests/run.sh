@@ -782,6 +782,11 @@ build $CC -std=c89 -O2 -g -Wall -Wextra -Wdeclaration-after-statement \
     -fsanitize=address,undefined -Isrc libretro/tests/index_range_test.c \
     src/video_core/amdgpu/index_range.c -o "$OUT/index_range_test"
 "$OUT/index_range_test"
+# When a set of shared images may go, against a frontend that leaves frames out
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -Ilibretro libretro/tests/set_retire_test.c \
+    libretro/set_retire.c -o "$OUT/set_retire_test"
+"$OUT/set_retire_test"
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \

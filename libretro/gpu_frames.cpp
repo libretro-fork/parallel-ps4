@@ -24,6 +24,7 @@
 #include <retro_atomic.h>
 #include "gpu_frames.h"
 #include "gpu_upscaler.h"
+#include "set_retire.h"
 
 #if defined(__linux__) || defined(_WIN32)
 
@@ -31,6 +32,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -103,17 +105,24 @@ struct Imported {
     VkDeviceMemory input_memory[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView input_view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
 };
-Imported images[FRAME_IMAGES];
+// Two places for a set, which take turns: a set stays where it is as long as it lives, as the
+// frontend keeps a pointer to the image it was last given (set_image)
+Imported set_places[2][FRAME_IMAGES];
+Imported* images = set_places[0];
 // Whether the set in use was opened with those
 bool imported_inputs = false;
 bool imported = false;
 // The set of images before this one, when the emulator has made its images again (another
 // picture size): kept while the frontend may still draw from one of them, which is until a
 // frame of the new set has been shown and the frames in flight then have been drawn.
-Imported retired[FRAME_IMAGES];
+Imported* retired = set_places[1];
 bool have_retired = false;
 std::uint32_t retired_set = 0;
-std::uint32_t retired_frames_left = 0;
+set_retire_t retiring;
+// Whether the frontend was given an image of the set in use yet
+bool images_shown = false;
+// How often a newer set was left waiting for the retired one to go (RoomForSet)
+std::uint32_t set_waits = 0;
 
 const char* failure = nullptr;
 char failure_text[256];
@@ -532,16 +541,31 @@ void RetireImported() {
     if (!vulkan || !imported) {
         return;
     }
-    DestroyRetired();
-    for (std::uint32_t i = 0; i < FRAME_IMAGES; ++i) {
-        retired[i] = images[i];
-        images[i] = {};
+    if (have_retired && !images_shown) {
+        // Nothing was ever drawn from it, and the frontend is still at the one before
+        DestroySet(images);
+    } else {
+        DestroyRetired();
+        std::swap(images, retired);
+        have_retired = true;
+        retired_set = message.set;
+        set_retire_begin(&retiring);
     }
-    have_retired = true;
-    retired_set = message.set;
-    retired_frames_left = 0;
     imported = false;
     imported_inputs = false;
+}
+
+// Whether another set can be taken now. The one before the set in use goes first, once the
+// frontend is done with it, which is some of its frames later: the emulator sends nothing
+// further until then. A frontend that shows no frames never gets there: it is waited for
+// after a while (DestroyRetired).
+bool RoomForSet() {
+    static constexpr std::uint32_t MaxSetWaits = 240;
+    if (!vulkan || !imported || !have_retired || !images_shown || ++set_waits > MaxSetWaits) {
+        set_waits = 0;
+        return true;
+    }
+    return false;
 }
 
 // The frontend's GPU and driver, by their UUIDs. False where they cannot be asked for.
@@ -795,6 +819,7 @@ void Import() {
         entry.shown.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     imported = true;
+    images_shown = false;
     imported_inputs = message.inputs != 0 && ImportInputs();
     if (shared_state) {
         retro_atomic_store_release_int(&shared_state->gpu_frames_state, GPU_FRAMES_SHOWN);
@@ -1133,6 +1158,9 @@ void Receive(int, void* emulator_process) {
                       &shared_state->gpu_images_set)) == message.set)) {
         return;
     }
+    if (again && !RoomForSet()) {
+        return;
+    }
     const GpuImagesMessage received = shared_state->gpu_images;
     if (received.magic != GPU_IMAGES_MAGIC || received.count == 0 ||
         received.count > FRAME_IMAGES) {
@@ -1184,6 +1212,9 @@ void Receive(int socket, void*) {
     if (socket < 0 || (again && (failure || !shared_state ||
                                  static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(
                                      &shared_state->gpu_images_set)) == message.set))) {
+        return;
+    }
+    if (again && !RoomForSet()) {
         return;
     }
     GpuImagesMessage received{};
@@ -1252,6 +1283,17 @@ bool HasSet(std::uint32_t set) {
     return (imported && set == message.set) || (have_retired && set == retired_set);
 }
 
+// A picture was given to the frontend, of the set in use, the one before or none: the one
+// before is let go of once the frontend's GPU is done with it (set_retire.h)
+static void CountRetired(int shown) {
+    if (vulkan && have_retired &&
+        set_retire_shown(&retiring, shown, vulkan->get_sync_index(vulkan->handle),
+                         FramesInFlight())) {
+        DestroySet(retired);
+        have_retired = false;
+    }
+}
+
 void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, std::uint32_t inputs,
           const float motion_scale[2], std::uint32_t number, bool have_frame, unsigned width,
           unsigned height) {
@@ -1273,6 +1315,7 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, st
         from[slot].shown.image_view == VK_NULL_HANDLE) {
         // Nothing to show yet: the frontend draws what it drew last.
         video(nullptr, width, height, 0);
+        CountRetired(SET_RETIRE_SHOWN_NONE);
         return;
     }
     // What the frontend's temporal upscaler takes beside the picture, before the picture: a
@@ -1305,18 +1348,10 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, st
     }
     vulkan->set_image(vulkan->handle, &from[slot].shown, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
     video(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
-    if (current && have_retired) {
-        // A frame of the new set is shown. The set before is let go of once the frames the
-        // frontend had in flight when it last drew from it are done: it has given that many
-        // frames since, each of which waited for the one before it in its place.
-        if (retired_frames_left == 0) {
-            retired_frames_left = FramesInFlight() + 2;
-        } else if (--retired_frames_left == 1) {
-            DestroySet(retired);
-            have_retired = false;
-            retired_frames_left = 0;
-        }
+    if (current) {
+        images_shown = true;
     }
+    CountRetired(current ? SET_RETIRE_SHOWN_NEW : SET_RETIRE_SHOWN_OLD);
 }
 
 void SetTenBitPixels(bool ten_bit) { ten_bit_pixels = ten_bit; }

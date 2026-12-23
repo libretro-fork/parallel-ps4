@@ -96,8 +96,10 @@ Three ways of getting motion vectors were weighed, each read against the code.
      image is of (`SharedState::frame_size`), so that a frame the GPU was still drawing
      into the old set is shown from the old set, and none is shown from a set the core has
      not opened. The core opens the new set and keeps the old one until a frame of the new
-     one has been shown and the frontend has given as many frames since as it has in
-     flight, then lets it go: nothing waits for the GPU. A game that changes its own size
+     one has been shown and the frontend has since gone round the frames it has in
+     flight, by its own count of them (`libretro/set_retire.c`, C89: pictures it leaves
+     out, as when fast-forwarding, do not count), then lets it go: nothing waits for the
+     GPU. A third set is taken once the first is gone. A game that changes its own size
      is scaled into the images it has, as before; only the upscaler's sizes make new ones.
      **Not run:** the build machine's software Vulkan driver has no memory another device
      can open, so there frames go through system memory and none of this is reached.
@@ -160,7 +162,8 @@ Three ways of getting motion vectors were weighed, each read against the code.
      (`PipelineCache::WantsPositions`); while that is being compiled it is drawn without. Its
      run in the buffer (two frames of 2M positions, 64 MiB, made when an upscaler first takes
      the frames) is as long as the vertices its indices reach, which are read off the indices
-     and kept some frames (`amdgpu/index_range.c`, C89); `draw_match` gives it the run and
+     and kept some frames (`amdgpu/index_range.c`, C89; through the memory behind the game's
+     address, as the game may have let go of it by then); `draw_match` gives it the run and
      its match by its shaders, buffers and counts. The draws are noted
      (`Rasterizer::StorePositions`), and when the game's frame is done drawn again over its
      depth buffer into the frame's motion image (`renderer_vulkan/vk_motion.c`, C89: the
