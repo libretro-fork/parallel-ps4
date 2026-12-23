@@ -293,7 +293,7 @@ VkPipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler) 
 }
 
 const Buffer* TileManager::DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
-                                       const ImageInfo& info, u64* out_offset) {
+                                       const ImageInfo& info, u64* out_offset, bool early) {
     if (!info.props.is_tiled) {
         *out_offset = in_offset;
         return in_buffer;
@@ -306,10 +306,16 @@ const Buffer* TileManager::DetileImage(const VideoCore::Buffer* in_buffer, u64 i
     const Vulkan::StagingBufferRef staging = runtime.GetStagingPool().Request(
         info.guest_size, MemoryType::DeviceLocal, 256, false, true);
 
-    scheduler.EndRendering();
-    runtime.FlushBarriers();
-
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
+    VkCommandBuffer cmdbuf;
+    if (early) {
+        runtime.EarlyScratchBarrier();
+        cmdbuf = runtime.EarlyCommandBuffer();
+    } else {
+        scheduler.EndRendering();
+        runtime.FlushBarriers();
+        runtime.MarkUsed(in_buffer, in_offset, info.guest_size);
+        cmdbuf = scheduler.CommandBuffer();
+    }
     BindTiling(cmdbuf, GetTilingPipeline(info, false), pl_layout, in_buffer->Handle(), in_offset,
                staging.buffer->Handle(), staging.offset, info.guest_size, stream_buffer.Handle(),
                params_offset, sizeof(TilingInfo));
@@ -321,8 +327,10 @@ const Buffer* TileManager::DetileImage(const VideoCore::Buffer* in_buffer, u64 i
                   u64(info.size.width) | u64(info.size.height) << 16 | u64(info.size.depth) << 32);
     vkCmdDispatch(cmdbuf, dim_x, 1, 1);
 
-    runtime.AccessBuffer(staging.buffer, staging.offset, info.guest_size,
-                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    if (!early) {
+        runtime.AccessBuffer(staging.buffer, staging.offset, info.guest_size,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    }
 
     *out_offset = staging.offset;
     return staging.buffer;
@@ -351,7 +359,8 @@ VkPipeline TileManager::GetDetileImagePipeline(const ImageInfo& info, bool volum
     return handle;
 }
 
-bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image) {
+bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image,
+                                  bool early) {
     const ImageInfo& info = image.info;
     if (!info.props.is_tiled || info.props.is_block || info.props.is_depth ||
         info.props.has_stencil || info.num_samples != 1 || image.IsScaled()) {
@@ -375,7 +384,9 @@ bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_off
 
     const u32 num_mips = info.resources.levels;
     const u32 num_layers = info.resources.layers;
-    runtime.SetBackingSamples(&image, info.num_samples, false);
+    if (!early) {
+        runtime.SetBackingSamples(&image, info.num_samples, false);
+    }
     // A view of each mip, all its layers (cached on the image after the first time)
     VkImageView views[MAX_MIPS];
     for (u32 mip = 0; mip < num_mips; ++mip) {
@@ -393,12 +404,19 @@ bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_off
         WriteTilingInfo(stream_buffer, instance.UniformMinAlignment(), info, num_mips);
     const VkPipeline pipeline = GetDetileImagePipeline(info, volume);
 
-    scheduler.EndRendering();
-    runtime.Transit(&image, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    VK_ACCESS_2_SHADER_WRITE_BIT, nullptr);
-    runtime.FlushBarriers();
-
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
+    VkCommandBuffer cmdbuf;
+    if (early) {
+        runtime.EarlyTransit(&image, VK_IMAGE_LAYOUT_GENERAL,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+        cmdbuf = runtime.EarlyCommandBuffer();
+    } else {
+        scheduler.EndRendering();
+        runtime.Transit(&image, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_WRITE_BIT, nullptr);
+        runtime.FlushBarriers();
+        runtime.MarkUsed(in_buffer, in_offset, info.guest_size);
+        cmdbuf = scheduler.CommandBuffer();
+    }
     vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     VkDescriptorBufferInfo buffer_infos[2]{};
     buffer_infos[0].buffer = in_buffer->Handle();
@@ -446,6 +464,9 @@ bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_off
         vkCmdDispatch(cmdbuf, (texels + 63) / 64, 1, 1);
     }
 
+    if (early) {
+        runtime.EarlyImageDone(&image);
+    }
     image.flags &= ~ImageFlagBits::Dirty;
     return true;
 }

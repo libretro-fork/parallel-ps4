@@ -1275,6 +1275,10 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/evictions_test.c src/video_core/texture_cache/evictions.c -o "$OUT/evictions_test"
 "$OUT/evictions_test"
+# Uploads put ahead of a submission's commands where none of them used the memory
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/early_use_test.c src/video_core/renderer_vulkan/early_use.c -o "$OUT/early_use_test"
+"$OUT/early_use_test"
 # The descriptions worked out from textures' T#s, kept by the T#
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"

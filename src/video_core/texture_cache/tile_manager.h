@@ -39,14 +39,17 @@ public:
 
     /// The buffer holding the image at @in_offset of @in_buffer untiled, with the offset at
     /// which it is in *@out_offset: @in_buffer itself for an image that is not tiled.
+    /// When @early, ahead of the submission's commands (Runtime::EarlyCommandBuffer).
     const Buffer* DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
-                              const ImageInfo& info, u64* out_offset);
+                              const ImageInfo& info, u64* out_offset, bool early);
 
     /// Detiles the image at @in_offset of @in_buffer straight into @image, each mip written by
     /// a compute shader with no linear copy in between. False, with nothing done, for an image
     /// that cannot be written so (block compressed, depth, multisampled, 96-bit, or without a
     /// storage view of its pixel width): DetileImage and an upload are for that.
-    bool DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image);
+    /// @early as for DetileImage.
+    bool DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image,
+                         bool early);
 
 private:
     VkPipeline GetTilingPipeline(const ImageInfo& info, bool is_tiler);

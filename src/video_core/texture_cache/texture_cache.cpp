@@ -1231,24 +1231,32 @@ void TextureCache::RefreshImage(Image& image) {
         return;
     }
 
-    scheduler.EndRendering();
+    // A texture that comes in while a pass is open goes ahead of what is recorded, where it can:
+    // the pass goes on, and a tile based GPU does not store and load its targets again
+    const bool early =
+        runtime.CanUploadEarly(&image) &&
+        !buffer_cache.IsRegionGpuModified(image.info.guest_address, image.info.guest_size);
+    if (!early) {
+        scheduler.EndRendering();
+    }
 
     u64 in_offset = 0;
     const Buffer* in_buffer = buffer_cache.ObtainBufferForImage(image.info.guest_address,
                                                                 image.info.guest_size, &in_offset);
     // A tiled image the GPU can write as a storage image is detiled straight into it; the rest
     // are detiled into a buffer and copied in
-    if (tile_manager.DetileIntoImage(in_buffer, in_offset, image)) {
+    if (tile_manager.DetileIntoImage(in_buffer, in_offset, image, early)) {
         return;
     }
     u64 offset = 0;
     const Buffer* const buffer =
-        tile_manager.DetileImage(in_buffer, in_offset, image.info, &offset);
+        tile_manager.DetileImage(in_buffer, in_offset, image.info, &offset, early);
     for (VkBufferImageCopy& copy : image_copies) {
         copy.bufferOffset += offset;
     }
 
-    runtime.UploadImage(&image, buffer, image_copies.data(), static_cast<u32>(image_copies.size()));
+    runtime.UploadImage(&image, buffer, image_copies.data(), static_cast<u32>(image_copies.size()),
+                        early);
 }
 
 VkSampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp,

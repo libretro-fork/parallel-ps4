@@ -6,6 +6,7 @@
 #include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/early_use.h"
 #include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
@@ -39,6 +40,40 @@ public:
     void CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
                     const VkBufferCopy* copies, u32 num_copies);
 
+    /// CopyBuffer from a staging buffer the CPU has written into one of the game's: ahead of
+    /// all that is recorded for this submission, leaving an open pass be, when none of it has
+    /// used what is written. @is_page_table: @dst is not the game's memory but the table the
+    /// shaders that read by address go by, written here for the first time.
+    void UploadBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
+                      const VkBufferCopy* copies, u32 num_copies, bool is_page_table = false);
+
+    /// The commands recorded for this submission may use any of the game's memory (a shader
+    /// that reads by address): no upload goes ahead of them from here on
+    void MarkAllUsed();
+
+    /// They read [@offset, @offset + @size) of @buffer, where no barrier needs to know
+    void MarkUsed(const VideoCore::Buffer* buffer, u64 offset, u64 size);
+
+    /// Whether what the CPU wrote of @image can be uploaded ahead of all that is recorded for
+    /// this submission: none of it uses the image, and the GPU has no hand in its contents
+    bool CanUploadEarly(const VideoCore::Image* image) const;
+
+    /// The list that runs before the submission's others, after all earlier submissions. What
+    /// is recorded into it has its own barriers among itself; at its end all of it is seen by
+    /// what follows.
+    VkCommandBuffer EarlyCommandBuffer();
+
+    /// In that list: @image goes to @layout for @stage and @access, after what the list wrote
+    /// to a buffer for them
+    void EarlyTransit(VideoCore::Image* image, VkImageLayout layout, VkPipelineStageFlags2 stage,
+                      VkAccessFlags2 access);
+
+    /// In that list: what it wrote to buffers is there for a compute shader
+    void EarlyScratchBarrier();
+
+    /// @image has been written in that list: at its end it is ready to be sampled
+    void EarlyImageDone(VideoCore::Image* image);
+
     void FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32 value);
 
     void InlineData(VideoCore::Buffer* dst, u64 offset, u32 value);
@@ -47,9 +82,10 @@ public:
                  VkAccessFlags2 dst_access,
                  const VideoCore::SubresourceRange* subres_range = nullptr);
 
-    /// Copies @num_copies regions at @copies of @src into @dst
+    /// Copies @num_copies regions at @copies of @src into @dst; when @early in
+    /// EarlyCommandBuffer (CanUploadEarly)
     void UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
-                     const VkBufferImageCopy* copies, u32 num_copies);
+                     const VkBufferImageCopy* copies, u32 num_copies, bool early = false);
     /// Copies @num_copies regions at @copies of @src into @dst
     void DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                        const VkBufferImageCopy* copies, u32 num_copies);
@@ -104,6 +140,9 @@ public:
     void FlushBarriers();
 
 private:
+    /// The early list, if there is one, is about to end
+    void EndEarly();
+
     void MakeCurrent(const VideoCore::Buffer* handle);
 
 private:
@@ -129,6 +168,13 @@ private:
     static constexpr u32 MaxBarrierSampleLocs = 16;
     BarrierSampleLocs barrier_sample_locs[MaxBarrierSampleLocs];
     u32 num_barrier_sample_locs{};
+    /// What this submission's commands have used of the game's memory (UploadBuffer)
+    early_use_t early_use;
+    /// The submission EarlyCommandBuffer was last begun for
+    u64 early_tick{};
+    /// To go at the end of the early list: the images written in it
+    VideoCore::Image::Barriers early_barriers;
+    VideoCore::Image::Barriers early_transit;
     VkMemoryBarrier2 memory_barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
 };
 

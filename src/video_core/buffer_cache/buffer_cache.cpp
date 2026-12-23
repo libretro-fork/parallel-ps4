@@ -999,8 +999,8 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     }
 
     staging.Flush();
-    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer, copies.data(),
-                       static_cast<u32>(copies.size()));
+    runtime.UploadBuffer(staging.buffer, bda_pagetable_buffer, copies.data(),
+                         static_cast<u32>(copies.size()), true);
 }
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
@@ -1098,7 +1098,7 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
             copy.dstOffset -= arena->cpu_addr;
         }
         staging.Flush();
-        runtime.CopyBuffer(staging.buffer, arena, copies.data(), static_cast<u32>(copies.size()));
+        runtime.UploadBuffer(staging.buffer, arena, copies.data(), static_cast<u32>(copies.size()));
     }
     if (is_texel_buffer && !is_written) {
         return SynchronizeMemoryFromImage(arena, device_addr, size);

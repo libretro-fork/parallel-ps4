@@ -1196,6 +1196,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
     if (uses_dma) {
         buffer_cache.SynchronizeDmaBuffers();
+        runtime.MarkAllUsed();
     }
 
     return true;

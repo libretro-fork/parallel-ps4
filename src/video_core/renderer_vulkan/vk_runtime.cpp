@@ -106,6 +106,9 @@ Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
 
     memory_barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     memory_barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+
+    early_use_init(&early_use);
+    scheduler.SetSessionCallback([this] { EndEarly(); });
 }
 
 Runtime::~Runtime() {
@@ -147,6 +150,134 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* 
     }
 }
 
+VkCommandBuffer Runtime::EarlyCommandBuffer() {
+    const VkCommandBuffer cmdbuf = scheduler.UploadCommandBuffer();
+    const u64 tick = scheduler.CurrentTick();
+    if (early_tick == tick) {
+        return cmdbuf;
+    }
+    early_tick = tick;
+    // What earlier submissions do with the memory written here is done first. They end with
+    // such a barrier for what they tracked; this has the rest (memory read by address, the
+    // staging pool's scratch) too
+    VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmdbuf, &dependency);
+    return cmdbuf;
+}
+
+void Runtime::EndEarly() {
+    if (early_tick == 0) {
+        return;
+    }
+    early_tick = 0;
+    // All of the list for all of what follows, in one barrier
+    VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    dependency.imageMemoryBarrierCount = static_cast<u32>(early_barriers.size());
+    dependency.pImageMemoryBarriers = early_barriers.data();
+    vkCmdPipelineBarrier2(scheduler.UploadCommandBuffer(), &dependency);
+    early_barriers.clear();
+}
+
+bool Runtime::CanUploadEarly(const VideoCore::Image* image) const {
+    // A target may be drawn into again without a transition (the rasterizer's target memo),
+    // so it is not known to be unused; its contents are the GPU's in any case
+    return image->backing && image->tick_recorded != scheduler.CurrentTick() &&
+           image->info.num_samples == 1 && image->backing->num_samples == 1 &&
+           image->aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT && !image->usage.render_target &&
+           !image->usage.depth_target && !image->usage.storage &&
+           False(image->flags & VideoCore::ImageFlagBits::GpuModified);
+}
+
+void Runtime::EarlyTransit(VideoCore::Image* image, VkImageLayout layout,
+                           VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
+    const VkCommandBuffer cmdbuf = EarlyCommandBuffer();
+    image->tick_recorded = scheduler.CurrentTick();
+    early_transit.clear();
+    image->GetBarriers(early_transit, layout, access, stage);
+    VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+    barrier.dstStageMask = stage;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+    VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    dependency.imageMemoryBarrierCount = static_cast<u32>(early_transit.size());
+    dependency.pImageMemoryBarriers = early_transit.data();
+    vkCmdPipelineBarrier2(cmdbuf, &dependency);
+}
+
+void Runtime::EarlyScratchBarrier() {
+    // The scratch may be a piece the list has used before: the staging pool hands it out
+    // again when it is short of room, as it is only written and read in one go
+    VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+    VkDependencyInfo dependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(EarlyCommandBuffer(), &dependency);
+}
+
+void Runtime::EarlyImageDone(VideoCore::Image* image) {
+    // As the rasterizer binds a texture, so that binding it finds nothing to do
+    image->GetBarriers(early_barriers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_2_SHADER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+}
+
+void Runtime::MarkAllUsed() {
+    early_use_mark_all(&early_use, scheduler.CurrentTick());
+}
+
+void Runtime::MarkUsed(const VideoCore::Buffer* buffer, u64 offset, u64 size) {
+    // By the game's address, as two arenas can have the same memory behind them; the buffers
+    // that are not over the game's memory have none and are never uploaded to this way
+    if (buffer->CpuAddr() != 0) {
+        early_use_mark(&early_use, scheduler.CurrentTick(), buffer->CpuAddr() + offset, size);
+    }
+}
+
+void Runtime::UploadBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
+                           const VkBufferCopy* copies, u32 num_copies, bool is_page_table) {
+    const u64 tick = scheduler.CurrentTick();
+    // An address nothing is at: used only when anything may have been (MarkAllUsed)
+    bool is_used = num_copies == 0 || (is_page_table ? early_use_any(&early_use, tick, 0, 1) != 0
+                                                     : dst->CpuAddr() == 0);
+    for (u32 i = 0; i < num_copies && !is_used && !is_page_table; ++i) {
+        is_used = early_use_any(&early_use, tick, dst->CpuAddr() + copies[i].dstOffset,
+                                copies[i].size) != 0;
+    }
+    if (is_used) {
+        CopyBuffer(src, dst, copies, num_copies);
+        return;
+    }
+    const VkCommandBuffer cmdbuf = EarlyCommandBuffer();
+    instance.Mark(cmdbuf, "early buffer copy: to buffer of size, first offset, first size, copies",
+                  dst->SizeBytes(), copies[0].dstOffset, copies[0].size,
+                  static_cast<size_t>(num_copies));
+    vkCmdCopyBuffer(cmdbuf, src->Handle(), dst->Handle(), num_copies, copies);
+    // One more upload to the same place comes after what is drawn with this one
+    for (u32 i = 0; i < num_copies; ++i) {
+        MarkUsed(dst, copies[i].dstOffset, copies[i].size);
+    }
+}
+
 void Runtime::FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32 value) {
     scheduler.EndRendering();
 
@@ -181,6 +312,7 @@ void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
 bool Runtime::Transit(VideoCore::Image* image, VkImageLayout dst_layout,
                       VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access,
                       const VideoCore::SubresourceRange* subres_range) {
+    image->tick_recorded = scheduler.CurrentTick();
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());
     image->GetBarriers(image_barriers, dst_layout, dst_access, dst_stage, subres_range);
     if (image->sample_locs_grid && image_barriers.size() != prev_num_barriers &&
@@ -213,7 +345,23 @@ bool Runtime::Transit(VideoCore::Image* image, VkImageLayout dst_layout,
 }
 
 void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
-                          const VkBufferImageCopy* copies, u32 num_copies) {
+                          const VkBufferImageCopy* copies, u32 num_copies, bool early) {
+    if (early) {
+        EarlyTransit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                     VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkCommandBuffer cmdbuf = EarlyCommandBuffer();
+        instance.Mark(cmdbuf,
+                      "early buffer to image: image at, size, w|h<<16|d<<32, copies|buffer size<<8",
+                      dst->info.guest_address, dst->info.guest_size,
+                      u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
+                          u64(dst->info.size.depth) << 32,
+                      u64(num_copies) | u64(src->SizeBytes()) << 8);
+        vkCmdCopyBufferToImage(cmdbuf, src->Handle(), dst->GetImage(),
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_copies, copies);
+        EarlyImageDone(dst);
+        dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+        return;
+    }
     SetBackingSamples(dst, dst->info.num_samples, false);
     scheduler.EndRendering();
 
@@ -777,6 +925,8 @@ void Runtime::CopyDepthToFrame(VideoCore::Image* src, VkImage dst) {
 
 void Runtime::DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage motion_image,
                          VkImageView motion_view) {
+    // It reads the draws' index buffers again, which are the game's
+    MarkAllUsed();
     scheduler.EndRendering();
     const VkImageLayout layout = depth->info.props.has_stencil
                                      ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
@@ -1051,6 +1201,7 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
                            VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access) {
     MakeCurrent(handle);
+    MarkUsed(handle, offset, size);
 
     const Interval range = {
         .start = offset,
