@@ -1066,6 +1066,15 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=addre
     -o "$OUT/frame_notes_test" -lpthread -lm
 rm -rf "$OUT/frame_notes_dir" && mkdir -p "$OUT/frame_notes_dir"
 "$OUT/frame_notes_test" "$OUT/frame_notes_dir"
+# The logs kept of earlier runs: the one before, and the last that ended badly
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/log_keep_test.c src/common/logging/log_keep.c \
+    $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+    $L/compat/compat_strl.c $L/compat/compat_strcasestr.c $L/string/stdstring.c $L/string/rstrtod.c \
+    $L/encodings/encoding_utf.c $L/time/rtime.c $L/file/retro_dirent.c $L/features/features_cpu.c \
+    -o "$OUT/log_keep_test" -lpthread -lm
+rm -rf "$OUT/log_keep_dir" && mkdir -p "$OUT/log_keep_dir"
+"$OUT/log_keep_test" "$OUT/log_keep_dir"
 # A read at an offset of a stream, positional where the stream has it (common/stream_read_at.h)
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
     -Isrc -I$L/include libretro/tests/stream_read_at_test.c \

@@ -23,6 +23,7 @@
 #include <retro_atomic.h>
 #include "common/combiner.h"
 #include "common/logging/log.h"
+#include "common/logging/log_keep.h"
 #include "common/path_util.h"
 #include "common/quick_exit.h"
 #include "common/run_once.h"
@@ -189,18 +190,9 @@ RFILE* OpenFile(const char* path, bool truncate) {
     if (dir[0] != '\0') {
         path_mkdir(dir);
     }
-    // A log started anew keeps the one before it as "<name>.prev<ext>": a run that ended badly
-    // then still has its log after the next run
+    // A log started anew keeps the one before it, and the last that ended badly
     if (truncate) {
-        char prev[MAX_RECORD];
-        const char* const ext = path_get_extension(path);
-        const size_t stem = ext[0] ? static_cast<size_t>(ext - path) - 1 : strlen(path);
-        snprintf(prev, sizeof(prev), "%.*s.prev%s%s", static_cast<int>(stem), path,
-                 ext[0] ? "." : "", ext);
-        if (path_is_valid(path)) {
-            filestream_delete(prev);
-            filestream_rename(path, prev);
-        }
+        log_keep_rotate(path);
     }
     // Appending opens the file as it is; a missing one is created.
     RFILE* file =
