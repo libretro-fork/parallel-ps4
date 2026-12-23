@@ -11,8 +11,9 @@
  * buffer, only what the draw reads of it; its tables are written and it is recorded.
  *
  * A texture that has been drawn into is sampled where it was drawn; one that is only in the
- * game's memory is made from there (d3d12_textures.h). Draws whose shaders write buffers or
- * images are left out.
+ * game's memory is made from there (d3d12_textures.h). Memory that shaders write has buffers
+ * of its own (d3d12_buffers.h), and an image they write is a target or a texture that they
+ * can. Dispatches are made here too, of the same parts.
  *
  * The drawing thread's. It has a view of the device of its own (d3d12_device_share). Nothing
  * is allocated as draws are made but a target or a pipeline met for the first time. */
@@ -21,6 +22,7 @@
 #define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
 
 #include "video_core/amdgpu/viewports.h"
+#include "video_core/renderer_d3d12/d3d12_buffers.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_descriptors.h"
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
@@ -39,6 +41,7 @@ typedef struct d3d12_draw_buffer {
     const void* data;
     uint32_t bytes;
     uint32_t is_host; /* it is the core's own, not the game's memory: read as it is */
+    uint32_t is_gds;  /* it is the emulated GPU's data store, all of it (d3d12_draws_gds) */
 } d3d12_draw_buffer_t;
 
 /* A texture a stage samples, as its descriptor has it. What was drawn into at its address is
@@ -49,9 +52,10 @@ typedef struct d3d12_draw_image {
     uint32_t height;
     uint16_t format;       /* DXGI_FORMAT */
     uint8_t number_format; /* the emulated GPU's */
-    uint8_t first_mip;
+    uint8_t first_mip;     /* the one that is written, for an image shaders write */
     uint8_t mip_count;
-    uint8_t reserved[3];
+    uint8_t is_plain; /* it has one level and one layer, and no depth */
+    uint8_t reserved[2];
     uint16_t first_layer;
     uint16_t layer_count;
     uint64_t words[4];         /* the descriptor itself */
@@ -124,13 +128,22 @@ typedef struct d3d12_draw {
     uint32_t first_instance;
 } d3d12_draw_t;
 
+/* A dispatch */
+typedef struct d3d12_dispatch {
+    uint64_t shader_hash;
+    d3d12_draw_stage_t stage;
+    uint32_t groups[3];
+    /* Where the three are, when they are not known until the GPU gets there; 0: in groups */
+    uint64_t groups_address;
+} d3d12_dispatch_t;
+
 /* What became of a draw. Those from D3D12_DRAW_SPECIAL on are the caller's to find, from the
  * registers and the shader front, and say (d3d12_draws_left_out). */
 #define D3D12_DRAWN 0
 #define D3D12_DRAW_NOTHING 1         /* it draws nothing: no vertices, every face culled */
 #define D3D12_DRAW_PIPELINE_WAITED 2 /* its pipeline is being made */
 #define D3D12_DRAW_PIPELINE_FAILED 3
-#define D3D12_DRAW_WRITES 4          /* its shaders write buffers or images */
+#define D3D12_DRAW_GPU_INDICES 4     /* indices a shader made, to be made anew by the CPU */
 #define D3D12_DRAW_TURNED 5          /* its viewports are not all the way up its shader draws */
 #define D3D12_DRAW_NO_TARGET 6       /* the device makes none of its targets */
 #define D3D12_DRAW_TOO_LARGE 7       /* it reads more than the upload buffer holds */
@@ -176,6 +189,19 @@ typedef struct d3d12_draws {
     d3d12_draw_state_t state;
     /* What is in the game's memory alone; with no host, none is read (d3d12_draws_textures) */
     d3d12_textures_t textures;
+    d3d12_buffers_t buffers;
+    uint64_t gds; /* what the data store is known by; 0: there is none */
+    ID3D12CommandSignature* dispatch_signature;
+    /* The images the draw or dispatch writes */
+    struct {
+        d3d12_image_t* image;
+        uint16_t first_layer;
+        uint16_t layer_count;
+        uint8_t mip;
+        uint8_t is_apart; /* other levels of it are sampled at the same time */
+    } written_images[DXIL_EMIT_IMAGES_MAX];
+    uint32_t written_image_count;
+    int writes; /* it writes a buffer or an image */
     /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
      * it is made): memcpy. */
     void (*copy)(void* to, uint64_t address, uint64_t size);
@@ -198,6 +224,7 @@ typedef struct d3d12_draws {
     uint16_t show_format;
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
+    uint32_t dispatch_results[D3D12_DRAW_RESULTS];
 } d3d12_draws_t;
 
 /* @device is the presenter's. @show_format: the DXGI format d3d12_draws_show draws into.
@@ -214,12 +241,27 @@ void d3d12_draws_destroy(d3d12_draws_t* draws);
  * stay while a pipeline may be made of them. */
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
 
+/* A dispatch, the same */
+int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch);
+void d3d12_draws_dispatch_left_out(d3d12_draws_t* draws, int result);
+
+/* The emulated GPU's data store, @bytes of it, nought: known by @memory, which is not read */
+int d3d12_draws_gds(d3d12_draws_t* draws, const void* memory, uint32_t bytes);
+
+/* The emulated GPU's own fills and copies, of the game's memory or the data store (as it is
+ * known), where shaders have a hand in either end; the caller does them in memory too, but for
+ * a copy this returns 0 for: what is copied is not in memory. */
+void d3d12_draws_fill(d3d12_draws_t* draws, uint64_t address, uint32_t bytes, uint32_t value);
+int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t bytes);
+
 /* A draw the caller found it cannot describe is counted: @result, D3D12_DRAW_SPECIAL or on */
 void d3d12_draws_left_out(d3d12_draws_t* draws, int result);
 
 /* The GPU wrote the memory at @address by itself, or a shader did: where that is what the
  * console knows of a target's tiles, the target is cleared by it. Returns whether it is. */
 int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address);
+/* Whether any target has its tiles described somewhere */
+int d3d12_draws_has_meta(const d3d12_draws_t* draws);
 /* Whether a target's tiles are described at @address */
 int d3d12_draws_is_meta(const d3d12_draws_t* draws, uint64_t address);
 

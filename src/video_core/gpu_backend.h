@@ -253,6 +253,7 @@ gpu_presenter_t* gpu_vk_presenter_create(void* liverpool);
  * may be called from the thread that presents. */
 struct d3d12_device; /* video_core/renderer_d3d12/d3d12_device.h */
 struct d3d12_draw;   /* video_core/renderer_d3d12/d3d12_draws.h */
+struct d3d12_dispatch;
 struct d3d12_textures_host; /* video_core/renderer_d3d12/d3d12_textures.h */
 
 /* What becomes of a stretch of the game's memory (gpu_d3d12_host_t's memory_changes) */
@@ -304,6 +305,8 @@ typedef struct gpu_d3d12_host {
     /* The draw of the registers as they stand, into @draw (all nought): D3D12_DRAWN, or why
      * it cannot be made (a D3D12_DRAW_*). What it points at stays until the next. */
     int (*describe_draw)(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset);
+    /* The dispatch of the registers, the same, into @dispatch */
+    int (*describe_dispatch)(struct d3d12_dispatch* dispatch);
     /* The addresses of the buffers the dispatch of the registers writes, up to @room, when it
      * does no more than fill them and reads none @is_meta(@ctx) knows; else none */
     uint32_t (*describe_fill)(uint64_t* addresses, uint32_t room,

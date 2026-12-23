@@ -2093,6 +2093,9 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
                 out.bytes = sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES;
                 out.is_host = 1;
             }
+        } else if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
+            out.bytes = 64_KB;
+            out.is_gds = 1;
         } else if (!desc.IsSpecial()) {
             const AmdGpu::Buffer vsharp = desc.GetSharp(info);
             if (vsharp.base_address != 0 && vsharp.GetSize() != 0) {
@@ -2134,6 +2137,12 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
         out.first_layer = static_cast<u16>(tsharp.base_array);
         out.layer_count = static_cast<u16>(tsharp.NumViewLayers(desc.is_array));
         out.address = tsharp.Address();
+        if (desc.is_written &&
+            desc.mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
+            out.first_mip = static_cast<u8>(out.first_mip + desc.constant_mip_index);
+        }
+        out.is_plain = tsharp.NumLevels() == 1 && tsharp.NumLayers() == 1 &&
+                       tsharp.GetBaseType() != AmdGpu::ImageType::Color3D;
         out.width = static_cast<u32>(tsharp.width) + 1;
         out.height = static_cast<u32>(tsharp.height) + 1;
         out.format = static_cast<u16>(format.format);
@@ -2418,6 +2427,30 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     return D3D12_DRAWN;
 }
 
+static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
+    Vulkan::PipelineCache& front = *d3d12_front.cache;
+    while (!front.RefreshComputeStage()) {
+        if (!front.StagePending()) {
+            return D3D12_DRAW_STAGES;
+        }
+        front.WaitForStages();
+    }
+    const Shader::Info& info = *front.StageInfo(0);
+    const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
+    const AmdGpu::ComputeProgram& program = d3d12_front.gpu->GetCsRegs();
+    d3d12_draw_stage_t& stage = dispatch->stage;
+    stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(0));
+    if (!stage.shader || !D3D12StageResources(regs, info, d3d12_front.buffers[0], &stage) ||
+        !D3D12StageTextures(regs, info, d3d12_front.images[0], d3d12_front.samplers[0], &stage)) {
+        return D3D12_DRAW_SHADER_REFUSED;
+    }
+    dispatch->shader_hash = front.ComputeStageHash();
+    dispatch->groups[0] = program.dim_x;
+    dispatch->groups[1] = program.dim_y;
+    dispatch->groups[2] = program.dim_z;
+    return D3D12_DRAWN;
+}
+
 /// What a dispatch clears of what the console keeps of its targets' tiles, as the Vulkan
 /// renderer tells it (Rasterizer::IsComputeMetaClear)
 static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
@@ -2451,13 +2484,13 @@ static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
 }
 
 static const gpu_d3d12_host_t d3d12_host = {
-    D3D12TakeGameSize,     D3D12DefaultSize,         D3D12SetGameSize,     D3D12AcquireFrameSlot,
-    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot,    D3D12PushFrame,       D3D12FramesNotShared,
-    D3D12FramesWanted,     D3D12FrontendAdapter,     D3D12GameSizePending, D3D12FrameImages,
-    D3D12ShareImages,      D3D12FramesShared,        D3D12AcquireImage,    D3D12PushImage,
-    D3D12DrawsStart,       D3D12DrawsStop,           D3D12DescribeDraw,    D3D12DescribeFill,
-    D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host, D3D12MemoryChanges,
-    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped,
+    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize,         D3D12AcquireFrameSlot,
+    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,           D3D12FramesNotShared,
+    D3D12FramesWanted,     D3D12FrontendAdapter,  D3D12GameSizePending,     D3D12FrameImages,
+    D3D12ShareImages,      D3D12FramesShared,     D3D12AcquireImage,        D3D12PushImage,
+    D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,        D3D12DescribeDispatch,
+    D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
+    D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for
@@ -2475,7 +2508,7 @@ static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
     Core::Memory::Instance()->SetRasterizer(rasterizer);
     LOG_INFO(Render, "%s",
              gpu_d3d12_presenter_draws(made)
-                 ? "The Direct3D 12 renderer: what compute shaders make is not drawn yet"
+                 ? "The Direct3D 12 renderer: indirect draws and some effects are not drawn yet"
                  : "The Direct3D 12 renderer: it cannot draw here, the picture is black");
     return made;
 }

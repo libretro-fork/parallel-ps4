@@ -12,6 +12,7 @@
 typedef struct d3d12_pipeline_job {
     mpsc_stack_node_t node; /* first: a node is its job */
     d3d12_pipeline_cache_entry_t* entry;
+    int is_compute; /* of the first shader alone */
     d3d12_pipeline_key_t key;
     const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
     d3d12_pipeline_t pipeline;
@@ -39,6 +40,11 @@ static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipel
     unsigned i;
     for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
         d3d12_shader_stage(job->shaders[i], &shaders[i]);
+    }
+    if (job->is_compute) {
+        job->result = d3d12_pipeline_create_compute(&job->pipeline, maker->device, &shaders[0],
+                                                    NULL, &maker->scratch);
+        return;
     }
     if (vertex && !job->shaders[D3D12_PIPELINE_STAGE_GEOMETRY] &&
         !job->shaders[D3D12_PIPELINE_STAGE_HULL]) {
@@ -155,6 +161,7 @@ int d3d12_pipeline_maker_ask(d3d12_pipeline_maker_t* maker, d3d12_pipeline_cache
     }
     job->entry = entry;
     job->key = entry->key;
+    job->is_compute = entry->is_compute;
     for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
         job->shaders[i] = shaders[i];
     }

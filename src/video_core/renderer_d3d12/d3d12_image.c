@@ -336,6 +336,9 @@ void d3d12_image_view_written(const d3d12_image_t* image, d3d12_device_t* device
         desc.Texture1DArray.MipSlice = view->first_mip;
         desc.Texture1DArray.FirstArraySlice = view->first_layer;
         desc.Texture1DArray.ArraySize = view->layer_count;
+    } else if (view->view_kind == D3D12_IMAGE_VIEW_2D && view->first_layer == 0) {
+        desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        desc.Texture2D.MipSlice = view->first_mip;
     } else {
         desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
         desc.Texture2DArray.MipSlice = view->first_mip;

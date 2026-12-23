@@ -76,6 +76,8 @@ typedef struct d3d12_texture {
     uint8_t is_dirty;    /* written since it was read */
     uint8_t is_doubtful; /* something was written in a page it shares */
     uint8_t is_refused;  /* the device makes no such image, or the upload buffer is too small */
+    uint8_t is_written;  /* by shaders: made so that they can, and theirs since */
+    uint32_t written_number; /* the draw or dispatch that last did */
     uint64_t edge_hash;  /* of its bytes in the pages it shares */
 } d3d12_texture_t;
 
@@ -108,6 +110,11 @@ typedef struct d3d12_textures {
     uint64_t budget;      /* what they are kept under */
     uint32_t uploads;     /* textures read since the start */
     int unaligned_blocks; /* the device takes compressed images of any size */
+    uint32_t written_count; /* textures shaders have written, since the start */
+    /* Told of what d3d12_textures_update is told of, and of pages watched no more: for others
+     * that watch the same memory. May be NULL. */
+    void (*tell)(void* ctx, uint64_t address, uint64_t size, int is_gone);
+    void* tell_ctx;
 } d3d12_textures_t;
 
 /* @budget: bytes of images kept while they are not used. Returns 0 if out of memory. */
@@ -128,10 +135,16 @@ void d3d12_textures_update(d3d12_textures_t* textures);
 /* The image of the descriptor @words, holding what the game's memory does: what has to be
  * copied for that is recorded on @list. NULL when there is none, or with *@needs_submit set
  * when the batch has to be given to the GPU first; then it goes on from there when asked
- * again. */
+ * again. @written_number: the draw or dispatch that will write it, for an image shaders can
+ * write; 0 for one that is only read. What they wrote is what is read, by any descriptor of the
+ * same picture, until the game writes the memory. */
 d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  const uint64_t words[4], uint32_t frame, int* needs_submit);
+                                  const uint64_t words[4], uint32_t frame, uint32_t written_number,
+                                  int* needs_submit);
+
+/* The last draw or dispatch that wrote a texture at @address; 0 for none */
+uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address);
 
 /* The batch being recorded was given to the GPU, which is done with it at @mark */
 void d3d12_textures_commit(d3d12_textures_t* textures, uint64_t mark);

@@ -570,8 +570,8 @@ the held/busy protocol do not change.
    show. The test (`d3d12_draws_test.c`, drawn on the wine rig) describes draws and compares
    every pixel.
 
-   What it does not do: written buffers and images, and an instance's number with an offset.
-   Such draws are left out and counted by reason. Two targets of different sizes or formats at one address are two images with nothing shared.
+   What it does not do: an instance's number with an offset. Such draws are left out and
+   counted by reason. Two targets of different sizes or formats at one address are two images with nothing shared.
 
    **In the tree, a game's draws described.** The front is made for this renderer when its
    device is (`D3D12DrawsStart`, `liverpool.cpp`): its modules are the translated program as
@@ -639,7 +639,32 @@ the held/busy protocol do not change.
    Also left out, and counted: the console's own passes over its targets (resolves,
    decompressions, copies).
 
-   **To do, in that order:** written buffers, images and dispatches; the warm-up from the
+   **In the tree, dispatches, and what shaders write.** A dispatch is described
+   (`d3d12_dispatch_t`) and made as a draw is, of the same tables; its size can be what a
+   shader wrote. It waits for its pipeline, as what it makes is often made once.
+
+   *Buffers* (`d3d12_buffers.c`, C89). What a shader writes gets a buffer of the GPU's own the
+   first time, a page's multiple; stretches that overlap become one. From then on whatever
+   reads any of it reads that: shaders, vertices, indices, a dispatch's size, the emulated
+   GPU's copies. Beside each is what the game's memory held when last looked at. A page the
+   game writes (they are watched, as textures' are) is compared with that, and only the words
+   that changed go to the GPU, so what shaders wrote beside them stays. A value written over
+   with the one the game had there before is not seen; the emulated GPU's own fills, which is
+   how games mostly do that, are made on the GPU as well. The global data store is such a
+   buffer too. A draw that reads and writes one buffer reads a copy of it.
+
+   *Images.* One of a single picture is a target (made so that shaders can write it, the first
+   time they do), so it can be drawn into and sampled as before. One with levels, layers or
+   depth is a texture; a level can be made from the one before in one dispatch. Neither is
+   written through the sRGB curve.
+
+   Not done: what shaders wrote is not brought back to the game's memory; a texture is not
+   untiled from memory shaders wrote; a single picture a shader writes only part of starts as
+   nought, not as what memory has; a buffer written from an address that is not a multiple of
+   16 is not written; a target drawn into over a texture with levels that a shader wrote does
+   not have what was in it.
+
+   **To do, in that order:** indirect draws; the warm-up from the
    records; the buffer arenas; untiling on the GPU, once there are dispatches.
 8. The host passes in DXIL.
 

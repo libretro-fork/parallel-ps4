@@ -9,6 +9,7 @@
 #include <encodings/xxh3.h>
 
 #include "video_core/amdgpu/detile.h"
+#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 /* What is watched, at the least */
 #define D3D12_TEXTURES_PAGE ((uint64_t)4096)
@@ -179,6 +180,9 @@ static void d3d12_textures_unwatch(d3d12_textures_t* textures, uint32_t number) 
         return;
     }
     textures->host->watch(begin, end - begin, 0);
+    if (textures->tell) {
+        textures->tell(textures->tell_ctx, begin, end - begin, 0);
+    }
     for (i = 0; i < textures->count; i++) {
         if (textures->begins[i] < end && textures->ends[i] > begin) {
             textures->textures[i].is_dirty = 1;
@@ -193,6 +197,9 @@ void d3d12_textures_update(d3d12_textures_t* textures) {
         const uint64_t end = write.address + write.size;
         const uint64_t page = write.address & ~(D3D12_TEXTURES_PAGE - 1);
         const uint64_t page_end = (end + D3D12_TEXTURES_PAGE - 1) & ~(D3D12_TEXTURES_PAGE - 1);
+        if (textures->tell) {
+            textures->tell(textures->tell_ctx, write.address, write.size, (int)write.is_gone);
+        }
         for (i = 0; i < textures->count; i++) {
             if (textures->begins[i] >= page_end || textures->ends[i] <= page) {
                 continue;
@@ -211,6 +218,9 @@ void d3d12_textures_update(d3d12_textures_t* textures) {
         retro_atomic_exchange_int(&textures->writes_lost, 0) != 0) {
         for (i = 0; i < textures->count; i++) {
             textures->textures[i].is_dirty = 1;
+        }
+        if (textures->tell) {
+            textures->tell(textures->tell_ctx, 0, ~(uint64_t)0, 0);
         }
     }
 }
@@ -311,7 +321,11 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
         return 0; /* not there yet: looked for again the next time */
     }
     if (!texture->image.resource) {
-        if (!d3d12_image_create(&texture->image, device, &desc->image)) {
+        d3d12_image_desc_t made = desc->image;
+        if (texture->is_written) {
+            made.usage |= D3D12_IMAGE_WRITTEN | D3D12_IMAGE_MUTABLE;
+        }
+        if (!d3d12_image_create(&texture->image, device, &made)) {
             texture->is_refused = 1;
             return 0;
         }
@@ -345,6 +359,66 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
     return 1;
 }
 
+/* Whether shaders wrote what @desc describes into @texture: the same picture under another
+ * number format, or fewer of its levels */
+static int d3d12_textures_is_picture(const d3d12_texture_t* texture,
+                                     const d3d12_texture_desc_t* desc) {
+    const d3d12_image_desc_t* const have = &texture->desc.image;
+    const d3d12_image_desc_t* const want = &desc->image;
+    return texture->is_written && have->width == want->width && have->height == want->height &&
+           have->dimensions == want->dimensions && have->mip_count >= want->mip_count &&
+           have->depth_or_layers >= want->depth_or_layers &&
+           liverpool_d3d12_typeless_format((DXGI_FORMAT)have->format) ==
+               liverpool_d3d12_typeless_format((DXGI_FORMAT)want->format) &&
+           texture->desc.is_tiled == desc->is_tiled;
+}
+
+/* The texture is made one that shaders can write, with what it holds */
+static int d3d12_textures_make_written(d3d12_textures_t* textures, d3d12_device_t* device,
+                                       ID3D12GraphicsCommandList* list, uint32_t number) {
+    d3d12_texture_t* const texture = &textures->textures[number];
+    d3d12_image_desc_t desc = texture->image.desc;
+    d3d12_image_t made;
+    uint32_t i;
+    if (!(desc.usage & D3D12_IMAGE_WRITTEN)) {
+        desc.usage |= D3D12_IMAGE_WRITTEN | D3D12_IMAGE_MUTABLE;
+        if (textures->retired_count == D3D12_TEXTURES_RETIRED ||
+            !d3d12_image_create(&made, device, &desc)) {
+            return 0;
+        }
+        d3d12_image_transition(&texture->image, list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        d3d12_image_transition(&made, list, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyResource(list, made.resource, texture->image.resource);
+        textures->retired[textures->retired_count].resource = texture->image.resource;
+        textures->retired[textures->retired_count].mark = 0;
+        textures->retired_count++;
+        texture->image = made;
+    }
+    if (!texture->is_written || texture->written_number == 0) {
+        texture->is_written = 1;
+        textures->written_count++;
+        /* Others made of the same memory hold what is there no more */
+        for (i = 0; i < textures->count; i++) {
+            if (i != number && textures->begins[i] == texture->desc.address &&
+                textures->ends[i] != 0) {
+                d3d12_textures_drop(textures, i);
+            }
+        }
+    }
+    return 1;
+}
+
+uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address) {
+    uint32_t last = 0;
+    uint32_t i;
+    for (i = 0; textures->written_count != 0 && i < textures->count; i++) {
+        if (textures->begins[i] == address && textures->textures[i].written_number > last) {
+            last = textures->textures[i].written_number;
+        }
+    }
+    return last;
+}
+
 /* The place of the texture @desc describes, taken for it if it has none */
 static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_texture_desc_t* desc,
                                      uint32_t frame) {
@@ -353,7 +427,8 @@ static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_tex
     uint32_t i;
     for (i = 0; i < textures->count; i++) {
         if (textures->begins[i] == desc->address && textures->ends[i] != 0 &&
-            memcmp(&textures->textures[i].desc, desc, sizeof(*desc)) == 0) {
+            (memcmp(&textures->textures[i].desc, desc, sizeof(*desc)) == 0 ||
+             d3d12_textures_is_picture(&textures->textures[i], desc))) {
             return i;
         }
         if (textures->ends[i] == 0) {
@@ -382,7 +457,8 @@ static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_tex
 
 d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  const uint64_t words[4], uint32_t frame, int* needs_submit) {
+                                  const uint64_t words[4], uint32_t frame, uint32_t written_number,
+                                  int* needs_submit) {
     d3d12_texture_words_t* const known =
         &textures->words[xxh3_64(words, 32, 0) & (D3D12_TEXTURES_WORDS - 1u)];
     d3d12_texture_t* texture = NULL;
@@ -427,8 +503,18 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
     if (texture->is_doubtful && !texture->is_dirty && !d3d12_textures_is_same(textures, texture)) {
         texture->is_dirty = 1;
     }
+    if (written_number != 0 && !texture->image.resource) {
+        texture->is_written = 1; /* made so at once */
+    }
     if (!d3d12_textures_fill(textures, device, list, stream, texture, needs_submit)) {
         return NULL;
+    }
+    if (written_number != 0) {
+        if (!d3d12_textures_make_written(textures, device, list,
+                                         (uint32_t)(texture - textures->textures))) {
+            return NULL;
+        }
+        texture->written_number = written_number;
     }
     return &texture->image;
 }

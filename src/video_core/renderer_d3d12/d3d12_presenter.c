@@ -7,9 +7,10 @@
  * The rasterizer has each draw described by the core's C++ (gpu_d3d12_host_t) and makes it
  * (d3d12_draws.c): geometry with its shaders, constants and textures. It is told of the
  * game's memory as it comes and goes and when what is watched of it is written.
- * Dispatches are not done, but for those that only clear a target's metadata, which clear
- * the target. What the emulated GPU does to the game's memory by itself (fills, copies, work
- * kept in order with the draws, occlusion counters) it does on the CPU. The presenter shows
+ * Dispatches are made the same way, but for those that only clear a target's metadata, which
+ * clear the target. What the emulated GPU does to the game's memory by itself (fills, copies,
+ * work kept in order with the draws, occlusion counters) it does on the CPU, and fills and
+ * copies on the GPU too where shaders write the memory. The presenter shows
  * what was drawn into the buffer the game shows, black when nothing was; the overlays come
  * with the next steps (docs/d3d12_renderer.md).
  *
@@ -74,6 +75,7 @@ typedef struct d3d12_presenter {
     uint8_t gds[D3D12_PRESENTER_GDS_BYTES];
     /* The game's draws; NULL when none are made */
     d3d12_draws_t* draws;
+    d3d12_dispatch_t dispatch;
     d3d12_draw_t draw;
     int drew; /* since the last submission */
     d3d12_descriptor_pool_t picture_views;
@@ -146,27 +148,53 @@ static int d3d12_presenter_is_meta(void* ctx, uint64_t address) {
     return d3d12_draws_is_meta((const d3d12_draws_t*)ctx, address);
 }
 
-/* Of the dispatches those that clear a target by what the console keeps of its tiles */
+/* The dispatch of the registers; its groups are at @groups_address, if that is not 0 */
+static void d3d12_presenter_dispatch(d3d12_presenter_t* presenter, uint64_t groups_address) {
+    d3d12_dispatch_t* const dispatch = &presenter->dispatch;
+    int result;
+    memset(dispatch, 0, sizeof(*dispatch));
+    result = presenter->host->describe_dispatch(dispatch);
+    if (result != D3D12_DRAWN) {
+        d3d12_draws_dispatch_left_out(presenter->draws, result);
+        return;
+    }
+    dispatch->groups_address = groups_address;
+    d3d12_draws_dispatch(presenter->draws, dispatch);
+    presenter->drew = 1;
+}
+
+/* A dispatch, or, by what it does, a clear of a target: some fill what the console keeps of a
+ * target's tiles */
 static void gpu_d3d12_rasterizer_dispatch_direct(gpu_rasterizer_t* r) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     uint64_t addresses[8];
     uint32_t count;
     uint32_t i;
+    int cleared = 0;
     if (!presenter->draws) {
         return;
     }
-    count = presenter->host->describe_fill(addresses, 8, d3d12_presenter_is_meta, presenter->draws);
+    /* Looked at for that only when there is a target it could clear */
+    count = d3d12_draws_has_meta(presenter->draws)
+                ? presenter->host->describe_fill(addresses, 8, d3d12_presenter_is_meta,
+                                                 presenter->draws)
+                : 0;
     for (i = 0; i < count; i++) {
-        d3d12_draws_written(presenter->draws, addresses[i]);
+        cleared |= d3d12_draws_written(presenter->draws, addresses[i]);
     }
+    if (cleared) {
+        return; /* the target is cleared: what describes its tiles is not looked at */
+    }
+    d3d12_presenter_dispatch(presenter, 0);
 }
 
 static void gpu_d3d12_rasterizer_dispatch_indirect(gpu_rasterizer_t* r, uint64_t address,
                                                    uint32_t offset, uint32_t size) {
-    (void)r;
-    (void)address;
-    (void)offset;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     (void)size;
+    if (presenter->draws) {
+        d3d12_presenter_dispatch(presenter, address + offset);
+    }
 }
 
 static void gpu_d3d12_rasterizer_marker_begin(gpu_rasterizer_t* r, const char* text,
@@ -200,6 +228,11 @@ static void gpu_d3d12_rasterizer_fill_buffer(gpu_rasterizer_t* r, uint64_t addre
             num_bytes > D3D12_PRESENTER_GDS_BYTES - address) {
             return;
         }
+        if (presenter->draws) {
+            d3d12_draws_fill(presenter->draws, (uint64_t)(uintptr_t)(presenter->gds + address),
+                             num_bytes, value);
+            presenter->drew = 1;
+        }
         for (i = 0; i + 4 <= num_bytes; i += 4) {
             memcpy(presenter->gds + address + i, &value, 4);
         }
@@ -207,6 +240,8 @@ static void gpu_d3d12_rasterizer_fill_buffer(gpu_rasterizer_t* r, uint64_t addre
     }
     if (presenter->draws) {
         d3d12_draws_written(presenter->draws, address);
+        d3d12_draws_fill(presenter->draws, address, num_bytes, value);
+        presenter->drew = 1;
     }
     for (i = 0; i + 4 <= num_bytes; i += 4) {
         memcpy((void*)(uintptr_t)(address + i), &value, 4);
@@ -229,6 +264,13 @@ static void gpu_d3d12_rasterizer_copy_buffer(gpu_rasterizer_t* r, uint64_t dst, 
             return;
         }
         from = presenter->gds + src;
+    }
+    if (presenter->draws) {
+        presenter->drew = 1;
+        if (!d3d12_draws_copy(presenter->draws, (uint64_t)(uintptr_t)to, (uint64_t)(uintptr_t)from,
+                              num_bytes)) {
+            return; /* it is the GPU's: what memory has there is older */
+        }
     }
     memmove(to, from, num_bytes);
 }
@@ -766,6 +808,7 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
                 /* Without room for them they read as nought, and the rest is drawn */
                 d3d12_draws_textures(presenter->draws, host->textures);
             }
+            d3d12_draws_gds(presenter->draws, presenter->gds, D3D12_PRESENTER_GDS_BYTES);
             return;
         }
         d3d12_draws_destroy(presenter->draws);

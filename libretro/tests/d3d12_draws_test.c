@@ -11,6 +11,9 @@
  * large constants, more than the upload buffer holds; the picture shown in another format.
  * Textures of the game's memory: in rows and in tiles, blocks, levels, layers, more than
  * the upload buffer holds; read again when the game has written them and not otherwise.
+ * Dispatches: buffers written, more than once, read again by dispatches, copies, vertices,
+ * indices and as a dispatch's size; images written, whole and a level of one at a time, and
+ * what the game writes beside what the GPU wrote.
  * And what is left out: a draw whose pipeline is being made, and one whose viewport is the
  * other way up.
  *
@@ -171,6 +174,64 @@ static void build_sampling_program(void) {
         set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0,
             INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i))), i);
     }
+}
+
+static dxil_ir_value_t thread_id(unsigned way) {
+    return INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                    ATTRIBUTE(DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID), U32(way)));
+}
+
+/* Each word of buffer 1 has the word of buffer 0 added to it: 64 a group */
+static void build_adding_program(void) {
+    dxil_ir_value_t at;
+    dxil_ir_value_t sum;
+    program_begin(DXIL_SHADER_COMPUTE);
+    program.group_size[0] = 64;
+    program.group_size[1] = program.group_size[2] = 1;
+    at = thread_id(0);
+    sum = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2,
+                   INST(add(DXIL_IR_OP_LoadBufferU32, DXIL_IR_TYPE_U32, 2, U32(0), at)),
+                   INST(add(DXIL_IR_OP_LoadBufferU32, DXIL_IR_TYPE_U32, 2, U32(1), at))));
+    add(DXIL_IR_OP_StoreBufferU32, DXIL_IR_TYPE_VOID, 3, U32(1), at, sum);
+}
+
+static dxil_ir_image_t written_images[2];
+
+/* A 4 by 4 image written: red is buffer 0's word of the column, green the fourth after it.
+ * @halves: half of what image 1 is at its first level is added to both. */
+static void build_writing_program(int halves) {
+    dxil_ir_value_t x;
+    dxil_ir_value_t at;
+    dxil_ir_value_t red;
+    dxil_ir_value_t green;
+    program_begin(DXIL_SHADER_COMPUTE);
+    program.group_size[0] = program.group_size[1] = 4;
+    program.group_size[2] = 1;
+    memset(written_images, 0, sizeof(written_images));
+    written_images[0].kind = written_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    written_images[0].component = written_images[1].component = DXIL_SIGNATURE_FLOAT32;
+    written_images[0].written = 1;
+    program.images = written_images;
+    program.image_count = halves ? 2 : 1;
+    x = thread_id(0);
+    at = INST(add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, x, thread_id(1)));
+    red = INST(add(DXIL_IR_OP_LoadBufferF32, DXIL_IR_TYPE_F32, 2, U32(0), x));
+    green = INST(add(DXIL_IR_OP_LoadBufferF32, DXIL_IR_TYPE_F32, 2, U32(0),
+                     INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, x, U32(4)))));
+    if (halves) {
+        const dxil_ir_value_t texel = INST(add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(1),
+                                               at, U32(0), value_of(DXIL_IR_TYPE_VOID, 0)));
+        const dxil_ir_value_t half = INST(
+            add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2,
+                INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(0))),
+                F32(0x3f000000u)));
+        red = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, red, half));
+        green = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, green, half));
+    }
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(0), at, U32(0),
+        value_of(DXIL_IR_TYPE_VOID, 0),
+        INST(add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, red, green, F32(0),
+                 F32(0x3f800000u))));
 }
 
 /* The program translated, and kept as the renderer keeps a shader; NULL if it is refused */
@@ -1126,6 +1187,238 @@ static void draw_textures(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
 #undef DRAW_TEXTURE
 }
 
+/* --- Dispatches --- */
+
+/* The game's memory for them: pages of texture_memory from here on */
+#define WORDS_PAGE 8u
+
+static void dispatch_it(const d3d12_shader_t* shader, const d3d12_draw_buffer_t* buffers,
+                        const d3d12_draw_image_t* images, uint32_t image_count, uint64_t groups_at,
+                        const char* what) {
+    d3d12_dispatch_t dispatch;
+    int result;
+    memset(&dispatch, 0, sizeof(dispatch));
+    dispatch.shader_hash = (uint64_t)(size_t)shader;
+    dispatch.stage.shader = shader;
+    dispatch.stage.buffers = buffers;
+    dispatch.stage.buffer_count = 2;
+    dispatch.stage.images = images;
+    dispatch.stage.image_count = image_count;
+    dispatch.groups[0] = dispatch.groups[1] = dispatch.groups[2] = 1;
+    dispatch.groups_address = groups_at;
+    result = d3d12_draws_dispatch(&draws, &dispatch);
+    if (result != D3D12_DRAWN) {
+        printf("d3d12_draws_test: FAILED: %s: result %d\n", what, result);
+        failures++;
+    }
+}
+
+/* The GPU's @count words at @memory */
+static void expect_words(const uint32_t* memory, const uint32_t* words, uint32_t count,
+                         ID3D12Resource* readback, const char* what) {
+    const uint64_t address = (uint64_t)(size_t)memory;
+    ID3D12GraphicsCommandList* const list = d3d12_draws_list(&draws);
+    int needs_submit;
+    d3d12_buffer_t* buffer;
+    void* mapped = NULL;
+    uint32_t i;
+    d3d12_textures_update(&draws.textures); /* as a draw does */
+    buffer = d3d12_buffers_get(&draws.buffers, &draws.device, list, &draws.stream, address,
+                               count * 4u, 0, &needs_submit);
+    if (!buffer) {
+        check(0, what);
+        return;
+    }
+    d3d12_buffers_transition(buffer, list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList_CopyBufferRegion(list, readback, 0, buffer->resource,
+                                               address - buffer->begin, count * 4u);
+    d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+    if (FAILED(ID3D12Resource_Map(readback, 0, NULL, &mapped))) {
+        check(0, what);
+        return;
+    }
+    for (i = 0; i < count && ((const uint32_t*)mapped)[i] == words[i]; i++) {
+    }
+    if (i != count) {
+        printf("d3d12_draws_test: %s: word %u is %u, not %u\n", what, i,
+               ((const uint32_t*)mapped)[i], words[i]);
+    }
+    check(i == count, what);
+    ID3D12Resource_Unmap(readback, 0, NULL);
+}
+
+static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t* sampling,
+                            const d3d12_shader_t* adding, const d3d12_shader_t* writing,
+                            const d3d12_shader_t* halving, ID3D12Resource* readback) {
+    static const float pairs[4][2] = {{0.25f, 1.0f}, {0.5f, 0.0f}, {0.75f, 0.5f}, {1.0f, 0.25f}};
+    static const float with_half[4][2] = {
+        {0.375f, 1.125f}, {0.5f, 0.0f}, {1.0f, 0.75f}, {1.5f, 0.75f}};
+    static uint32_t data_store[1024];
+    static uint32_t want[256];
+    const uint64_t to = COLOUR_ADDRESS + 0x3000000u;
+    uint32_t* const in = (uint32_t*)(void*)(texture_memory + WORDS_PAGE * PAGE);
+    uint32_t* const out = (uint32_t*)(void*)(texture_memory + (WORDS_PAGE + 1u) * PAGE + 256u);
+    uint32_t* const more = (uint32_t*)(void*)(texture_memory + (WORDS_PAGE + 3u) * PAGE);
+    uint32_t* const sizes = (uint32_t*)(void*)(texture_memory + (WORDS_PAGE + 4u) * PAGE + 16u);
+    d3d12_draw_buffer_t buffers[2];
+    d3d12_draw_image_t images[2];
+    d3d12_draw_sampler_t sampler;
+    d3d12_texture_desc_t* desc;
+    d3d12_draw_t draw;
+    uint32_t changed = 7777;
+    uint32_t i;
+    memset(buffers, 0, sizeof(buffers));
+    memset(&sampler, 0, sizeof(sampler));
+    memset(images, 0, sizeof(images));
+    texture_is_there = 1;
+    for (i = 0; i < 256; i++) {
+        in[i] = i;
+        out[i] = 1000;
+        want[i] = 1000 + (i < 64 ? 2 * i : 0);
+    }
+    buffers[0].data = in;
+    buffers[0].bytes = 256;
+    buffers[1].data = out;
+    buffers[1].bytes = 256;
+    /* Twice, one after the other: the second is given what the first made */
+    dispatch_it(adding, buffers, NULL, 0, 0, "words added to");
+    dispatch_it(adding, buffers, NULL, 0, 0, "and again");
+    expect_words(out, want, 256, readback, "words added to twice, and those beside them");
+    check(out[1] == 1000, "the game's memory is as it was");
+    /* The game writes beside them, in their page: its word comes, theirs stay */
+    texture_write((uint8_t*)(out + 100), &changed, 4);
+    want[100] = 7777;
+    expect_words(out, want, 256, readback, "a word the game wrote beside what the GPU did");
+    /* And over one of them */
+    texture_write((uint8_t*)(out + 3), &changed, 4);
+    want[3] = 7777;
+    expect_words(out, want, 256, readback, "a word the game wrote over what the GPU did");
+    /* A stretch that has some of it and more: one buffer from then on */
+    buffers[0].data = out;
+    buffers[1].data = out + 1000; /* on into the next page */
+    for (i = 0; i < 64; i++) {
+        want[i] = out[1000 + i] + want[i];
+    }
+    dispatch_it(adding, buffers, NULL, 0, 0, "written from what was written");
+    expect_words(out + 1000, want, 64, readback, "written from what was written");
+    /* A copy of the GPU's words is one of the GPU's */
+    check(!d3d12_draws_copy(&draws, (uint64_t)(size_t)more, (uint64_t)(size_t)(out + 1000), 256),
+          "what the GPU wrote is copied there");
+    expect_words(more, want, 64, readback, "copied");
+    d3d12_draws_fill(&draws, (uint64_t)(size_t)(more + 8), 16, 5);
+    want[8] = want[9] = want[10] = want[11] = 5;
+    expect_words(more, want, 64, readback, "filled");
+    /* The data store: filled, and copied into memory that has no buffer yet; it is then a
+     * dispatch's size */
+    check(d3d12_draws_gds(&draws, data_store, sizeof(data_store)), "a data store");
+    d3d12_draws_fill(&draws, (uint64_t)(size_t)(data_store + 4), 12, 1);
+    check(
+        !d3d12_draws_copy(&draws, (uint64_t)(size_t)sizes, (uint64_t)(size_t)(data_store + 4), 12),
+        "the data store is copied there");
+    sizes[0] = 0; /* what memory says is not looked at */
+    buffers[0].data = in;
+    buffers[1].data = more;
+    for (i = 0; i < 64; i++) {
+        want[i] += i;
+    }
+    dispatch_it(adding, buffers, NULL, 0, (uint64_t)(size_t)sizes, "a size the GPU wrote");
+    expect_words(more, want, 64, readback, "a dispatch of a size the GPU wrote");
+
+    /* An image of one picture, written and then sampled by a draw */
+    for (i = 0; i < 4; i++) {
+        memcpy(in + i, &pairs[i][0], 4);
+        memcpy(in + 4 + i, &pairs[i][1], 4);
+        texture_write((uint8_t*)(in + i), &pairs[i][0], 4);
+        texture_write((uint8_t*)(in + 4 + i), &pairs[i][1], 4);
+    }
+    images[0].address = COLOUR_ADDRESS + 0x4000000u;
+    images[0].width = images[0].height = 4;
+    images[0].format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    images[0].number_format = LIVERPOOL_NUMBER_FLOAT;
+    images[0].is_plain = 1;
+    images[0].words[1] = 9;
+    images[0].layer_count = images[0].mip_count = 1;
+    for (i = 0; i < 4; i++) {
+        images[0].swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
+        images[0].format_swizzle[i] = (uint8_t)i;
+    }
+    dispatch_it(writing, buffers, images, 1, 0, "an image written");
+#define DRAW_WRITTEN(image, what)                                                                  \
+    describe(&draw, vertex[0], sampling, to);                                                      \
+    draw.vertex_offset = 7000;                                                                     \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = (image);                                      \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;                                       \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;                                   \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;                                     \
+    draw_it(&draw, what);                                                                          \
+    expect_pairs(to, readback, pairs, what)
+    DRAW_WRITTEN(images, "an image a shader wrote, sampled");
+
+    /* One with two levels: the second written, from the first of it */
+    desc = texture_plain(5, texture_memory + (WORDS_PAGE + 5u) * PAGE,
+                         DXGI_FORMAT_R32G32B32A32_FLOAT, 128, 8, 8);
+    desc->image.mip_count = 2;
+    desc->levels[1].pitch = desc->levels[1].height = 4;
+    desc->levels[1].offset = 1024;
+    desc->bytes = 1024 + 256;
+    memset(texture_memory + (WORDS_PAGE + 5u) * PAGE, 0, 1280);
+    for (i = 0; i < 64; i++) {
+        const float texel = (i & 7u) == 0 ? 0.25f : (i & 7u) == 1 ? 0.0f : (i & 7u) * 0.5f - 0.5f;
+        memcpy(texture_memory + (WORDS_PAGE + 5u) * PAGE + i * 16u, &texel, 4);
+    }
+    for (i = 0; i < 2; i++) {
+        texture_name(&images[i], 5);
+        images[i].number_format = LIVERPOOL_NUMBER_FLOAT;
+    }
+    images[0].first_mip = 1;
+    dispatch_it(halving, buffers, images, 2, 0, "a level made from the one before");
+    describe(&draw, vertex[0], sampling, to);
+    draw.vertex_offset = 7000;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = images;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+    draw_it(&draw, "that level sampled");
+    expect_pairs(to, readback, with_half, "a level made from the one before");
+
+    /* Vertices and indices the GPU wrote: the whole target's, in order */
+    {
+        test_vertex_t* const vertices =
+            (test_vertex_t*)(void*)(texture_memory + (WORDS_PAGE + 6u) * PAGE);
+        uint32_t* const indices = (uint32_t*)(void*)(texture_memory + (WORDS_PAGE + 7u) * PAGE);
+        d3d12_vertex_attribute_t moved[3];
+        memset(texture_memory + (WORDS_PAGE + 6u) * PAGE, 0, 2u * PAGE);
+        buffers[0].data = &vertex_memory[7000];
+        buffers[1].data = vertices;
+        dispatch_it(adding, buffers, NULL, 0, 0, "vertices written");
+        for (i = 0; i < 64; i++) {
+            uint32_t index = i < 4 ? i : 0;
+            texture_write((uint8_t*)(in + i), &index, 4);
+        }
+        buffers[0].data = in;
+        buffers[1].data = indices;
+        dispatch_it(adding, buffers, NULL, 0, 0, "indices written");
+        describe(&draw, vertex[0], sampling, to + 0x10000u);
+        memcpy(moved, attributes, sizeof(moved));
+        for (i = 0; i < 2; i++) {
+            moved[i].address =
+                moved[i].address - (uint64_t)(size_t)vertex_memory + (uint64_t)(size_t)vertices;
+            moved[i].size = 256;
+        }
+        draw.attributes = moved;
+        draw.indices = indices;
+        draw.index_size = 4;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = images;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+        draw_it(&draw, "drawn with vertices and indices the GPU wrote");
+        expect_pairs(to + 0x10000u, readback, with_half,
+                     "drawn with vertices and indices the GPU wrote");
+    }
+#undef DRAW_WRITTEN
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -1133,6 +1426,9 @@ int main(void) {
     const d3d12_shader_t* pixels[2];
     d3d12_shader_t* reading;
     d3d12_shader_t* sampling;
+    d3d12_shader_t* adding;
+    d3d12_shader_t* writing;
+    d3d12_shader_t* halving;
     ID3D12Resource* readback;
     uint32_t i;
     char why[96];
@@ -1166,11 +1462,17 @@ int main(void) {
     reading = translate();
     build_sampling_program();
     sampling = translate();
+    build_adding_program();
+    adding = translate();
+    build_writing_program(0);
+    writing = translate();
+    build_writing_program(1);
+    halving = translate();
     pixels[0] = pixel;
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && sampling &&
-              readback,
+              adding && writing && halving && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -1185,6 +1487,7 @@ int main(void) {
         draw_changed(vertex, pixels, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_textures(vertex, sampling, readback);
+        draw_dispatched(vertex, sampling, adding, writing, halving, readback);
     }
     d3d12_draws_destroy(&draws);
     if (readback) {
@@ -1196,6 +1499,9 @@ int main(void) {
     d3d12_shader_free(vertex[3]);
     d3d12_shader_free(reading);
     d3d12_shader_free(sampling);
+    d3d12_shader_free(adding);
+    d3d12_shader_free(writing);
+    d3d12_shader_free(halving);
     d3d12_shader_free(pixel);
     d3d12_device_destroy(&device);
     if (failures) {

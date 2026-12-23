@@ -43,6 +43,7 @@ typedef struct d3d12_image {
     D3D12_RESOURCE_DESC resource_desc;
     /* The state all of it is in, as far as the batches recorded so far leave it */
     D3D12_RESOURCE_STATES state;
+    uint32_t read_number; /* the draw or dispatch that last sampled it: its user's to keep */
 } d3d12_image_t;
 
 /* Returns 0 if the device makes no such image. */
