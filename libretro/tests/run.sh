@@ -827,6 +827,14 @@ for san in address,undefined thread; do
         $L/features/features_cpu.c -o "$OUT/node_pool_test" -lpthread
     "$OUT/node_pool_test"
 done
+# The recycled memory of the GPU's tasks, made on one thread and ended on another
+for san in address,undefined thread; do
+    build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=$san -Isrc -I$L/include \
+        libretro/tests/block_pool_test.c src/common/block_pool.c src/common/node_pool.c \
+        src/common/mpsc_ring.c $L/rthreads/rthreads.c $L/features/features_cpu.c \
+        -o "$OUT/block_pool_test" -lpthread
+    ASAN_OPTIONS=detect_leaks=0 "$OUT/block_pool_test"
+done
 # A game's read of a file into memory the GPU's tracker protects, with a thread that takes
 # copies of the pages and protects them all the while: straight into place, nothing missed
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=undefined -Isrc \

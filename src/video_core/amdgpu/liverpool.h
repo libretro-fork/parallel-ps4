@@ -14,6 +14,7 @@
 
 #include <retro_atomic.h>
 #include "common/assert.h"
+#include "common/block_pool.h"
 #include "common/node_pool.h"
 #include "common/slot_vector.h"
 #include "common/stop_thread.h"
@@ -219,10 +220,32 @@ public:
 #endif
 
 private:
+    /// The frames of the tasks: the program's, as a task can outlive the GPU it was made for
+    static block_pool_t* TaskMemory() {
+        static struct Frames {
+            block_pool_t pool;
+            Frames() {
+                block_pool_init(&pool);
+            }
+        } frames;
+        return &frames.pool;
+    }
+
     struct Task {
         struct promise_type {
             // Links the task into a queue's lock-free stack (TaskQueue)
             mpsc_stack_node_t node{};
+
+            // A task is made for every command buffer the game submits, and for every one those
+            // call: its frame is one of an earlier task's
+            static void* operator new(size_t size) {
+                void* const frame = block_pool_take(TaskMemory(), size);
+                ASSERT_MSG(frame, "Out of memory");
+                return frame;
+            }
+            static void operator delete(void* frame) {
+                block_pool_give(TaskMemory(), frame);
+            }
 
             Task get_return_object() {
                 Task task{};

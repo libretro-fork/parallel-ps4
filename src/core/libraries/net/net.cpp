@@ -409,7 +409,7 @@ s32 ResolverReturn(s32 code) {
     return code;
 }
 
-int GatherSize(const OrbisNetMsghdr& msg, std::vector<u8>* buffer) {
+int GatherSize(const OrbisNetMsghdr& msg, size_t* size) {
     if (msg.msg_iovlen > 1024) {
         return ORBIS_NET_EMSGSIZE; // more than 1024 iovecs
     }
@@ -426,7 +426,7 @@ int GatherSize(const OrbisNetMsghdr& msg, std::vector<u8>* buffer) {
             return ORBIS_NET_EINVAL;
         }
     }
-    buffer->resize(total);
+    *size = total;
     return 0;
 }
 
@@ -1268,8 +1268,11 @@ static s32 sceNetEpollWaitImpl(OrbisNetId eid, OrbisNetEpollEvent* events, s32 m
     if (events == nullptr || maxevents <= 0) {
         return SetErrno(ORBIS_NET_EINVAL);
     }
-    std::vector<Core::Net::GuestEpollEvent> ready(std::min(maxevents, 256));
-    const auto r = Core::Net::EpollWait(eid, ready, timeout_us < 0 ? -1 : timeout_us);
+    // A game asks every frame: nothing is allocated for it
+    static thread_local std::array<Core::Net::GuestEpollEvent, 256> ready;
+    const auto r = Core::Net::EpollWait(
+        eid, std::span{ready}.first(static_cast<size_t>(std::min(maxevents, 256))),
+        timeout_us < 0 ? -1 : timeout_us);
     if (r.error != Error::Ok) {
         return Return(r);
     }
@@ -2070,19 +2073,22 @@ static s32 sceNetRecvmsgImpl(OrbisNetId s, OrbisNetMsghdr* msg, s32 flags) {
     if ((flags & ORBIS_NET_MSG_PEEKLEN) == ORBIS_NET_MSG_PEEKLEN) {
         return SetErrno(ORBIS_NET_EINVAL);
     }
-    std::vector<u8> buffer;
-    if (const int e = GatherSize(*msg, &buffer); e != 0) {
+    size_t size = 0;
+    if (const int e = GatherSize(*msg, &size); e != 0) {
         return SetErrno(e);
     }
+    // Into the message's own memory where that is one piece, as it is as a rule
+    const bool in_place = msg->msg_iovlen == 1;
+    std::vector<u8> buffer(in_place ? 0 : size);
     u32 namelen = msg->msg_name != nullptr ? msg->msg_namelen : 0;
-    const s32 r = sceNetRecvfrom(s, buffer.data(), buffer.size(), flags,
-                                 static_cast<OrbisNetSockaddr*>(msg->msg_name),
+    const s32 r = sceNetRecvfrom(s, in_place ? msg->msg_iov[0].iov_base : buffer.data(), size,
+                                 flags, static_cast<OrbisNetSockaddr*>(msg->msg_name),
                                  msg->msg_name != nullptr ? &namelen : nullptr);
     if (r < 0) {
         return r;
     }
     size_t offset = 0;
-    for (s32 i = 0; i < msg->msg_iovlen && offset < static_cast<size_t>(r); ++i) {
+    for (s32 i = 0; !in_place && i < msg->msg_iovlen && offset < static_cast<size_t>(r); ++i) {
         const size_t chunk =
             std::min<size_t>(msg->msg_iov[i].iov_len, static_cast<size_t>(r) - offset);
         std::memcpy(msg->msg_iov[i].iov_base, buffer.data() + offset, chunk);
@@ -2262,10 +2268,15 @@ static s32 sceNetSendmsgImpl(OrbisNetId s, const OrbisNetMsghdr* msg, s32 flags)
         LOG_WARNING(Lib_Net, "ancillary data ignored (%u bytes)", msg->msg_controllen);
     }
     // Gather into one buffer so a datagram goes out whole.
-    std::vector<u8> buffer;
-    if (const int e = GatherSize(*msg, &buffer); e != 0) {
+    size_t size = 0;
+    if (const int e = GatherSize(*msg, &size); e != 0) {
         return SetErrno(e);
     }
+    if (msg->msg_iovlen == 1) {
+        return sceNetSendto(s, msg->msg_iov[0].iov_base, size, flags,
+                            static_cast<const OrbisNetSockaddr*>(msg->msg_name), msg->msg_namelen);
+    }
+    std::vector<u8> buffer(size);
     size_t offset = 0;
     for (s32 i = 0; i < msg->msg_iovlen; ++i) {
         std::memcpy(buffer.data() + offset, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
