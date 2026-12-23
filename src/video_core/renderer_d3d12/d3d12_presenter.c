@@ -848,6 +848,11 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
             if (host->textures && host->readbacks && host->readbacks()) {
                 d3d12_draws_readbacks(presenter->draws, host->readbacks());
             }
+            if (host->keeps_pipelines && host->keeps_pipelines()) {
+                d3d12_kept_counts_t counts;
+                d3d12_draws_keep(presenter->draws, host->keeps_pipelines(), &counts);
+                host->pipelines_ready(counts.records, counts.made, counts.from_driver);
+            }
             return;
         }
         d3d12_draws_destroy(presenter->draws);

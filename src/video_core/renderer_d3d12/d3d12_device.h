@@ -23,15 +23,15 @@ RETRO_BEGIN_DECLS
 /* What the device can do of what the translated shaders may ask (the feature bits a shader's
  * container names: dxil_shader.c) */
 typedef struct d3d12_device_caps {
-    uint32_t shader_model;           /* 0x62 for 6.2, the least the renderer takes */
-    uint32_t wave_lanes_min;         /* 0 with no wave operations */
+    uint32_t shader_model;   /* 0x62 for 6.2, the least the renderer takes */
+    uint32_t wave_lanes_min; /* 0 with no wave operations */
     uint32_t wave_lanes_max;
     uint8_t wave_ops;
     uint8_t int64_ops;
     uint8_t doubles;
     uint8_t barycentrics;
-    uint8_t typed_uav_load_formats;  /* four values a texel loaded from a written texture */
-    uint8_t layer_from_any_stage;    /* a vertex shader may write the render target's index */
+    uint8_t typed_uav_load_formats; /* four values a texel loaded from a written texture */
+    uint8_t layer_from_any_stage;   /* a vertex shader may write the render target's index */
     uint8_t reserved[2];
 } d3d12_device_caps_t;
 
@@ -47,6 +47,10 @@ typedef struct d3d12_device {
     /* Which adapter, as DXGI numbers them (a LUID's eight bytes); zeros where there is no
      * telling */
     uint8_t adapter_luid[8];
+    /* Which model of adapter and which driver: what a driver made of a pipeline is good for
+     * the same alone (d3d12_pipeline_record_write). The vendor, the device with its revision,
+     * and the driver's version; zeros where there is no telling */
+    uint8_t adapter_identity[16];
     /* Bytes of the adapter's own memory the system had for this program when the device was
      * made; 0 where there is no telling */
     uint64_t memory_budget;

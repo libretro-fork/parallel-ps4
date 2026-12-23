@@ -236,6 +236,12 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
     return 1;
 }
 
+void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
+                      d3d12_kept_counts_t* counts) {
+    d3d12_pipeline_maker_keep(&draws->maker, host);
+    d3d12_kept_load(&draws->pipelines, &draws->maker, host, counts);
+}
+
 /* The game wrote memory that is watched, or it is another's: textures and buffers both watch */
 static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, int is_gone) {
     d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
@@ -1736,7 +1742,7 @@ static int d3d12_draws_find_pipeline(d3d12_draws_t* draws, const d3d12_draw_t* d
         for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
             shaders[i] = draw->stages[i].shader;
         }
-        d3d12_pipeline_maker_ask(&draws->maker, entry, shaders);
+        d3d12_pipeline_maker_ask(&draws->maker, entry, shaders, NULL);
         if (draws->waits_for_pipelines) {
             d3d12_pipeline_maker_finish(&draws->maker);
         }
@@ -2088,7 +2094,7 @@ static int d3d12_draws_find_compute(d3d12_draws_t* draws, const d3d12_dispatch_t
         }
         memset((void*)shaders, 0, sizeof(shaders));
         shaders[0] = dispatch->stage.shader;
-        d3d12_pipeline_maker_ask(&draws->maker, entry, shaders);
+        d3d12_pipeline_maker_ask(&draws->maker, entry, shaders, NULL);
     }
     if (entry->entry_state == D3D12_PIPELINE_ENTRY_PENDING) {
         /* What a dispatch makes is used by what follows, and is often made once: it is not left

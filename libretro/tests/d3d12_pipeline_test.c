@@ -44,6 +44,7 @@ static void shaders_init(d3d12_pipeline_shader_t* shaders) {
     vertex_inputs[0].name = "TEXCOORD";
     vertex_inputs[0].index = 2;
     vertex_inputs[1].name = "SV_VertexID";
+    vertex_inputs[1].semantic = DXIL_SEMANTIC_VERTEX_ID;
     vertex_inputs[2].name = "TEXCOORD";
     vertex_inputs[2].index = 0;
     shaders[D3D12_PIPELINE_STAGE_VERTEX].bytecode = stand_in_bytecode;
@@ -78,8 +79,7 @@ static void test_layout(void) {
               desc.pParameters == scratch.parameters,
           "a table of the vertex stage's, and two of the pixel stage's");
     check(layout.stages[D3D12_PIPELINE_STAGE_VERTEX].resource_table == 0 &&
-              layout.stages[D3D12_PIPELINE_STAGE_VERTEX].sampler_table ==
-                  D3D12_PIPELINE_NO_TABLE &&
+              layout.stages[D3D12_PIPELINE_STAGE_VERTEX].sampler_table == D3D12_PIPELINE_NO_TABLE &&
               layout.stages[D3D12_PIPELINE_STAGE_VERTEX].resource_descriptors == 2 &&
               layout.stages[D3D12_PIPELINE_STAGE_VERTEX].offsets[0] == 0 &&
               layout.stages[D3D12_PIPELINE_STAGE_VERTEX].offsets[1] == 1,
@@ -97,8 +97,7 @@ static void test_layout(void) {
               layout.stages[D3D12_PIPELINE_STAGE_PIXEL].offsets[3] == 1,
           "each resource's place in its table, two images taking two places");
     check(layout.stages[D3D12_PIPELINE_STAGE_HULL].resource_table == D3D12_PIPELINE_NO_TABLE &&
-              layout.stages[D3D12_PIPELINE_STAGE_GEOMETRY].sampler_table ==
-                  D3D12_PIPELINE_NO_TABLE,
+              layout.stages[D3D12_PIPELINE_STAGE_GEOMETRY].sampler_table == D3D12_PIPELINE_NO_TABLE,
           "no table for a stage there is not");
     parameter = &desc.pParameters[1];
     range = parameter->DescriptorTable.pDescriptorRanges;
@@ -151,8 +150,7 @@ static void test_layout(void) {
                   layout.parameter_count == 0 && desc.pParameters == NULL,
               "a layout of nothing");
         {
-            ID3D12RootSignature* const empty =
-                d3d12_pipeline_root_signature_create(&device, &desc);
+            ID3D12RootSignature* const empty = d3d12_pipeline_root_signature_create(&device, &desc);
             check(empty != NULL, "and its root signature");
             if (empty) {
                 ID3D12RootSignature_Release(empty);
@@ -167,14 +165,12 @@ static void test_layout(void) {
             shaders_init(shaders);
             key_fill(&key);
             key.primitive_type = LIVERPOOL_PRIMITIVE_NONE;
-            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL,
-                                        &scratch) ==
+            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL, &scratch) ==
                           D3D12_PIPELINE_NO_TOPOLOGY &&
                       !pipeline.state && !pipeline.root_signature,
                   "a pipeline that cannot be described is not asked for");
             key_fill(&key);
-            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL,
-                                        &scratch) ==
+            check(d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL, &scratch) ==
                           D3D12_PIPELINE_REFUSED &&
                       !pipeline.state && !pipeline.root_signature,
                   "a pipeline the device refuses leaves nothing behind");
@@ -239,8 +235,8 @@ static void key_fill(d3d12_pipeline_key_t* key) {
     key->target_write_masks[0] = 0xf;
     key->target_write_masks[1] = 0x3;
     /* Target 0 blends the usual way; target 1 does not */
-    key->blend_controls[0] = LIVERPOOL_BLEND_SRC_ALPHA |
-                             LIVERPOOL_BLEND_ONE_MINUS_SRC_ALPHA << 8 | 1u << 30;
+    key->blend_controls[0] =
+        LIVERPOOL_BLEND_SRC_ALPHA | LIVERPOOL_BLEND_ONE_MINUS_SRC_ALPHA << 8 | 1u << 30;
     key->depth_format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     key->depth_present = 1;
     key->stencil_present = 1;
@@ -288,9 +284,9 @@ static void test_desc(void) {
               desc.GS.pShaderBytecode == NULL && desc.HS.BytecodeLength == 0,
           "its shaders and root signature");
     check(desc.InputLayout.NumElements == 2 && desc.InputLayout.pInputElementDescs == elements &&
-              strcmp(elements[0].SemanticName, "TEXCOORD") == 0 &&
-              elements[0].SemanticIndex == 2 && elements[0].Format == DXGI_FORMAT_R16G16_FLOAT &&
-              elements[0].InputSlot == 1 && elements[0].AlignedByteOffset == 12 &&
+              strcmp(elements[0].SemanticName, "TEXCOORD") == 0 && elements[0].SemanticIndex == 2 &&
+              elements[0].Format == DXGI_FORMAT_R16G16_FLOAT && elements[0].InputSlot == 1 &&
+              elements[0].AlignedByteOffset == 12 &&
               elements[0].InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA &&
               elements[0].InstanceDataStepRate == 4 && elements[1].SemanticIndex == 0 &&
               elements[1].Format == DXGI_FORMAT_R32G32B32_FLOAT && elements[1].InputSlot == 0 &&

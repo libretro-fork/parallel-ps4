@@ -1879,6 +1879,50 @@ static Vulkan::ShaderModuleHandle D3D12MakeShader(void*, const Shader::Info& inf
     return D3D12ShaderHandle(shader);
 }
 
+// The pipelines kept between runs (d3d12_kept.h), in a file of the game's cache of their own,
+// with the shaders the front keeps there
+
+static void D3D12KeepRecord(uint64_t key_hash, int is_compute, void* record, size_t size) {
+    char name[32];
+    snprintf(name, sizeof(name), "%c_0x%016" PRIx64, is_compute ? 'c' : 'g', key_hash);
+    Storage::DataBase::Instance().Save(Storage::BlobType::PipelineKey, name, record, size);
+}
+
+static void D3D12EachRecord(void (*fn)(void* ctx, const void* record, size_t size), void* ctx) {
+    struct Walk {
+        void (*fn)(void* ctx, const void* record, size_t size);
+        void* ctx;
+    } walk{fn, ctx};
+    if (!Storage::DataBase::Instance().IsOpened()) {
+        return;
+    }
+    Storage::DataBase::Instance().ForEachBlob(
+        Storage::BlobType::PipelineKey,
+        [](void* user, Common::Span<const u8> data) {
+            const Walk& to = *static_cast<const Walk*>(user);
+            to.fn(to.ctx, data.data(), data.size());
+        },
+        &walk);
+}
+
+static const d3d12_shader_t* D3D12KeptShader(uint64_t stage_hash) {
+    return reinterpret_cast<const d3d12_shader_t*>(d3d12_front.cache->LoadKeptStage(stage_hash));
+}
+
+static const d3d12_kept_host_t* D3D12KeepsPipelines(void) {
+    static const d3d12_kept_host_t kept = {D3D12KeepRecord, D3D12EachRecord, D3D12KeptShader};
+    return Storage::DataBase::Instance().IsOpened() ? &kept : nullptr;
+}
+
+static void D3D12PipelinesReady(uint32_t records, uint32_t made, uint32_t from_driver) {
+    LOG_INFO(Render, "Preloaded %u pipelines (the driver had %u of them compiled)", made,
+             from_driver);
+    if (records > made) {
+        LOG_WARNING(Render, "%u kept pipelines were not made: they are when a draw needs them",
+                    records - made);
+    }
+}
+
 static int D3D12DrawsStart(const d3d12_device* device) {
     const d3d12_device_caps_t& caps = device->caps;
     Vulkan::ShaderFrontDevice front{};
@@ -1889,7 +1933,21 @@ static int D3D12DrawsStart(const d3d12_device* device) {
             d3d12_front.let_go.push_back(static_cast<d3d12_shader_t*>(module));
         }
     };
+    front.drop_module = [](void*, Vulkan::ShaderModuleHandle module) {
+        d3d12_shader_free(reinterpret_cast<d3d12_shader_t*>(module));
+    };
     front.module_from_program = D3D12MakeShader;
+    front.pack_module = [](void*, Vulkan::ShaderModuleHandle module, void* out) {
+        return d3d12_shader_pack(reinterpret_cast<const d3d12_shader_t*>(module), out);
+    };
+    front.unpack_module = [](void*, const void* data, size_t size) {
+        return D3D12ShaderHandle(d3d12_shader_unpack(data, size));
+    };
+    front.is_packed = [](void*, Vulkan::ShaderModuleHandle module, const void* data, size_t size) {
+        return d3d12_shader_is_packed(reinterpret_cast<const d3d12_shader_t*>(module), data,
+                                      size) != 0;
+    };
+    front.pack_name = Storage::DataBase::Direct3D12Pack;
     // What the translator writes for, which is what every Direct3D 12 device taken has
     // (d3d12_device_create), and of the rest what this one says
     Shader::Profile profile{};
@@ -2540,7 +2598,7 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,        D3D12DescribeDispatch,
     D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
     D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
-    D3D12RunWithDraws,
+    D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

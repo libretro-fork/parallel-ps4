@@ -11,53 +11,185 @@ static size_t d3d12_shader_round(size_t size) {
     return (size + 7u) & ~(size_t)7u;
 }
 
-d3d12_shader_t* d3d12_shader_create(const void* container, size_t size,
-                                    const dxil_emit_result_t* result) {
-    const dxil_validation_t* const said = &result->shader;
-    const size_t resources_size = said->resource_count * sizeof(dxil_resource_binding_t);
-    const size_t inputs_size = said->input_count * sizeof(dxil_signature_element_t);
-    const size_t outputs_size = said->output_count * sizeof(dxil_signature_element_t);
+/* A shader's block, its arrays pointed at and nothing in them: what it is, is the caller's to
+ * fill in */
+static d3d12_shader_t* d3d12_shader_block(uint32_t bytecode_size, uint32_t resource_count,
+                                          uint32_t input_count, uint32_t output_count) {
     const size_t resources_at = d3d12_shader_round(sizeof(d3d12_shader_t));
-    const size_t inputs_at = resources_at + d3d12_shader_round(resources_size);
-    const size_t outputs_at = inputs_at + d3d12_shader_round(inputs_size);
-    const size_t bytecode_at = outputs_at + d3d12_shader_round(outputs_size);
+    const size_t inputs_at =
+        resources_at + d3d12_shader_round(resource_count * sizeof(dxil_resource_binding_t));
+    const size_t outputs_at =
+        inputs_at + d3d12_shader_round(input_count * sizeof(dxil_signature_element_t));
+    const size_t bytecode_at =
+        outputs_at + d3d12_shader_round(output_count * sizeof(dxil_signature_element_t));
     d3d12_shader_t* shader;
     uint8_t* block;
-    if (!container || size == 0 || size > 0xffffffffu ||
-        said->resource_count > DXIL_EMIT_RESOURCES_MAX ||
-        said->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
-        said->output_count > DXIL_SIGNATURE_ELEMENTS_MAX) {
+    if (bytecode_size == 0 || resource_count > DXIL_EMIT_RESOURCES_MAX ||
+        input_count > DXIL_SIGNATURE_ELEMENTS_MAX || output_count > DXIL_SIGNATURE_ELEMENTS_MAX) {
         return NULL;
     }
-    block = (uint8_t*)malloc(bytecode_at + size);
+    block = (uint8_t*)malloc(bytecode_at + bytecode_size);
     if (!block) {
         return NULL;
     }
-    shader = (d3d12_shader_t*)block;
+    shader = (d3d12_shader_t*)(void*)block;
     memset(shader, 0, sizeof(*shader));
+    shader->bytecode = block + bytecode_at;
+    shader->resources = (const dxil_resource_binding_t*)(const void*)(block + resources_at);
+    shader->inputs = (const dxil_signature_element_t*)(const void*)(block + inputs_at);
+    shader->outputs = (const dxil_signature_element_t*)(const void*)(block + outputs_at);
+    shader->bytecode_size = bytecode_size;
+    shader->resource_count = resource_count;
+    shader->input_count = input_count;
+    shader->output_count = output_count;
+    return shader;
+}
+
+/* The arrays, which nobody else has yet */
+static void d3d12_shader_fill(const void* array, const void* from, size_t size) {
+    if (size) {
+        memcpy((void*)(size_t)array, from, size);
+    }
+}
+
+d3d12_shader_t* d3d12_shader_create(const void* container, size_t size,
+                                    const dxil_emit_result_t* result) {
+    const dxil_validation_t* const said = &result->shader;
+    d3d12_shader_t* shader;
+    if (!container || size > 0xffffffffu) {
+        return NULL;
+    }
+    shader = d3d12_shader_block((uint32_t)size, said->resource_count, said->input_count,
+                                said->output_count);
+    if (!shader) {
+        return NULL;
+    }
     /* The translator's own arrays, not the pointers in its description, which may be to a
      * result that has since moved */
-    if (resources_size) {
-        memcpy(block + resources_at, result->resources, resources_size);
-    }
-    if (inputs_size) {
-        memcpy(block + inputs_at, result->inputs, inputs_size);
-    }
-    if (outputs_size) {
-        memcpy(block + outputs_at, result->outputs, outputs_size);
-    }
-    memcpy(block + bytecode_at, container, size);
-    shader->bytecode = block + bytecode_at;
-    shader->resources = (const dxil_resource_binding_t*)(block + resources_at);
-    shader->inputs = (const dxil_signature_element_t*)(block + inputs_at);
-    shader->outputs = (const dxil_signature_element_t*)(block + outputs_at);
-    shader->bytecode_size = (uint32_t)size;
-    shader->resource_count = said->resource_count;
-    shader->input_count = said->input_count;
-    shader->output_count = said->output_count;
+    d3d12_shader_fill(shader->resources, result->resources,
+                      said->resource_count * sizeof(dxil_resource_binding_t));
+    d3d12_shader_fill(shader->inputs, result->inputs,
+                      said->input_count * sizeof(dxil_signature_element_t));
+    d3d12_shader_fill(shader->outputs, result->outputs,
+                      said->output_count * sizeof(dxil_signature_element_t));
+    d3d12_shader_fill(shader->bytecode, container, size);
     shader->kind = (uint32_t)said->kind;
     shader->depth_output = said->depth_output != 0;
     shader->sample_frequency = said->sample_frequency != 0;
+    return shader;
+}
+
+/* Packed: eight words, then the arrays one after the other, then the container.
+ *
+ *   magic, the container's size, resources, inputs, outputs, kind,
+ *   bit 0 depth_output and bit 1 sample_frequency, 0 */
+#define D3D12_SHADER_PACK_MAGIC 0x53323144u /* "D12S" */
+#define D3D12_SHADER_PACK_HEAD 32u
+
+static void d3d12_shader_pack_head(const d3d12_shader_t* shader, uint32_t words[8]) {
+    words[0] = D3D12_SHADER_PACK_MAGIC;
+    words[1] = shader->bytecode_size;
+    words[2] = shader->resource_count;
+    words[3] = shader->input_count;
+    words[4] = shader->output_count;
+    words[5] = shader->kind;
+    words[6] = (shader->depth_output ? 1u : 0u) | (shader->sample_frequency ? 2u : 0u);
+    words[7] = 0;
+}
+
+/* One element after the other through @element, without its name */
+static const dxil_signature_element_t* d3d12_shader_nameless(const d3d12_shader_t* shader,
+                                                             uint32_t number,
+                                                             dxil_signature_element_t* element) {
+    *element = number < shader->input_count ? shader->inputs[number]
+                                            : shader->outputs[number - shader->input_count];
+    element->name = NULL;
+    return element;
+}
+
+size_t d3d12_shader_pack(const d3d12_shader_t* shader, void* out) {
+    const uint32_t elements = shader->input_count + shader->output_count;
+    const size_t resources_size = shader->resource_count * sizeof(dxil_resource_binding_t);
+    const size_t elements_size = elements * sizeof(dxil_signature_element_t);
+    uint8_t* at = (uint8_t*)out;
+    if (at) {
+        uint32_t words[8];
+        dxil_signature_element_t element;
+        uint32_t i;
+        d3d12_shader_pack_head(shader, words);
+        memcpy(at, words, D3D12_SHADER_PACK_HEAD);
+        at += D3D12_SHADER_PACK_HEAD;
+        if (resources_size) {
+            memcpy(at, shader->resources, resources_size);
+            at += resources_size;
+        }
+        for (i = 0; i < elements; i++) {
+            memcpy(at, d3d12_shader_nameless(shader, i, &element), sizeof(element));
+            at += sizeof(element);
+        }
+        memcpy(at, shader->bytecode, shader->bytecode_size);
+    }
+    return D3D12_SHADER_PACK_HEAD + resources_size + elements_size + shader->bytecode_size;
+}
+
+int d3d12_shader_is_packed(const d3d12_shader_t* shader, const void* packed, size_t size) {
+    const uint32_t elements = shader->input_count + shader->output_count;
+    const size_t resources_size = shader->resource_count * sizeof(dxil_resource_binding_t);
+    const uint8_t* at = (const uint8_t*)packed;
+    dxil_signature_element_t element;
+    uint32_t words[8];
+    uint32_t i;
+    if (!packed || size != d3d12_shader_pack(shader, NULL)) {
+        return 0;
+    }
+    d3d12_shader_pack_head(shader, words);
+    if (memcmp(at, words, D3D12_SHADER_PACK_HEAD) != 0) {
+        return 0;
+    }
+    at += D3D12_SHADER_PACK_HEAD;
+    if (resources_size && memcmp(at, shader->resources, resources_size) != 0) {
+        return 0;
+    }
+    at += resources_size;
+    for (i = 0; i < elements; i++) {
+        if (memcmp(at, d3d12_shader_nameless(shader, i, &element), sizeof(element)) != 0) {
+            return 0;
+        }
+        at += sizeof(element);
+    }
+    return memcmp(at, shader->bytecode, shader->bytecode_size) == 0;
+}
+
+d3d12_shader_t* d3d12_shader_unpack(const void* packed, size_t size) {
+    const uint8_t* at = (const uint8_t*)packed;
+    d3d12_shader_t* shader;
+    uint32_t words[8];
+    if (!packed || size < D3D12_SHADER_PACK_HEAD) {
+        return NULL;
+    }
+    memcpy(words, at, D3D12_SHADER_PACK_HEAD);
+    /* The counts first, which the size is worked out of */
+    if (words[0] != D3D12_SHADER_PACK_MAGIC || words[2] > DXIL_EMIT_RESOURCES_MAX ||
+        words[3] > DXIL_SIGNATURE_ELEMENTS_MAX || words[4] > DXIL_SIGNATURE_ELEMENTS_MAX ||
+        size != D3D12_SHADER_PACK_HEAD + words[2] * sizeof(dxil_resource_binding_t) +
+                    (words[3] + words[4]) * sizeof(dxil_signature_element_t) + words[1]) {
+        return NULL;
+    }
+    shader = d3d12_shader_block(words[1], words[2], words[3], words[4]);
+    if (!shader) {
+        return NULL;
+    }
+    at += D3D12_SHADER_PACK_HEAD;
+    d3d12_shader_fill(shader->resources, at, words[2] * sizeof(dxil_resource_binding_t));
+    at += words[2] * sizeof(dxil_resource_binding_t);
+    d3d12_shader_fill(shader->inputs, at, words[3] * sizeof(dxil_signature_element_t));
+    at += words[3] * sizeof(dxil_signature_element_t);
+    d3d12_shader_fill(shader->outputs, at, words[4] * sizeof(dxil_signature_element_t));
+    at += words[4] * sizeof(dxil_signature_element_t);
+    d3d12_shader_fill(shader->bytecode, at, words[1]);
+    shader->kind = words[5];
+    shader->depth_output = (uint8_t)(words[6] & 1u);
+    shader->sample_frequency = (uint8_t)((words[6] >> 1) & 1u);
     return shader;
 }
 

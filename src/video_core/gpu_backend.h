@@ -330,6 +330,11 @@ typedef struct gpu_d3d12_host {
     /* Runs @fn(@ctx) on the thread that processes the GPU's commands, between two of them, and
      * returns once it has; from that thread itself, at once */
     void (*run_with_draws)(void (*fn)(void* ctx), void* ctx);
+    /* Where pipelines are kept between runs, once draws_start has been called; NULL, or
+     * giving NULL: nowhere. And how many of those kept were made: all there were, those that
+     * could be, and those the driver compiled nothing for. */
+    const struct d3d12_kept_host* (*keeps_pipelines)(void);
+    void (*pipelines_ready)(uint32_t records, uint32_t made, uint32_t from_driver);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

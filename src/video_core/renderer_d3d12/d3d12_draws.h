@@ -255,6 +255,10 @@ typedef struct d3d12_draws {
 /* @device is the presenter's. @show_format: the DXGI format d3d12_draws_show draws into.
  * Returns 0 if the device gives too little. */
 int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format);
+/* The pipelines made are kept by way of @host, and those of the runs before made now: it
+ * returns once they are, with how many in @counts. Before the first draw. */
+void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
+                      d3d12_kept_counts_t* counts);
 /* Textures are read from the game's memory, by way of @host, which is kept. Before the first
  * draw. Returns 0 if out of memory. */
 int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host);

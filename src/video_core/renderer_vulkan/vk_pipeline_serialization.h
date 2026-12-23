@@ -17,5 +17,7 @@ void RegisterShaderMeta(const Shader::Info& info,
                         const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
                         const Shader::StageSpecialization& spec, size_t perm_hash, size_t perm_idx);
 void RegisterShaderBinary(Common::Span<const u32> spv, u64 pgm_hash, size_t perm_idx);
+/// The same of the @size bytes at @data, made with malloc, which are taken over
+void RegisterShaderBinary(void* data, size_t size, u64 pgm_hash, size_t perm_idx);
 
 } // namespace Vulkan

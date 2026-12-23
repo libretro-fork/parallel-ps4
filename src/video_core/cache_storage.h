@@ -38,9 +38,15 @@ public:
         return *Common::Singleton<DataBase>::Instance();
     }
 
-    void Open();
+    /// The Vulkan renderer's blobs. Another renderer's are in a file of their own beside it, as
+    /// its shaders are not the same: either is kept while the other is in use.
+    static constexpr const char* VulkanPack = "blobs.pack";
+    static constexpr const char* Direct3D12Pack = "blobs_d3d12.pack";
+
+    /// Opens the game's cache on @pack, one of the above
+    void Open(const char* pack = VulkanPack);
     void Close();
-    /// Removes every blob of the game's cache. Before anything is saved: not while the
+    /// Removes every blob of the pack that is open. Before anything is saved: not while the
     /// writer has blobs to write.
     void Clear();
     [[nodiscard]] bool IsOpened() const {
@@ -84,6 +90,7 @@ private:
     /// Every blob but the driver's cache, in one file (blob_pack.h): appended to by the writer,
     /// read through the mapping made as the cache opened
     char pack_path[PATH_MAX_LENGTH]{};
+    const char* pack_name{};
     Common::FS::IOFile pack_file{};
     /// The driver's cache as last loaded, mapped
     Common::FS::IOFile driver_file{};

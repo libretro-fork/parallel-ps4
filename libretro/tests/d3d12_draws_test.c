@@ -1795,6 +1795,135 @@ static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
 #undef INDIRECT
 }
 
+/* --- What is kept between runs --- */
+
+#define KEPT_RECORDS 256u
+static struct {
+    uint64_t key_hash;
+    int is_compute;
+    void* record;
+    size_t size;
+} kept_records[KEPT_RECORDS];
+static uint32_t kept_count; /* the making thread's until it has finished */
+static const d3d12_shader_t* kept_before[16];
+static d3d12_shader_t* kept_again[16];
+static uint32_t kept_shaders;
+static const d3d12_shader_t* kept_lost; /* one whose bytes are gone */
+
+static void kept_record(uint64_t key_hash, int is_compute, void* record, size_t size) {
+    if (kept_count == KEPT_RECORDS) {
+        free(record);
+        return;
+    }
+    kept_records[kept_count].key_hash = key_hash;
+    kept_records[kept_count].is_compute = is_compute;
+    kept_records[kept_count].record = record;
+    kept_records[kept_count++].size = size;
+}
+
+static void kept_each(void (*fn)(void* ctx, const void* record, size_t size), void* ctx) {
+    const uint32_t count = kept_count;
+    uint32_t i;
+    for (i = 0; i < count; i++) {
+        fn(ctx, kept_records[i].record, kept_records[i].size);
+    }
+}
+
+/* A shader's hash is where it was, here: what was packed of it, made a shader again */
+static const d3d12_shader_t* kept_shader(uint64_t stage_hash) {
+    const d3d12_shader_t* const before = (const d3d12_shader_t*)(size_t)stage_hash;
+    uint32_t i;
+    if (before == kept_lost) {
+        return NULL;
+    }
+    for (i = 0; i < kept_shaders; i++) {
+        if (kept_before[i] == before) {
+            return kept_again[i];
+        }
+    }
+    if (i < 16u) {
+        const size_t size = d3d12_shader_pack(before, NULL);
+        uint8_t* const packed = (uint8_t*)malloc(size + 1);
+        if (packed) {
+            check(d3d12_shader_pack(before, packed) == size, "a shader packed as it said");
+            check(d3d12_shader_is_packed(before, packed, size), "its bytes are known again");
+            kept_again[i] = d3d12_shader_unpack(packed, size);
+            check(kept_again[i] && kept_again[i]->bytecode_size == before->bytecode_size &&
+                      kept_again[i]->kind == before->kind &&
+                      d3d12_shader_is_packed(kept_again[i], packed, size),
+                  "and make the same shader");
+            check(!d3d12_shader_unpack(packed, size - 1) &&
+                      !d3d12_shader_unpack(packed, size + 1) && !d3d12_shader_unpack(packed, 8),
+                  "bytes cut short make none");
+            packed[size - 1] ^= 1u;
+            check(!d3d12_shader_is_packed(before, packed, size), "another container is another");
+            packed[0] ^= 1u;
+            check(!d3d12_shader_unpack(packed, size), "nor do another's");
+            free(packed);
+        }
+        kept_before[i] = before;
+        kept_shaders++;
+        return kept_again[i];
+    }
+    return NULL;
+}
+
+static const d3d12_kept_host_t kept_host = {kept_record, kept_each, kept_shader};
+
+/* The next run: every pipeline of the one before is there at the first draw */
+static void draw_next_run(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                          const d3d12_shader_t* lost, ID3D12Resource* readback,
+                          const d3d12_device_t* device) {
+    const uint32_t records = kept_count;
+    d3d12_kept_counts_t counts;
+    d3d12_draw_t draw;
+    float reds[4];
+    uint32_t i, with_lost = 0, computes = 0;
+    kept_lost = lost;
+    for (i = 0; i < records; i++) {
+        const d3d12_pipeline_key_t* key;
+        d3d12_pipeline_driver_blob_t blob;
+        int is_compute;
+        check(d3d12_pipeline_record_read(kept_records[i].record, kept_records[i].size,
+                                         device->adapter_identity, &key, &is_compute, &blob.bytes,
+                                         &blob.size),
+              "a record that can be read");
+        check(key && is_compute == kept_records[i].is_compute &&
+                  d3d12_pipeline_key_hash(key, is_compute) == kept_records[i].key_hash,
+              "of the key it is kept under");
+        computes += is_compute ? 1u : 0u;
+        with_lost += key && key->stage_hashes[0] == (uint64_t)(size_t)lost;
+    }
+    check(records > 10 && computes > 1 && with_lost != 0, "pipelines of both kinds were kept");
+    if (!d3d12_draws_create(&draws, device, DXGI_FORMAT_R8G8B8A8_UNORM)) {
+        check(0, "what draws are made with, again");
+        return;
+    }
+    /* One that is not a record at all, among them */
+    kept_records[records].record = calloc(1, 64);
+    kept_records[records].size = 64;
+    kept_count = records + 1u;
+    d3d12_draws_keep(&draws, &kept_host, &counts);
+    check(counts.records == records + 1u, "every record was looked at");
+    check(counts.made == records - with_lost,
+          "every pipeline is made but those whose shader is gone");
+    check(counts.from_driver <= counts.made, "and as many or fewer from the driver's part");
+    printf("d3d12_draws_test: %u pipelines made ahead, %u from what the driver had made\n",
+           (unsigned)counts.made, (unsigned)counts.from_driver);
+    check(kept_count == records + 1u + counts.made - counts.from_driver,
+          "what the driver had made is not kept again");
+    put_quarter(0, 0, 0.25f);
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS);
+    draw.instance_count = 2;
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAWN, "the first draw is not left out");
+    reds[0] = 0.25f;
+    reds[1] = -1.0f;
+    reds[2] = 0.25f;
+    reds[3] = -1.0f;
+    expect(COLOUR_ADDRESS, readback, reds, 0.75f, "a draw with a pipeline made ahead");
+    d3d12_draws_destroy(&draws);
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -1862,6 +1991,11 @@ int main(void) {
         vertex_constants[1] = 0.5f;
         pixel_constants[PIXEL_WORDS - 1u] = 0.75f;
         make_attributes();
+        {
+            d3d12_kept_counts_t counts;
+            d3d12_draws_keep(&draws, &kept_host, &counts);
+            check(counts.records == 0 && counts.made == 0, "nothing is kept before the first run");
+        }
         draw_all(vertex, pixel, readback);
         draw_changed(vertex, pixels, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
@@ -1872,6 +2006,15 @@ int main(void) {
         bring_back(adding);
     }
     d3d12_draws_destroy(&draws);
+    if (!failures) {
+        draw_next_run(vertex, pixel, halving, readback, &device);
+    }
+    for (i = 0; i < kept_shaders; i++) {
+        d3d12_shader_free(kept_again[i]);
+    }
+    for (i = 0; i < kept_count; i++) {
+        free(kept_records[i].record);
+    }
     if (readback) {
         ID3D12Resource_Release(readback);
     }

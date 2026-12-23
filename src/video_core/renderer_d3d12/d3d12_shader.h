@@ -38,6 +38,16 @@ d3d12_shader_t* d3d12_shader_create(const void* container, size_t size,
                                     const dxil_emit_result_t* result);
 void d3d12_shader_free(d3d12_shader_t* shader);
 
+/* The shader as it is kept between runs: one stretch of bytes with no pointer in it, the same
+ * for equal shaders. d3d12_shader_pack writes it at @out, or nowhere when that is NULL, and
+ * returns its size. d3d12_shader_unpack makes the shader of it again; NULL for what is not
+ * one, or without memory. The elements' names are not kept: only a container is written with
+ * them, and it is here already. */
+size_t d3d12_shader_pack(const d3d12_shader_t* shader, void* out);
+d3d12_shader_t* d3d12_shader_unpack(const void* packed, size_t size);
+/* Whether @shader packs to the @size bytes at @packed */
+int d3d12_shader_is_packed(const d3d12_shader_t* shader, const void* packed, size_t size);
+
 /* The shader as a pipeline's stage; @shader NULL is a stage the pipeline has none of */
 void d3d12_shader_stage(const d3d12_shader_t* shader, d3d12_pipeline_shader_t* out);
 

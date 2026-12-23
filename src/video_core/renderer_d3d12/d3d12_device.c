@@ -53,8 +53,7 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
         device->caps.doubles = options.DoublePrecisionFloatShaderOps != 0;
         device->caps.typed_uav_load_formats = options.TypedUAVLoadAdditionalFormats != 0;
         device->caps.layer_from_any_stage =
-            options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation !=
-            0;
+            options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation != 0;
     }
     memset(&options1, 0, sizeof(options1));
     if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS1,
@@ -91,6 +90,22 @@ static uint64_t d3d12_device_budget(IDXGIAdapter1* adapter) {
     return budget;
 }
 
+/* What a pipeline the driver made is good for: this adapter's model with this driver */
+static void d3d12_device_identity(IDXGIAdapter1* adapter, const DXGI_ADAPTER_DESC1* desc,
+                                  uint8_t* identity) {
+    uint32_t words[2];
+    LARGE_INTEGER driver;
+    driver.QuadPart = 0;
+    words[0] = desc->VendorId;
+    words[1] = desc->DeviceId ^ (desc->Revision << 16);
+    /* The one interface it answers for is the version of the driver itself */
+    if (FAILED(IDXGIAdapter1_CheckInterfaceSupport(adapter, &IID_IDXGIDevice, &driver))) {
+        driver.QuadPart = 0;
+    }
+    memcpy(identity, words, 8);
+    memcpy(identity + 8, &driver.QuadPart, 8);
+}
+
 /* The device on the adapter asked for. The two libraries are loaded here, not linked: the
  * core loads on a system without them, and says so when this renderer is asked for. */
 static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
@@ -104,8 +119,7 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
     device->d3d12_module = LoadLibraryA("d3d12.dll");
     device->dxgi_module = LoadLibraryA("dxgi.dll");
     if (!device->d3d12_module || !device->dxgi_module) {
-        d3d12_device_why(why, why_size, "Direct3D 12 is not on this system",
-                         (long)GetLastError());
+        d3d12_device_why(why, why_size, "Direct3D 12 is not on this system", (long)GetLastError());
         return 0;
     }
     create_device =
@@ -135,6 +149,7 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
                                (void**)&device->device);
             if (SUCCEEDED(hr)) {
                 memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
+                d3d12_device_identity(adapter, &desc, device->adapter_identity);
                 device->memory_budget = d3d12_device_budget(adapter);
             }
             if (SUCCEEDED(hr) || adapter_luid) {
@@ -158,8 +173,8 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
 /* Through vkd3d there is one device, whatever Vulkan's first is */
 static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
                              size_t why_size) {
-    const HRESULT hr = D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device,
-                                         (void**)&device->device);
+    const HRESULT hr =
+        D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void**)&device->device);
     (void)adapter_luid;
     if (FAILED(hr) || !device->device) {
         d3d12_device_why(why, why_size, "no Direct3D 12 device", (long)hr);

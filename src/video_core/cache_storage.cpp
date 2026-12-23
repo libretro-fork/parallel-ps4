@@ -79,9 +79,6 @@ static const char* GetBlobFileExtension(BlobType type) {
     }
 }
 
-// The pack's file name in the game's cache folder
-constexpr const char* PackName = "blobs.pack";
-
 /// The file of a blob kept on its own (the driver's cache): @name.<extension> in @dir
 static void DriverCachePath(char* out, size_t out_size, const char* dir, const char* name,
                             BlobType type) {
@@ -98,21 +95,26 @@ static bool RenameOver(const char* from, const char* to) {
     return filestream_rename(from, to) == 0;
 }
 
-/// Removes the files of @dir: all of them, or those whose names end in @suffix
-static void RemoveFiles(const char* dir, const char* suffix) {
+static bool EndsWith(const char* name, const char* suffix) {
+    const size_t len = strlen(name);
+    const size_t suffix_len = strlen(suffix);
+    return len >= suffix_len && strcmp(name + len - suffix_len, suffix) == 0;
+}
+
+/// Removes the files of @dir: all of them, or those whose names end in @suffix; but for those
+/// whose names end in @but
+static void RemoveFiles(const char* dir, const char* suffix, const char* but = nullptr) {
     struct RDIR* rdir = retro_opendir(dir);
     if (!rdir) {
         return;
     }
-    const size_t suffix_len = suffix ? strlen(suffix) : 0;
     while (retro_readdir(rdir)) {
         const char* name = retro_dirent_get_name(rdir);
         if (!name || retro_dirent_is_dir(rdir, nullptr) || !strcmp(name, ".") ||
             !strcmp(name, "..")) {
             continue;
         }
-        const size_t len = strlen(name);
-        if (suffix && (len < suffix_len || strcmp(name + len - suffix_len, suffix) != 0)) {
+        if ((suffix && !EndsWith(name, suffix)) || (but && EndsWith(name, but))) {
             continue;
         }
         char path[PATH_MAX_LENGTH];
@@ -206,10 +208,15 @@ void DataBase::ProcessIO(void* arg) {
     }
 }
 
-void DataBase::Open() {
+void DataBase::Open(const char* pack) {
     if (IsOpened()) {
-        return;
+        if (strcmp(pack, pack_name) == 0) {
+            return;
+        }
+        // Another renderer's, which could not be used after all
+        Close();
     }
+    pack_name = pack;
 
     const Common::ElfInfo& game_info = Common::ElfInfo::Instance();
 
@@ -222,7 +229,7 @@ void DataBase::Open() {
 
     // What a write of the driver's cache cut short left behind
     RemoveFiles(cache_path, ".part");
-    fill_pathname_join_special(pack_path, cache_path, PackName, sizeof(pack_path));
+    fill_pathname_join_special(pack_path, cache_path, pack_name, sizeof(pack_path));
     OpenPack();
 
     mpsc_stack_init(&g_pending);
@@ -320,7 +327,14 @@ void DataBase::Clear() {
     // The pack let go of first: Windows removes no mapped file
     ReleasePack();
     driver_file.Close();
-    RemoveFiles(cache_path, nullptr);
+    if (path_is_valid(pack_path)) {
+        filestream_delete(pack_path);
+    }
+    if (strcmp(pack_name, VulkanPack) == 0) {
+        // Its driver's cache with it, and the files of builds before there was a pack; the
+        // other renderer's pack stays
+        RemoveFiles(cache_path, nullptr, ".pack");
+    }
     (void)WriteNewPack();
 }
 

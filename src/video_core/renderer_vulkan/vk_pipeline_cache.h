@@ -65,6 +65,8 @@ struct ShaderFrontDevice {
     ShaderModuleHandle (*make_module)(void* ctx, const u32* code, size_t num_words);
     /// Lets go of one; of the shape the cache defers things in (PipelineCache::DeferFn)
     void (*free_module)(void* ctx, void* module);
+    /// The same for a module nothing was given yet: from the thread that made it
+    void (*drop_module)(void* ctx, ShaderModuleHandle module);
     /// Null for a renderer whose binary is SPIR-V, which the front then emits, dumps, keeps
     /// and gives to make_module. Otherwise the whole of it: the module of a translated
     /// program in the renderer's own binary, or none for a program it cannot take (the
@@ -74,6 +76,15 @@ struct ShaderFrontDevice {
                                               const Shader::RuntimeInfo& runtime_info,
                                               const Shader::IR::Program& ir_program,
                                               size_t perm_idx);
+    /// With module_from_program, how a module is kept between runs; null where none are. The
+    /// bytes at @out (null: only their number is asked), and the module of them again, or none
+    /// of what is not one's. Equal modules have equal bytes: is_packed says whether @module's
+    /// are those.
+    size_t (*pack_module)(void* ctx, ShaderModuleHandle module, void* out);
+    ShaderModuleHandle (*unpack_module)(void* ctx, const void* data, size_t size);
+    bool (*is_packed)(void* ctx, ShaderModuleHandle module, const void* data, size_t size);
+    /// The file of the cache they are kept in (Storage::DataBase::Open)
+    const char* pack_name;
 
     u32 SampleLocationGrid(u32 num_samples) const {
         return num_samples == 2 || num_samples == 4 || num_samples == 8
@@ -152,6 +163,12 @@ public:
     ~PipelineCache();
 
     void WarmUp();
+    /// Opens the game's cache; false when it is off, or has nothing this build and device
+    /// can use
+    bool OpenKept();
+    /// For the shader front of another renderer, before its first draw: the module kept under
+    /// @perm_hash (StageHash), its program filed; none when it was not kept
+    ShaderModuleHandle LoadKeptStage(u64 perm_hash);
     void Sync();
     /// The driver's pipeline cache, made from what was kept of it if it is this device's
     void CreateDriverCache(bool from_disk);
@@ -365,10 +382,9 @@ private:
     /// Null when the cache is the shader front of another renderer
     const Instance* instance{};
     Scheduler* scheduler{};
-    /// The cache's file holds the Vulkan renderer's shaders: the front of another renderer
-    /// keeps none of its own there, and is given none from it
+    /// Whether shaders are kept: always the Vulkan renderer's, another's when it says how
     bool KeepsShaders() const {
-        return instance != nullptr;
+        return instance != nullptr || front.pack_module != nullptr;
     }
     /// What both constructors do: the tables, the shader patches, the compiler thread
     void StartFront();

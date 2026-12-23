@@ -180,6 +180,7 @@ typedef struct d3d12_pipeline {
     ID3D12RootSignature* root_signature;
     d3d12_pipeline_layout_t layout;
     d3d12_pipeline_info_t info;
+    int from_driver_blob; /* the driver took what it had made before, and compiled nothing */
 } d3d12_pipeline_t;
 
 /* Why one could not be made, past D3D12_PIPELINE_NO_VERTEX_SHADER */
@@ -200,9 +201,8 @@ typedef struct d3d12_pipeline_driver_blob {
  * working memory for the call; @driver_blob may be NULL. Returns D3D12_PIPELINE_OK, or the
  * reason with nothing made and @pipeline zero. */
 int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
-                          const d3d12_pipeline_key_t* key,
-                          const d3d12_pipeline_shader_t* shaders, int has_alpha_factor,
-                          const d3d12_pipeline_driver_blob_t* driver_blob,
+                          const d3d12_pipeline_key_t* key, const d3d12_pipeline_shader_t* shaders,
+                          int has_alpha_factor, const d3d12_pipeline_driver_blob_t* driver_blob,
                           d3d12_pipeline_layout_scratch_t* scratch);
 
 /* A compute pipeline of one translated shader: its resources in tables as a graphics

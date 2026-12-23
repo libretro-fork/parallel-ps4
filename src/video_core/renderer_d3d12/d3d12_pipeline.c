@@ -157,7 +157,7 @@ static int d3d12_pipeline_input_layout(const d3d12_pipeline_key_t* key,
         const dxil_signature_element_t* const input = &vertex_shader->inputs[i];
         D3D12_INPUT_ELEMENT_DESC* element;
         uint32_t k;
-        if (!input->name || strcmp(input->name, d3d12_pipeline_input_semantic) != 0) {
+        if (input->semantic != DXIL_SEMANTIC_ARBITRARY) {
             continue;
         }
         for (k = 0; k < key->vertex_input_count; k++) {
@@ -263,19 +263,19 @@ int d3d12_pipeline_desc_build(const d3d12_pipeline_key_t* key,
     desc->RasterizerState.SlopeScaledDepthBias = key->depth_bias_slope;
     desc->RasterizerState.MultisampleEnable = key->sample_count > 1;
 
-    liverpool_d3d12_depth_stencil(key->depth_control, key->stencil_control,
-                                  key->stencil_ref_mask_front,
-                                  key->depth_format != DXGI_FORMAT_UNKNOWN && key->depth_present,
-                                  key->depth_format != DXGI_FORMAT_UNKNOWN && key->stencil_present,
-                                  &desc->DepthStencilState);
+    liverpool_d3d12_depth_stencil(
+        key->depth_control, key->stencil_control, key->stencil_ref_mask_front,
+        key->depth_format != DXGI_FORMAT_UNKNOWN && key->depth_present,
+        key->depth_format != DXGI_FORMAT_UNKNOWN && key->stencil_present, &desc->DepthStencilState);
 
     desc->InputLayout.pInputElementDescs = element_count ? elements : NULL;
     desc->InputLayout.NumElements = element_count;
     desc->PrimitiveTopologyType = liverpool_d3d12_topology_type(key->primitive_type);
-    desc->IBStripCutValue =
-        key->strip_cut == D3D12_PIPELINE_STRIP_CUT_16   ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF
-        : key->strip_cut == D3D12_PIPELINE_STRIP_CUT_32 ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF
-                                                        : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
+    desc->IBStripCutValue = key->strip_cut == D3D12_PIPELINE_STRIP_CUT_16
+                                ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF
+                            : key->strip_cut == D3D12_PIPELINE_STRIP_CUT_32
+                                ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF
+                                : D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
     desc->NumRenderTargets = target_count;
     for (i = 0; i < target_count; i++) {
         desc->RTVFormats[i] = (DXGI_FORMAT)key->target_formats[i];
@@ -298,8 +298,9 @@ ID3D12RootSignature* d3d12_pipeline_root_signature_create(d3d12_device_t* device
     HRESULT hr;
 #ifdef _WIN32
     /* In the library the device came from, which is loaded and not linked */
-    const d3d12_pipeline_serialize_fn serialize = (d3d12_pipeline_serialize_fn)(void*)
-        GetProcAddress(device->d3d12_module, "D3D12SerializeRootSignature");
+    const d3d12_pipeline_serialize_fn serialize =
+        (d3d12_pipeline_serialize_fn)(void*)GetProcAddress(device->d3d12_module,
+                                                           "D3D12SerializeRootSignature");
     if (!serialize) {
         return NULL;
     }
@@ -311,8 +312,8 @@ ID3D12RootSignature* d3d12_pipeline_root_signature_create(d3d12_device_t* device
         return NULL;
     }
     hr = ID3D12Device_CreateRootSignature(device->device, 0, ID3D10Blob_GetBufferPointer(blob),
-                                          ID3D10Blob_GetBufferSize(blob),
-                                          &IID_ID3D12RootSignature, (void**)&root_signature);
+                                          ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature,
+                                          (void**)&root_signature);
     ID3D10Blob_Release(blob);
     return SUCCEEDED(hr) ? root_signature : NULL;
 }
@@ -326,9 +327,8 @@ ID3D12PipelineState* d3d12_pipeline_state_create(d3d12_device_t* device,
 }
 
 int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
-                          const d3d12_pipeline_key_t* key,
-                          const d3d12_pipeline_shader_t* shaders, int has_alpha_factor,
-                          const d3d12_pipeline_driver_blob_t* driver_blob,
+                          const d3d12_pipeline_key_t* key, const d3d12_pipeline_shader_t* shaders,
+                          int has_alpha_factor, const d3d12_pipeline_driver_blob_t* driver_blob,
                           d3d12_pipeline_layout_scratch_t* scratch) {
     D3D12_INPUT_ELEMENT_DESC elements[D3D12_PIPELINE_VERTEX_INPUTS];
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc;
@@ -357,6 +357,7 @@ int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
         desc.CachedPSO.pCachedBlob = driver_blob->bytes;
         desc.CachedPSO.CachedBlobSizeInBytes = driver_blob->size;
         pipeline->state = d3d12_pipeline_state_create(device, &desc);
+        pipeline->from_driver_blob = pipeline->state != NULL;
         desc.CachedPSO.pCachedBlob = NULL;
         desc.CachedPSO.CachedBlobSizeInBytes = 0;
     }
@@ -398,17 +399,16 @@ int d3d12_pipeline_create_compute(d3d12_pipeline_t* pipeline, d3d12_device_t* de
     if (driver_blob && driver_blob->bytes && driver_blob->size) {
         desc.CachedPSO.pCachedBlob = driver_blob->bytes;
         desc.CachedPSO.CachedBlobSizeInBytes = driver_blob->size;
-        hr = ID3D12Device_CreateComputePipelineState(device->device, &desc,
-                                                     &IID_ID3D12PipelineState,
-                                                     (void**)&pipeline->state);
+        hr = ID3D12Device_CreateComputePipelineState(
+            device->device, &desc, &IID_ID3D12PipelineState, (void**)&pipeline->state);
+        pipeline->from_driver_blob = SUCCEEDED(hr) && pipeline->state != NULL;
         desc.CachedPSO.pCachedBlob = NULL;
         desc.CachedPSO.CachedBlobSizeInBytes = 0;
     }
     if (FAILED(hr) || !pipeline->state) {
         pipeline->state = NULL;
-        hr = ID3D12Device_CreateComputePipelineState(device->device, &desc,
-                                                     &IID_ID3D12PipelineState,
-                                                     (void**)&pipeline->state);
+        hr = ID3D12Device_CreateComputePipelineState(
+            device->device, &desc, &IID_ID3D12PipelineState, (void**)&pipeline->state);
     }
     if (FAILED(hr) || !pipeline->state) {
         ID3D12RootSignature_Release(pipeline->root_signature);
@@ -420,8 +420,7 @@ int d3d12_pipeline_create_compute(d3d12_pipeline_t* pipeline, d3d12_device_t* de
 
 ID3DBlob* d3d12_pipeline_driver_blob(const d3d12_pipeline_t* pipeline) {
     ID3DBlob* blob = NULL;
-    if (!pipeline->state ||
-        FAILED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob))) {
+    if (!pipeline->state || FAILED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob))) {
         return NULL;
     }
     return blob;

@@ -425,6 +425,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         vkDestroyShaderModule(static_cast<VkDevice>(ctx), static_cast<VkShaderModule>(module),
                               nullptr);
     };
+    front.drop_module = [](void* ctx, ShaderModuleHandle module) {
+        vkDestroyShaderModule(static_cast<VkDevice>(ctx), static_cast<VkShaderModule>(module),
+                              nullptr);
+    };
     const VkPhysicalDeviceVulkan12Properties& vk12_props = instance->GetVk12Properties();
     profile = Shader::Profile{
         .max_viewport_width = instance->GetMaxViewportWidth(),
@@ -487,7 +491,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 PipelineCache::PipelineCache(const ShaderFrontDevice& device, const Shader::Profile& profile_,
                              AmdGpu::Liverpool* liverpool_)
     : front{device}, liverpool{liverpool_}, profile{profile_} {
-    ASSERT_MSG(front.module_from_program && front.free_module,
+    ASSERT_MSG(front.module_from_program && front.free_module && front.drop_module,
                "A shader front without a Vulkan device makes its modules itself");
     StartFront();
 }
@@ -521,6 +525,9 @@ void PipelineCache::StartFront() {
                 [](void* self) { static_cast<PipelineCache*>(self)->SaveDriverCache(); }, this};
             Storage::DataBase::Instance().SetCloseHook(&driver_cache_hook);
         }
+    } else if (KeepsShaders()) {
+        // The renderer asks for what it needs of it (LoadKeptStage)
+        (void)OpenKept();
     }
 
     async_compile = emu_settings_get_async_shaders();
@@ -1130,7 +1137,16 @@ ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
                                                     Shader::Backend::Bindings& binding) {
     if (front.module_from_program) {
         // Another renderer's binary: all its own
-        return front.module_from_program(front.ctx, info, runtime_info, ir_program, perm_idx);
+        const ShaderModuleHandle made =
+            front.module_from_program(front.ctx, info, runtime_info, ir_program, perm_idx);
+        if (made && front.pack_module && Storage::DataBase::Instance().IsOpened()) {
+            const size_t size = front.pack_module(front.ctx, made, nullptr);
+            if (void* const packed = malloc(size)) {
+                front.pack_module(front.ctx, made, packed);
+                RegisterShaderBinary(packed, size, info.pgm_hash, perm_idx);
+            }
+        }
+        return made;
     }
     const Common::Span<const u32> spv =
         Shader::Backend::SPIRV::EmitSPIRV(pools.spv, profile, runtime_info, ir_program, binding);
@@ -1407,12 +1423,12 @@ void PipelineCache::RunJob(CompileJob& job) {
         // Changed while it was being translated: what was made from it goes
         job.code_changed = true;
         if (job.module) {
-            front.free_module(front.ctx, job.module);
+            front.drop_module(front.ctx, job.module);
             job.module = ShaderModuleHandle{};
         }
         if (job.program) {
             for (Program::Module& module : job.program->modules) {
-                front.free_module(front.ctx, module.module);
+                front.drop_module(front.ctx, module.module);
             }
             job.program->modules.clear();
         }
@@ -1460,7 +1476,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         job.stale = WalkerId(info.srt_walker_code) != job.snap_walker;
         if (job.stale) {
             // Its flat buffer was of another layout: thrown away, the walker it made kept
-            front.free_module(front.ctx, module);
+            front.drop_module(front.ctx, module);
             break;
         }
         if (KeepsShaders()) {
@@ -1489,21 +1505,34 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Backend::Bindings binding = job.start;
         const Shader::IR::Program ir_program =
             Shader::TranslateProgram(params.code, pools, job.fresh, runtime, profile);
+        // Another renderer's binary is a module at once; SPIR-V is made one only if it differs
+        const ShaderModuleHandle fresh_module =
+            front.module_from_program
+                ? front.module_from_program(front.ctx, job.fresh, runtime, ir_program, job.perm_idx)
+                : ShaderModuleHandle{};
         const Common::Span<const u32> spv =
-            Shader::Backend::SPIRV::EmitSPIRV(pools.spv, profile, runtime, ir_program, binding);
+            front.module_from_program ? Common::Span<const u32>{}
+                                      : Shader::Backend::SPIRV::EmitSPIRV(
+                                            pools.spv, profile, runtime, ir_program, binding);
         job.fresh.snapshot = nullptr;
         // A shader the cache gave is never compiled: dumped here, from this translation, so a
         // dump has every shader the game draws with, the cached ones too
         if (job.perm_idx == 0) {
             DumpShader(params.code, job.hash, job.hw_stage, 0, "bin");
         }
-        DumpShader(spv, job.hash, job.hw_stage, job.perm_idx, "spv");
+        if (!front.module_from_program) {
+            DumpShader(spv, job.hash, job.hw_stage, job.perm_idx, "spv");
+        }
         char kept_name[40];
         snprintf(kept_name, sizeof(kept_name), "0x%016" PRIx64 "_%zu", job.hash, job.perm_idx);
         const Common::Span<const u8> kept_spv =
             Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary, kept_name);
-        job.same_spv = !kept_spv.empty() && kept_spv.size() == spv.size_bytes() &&
-                       memcmp(kept_spv.data(), spv.data(), kept_spv.size()) == 0;
+        job.same_spv =
+            front.module_from_program
+                ? fresh_module && !kept_spv.empty() &&
+                      front.is_packed(front.ctx, fresh_module, kept_spv.data(), kept_spv.size())
+                : !kept_spv.empty() && kept_spv.size() == spv.size_bytes() &&
+                      memcmp(kept_spv.data(), spv.data(), kept_spv.size()) == 0;
         job.same_walker = WalkerId(job.fresh.srt_walker_code) == job.kept_walker &&
                           job.fresh.srt_info.flattened_bufsize_dw == job.kept_flatbuf_dw;
         job.same_resources = job.kept_resources[0] == static_cast<u32>(job.fresh.buffers.size()) &&
@@ -1512,7 +1541,11 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
                              job.kept_resources[3] == static_cast<u32>(job.fresh.fmasks.size()) &&
                              job.kept_dma == job.fresh.uses_dma;
         if (!job.same_spv || !job.same_walker || !job.same_resources) {
-            job.module = front.make_module(front.ctx, spv.data(), spv.size());
+            job.module = front.module_from_program
+                             ? fresh_module
+                             : front.make_module(front.ctx, spv.data(), spv.size());
+        } else if (fresh_module) {
+            front.drop_module(front.ctx, fresh_module);
         }
         break;
     }
@@ -1692,7 +1725,7 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     LOG_WARNING(
         Render_Vulkan,
         "Pipeline cache: %s shader 0x%" PRIx64 " permutation %zu differs from its translation "
-        "(SPIR-V %s, SRT walker %s, resources %s); the translation is used, and the cache "
+        "(code %s, SRT walker %s, resources %s); the translation is used, and the cache "
         "is started again at the next start",
         Shader::NameOf(job.hw_stage), job.hash, job.perm_idx, job.same_spv ? "same" : "differs",
         job.same_walker ? "same" : "differs", job.same_resources ? "same" : "differ");

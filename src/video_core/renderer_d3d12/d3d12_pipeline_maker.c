@@ -15,6 +15,7 @@ typedef struct d3d12_pipeline_job {
     int is_compute; /* of the first shader alone */
     d3d12_pipeline_key_t key;
     const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
+    d3d12_pipeline_driver_blob_t driver_blob;
     d3d12_pipeline_t pipeline;
     int result;
 } d3d12_pipeline_job_t;
@@ -43,7 +44,7 @@ static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipel
     }
     if (job->is_compute) {
         job->result = d3d12_pipeline_create_compute(&job->pipeline, maker->device, &shaders[0],
-                                                    NULL, &maker->scratch);
+                                                    &job->driver_blob, &maker->scratch);
         return;
     }
     if (vertex && !job->shaders[D3D12_PIPELINE_STAGE_GEOMETRY] &&
@@ -73,8 +74,8 @@ static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipel
             shaders[D3D12_PIPELINE_STAGE_GEOMETRY].bytecode_size = size;
         }
     }
-    job->result = d3d12_pipeline_create(&job->pipeline, maker->device, &job->key, shaders, 0, NULL,
-                                        &maker->scratch);
+    job->result = d3d12_pipeline_create(&job->pipeline, maker->device, &job->key, shaders, 0,
+                                        &job->driver_blob, &maker->scratch);
     free(between);
 }
 
@@ -100,6 +101,11 @@ static void d3d12_pipeline_maker_run(void* arg) {
                 continue;
             }
             d3d12_pipeline_maker_make(maker, job);
+            if (maker->kept && job->result == D3D12_PIPELINE_OK &&
+                !job->pipeline.from_driver_blob) {
+                d3d12_kept_save(maker->kept, maker->device->adapter_identity, &job->key,
+                                job->is_compute, &job->pipeline);
+            }
             mpsc_stack_push(&maker->made, &job->node);
             retro_eventcount_notify(&maker->made_event);
         }
@@ -127,6 +133,11 @@ int d3d12_pipeline_maker_start(d3d12_pipeline_maker_t* maker, d3d12_device_t* de
     return 1;
 }
 
+void d3d12_pipeline_maker_keep(d3d12_pipeline_maker_t* maker, const d3d12_kept_host_t* kept) {
+    /* Read by the thread after the first job it is given, whose handing over orders this */
+    maker->kept = kept;
+}
+
 void d3d12_pipeline_maker_stop(d3d12_pipeline_maker_t* maker) {
     mpsc_stack_node_t* node;
     if (!maker->events_ready) {
@@ -152,7 +163,8 @@ void d3d12_pipeline_maker_stop(d3d12_pipeline_maker_t* maker) {
 }
 
 int d3d12_pipeline_maker_ask(d3d12_pipeline_maker_t* maker, d3d12_pipeline_cache_entry_t* entry,
-                             const d3d12_shader_t* const* shaders) {
+                             const d3d12_shader_t* const* shaders,
+                             const d3d12_pipeline_driver_blob_t* driver_blob) {
     d3d12_pipeline_job_t* const job = (d3d12_pipeline_job_t*)calloc(1, sizeof(*job));
     unsigned i;
     if (!job) {
@@ -162,6 +174,9 @@ int d3d12_pipeline_maker_ask(d3d12_pipeline_maker_t* maker, d3d12_pipeline_cache
     job->entry = entry;
     job->key = entry->key;
     job->is_compute = entry->is_compute;
+    if (driver_blob) {
+        job->driver_blob = *driver_blob;
+    }
     for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
         job->shaders[i] = shaders[i];
     }

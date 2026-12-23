@@ -106,6 +106,12 @@ void RegisterShaderBinary(Common::Span<const u32> spv, u64 pgm_hash, size_t perm
                                            spv.size_bytes());
 }
 
+void RegisterShaderBinary(void* data, size_t size, u64 pgm_hash, size_t perm_idx) {
+    char name[48];
+    snprintf(name, sizeof(name), "0x%016" PRIx64 "_%zu", pgm_hash, perm_idx);
+    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderBinary, name, data, size);
+}
+
 bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     Shader::StageSpecialization& spec, size_t& perm_idx) {
     Serialization::Reader meta{ar};
@@ -297,14 +303,23 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
     const Common::Span<const u32> spv{reinterpret_cast<const u32*>(spv_blob.data()),
                                       spv_blob.size() / sizeof(u32)};
 
+    const auto make_module = [&]() -> ShaderModuleHandle {
+        return front.unpack_module
+                   ? front.unpack_module(front.ctx, spv_blob.data(), spv_blob.size())
+                   : static_cast<ShaderModuleHandle>(CompileSPV(spv, instance->GetDevice()));
+    };
+
     // Permutation hash depends on shader variation index. To prevent collisions, we need insert it
     // at the exact position rather than append
 
-    VkShaderModule module{};
+    ShaderModuleHandle module{};
 
     Program* cached = FindProgram(program->info.pgm_hash);
     if (!cached) {
-        module = CompileSPV(spv, instance->GetDevice());
+        module = make_module();
+        if (!module) {
+            return false;
+        }
         cached = program.release();
         ptr_table_insert(&program_cache, cached->info.pgm_hash, cached);
     } else {
@@ -326,7 +341,10 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
             }
             module = cached->modules[idx].module;
         } else {
-            module = CompileSPV(spv, instance->GetDevice());
+            module = make_module();
+            if (!module) {
+                return false;
+            }
         }
     }
     cached->InsertPermut(module, std::move(spec), perm_idx, true);
@@ -341,12 +359,34 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
     return true;
 }
 
-void PipelineCache::WarmUp() {
+ShaderModuleHandle PipelineCache::LoadKeptStage(u64 perm_hash) {
+    if (!Storage::DataBase::Instance().IsOpened()) {
+        return {};
+    }
+    char meta_name[32];
+    snprintf(meta_name, sizeof(meta_name), "0x%016" PRIx64, perm_hash);
+    const Common::Span<const u8> meta_blob =
+        Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta, meta_name);
+    if (meta_blob.empty()) {
+        return {};
+    }
+    Serialization::Archive meta_ar{meta_blob};
+    const bool is_loaded = LoadPipelineStage(meta_ar, 0);
+    const ShaderModuleHandle module = is_loaded ? modules[0] : ShaderModuleHandle{};
+    // Nothing of a draw's is left behind
+    infos[0] = nullptr;
+    modules[0] = ShaderModuleHandle{};
+    fetch_shader = nullptr;
+    return module;
+}
+
+bool PipelineCache::OpenKept() {
     if (!emu_settings_get_pipeline_cache_enabled()) {
-        return;
+        return false;
     }
 
-    Storage::DataBase::Instance().Open();
+    Storage::DataBase::Instance().Open(front.pack_name ? front.pack_name
+                                                       : Storage::DataBase::VulkanPack);
 
     // The shaders kept are the shader recompiler's output, and the rest of the renderer reads
     // them as this build lays them out: a cache another build of the core made is started
@@ -372,7 +412,7 @@ void PipelineCache::WarmUp() {
                                                    build_len);
             Storage::DataBase::Instance().SaveCopy(Storage::BlobType::ShaderProfile, "profile",
                                                    &profile, sizeof(profile));
-            return;
+            return false;
         }
     }
 
@@ -382,14 +422,14 @@ void PipelineCache::WarmUp() {
     if (profile_data.empty()) {
         Storage::DataBase::Instance().SaveCopy(Storage::BlobType::ShaderProfile, "profile",
                                                &profile, sizeof(profile));
-        return;
+        return false;
     }
     if (profile_data.size() != sizeof(Shader::Profile)) {
         LOG_WARNING(Render,
                     "Pipeline cache profile has unexpected size (%zu != %llu). Ignoring the cache",
                     profile_data.size(), static_cast<unsigned long long>(sizeof(Shader::Profile)));
         Storage::DataBase::Instance().Close();
-        return;
+        return false;
     }
 
     Shader::Profile cached_profile{};
@@ -398,6 +438,13 @@ void PipelineCache::WarmUp() {
         LOG_WARNING(Render,
                     "Pipeline cache isn't compatible with current system. Ignoring the cache");
         Storage::DataBase::Instance().Close();
+        return false;
+    }
+    return true;
+}
+
+void PipelineCache::WarmUp() {
+    if (!OpenKept()) {
         return;
     }
 

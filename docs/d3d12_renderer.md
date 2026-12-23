@@ -545,8 +545,8 @@ the held/busy protocol do not change.
    and the compiler thread and nothing of Vulkan's (no warm-up from the cache's file, no
    driver's cache, no descriptor heap). `module_from_program` in the struct is the whole
    of making a module for a renderer whose binary is not SPIR-V; with it set the front
-   emits no SPIR-V, and keeps none of that renderer's shaders in the cache's file, which
-   holds the Vulkan renderer's. Such a renderer asks for a draw's stages with
+   emits no SPIR-V. It keeps that renderer's shaders if it is told how (`pack_module`), in
+   a file of the cache other than the Vulkan renderer's. Such a renderer asks for a draw's stages with
    `RefreshStages` and reads what it left (`StageInfo`, `StageModule`, `StageHash`,
    `StageRuntimeInfo`, `FetchShader`). The Vulkan device and scheduler are pointers in
    the class now, null in a front alone; the Vulkan constructor does what it did, in the
@@ -694,8 +694,16 @@ the held/busy protocol do not change.
    global data store is read back when the emulated GPU reads it, whatever the option says.
    Images and targets are not brought back.
 
-   **To do, in that order:** the warm-up from the
-   records; the buffer arenas; untiling on the GPU for the game's own textures as well.
+   **In the tree, the warm-up** (`d3d12_kept.c`, C89). The pipelines of the runs before are made
+   as the game starts, from what the driver had made of them, so that a draw finds its pipeline
+   there. The front keeps this renderer's shaders as it keeps the Vulkan renderer's: a shader is
+   packed (`d3d12_shader_pack`: no pointers, the same bytes for the same shader) and checked
+   against a new translation the first time a draw uses it. They and the pipelines' records are
+   in a file of their own (`blobs_d3d12.pack`), so either renderer's cache outlives a session
+   with the other. The thread that makes a pipeline writes its record, but not for one the
+   driver took back whole.
+
+   **To do, in that order:** the buffer arenas; untiling on the GPU for the game's own textures as well.
 8. The host passes in DXIL.
 
 ## What can be checked where
