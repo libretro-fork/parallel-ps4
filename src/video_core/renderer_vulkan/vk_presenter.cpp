@@ -537,8 +537,9 @@ Presenter::Presenter(AmdGpu::Liverpool* liverpool_)
         output_images.Create(emu_settings_get_window_width(), emu_settings_get_window_height(),
                              present_scheduler);
     }
+    // One for each image, and the last one shown, which is kept (Present)
     num_present_frames =
-        output_images.Made() ? output_images.Count() : OutputImages::OffscreenCount;
+        (output_images.Made() ? output_images.Count() : OutputImages::OffscreenCount) + 1;
     const VkDevice device = instance.GetDevice();
 
     // Create presentation frames.
@@ -1217,10 +1218,16 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddSignal(frame->present_done);
     scheduler.Flush(info);
 
-    // Free the frame for reuse
+    // The frame stays the present thread's for as long as it is the last shown, which is drawn
+    // again while an overlay is up (PrepareLastFrame); the one before it is free now. Freed at
+    // once, it could be given a new picture by the thread that draws while this one shows it
+    // again: each wrote what the next presentation waits for, and one that waited for the
+    // other's count on its own semaphore never ended.
     if (!is_reusing_frame) {
+        if (last_submit_frame) {
+            free_queue.TryEmplace(last_submit_frame);
+        }
         last_submit_frame = frame;
-        free_queue.TryEmplace(frame);
     }
 }
 

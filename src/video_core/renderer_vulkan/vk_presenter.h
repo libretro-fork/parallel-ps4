@@ -144,7 +144,7 @@ private:
     Runtime runtime;
     Rasterizer* rasterizer;
     VideoCore::TextureCache& texture_cache;
-    Frame present_frames[OutputImages::MaxCount]{};
+    Frame present_frames[OutputImages::MaxCount + 1]{};
     u32 num_present_frames{};
     // The frames free to draw into: the output images' count at most, far below the
     // capacity
