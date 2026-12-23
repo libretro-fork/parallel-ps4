@@ -291,10 +291,18 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
     }
 }
 
+void TextureCache::DiscardBufferUnder(VAddr image_addr, u32 copy_size) {
+    const VAddr first = PageManager::GetPageAddr(image_addr);
+    const VAddr end = PageManager::GetNextPageAddr(image_addr + copy_size - 1);
+    if (!buffer_cache.IsRangeGpuWritten(first, end - first)) {
+        buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
+    }
+}
+
 void TextureCache::EndImageWriteback(VAddr image_addr, u32 copy_size, bool discard_buffer_cache,
                                      int writeback) {
     if (discard_buffer_cache) {
-        buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
+        DiscardBufferUnder(image_addr, copy_size);
     }
     buffer_cache.EndWriteback(writeback);
 }
@@ -306,7 +314,7 @@ void TextureCache::LandImageDownload(VAddr image_addr, u32 copy_size,
     Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<u8*>(image_addr), download.mapped,
                                               copy_size);
     if (discard_buffer_cache) {
-        buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
+        DiscardBufferUnder(image_addr, copy_size);
     }
     if (!is_sync) {
         runtime.GetStagingPool().FreeDeferred(download);
@@ -1397,23 +1405,26 @@ void TextureCache::GarbageCollectImages() {
     if (total_used_memory < trigger_gc_memory) {
         return;
     }
-    Common::SmallVector<ImageId, 8> download_queue;
-    Common::SmallVector<ImageId, 8> maybe_download;
+    Common::SmallVector<ImageId, EVICTIONS_MAX> begun;
 
-    /// One pass over the images old enough: frees, or queues for reading back, as many as the
+    /// One pass over the images old enough: frees, or begins to read back, as many as the
     /// pressure on memory asks for
     struct Collect {
         TextureCache& cache;
-        Common::SmallVector<ImageId, 8>& download_queue;
-        Common::SmallVector<ImageId, 8>& maybe_download;
+        Common::SmallVector<ImageId, EVICTIONS_MAX>& begun;
         bool pressured = false;
         bool aggresive = false;
         u64 ticks_to_destroy = 0;
         size_t num_deletions = 0;
 
+        /// What is used once the images being read back are gone
+        u64 Used() const {
+            return evictions_memory_after(&cache.evictions, cache.total_used_memory);
+        }
+
         void Configure(bool allow_aggressive) {
-            pressured = cache.total_used_memory >= cache.pressure_gc_memory;
-            aggresive = allow_aggressive && cache.total_used_memory >= cache.critical_gc_memory;
+            pressured = Used() >= cache.pressure_gc_memory;
+            aggresive = allow_aggressive && Used() >= cache.critical_gc_memory;
             ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
             ticks_to_destroy = Common::Min(ticks_to_destroy, cache.gc_tick);
             num_deletions = aggresive ? 40 : pressured ? 20 : 10;
@@ -1427,79 +1438,105 @@ void TextureCache::GarbageCollectImages() {
             if (download && (!pressured || !image.CanBeDownloaded())) {
                 return false;
             }
-            --num_deletions;
             const ImageId image_id = cache.slot_images.GetSlotId(image);
             if (download) {
-                cache.UntrackImage(image_id);
-                cache.UnregisterImage(image_id);
-                if (image.gpu_hash != 0) {
-                    cache.buffer_cache.ReadMemory(image.info.guest_address, image.info.guest_size,
-                                                  false, true, true);
-                    maybe_download.push_back(image_id);
-                } else {
-                    download_queue.push_back(image_id);
+                // It stays as it is until the game's memory has it, and nothing waits for that
+                if (!evictions_begin(&cache.evictions, image_id.index, image.image_uid, image.tick,
+                                     Common::AlignUp(image.SizeBytes(), 1024),
+                                     image.gpu_hash != 0 ? EVICTION_COMPARE : EVICTION_READ_BACK)) {
+                    return false;
                 }
+                begun.push_back(image_id);
             } else {
+                if (evictions_has(&cache.evictions, image.image_uid)) {
+                    // Written since it was begun: freed once that has landed
+                    return false;
+                }
                 cache.FreeImage(image_id);
             }
-            if (cache.total_used_memory < cache.critical_gc_memory) {
+            --num_deletions;
+            if (Used() < cache.critical_gc_memory) {
                 if (aggresive) {
                     num_deletions >>= 2;
                     aggresive = false;
                     return false;
                 }
-                if (pressured && cache.total_used_memory < cache.pressure_gc_memory) {
+                if (pressured && Used() < cache.pressure_gc_memory) {
                     num_deletions >>= 1;
                     pressured = false;
                 }
             }
             return false;
         }
-    } collect{*this, download_queue, maybe_download};
+    } collect{*this, begun};
 
     // Try to remove anything old enough and not high priority.
     collect.Configure(false);
     image_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
 
-    if (total_used_memory >= critical_gc_memory) {
+    if (collect.Used() >= critical_gc_memory) {
         // If we are still over the critical limit, run an aggressive GC
         collect.Configure(true);
         image_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
     }
 
-    if (!maybe_download.empty()) {
-        // wait for memory reads to finish
-        scheduler.Finish();
-        scheduler.PopPendingOperations();
-
-        for (const ImageId image_id : maybe_download) {
-            const Image& image = slot_images[image_id];
-            const u64 hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
-            if (image.gpu_hash == hash) {
-                download_queue.push_back(image_id);
-            } else {
-                DeleteImage(image_id);
-            }
-        }
+    for (const ImageId image_id : begun) {
+        ReadBackEvicted(image_id, slot_images[image_id].gpu_hash != 0);
     }
+}
 
-    for (const ImageId image_id : download_queue) {
-        buffer_cache.ReadEdgeImagePages(slot_images[image_id]);
-    }
-    for (const ImageId image_id : download_queue) {
+void TextureCache::ReadBackEvicted(ImageId image_id, bool compare) {
+    Image& image = slot_images[image_id];
+    const VAddr image_addr = image.info.guest_address;
+    // A write of the game's to any of its memory has to be seen: it then waits for what is
+    // landing there, and the image is no longer what is newest
+    TrackImage(image_id);
+    if (compare) {
+        buffer_cache.ReadMemory(image_addr, image.info.guest_size, false, true, true);
+    } else if (!image.IsScaled()) {
+        buffer_cache.ReadEdgeImagePages(image);
         DownloadImageMemory(image_id, DownloadMemoryFlags::DiscardBufferCache);
     }
+    // After what lands it, which was deferred before this
+    scheduler.DeferOperation([this, uid = image.image_uid] { evictions_landed(&evictions, uid); });
+}
 
-    if (!download_queue.empty()) {
-        // We need to make downloads synchronous. It is possible that the contents
-        // of the image are requested before they are downloaded in which case
-        // outdated buffer cache contents are used instead.
-        scheduler.Finish();
-        scheduler.PopPendingOperations();
+void TextureCache::ContinueEvictions() {
+    if (evictions.num_live == 0) {
+        return;
     }
-
-    for (const ImageId image_id : download_queue) {
-        DeleteImage(image_id);
+    for (eviction_t& entry : evictions.entries) {
+        if (entry.stage == EVICTION_FREE || !entry.is_landed) {
+            continue;
+        }
+        const ImageId image_id{entry.image_index};
+        const Image& image = slot_images[image_id];
+        const VAddr image_addr = image.info.guest_address;
+        const u32 image_size = image.info.guest_size;
+        eviction_look_t look;
+        look.used_at = image.tick;
+        look.is_there =
+            True(image.flags & ImageFlagBits::Registered) && image.HasGpuValidData() ? 1 : 0;
+        look.has_newer_buffer = buffer_cache.IsRangeGpuWritten(image_addr, image_size) ? 1 : 0;
+        switch (evictions_step(&entry, &look)) {
+        case EVICTION_STEP_WAIT:
+            break;
+        case EVICTION_STEP_KEEP:
+            evictions_end(&evictions, entry.eviction_uid);
+            break;
+        case EVICTION_STEP_COMPARE:
+            if (image.gpu_hash == HashBackingMemory(image_addr, image_size)) {
+                evictions_next(&entry);
+                ReadBackEvicted(image_id, false);
+                break;
+            }
+            // What the buffer had is newer, and the memory has it now
+            [[fallthrough]];
+        case EVICTION_STEP_LET_GO:
+            evictions_end(&evictions, entry.eviction_uid);
+            FreeImage(image_id);
+            break;
+        }
     }
 }
 
@@ -1591,6 +1628,7 @@ void TextureCache::RescaleTargets() {
 
 void TextureCache::RunGarbageCollector() {
     RescaleTargets();
+    ContinueEvictions();
     GarbageCollectImages();
     GarbageCollectSamplers();
     ++gc_tick;
@@ -1631,6 +1669,7 @@ void TextureCache::DeleteImage(ImageId image_id) {
                 slot_image_views.Erase(image_view_id);
             }
         }
+        evictions_end(&evictions, image.image_uid);
         slot_images.Erase(image_id);
     });
 }

@@ -12,10 +12,11 @@
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/texture_cache/blit_helper.h"
+#include "video_core/texture_cache/evictions.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
-#include "video_core/texture_cache/sampler.h"
 #include "video_core/texture_cache/info_memo.h"
+#include "video_core/texture_cache/sampler.h"
 #include "video_core/texture_cache/tile_manager.h"
 
 namespace AmdGpu {
@@ -437,6 +438,15 @@ private:
     }
 
     void GarbageCollectImages();
+    /// Lets go of the images whose read back has landed, and goes on with those that were
+    /// compared first (evictions.h)
+    void ContinueEvictions();
+    /// Reads the image back into the game's memory, or with @compare the buffer over it.
+    /// evictions is told once it has landed.
+    void ReadBackEvicted(ImageId image_id, bool compare);
+    /// The buffer over an image that has been read back is out of date, unless the GPU has
+    /// written it since the read back was recorded
+    void DiscardBufferUnder(VAddr image_addr, u32 copy_size);
     void GarbageCollectSamplers();
 
     /// The end of DownloadImageMemory's read back straight into the game's memory, once the
@@ -500,6 +510,7 @@ private:
     u64 gc_tick = 0;
     /// The game's frame being drawn, from 1: counted at its flips
     u32 draw_frame = 1;
+    evictions_t evictions{};
     Common::LRUCache<Image> image_lru_cache;
     Common::LRUCache<Sampler> sampler_lru_cache;
     const bool readback_linear_images;

@@ -1244,6 +1244,10 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/hot_windows_test.c src/video_core/buffer_cache/hot_windows.c -o "$OUT/hot_windows_test"
 "$OUT/hot_windows_test"
+# Images let go for want of video memory once the game's memory has them, waiting for nothing
+build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/evictions_test.c src/video_core/texture_cache/evictions.c -o "$OUT/evictions_test"
+"$OUT/evictions_test"
 # The descriptions worked out from textures' T#s, kept by the T#
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"

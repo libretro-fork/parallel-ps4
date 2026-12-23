@@ -289,6 +289,7 @@ CORE_SOURCES_C += src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_
 	src/video_core/amdgpu/draw_match.c src/video_core/amdgpu/depth_pick.c \
 	src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c
 CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c)
+CORE_SOURCES_C += src/video_core/texture_cache/evictions.c
 CORE_SOURCES_C += src/video_core/texture_cache/info_memo.c src/video_core/amdgpu/reg_blocks.c \
                   src/video_core/amdgpu/draw_ring.c src/common/target_addrs.c \
                   src/video_core/amdgpu/pending_writes.c src/video_core/amdgpu/pending_labels.c \
