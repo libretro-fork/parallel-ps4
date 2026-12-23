@@ -7,7 +7,6 @@
 #include <string.h>
 
 #define D3D12_BUFFERS_PAGE ((uint64_t)4096)
-#define D3D12_BUFFERS_SCRATCH_BYTES ((uint64_t)32 * 1024 * 1024)
 /* As much of the upload buffer as is taken at once */
 #define D3D12_BUFFERS_PIECE_PAGES 2048u
 
@@ -617,6 +616,15 @@ int d3d12_buffers_room(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_
     }
     *needs_submit = taken == D3D12_RING_SUBMIT;
     return taken == D3D12_RING_TAKEN;
+}
+
+int d3d12_buffers_has_room(const d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t size,
+                           uint32_t alignment) {
+    d3d12_ring_t tried = buffers->scratch_ring;
+    uint64_t wait_mark = 0;
+    uint64_t at = 0;
+    return d3d12_ring_take(&tried, size, alignment, d3d12_device_completed(device), &at,
+                           &wait_mark) == D3D12_RING_TAKEN;
 }
 
 d3d12_buffer_t* d3d12_buffers_aside(d3d12_buffers_t* buffers, d3d12_device_t* device,

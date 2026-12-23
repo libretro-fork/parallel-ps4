@@ -83,6 +83,7 @@ typedef struct d3d12_texture {
     uint8_t is_untiling;     /* by the GPU, and not through with it: next_part says how far */
     uint32_t written_number; /* the draw or dispatch that last did */
     uint64_t edge_hash;      /* of its bytes in the pages it shares */
+    uint32_t used_batch;     /* the last its image was used in, or written by the list itself */
     uint32_t looked_at; /* by fill's owner: when it last saw what shaders wrote of its memory */
 } d3d12_texture_t;
 
@@ -125,6 +126,18 @@ typedef struct d3d12_textures {
      * they did not. -1: it could not now, with *@needs_submit. May be NULL. */
     int (*fill)(void* ctx, d3d12_texture_t* texture, int* needs_submit);
     void* fill_ctx;
+    /* The list the GPU goes through before the one draws are recorded in: a texture none of them
+     * has used yet is read there, so that no pass is broken into for it. NULL, or giving NULL:
+     * there is none. */
+    ID3D12GraphicsCommandList* (*before)(void* ctx);
+    /* Asked for each level of a layer of a tiled texture that is read by that list, with where
+     * the texture is in the game's memory, all of it there: has the GPU put it in rows, and
+     * returns 1. 0: the CPU is to; -1: with *@needs_submit. May be NULL. */
+    int (*untile)(void* ctx, d3d12_texture_t* texture, ID3D12GraphicsCommandList* list,
+                  const uint8_t* memory, uint32_t mip, uint32_t layer, int* needs_submit);
+    void* before_ctx;
+    uint32_t batch;   /* of the draws' */
+    uint32_t untiled; /* levels the GPU has, since the start */
 } d3d12_textures_t;
 
 /* For fill: the texture's image, made if there is none (0 if the device makes none); and that it

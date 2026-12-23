@@ -295,6 +295,7 @@ static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* ne
     batch.descriptors = &draws->descriptors;
     batch.buffers = &draws->buffers;
     draws->pipeline = NULL; /* not set after this */
+    texture->used_batch = draws->textures.batch;
     if (!texture->is_untiling) {
         texture->is_untiling = 1;
         texture->next_part = 0;
@@ -321,6 +322,82 @@ static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* ne
     return 1;
 }
 
+/* --- Textures read before the batch --- */
+
+/* Smaller ones the CPU is through with sooner than a dispatch is set up; larger ones there is
+ * no room for */
+#define D3D12_DRAWS_UNTILE_LEAST (32u * 1024u)
+#define D3D12_DRAWS_UNTILE_MOST (24u * 1024u * 1024u)
+
+static ID3D12GraphicsCommandList* d3d12_draws_before(void* ctx) {
+    return d3d12_commands_before(&((d3d12_draws_t*)ctx)->commands);
+}
+
+/* d3d12_textures_t's untile: the texture as the game has it is copied to the GPU, once for all of
+ * its levels, and put in rows there */
+static int d3d12_draws_untile_texture(void* ctx, d3d12_texture_t* texture,
+                                      ID3D12GraphicsCommandList* list, const uint8_t* memory,
+                                      uint32_t mip, uint32_t layer, int* needs_submit) {
+    d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    d3d12_buffer_t* const raw = &draws->raw_tiles.scratch;
+    d3d12_image_upload_t rows;
+    d3d12_untile_batch_t batch;
+    if (desc->bytes < D3D12_DRAWS_UNTILE_LEAST || desc->bytes > D3D12_DRAWS_UNTILE_MOST ||
+        !raw->resource ||
+        d3d12_image_upload_layout(&texture->image, &draws->device, mip, layer, &rows) == 0 ||
+        !d3d12_buffers_has_room(&draws->rows, &draws->device,
+                                (uint64_t)rows.row_pitch * rows.row_count * rows.slice_count,
+                                D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
+        return 0;
+    }
+    if (draws->raw_batch != draws->textures.batch || draws->raw_serial != texture->serial ||
+        draws->raw_upload != draws->textures.uploads) {
+        uint64_t from = 0;
+        uint64_t at = 0;
+        void* room;
+        if (!d3d12_buffers_has_room(&draws->raw_tiles, &draws->device, desc->bytes, 256u)) {
+            return 0;
+        }
+        room = d3d12_stream_buffer_take(&draws->stream, &draws->device, desc->bytes, 16u, &from,
+                                        needs_submit);
+        if (!room) {
+            return *needs_submit ? -1 : 0;
+        }
+        if (!d3d12_buffers_room(&draws->raw_tiles, &draws->device, desc->bytes, 256u, &at,
+                                needs_submit)) {
+            return *needs_submit ? -1 : 0;
+        }
+        memcpy(room, memory, desc->bytes);
+        d3d12_buffers_transition(raw, list, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyBufferRegion(list, raw->resource, at, draws->stream.resource,
+                                                   from, desc->bytes);
+        /* The buffer is as if it lay where the texture then does in it */
+        raw->begin = desc->address - at;
+        raw->end = raw->begin + D3D12_BUFFERS_SCRATCH_BYTES;
+        draws->raw_batch = draws->textures.batch;
+        draws->raw_serial = texture->serial;
+        draws->raw_upload = draws->textures.uploads;
+    }
+    if (draws->heaps_batch != draws->textures.batch + 1u) {
+        ID3D12DescriptorHeap* heaps[2];
+        heaps[0] = draws->descriptors.heap;
+        heaps[1] = draws->samplers.heap;
+        ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 2, heaps);
+        draws->heaps_batch = draws->textures.batch + 1u;
+    }
+    batch.device = &draws->device;
+    batch.list = list;
+    batch.stream = &draws->stream;
+    batch.descriptors = &draws->descriptors;
+    batch.buffers = &draws->rows;
+    if (!d3d12_untile_level(&draws->untile, &batch, desc, &texture->image, raw, mip, layer,
+                            needs_submit)) {
+        return *needs_submit ? -1 : 0;
+    }
+    return 1;
+}
+
 static uint64_t d3d12_draws_still_bytes(uint64_t memory) {
     const uint64_t bytes = memory / 16u & ~(uint64_t)0xffff;
     if (bytes < D3D12_DRAWS_STILL_LEAST) {
@@ -340,6 +417,14 @@ int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host
     draws->textures.tell_ctx = draws;
     draws->textures.fill = d3d12_draws_fill_texture;
     draws->textures.fill_ctx = draws;
+    draws->textures.before = d3d12_draws_before;
+    draws->textures.before_ctx = draws;
+    /* The CPU puts them in rows where there is no room for this */
+    if (d3d12_buffers_create(&draws->raw_tiles, &draws->device) &&
+        d3d12_buffers_create(&draws->rows, &draws->device)) {
+        draws->textures.untile = d3d12_draws_untile_texture;
+    }
+    draws->raw_batch = ~0u;
     draws->buffers.host = host;
     /* Without it everything read is copied each time */
     d3d12_still_create(&draws->still, &draws->device, host, d3d12_draws_still_bytes(memory));
@@ -375,6 +460,8 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_landing_destroy(&draws->landing);
     d3d12_untile_destroy(&draws->untile);
     d3d12_buffers_destroy(&draws->buffers);
+    d3d12_buffers_destroy(&draws->raw_tiles);
+    d3d12_buffers_destroy(&draws->rows);
     d3d12_still_destroy(&draws->still);
     d3d12_descriptor_pool_destroy(&draws->depth_views);
     d3d12_descriptor_pool_destroy(&draws->colour_views);
@@ -438,6 +525,10 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     d3d12_descriptor_ring_commit(&draws->descriptors, mark);
     d3d12_textures_commit(&draws->textures, mark);
     d3d12_buffers_commit(&draws->buffers, mark);
+    if (draws->textures.untile) {
+        d3d12_buffers_commit(&draws->raw_tiles, mark);
+        d3d12_buffers_commit(&draws->rows, mark);
+    }
     d3d12_still_commit(&draws->still, mark);
     for (i = 0; i < draws->target_count; i++) {
         if (draws->targets[i].last_mark == 0) {

@@ -201,7 +201,15 @@ typedef struct d3d12_draws {
     d3d12_sampler_tables_t samplers;
     d3d12_descriptor_pool_t colour_views;
     d3d12_descriptor_pool_t depth_views;
-    d3d12_still_t still; /* what draws read that the game does not write */
+    /* For textures untiled before the batch: what the game has, copied, and the rows made of it
+     * (the scratch buffers of the two; nothing else of them is used) */
+    d3d12_buffers_t raw_tiles;
+    d3d12_buffers_t rows;
+    uint32_t raw_serial; /* the texture that was copied last, which reading of it, and in which */
+    uint32_t raw_upload; /* batch */
+    uint32_t raw_batch;
+    uint32_t heaps_batch; /* the last whose list before it has the descriptor heaps, plus one */
+    d3d12_still_t still;  /* what draws read that the game does not write */
     d3d12_pipeline_cache_t pipelines;
     d3d12_pipeline_maker_t maker;
     d3d12_draw_state_t state;

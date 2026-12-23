@@ -1554,6 +1554,175 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
     }
 }
 
+/* --- The game's textures, put in rows by the GPU --- */
+
+#define TILES_BYTES (12u * 1024u * 1024u)
+#define TILES_READBACK (4u * 1024u * 1024u)
+
+static uint32_t tiles_seed = 77;
+static uint32_t tiles_pick(uint32_t below) {
+    tiles_seed = tiles_seed * 1664525u + 1013904223u;
+    return (tiles_seed >> 8) % below;
+}
+
+static void draw_tiled(void) {
+    static const struct {
+        uint32_t bits;
+        uint16_t format;
+        uint8_t is_block;
+    } kinds[6] = {{8, DXGI_FORMAT_R8_UNORM, 0},
+                  {16, DXGI_FORMAT_R8G8_UNORM, 0},
+                  {32, DXGI_FORMAT_R8G8B8A8_UNORM, 0},
+                  {64, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+                  {128, DXGI_FORMAT_R32G32B32A32_FLOAT, 0},
+                  {64, DXGI_FORMAT_BC1_UNORM, 1}};
+    static const uint32_t pipes[3] = {4, 10, 12};
+    static d3d12_draw_image_t image;
+    uint8_t* const memory = (uint8_t*)malloc(TILES_BYTES);
+    uint8_t* const rows = (uint8_t*)malloc(TILES_READBACK);
+    ID3D12Resource* const back = readback_create(&draws.device, TILES_READBACK);
+    const uint32_t untiled = draws.textures.untiled;
+    uint32_t wanted = 0;
+    uint32_t compared = 0;
+    uint32_t round;
+    uint32_t i;
+    texture_is_there = 1;
+    check(memory && rows && back, "memory for tiled textures");
+    for (i = 0; memory && i < TILES_BYTES; i++) {
+        memory[i] = (uint8_t)tiles_pick(256);
+    }
+    for (round = 0; round < 60 && !failures; round++) {
+        const unsigned kind = round % 6u;
+        const uint32_t bits = kinds[kind].bits;
+        const uint32_t texels = kinds[kind].is_block ? 4u : 1u;
+        const int is_macro = round % 3u != 0;
+        const uint32_t layers = 1u + tiles_pick(3u);
+        const uint32_t mips = is_macro ? 1u + tiles_pick(2u) : 1u;
+        d3d12_texture_desc_t* const desc =
+            texture_plain(7, memory + tiles_pick(64) * 256u, kinds[kind].format, bits, 8, 8);
+        uint64_t end = 0;
+        d3d12_image_t* made = NULL;
+        ID3D12GraphicsCommandList* list;
+        int needs_submit = 0;
+        detile_t tiling;
+        uint32_t mip;
+        uint32_t layer;
+        desc->is_tiled = 1;
+        desc->is_macro_tiled = (uint8_t)is_macro;
+        desc->is_block = kinds[kind].is_block;
+        desc->bank_swizzle = (uint8_t)(is_macro ? tiles_pick(16) : 0);
+        desc->tiling[0] = desc->tiling[2] = 1;
+        desc->tiling[1] = tiles_pick(3);
+        if (is_macro) {
+            desc->tiling[4] = 4; /* thin, in two dimensions */
+            desc->tiling[5] = pipes[tiles_pick(3)];
+            desc->tiling[6] = 1u << tiles_pick(4);
+            desc->tiling[7] = 1u << tiles_pick(4);
+            desc->tiling[9] = 1u + tiles_pick(4);
+            desc->tiling[8] = 1u << desc->tiling[9];
+            desc->tiling[10] = 64u << tiles_pick(7);
+            desc->tiling[11] = 1u << tiles_pick(3);
+        }
+        if (!detile_init(&tiling, bits, is_macro, desc->tiling, desc->bank_swizzle)) {
+            continue;
+        }
+        desc->image.width = (100u + tiles_pick(150)) * texels;
+        desc->image.height = (100u + tiles_pick(150)) * texels;
+        desc->image.mip_count = (uint8_t)mips;
+        desc->image.depth_or_layers = (uint16_t)layers;
+        for (mip = 0; mip < mips; mip++) {
+            const uint32_t across = is_macro ? tiling.macro_pitch : 8u;
+            const uint32_t down = is_macro ? tiling.macro_height : 8u;
+            const uint32_t width = (desc->image.width / texels) >> mip;
+            const uint32_t height = (desc->image.height / texels) >> mip;
+            desc->levels[mip].pitch = (width + 1u + across - 1u) / across * across;
+            desc->levels[mip].height = (height + 1u + down - 1u) / down * down;
+            desc->levels[mip].offset = (uint32_t)end;
+            end +=
+                (uint64_t)desc->levels[mip].pitch * desc->levels[mip].height * (bits / 8u) * layers;
+            end = (end + 65535u) & ~(uint64_t)65535u;
+        }
+        desc->bytes = (uint32_t)end;
+        if (end > TILES_BYTES - 64u * 256u) {
+            continue;
+        }
+        texture_name(&image, 7);
+        image.words[0] = desc->address;
+        image.words[2] = 1000u + round;
+        list = d3d12_draws_list(&draws);
+        for (i = 0; i < 8 && !made; i++) {
+            made = d3d12_textures_get(&draws.textures, &draws.device, list, &draws.stream,
+                                      image.words, draws.frame, 0, &needs_submit);
+            if (!made && needs_submit) {
+                d3d12_draws_submit(&draws);
+                list = d3d12_draws_list(&draws);
+            }
+        }
+        check(made != NULL, "a tiled texture");
+        wanted += desc->bytes >= 32u * 1024u ? mips * layers : 0u;
+        for (layer = 0; made && layer < layers; layer++) {
+            for (mip = 0; mip < mips; mip++) {
+                D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
+                detile_level_t level;
+                D3D12_RANGE range;
+                void* mapped = NULL;
+                uint32_t width = desc->image.width >> mip;
+                uint32_t height = desc->image.height >> mip;
+                uint32_t y;
+                uint32_t wrong = 0;
+                width = (width + texels - 1u) / texels;
+                height = (height + texels - 1u) / texels;
+                list = d3d12_draws_list(&draws);
+                if (d3d12_image_copy_out(made, &draws.device, list, mip, layer, back, 0, &placed) ==
+                    0) {
+                    check(0, "a level copied out");
+                    continue;
+                }
+                d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+                memset(&level, 0, sizeof(level));
+                level.pitch = desc->levels[mip].pitch;
+                level.height = desc->levels[mip].height;
+                level.offset = desc->levels[mip].offset;
+                detile_slice(&tiling, &level, layer, (const void*)(size_t)desc->address,
+                             desc->bytes, width, height, rows, width * (bits / 8u));
+                range.Begin = 0;
+                range.End = (SIZE_T)placed.Footprint.RowPitch * height;
+                if (FAILED(ID3D12Resource_Map(back, 0, &range, &mapped)) || !mapped) {
+                    check(0, "a level looked at");
+                    continue;
+                }
+                for (y = 0; y < height; y++) {
+                    wrong +=
+                        memcmp((const uint8_t*)mapped + (size_t)y * placed.Footprint.RowPitch,
+                               rows + (size_t)y * width * (bits / 8u), width * (bits / 8u)) != 0;
+                }
+                ID3D12Resource_Unmap(back, 0, NULL);
+                if (wrong) {
+                    printf("d3d12_draws_test: round %u, %u bits, level %u of layer %u: %u of %u "
+                           "rows differ\n",
+                           (unsigned)round, (unsigned)bits, (unsigned)mip, (unsigned)layer,
+                           (unsigned)wrong, (unsigned)height);
+                }
+                check(wrong == 0, "the GPU's rows are the CPU's");
+                compared++;
+            }
+        }
+        /* Another in the same place the next time */
+        d3d12_textures_gone(&draws.textures, desc->address, desc->bytes);
+        d3d12_draws_frame(&draws);
+    }
+    printf("d3d12_draws_test: %u levels compared, %u put in rows by the GPU\n", (unsigned)compared,
+           (unsigned)(draws.textures.untiled - untiled));
+    check(compared > 60u, "tiled textures were compared");
+    check(draws.textures.untiled - untiled >= wanted, "the GPU untiled those it should");
+    if (back) {
+        d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+        ID3D12Resource_Release(back);
+    }
+    free(rows);
+    free(memory);
+}
+
 /* --- Brought back to the game's memory --- */
 
 #define LANDED_PAGES 2048u /* 128 windows: more than there are slots for */
@@ -2087,6 +2256,7 @@ int main(void) {
         draw_textures(vertex, sampling, readback);
         draw_dispatched(vertex, sampling, adding, writing, halving, readback);
         draw_untiled(vertex, sampling, adding, readback);
+        draw_tiled();
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);

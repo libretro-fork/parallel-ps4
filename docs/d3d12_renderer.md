@@ -716,7 +716,17 @@ the held/busy protocol do not change.
    16 MiB a frame. By exact stretch, so two draws that read parts of one buffer have a place
    each.
 
-   **To do, in that order:** untiling on the GPU for the game's own textures as well.
+   **In the tree, textures read before the batch.** What a texture is read with (copies, its
+   change of state) is recorded in the list that runs before the batch, as long as no draw of
+   the batch has used it yet, which is nearly always: a pass is not broken into when a texture
+   comes in. The game's own tiled textures are put in rows by the GPU there, by the same
+   shaders as the ones shaders wrote (`d3d12_untile.c`): the CPU copies the texture as it is
+   and writes the table of its tiles. Those under 32 KiB or over 24 MiB, and those that come
+   when the two buffers for it (32 MiB each) are in use, the CPU untiles as before: neither
+   waits for the other.
+
+   **To do:** resolves of targets with more than one sample; geometry and tessellation; targets
+   whose memory shaders wrote as a buffer; more of the indirect draws.
 8. The host passes in DXIL.
 
 ## What can be checked where

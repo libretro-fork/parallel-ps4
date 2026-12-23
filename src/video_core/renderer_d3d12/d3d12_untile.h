@@ -1,9 +1,10 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* A texture's texels put in rows by the GPU, for the Direct3D 12 renderer: where shaders wrote
- * the texture's memory as a buffer, what it holds is the GPU's alone and the CPU cannot read
- * it (d3d12_textures.c does, for all others).
+/* A texture's texels put in rows by the GPU, for the Direct3D 12 renderer: of the game's
+ * textures, from a copy of their memory, which takes the CPU a fraction of the time doing it
+ * itself does; and where shaders wrote a texture's memory as a buffer, when what it holds is
+ * the GPU's alone and the CPU cannot read it.
  *
  * The addressing is not worked out by the shader. A table of where the level's tiles are, a
  * word for each 256 bytes or so, is written by the CPU with what the CPU's own untiler has

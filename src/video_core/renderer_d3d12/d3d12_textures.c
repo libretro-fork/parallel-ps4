@@ -117,6 +117,7 @@ void d3d12_textures_commit(d3d12_textures_t* textures, uint64_t mark) {
     for (i = textures->retired_count; i-- > 0 && textures->retired[i].mark == 0;) {
         textures->retired[i].mark = mark;
     }
+    textures->batch++;
 }
 
 void d3d12_textures_frame(d3d12_textures_t* textures, d3d12_device_t* device, uint32_t frame) {
@@ -344,6 +345,7 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
     const uint32_t parts = desc->image.mip_count * layers;
     uint64_t there = 0;
     const uint8_t* memory;
+    ID3D12GraphicsCommandList* before = NULL;
     if (!texture->is_dirty && texture->next_part == parts) {
         return 1;
     }
@@ -363,10 +365,26 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
         texture->edge_hash = d3d12_textures_edges(desc, memory, there);
         textures->uploads++;
     }
+    if (textures->before && texture->used_batch != textures->batch) {
+        before = textures->before(textures->before_ctx);
+        list = before ? before : list;
+    }
     while (texture->next_part < parts) {
         const uint32_t mip = texture->next_part % desc->image.mip_count;
         const uint32_t layer = texture->next_part / desc->image.mip_count;
         d3d12_image_upload_t upload;
+        if (before && textures->untile && desc->is_tiled && there >= desc->bytes) {
+            const int untiled = textures->untile(textures->before_ctx, texture, list, memory, mip,
+                                                 layer, needs_submit);
+            if (untiled < 0) {
+                return 0;
+            }
+            if (untiled) {
+                texture->next_part++;
+                textures->untiled++;
+                continue;
+            }
+        }
         if (!d3d12_image_upload_begin(&texture->image, device, stream, mip, layer, &upload,
                                       needs_submit)) {
             texture->is_refused = (uint8_t)(*needs_submit == 0);
@@ -378,6 +396,13 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
         }
         d3d12_image_upload_end(&texture->image, list, stream, &upload);
         texture->next_part++;
+    }
+    if (before) {
+        /* As most draws want it, and there rather than between them */
+        d3d12_image_transition(
+            &texture->image, list,
+            (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
     }
     return 1;
 }
@@ -472,6 +497,7 @@ static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_tex
     memset(texture, 0, sizeof(*texture));
     texture->desc = *desc;
     texture->serial = ++textures->next_serial;
+    texture->used_batch = textures->batch - 1u;
     texture->is_dirty = 1;
     textures->begins[free_place] = desc->address;
     textures->ends[free_place] = desc->address + desc->bytes;
@@ -545,5 +571,6 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
         }
         texture->written_number = written_number;
     }
+    texture->used_batch = textures->batch;
     return &texture->image;
 }

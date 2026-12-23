@@ -32,6 +32,7 @@ RETRO_BEGIN_DECLS
 #define D3D12_BUFFERS_MAX 1024u
 #define D3D12_BUFFERS_USED 256u /* one draw or dispatch uses */
 #define D3D12_BUFFERS_RETIRED 1024u
+#define D3D12_BUFFERS_SCRATCH_BYTES ((uint64_t)32 * 1024 * 1024)
 /* The largest stretch given a buffer */
 #define D3D12_BUFFERS_LARGEST ((uint64_t)512 * 1024 * 1024)
 
@@ -127,6 +128,10 @@ void d3d12_buffers_unmark_all(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer);
  * or with *@needs_submit */
 int d3d12_buffers_room(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t size,
                        uint32_t alignment, uint64_t* at, int* needs_submit);
+
+/* Whether d3d12_buffers_room has it at hand, with no waiting and nothing given to the GPU first */
+int d3d12_buffers_has_room(const d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t size,
+                           uint32_t alignment);
 
 /* @buffer is used in @states by what was begun. Read states add up; one that is written is not
  * read as well (d3d12_buffers_is_free_to_read). */
