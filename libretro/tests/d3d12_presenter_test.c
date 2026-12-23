@@ -193,6 +193,48 @@ static int shown_is_black(uint32_t width, uint32_t height) {
     return shown_pixels != slot_memory || slot_memory[(size_t)width * height * 4u] == 0xee;
 }
 
+/* The game's memory as the core has it for a renderer that reads textures from it */
+static uint64_t mapped_from, mapped_to, unwatched;
+static int memory_told[3];
+
+static int host_describe_texture(const uint64_t words[4], d3d12_texture_desc_t* desc) {
+    (void)words;
+    (void)desc;
+    return 0;
+}
+
+static const void* host_lend(uint64_t address, uint64_t size, uint64_t* there) {
+    (void)address;
+    (void)size;
+    *there = 0;
+    return NULL;
+}
+
+static void host_watch(uint64_t address, uint64_t size, int on) {
+    unwatched = on ? 0 : address + size;
+}
+
+static const d3d12_textures_host_t textures_host = {host_describe_texture, host_lend, host_watch};
+
+static void host_memory_changes(gpu_rasterizer_t* r, uint64_t address, uint64_t size, int what) {
+    check(r != NULL, "whose memory it is");
+    memory_told[what]++;
+    if (what == GPU_D3D12_MEMORY_MAPPED) {
+        mapped_from = address;
+        mapped_to = address + size;
+    } else if (what == GPU_D3D12_MEMORY_UNMAPPED) {
+        mapped_to = mapped_from;
+    }
+}
+
+static int host_memory_is_mapped(uint64_t address, uint64_t size) {
+    return address >= mapped_from && address + size <= mapped_to;
+}
+
+static int host_memory_touches_mapped(uint64_t address, uint64_t size) {
+    return address < mapped_to && address + size > mapped_from;
+}
+
 /* A renderer that draws: the stand-in describes a draw over the whole of the buffer the game
  * shows, of one colour, and a fill that clears it */
 #define DRAWN_ADDRESS ((uint64_t)0x4000)
@@ -330,6 +372,10 @@ static void run_drawing(void) {
     drawing.describe_fill = host_describe_fill;
     drawing.read_memory = host_read_memory;
     drawing.waits_for_shaders = host_waits_for_shaders;
+    drawing.textures = &textures_host;
+    drawing.memory_changes = host_memory_changes;
+    drawing.memory_is_mapped = host_memory_is_mapped;
+    drawing.memory_touches_mapped = host_memory_touches_mapped;
     game_size_new = 0;
     presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
     if (!presenter) {
@@ -386,6 +432,26 @@ static void run_drawing(void) {
     gpu_presenter_present(presenter,
                           gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
     check(shown_halves(drawn, cleared), "cleared and drawn again");
+    /* The game's memory: the core is told of it, and a write to what is the GPU's is served */
+    gpu_rasterizer_register_memory(rasterizer, 0x100000, 0x10000);
+    gpu_rasterizer_map_memory(rasterizer, 0x100000, 0x10000);
+    check(memory_told[GPU_D3D12_MEMORY_REGISTERED] == 1 &&
+              memory_told[GPU_D3D12_MEMORY_MAPPED] == 1,
+          "the core is told of memory that comes");
+    check(gpu_rasterizer_is_mapped(rasterizer, 0x100000, 0x10000) &&
+              !gpu_rasterizer_is_mapped(rasterizer, 0x100000, 0x10001) &&
+              gpu_rasterizer_touches_mapped(rasterizer, 0x10ffff, 0x1000),
+          "memory that is the GPU's");
+    check(gpu_rasterizer_on_write_fault(rasterizer, 0x101000, 8, 0) && unwatched == 0x101008 &&
+              gpu_rasterizer_invalidate_memory(rasterizer, 0x102000, 0x2000, 0) &&
+              unwatched == 0x104000,
+          "a write there is served, and its pages watched no more");
+    check(!gpu_rasterizer_on_write_fault(rasterizer, 0x200000, 8, 0),
+          "a write elsewhere is not the renderer's");
+    gpu_rasterizer_unmap_memory(rasterizer, 0x100000, 0x10000);
+    check(memory_told[GPU_D3D12_MEMORY_UNMAPPED] == 1 &&
+              !gpu_rasterizer_is_mapped(rasterizer, 0x100000, 0x1000),
+          "and of memory that goes");
     gpu_presenter_destroy(presenter);
     check(draws_stopped == 1, "the core is told that no more is drawn");
 }

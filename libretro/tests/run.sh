@@ -534,12 +534,13 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_output_images.c \
                 d3d12_image.c d3d12_stream_buffer.c d3d12_descriptors.c d3d12_ring.c \
                 d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
-                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_shader.c \
+                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_textures.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
-            src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
+            src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
+            src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
@@ -598,12 +599,13 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
-                d3d12_draw_state.c d3d12_draws.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_draw_state.c d3d12_draws.c d3d12_textures.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
-            src/video_core/amdgpu/index_range.c src/common/u64_map.c src/common/stop_thread.c \
+            src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
+            src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
@@ -805,7 +807,8 @@ done
 # texel with no place in the image is neither read nor written
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
     -isystem externals/spirv-headers/include -Isrc -I$L/include \
-    libretro/tests/tiling_device_test.c src/video_core/host_shaders/host_spirv.c \
+    libretro/tests/tiling_device_test.c src/video_core/amdgpu/detile.c \
+    src/video_core/host_shaders/host_spirv.c \
     src/shader_recompiler/backend/spirv/spv_module.c \
     src/shader_recompiler/backend/spirv/spv_positions.c \
     -o "$OUT/tiling_device_test" -ldl

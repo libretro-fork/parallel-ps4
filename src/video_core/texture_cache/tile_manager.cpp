@@ -160,7 +160,8 @@ u64 WriteTilingInfo(StreamBuffer& stream_buffer, u64 alignment, const ImageInfo&
     return offset;
 }
 
-/// The image's tiling parameters, folded into the shader (host_spirv_tiling_comp's @params)
+} // Anonymous namespace
+
 void TilingParams(const ImageInfo& info, bool is_tiler, u32 params[12]) {
     const AmdGpu::MicroTileMode micro_tile_mode = AmdGpu::GetMicroTileMode(info.tile_mode);
     const bool is_macro = AmdGpu::IsMacroTiled(info.array_mode);
@@ -189,6 +190,8 @@ void TilingParams(const ImageInfo& info, bool is_tiler, u32 params[12]) {
         params[11] = AmdGpu::GetMacrotileAspect(macro_tile_mode);
     }
 }
+
+namespace {
 
 /// A compute pipeline of @layout from the @num_words of SPIR-V at @words, named @name
 VkPipeline MakeTilingPipeline(VkDevice device, const u32* words, size_t num_words,

@@ -19,6 +19,9 @@ enum class PageOp : s8 {
     None = 0,
     Track = 1,
     Untrack = -1,
+    /// One watcher or none, whatever there was: for a renderer whose only watcher this is
+    Watch = 2,
+    Unwatch = -2,
 };
 
 class PageManager {

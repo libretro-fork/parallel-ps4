@@ -10,9 +10,9 @@
  * is there; the memory its vertices, indices and constants are in is copied into the upload
  * buffer, only what the draw reads of it; its tables are written and it is recorded.
  *
- * A texture that has been drawn into is sampled where it was drawn. One that is only in the
- * game's memory is not read yet: a shader that samples it gets nought. Draws whose shaders
- * write buffers or images are left out.
+ * A texture that has been drawn into is sampled where it was drawn; one that is only in the
+ * game's memory is made from there (d3d12_textures.h). Draws whose shaders write buffers or
+ * images are left out.
  *
  * The drawing thread's. It has a view of the device of its own (d3d12_device_share). Nothing
  * is allocated as draws are made but a target or a pipeline met for the first time. */
@@ -29,6 +29,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
+#include "video_core/renderer_d3d12/d3d12_textures.h"
 
 RETRO_BEGIN_DECLS
 
@@ -40,15 +41,20 @@ typedef struct d3d12_draw_buffer {
     uint32_t is_host; /* it is the core's own, not the game's memory: read as it is */
 } d3d12_draw_buffer_t;
 
-/* A texture a stage samples, as its descriptor has it. It is known by its address: what was
- * drawn into there is what is sampled. */
+/* A texture a stage samples, as its descriptor has it. What was drawn into at its address is
+ * what is sampled; where nothing was, what the game's memory holds (d3d12_textures.h). */
 typedef struct d3d12_draw_image {
     uint64_t address; /* 0: none */
     uint32_t width;
     uint32_t height;
     uint16_t format;       /* DXGI_FORMAT */
     uint8_t number_format; /* the emulated GPU's */
-    uint8_t reserved;
+    uint8_t first_mip;
+    uint8_t mip_count;
+    uint8_t reserved[3];
+    uint16_t first_layer;
+    uint16_t layer_count;
+    uint64_t words[4];         /* the descriptor itself */
     uint8_t swizzle[4];        /* what each of red, green, blue and alpha is read from */
     uint8_t format_swizzle[4]; /* and where the format has those (liverpool_d3d12_format_t) */
 } d3d12_draw_image_t;
@@ -143,6 +149,7 @@ typedef struct d3d12_drawn_target {
     d3d12_image_t image;
     uint32_t view; /* its descriptor in the pool of its kind */
     uint32_t used_frame;
+    uint32_t drawn_frame;
     uint64_t last_mark; /* the batch it was last drawn into in; 0: the one being recorded */
     uint64_t meta_address;
     uint64_t stencil_address;
@@ -167,6 +174,8 @@ typedef struct d3d12_draws {
     d3d12_pipeline_cache_t pipelines;
     d3d12_pipeline_maker_t maker;
     d3d12_draw_state_t state;
+    /* What is in the game's memory alone; with no host, none is read (d3d12_draws_textures) */
+    d3d12_textures_t textures;
     /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
      * it is made): memcpy. */
     void (*copy)(void* to, uint64_t address, uint64_t size);
@@ -194,6 +203,9 @@ typedef struct d3d12_draws {
 /* @device is the presenter's. @show_format: the DXGI format d3d12_draws_show draws into.
  * Returns 0 if the device gives too little. */
 int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format);
+/* Textures are read from the game's memory, by way of @host, which is kept. Before the first
+ * draw. Returns 0 if out of memory. */
+int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host);
 /* Waits for the GPU and lets everything go */
 void d3d12_draws_destroy(d3d12_draws_t* draws);
 

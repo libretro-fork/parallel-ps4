@@ -75,6 +75,22 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
 typedef HRESULT(WINAPI* d3d12_create_device_fn)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 typedef HRESULT(WINAPI* d3d12_create_factory_fn)(REFIID, void**);
 
+/* What the system leaves the program of the adapter's memory */
+static uint64_t d3d12_device_budget(IDXGIAdapter1* adapter) {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info;
+    IDXGIAdapter3* adapter3 = NULL;
+    uint64_t budget = 0;
+    memset(&info, 0, sizeof(info));
+    if (SUCCEEDED(IDXGIAdapter1_QueryInterface(adapter, &IID_IDXGIAdapter3, (void**)&adapter3))) {
+        if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(adapter3, 0,
+                                                         DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+            budget = info.Budget;
+        }
+        IDXGIAdapter3_Release(adapter3);
+    }
+    return budget;
+}
+
 /* The device on the adapter asked for. The two libraries are loaded here, not linked: the
  * core loads on a system without them, and says so when this renderer is asked for. */
 static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
@@ -119,6 +135,7 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
                                (void**)&device->device);
             if (SUCCEEDED(hr)) {
                 memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
+                device->memory_budget = d3d12_device_budget(adapter);
             }
             if (SUCCEEDED(hr) || adapter_luid) {
                 IDXGIAdapter1_Release(adapter);
@@ -192,6 +209,10 @@ int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, cha
         return 0;
     }
     return 1;
+}
+
+uint64_t d3d12_device_memory(const d3d12_device_t* device) {
+    return device->memory_budget;
 }
 
 int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from) {

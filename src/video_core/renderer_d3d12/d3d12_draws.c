@@ -14,12 +14,19 @@
 
 #define D3D12_DRAWS_STREAM_BYTES ((uint64_t)128 * 1024 * 1024)
 #define D3D12_DRAWS_DESCRIPTORS 262144u
+#define D3D12_DRAWS_BATCHES 32
 /* A target not drawn into for this many frames is let go; for the fewer when half the places
  * for them are taken */
 #define D3D12_DRAWS_TARGET_FRAMES_FULL 8u
 #define D3D12_DRAWS_TARGET_FRAMES 600u
 /* A shader's raw view of a buffer starts at a multiple of this */
 #define D3D12_DRAWS_BUFFER_ALIGNMENT 16u
+/* Images of the game's textures kept while they are not drawn with, where the device does not
+ * say how much memory there is */
+#define D3D12_DRAWS_TEXTURE_BYTES ((uint64_t)2 * 1024 * 1024 * 1024)
+/* A target another size than the texture where it was drawn, and not drawn into for this many
+ * frames: the game has put something else there since */
+#define D3D12_DRAWS_STALE_FRAMES 2u
 
 /* A shader reads it, whichever stage's */
 #define D3D12_DRAWS_SAMPLED                                                                        \
@@ -203,6 +210,13 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
     return 1;
 }
 
+int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host) {
+    /* Half of what the system leaves the program: targets and the frontend want theirs */
+    const uint64_t memory = d3d12_device_memory(&draws->device);
+    return d3d12_textures_create(&draws->textures, &draws->device, host,
+                                 memory ? memory / 2u : D3D12_DRAWS_TEXTURE_BYTES);
+}
+
 void d3d12_draws_destroy(d3d12_draws_t* draws) {
     uint32_t i;
     if (!draws->device.device) {
@@ -217,6 +231,9 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
         d3d12_image_destroy(&draws->targets[i].image);
     }
     free(draws->targets);
+    if (draws->textures.host) {
+        d3d12_textures_destroy(&draws->textures);
+    }
     d3d12_descriptor_pool_destroy(&draws->depth_views);
     d3d12_descriptor_pool_destroy(&draws->colour_views);
     d3d12_sampler_tables_destroy(&draws->samplers);
@@ -268,6 +285,7 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     draws->list = NULL;
     d3d12_stream_buffer_commit(&draws->stream, mark);
     d3d12_descriptor_ring_commit(&draws->descriptors, mark);
+    d3d12_textures_commit(&draws->textures, mark);
     for (i = 0; i < draws->target_count; i++) {
         if (draws->targets[i].last_mark == 0) {
             draws->targets[i].last_mark = mark;
@@ -448,6 +466,9 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
                               : D3D12_DRAWS_TARGET_FRAMES;
     uint32_t i = 0;
     draws->frame++;
+    if (draws->textures.host) {
+        d3d12_textures_frame(&draws->textures, &draws->device, draws->frame);
+    }
     while (i < draws->target_count) {
         const d3d12_drawn_target_t* const target = &draws->targets[i];
         if (draws->frame - target->used_frame > kept && target->last_mark != 0 &&
@@ -604,6 +625,10 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     if (!target || target->written_draw == draws->draw_count) {
         return 0;
     }
+    if (draws->textures.host && draws->frame - target->drawn_frame > D3D12_DRAWS_STALE_FRAMES &&
+        (target->image.desc.width != image->width || target->image.desc.height != image->height)) {
+        return 0;
+    }
     multisampled = resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS ||
                    resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
     if (multisampled != (target->image.desc.sample_count > 1)) {
@@ -660,6 +685,55 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     return 1;
 }
 
+/* A view of the texture as the game's memory has it, read from there first if it has to be.
+ * Returns 0 for none, or with *@needs_submit. */
+static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
+                                   const d3d12_draw_image_t* image,
+                                   D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+    d3d12_image_view_desc_t view;
+    d3d12_image_t* made;
+    uint32_t layers;
+    if (!draws->textures.host) {
+        return 0;
+    }
+    memset(&view, 0, sizeof(view));
+    switch (resource->kind) {
+    case DXIL_RESOURCE_KIND_TEXTURE_2D:
+        view.view_kind = D3D12_IMAGE_VIEW_2D;
+        break;
+    case DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY:
+        view.view_kind = D3D12_IMAGE_VIEW_2D_ARRAY;
+        break;
+    case DXIL_RESOURCE_KIND_TEXTURE_3D:
+        view.view_kind = D3D12_IMAGE_VIEW_3D;
+        break;
+    default:
+        return 0;
+    }
+    made = d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
+                              image->words, draws->frame, needs_submit);
+    if (!made || (view.view_kind == D3D12_IMAGE_VIEW_3D) != (made->desc.dimensions == 3)) {
+        return 0;
+    }
+    layers = made->desc.dimensions == 3 ? 1u : made->desc.depth_or_layers;
+    view.first_mip = image->first_mip < made->desc.mip_count ? image->first_mip
+                                                             : (uint8_t)(made->desc.mip_count - 1u);
+    view.mip_count = image->mip_count;
+    if (view.mip_count == 0 || view.mip_count > made->desc.mip_count - view.first_mip) {
+        view.mip_count = (uint8_t)(made->desc.mip_count - view.first_mip);
+    }
+    view.first_layer = image->first_layer < layers ? image->first_layer : (uint16_t)(layers - 1u);
+    view.layer_count = image->layer_count;
+    if (view.layer_count == 0 || view.layer_count > layers - view.first_layer) {
+        view.layer_count = (uint16_t)(layers - view.first_layer);
+    }
+    view.component_mapping =
+        liverpool_d3d12_component_mapping(image->swizzle, image->format_swizzle);
+    d3d12_image_transition(made, draws->list, D3D12_DRAWS_SAMPLED);
+    d3d12_image_view_sampled(made, &draws->device, &view, descriptor);
+    return 1;
+}
+
 /* A stage's two tables, written and bound. Returns 0 with *@needs_submit as the rings have
  * it. */
 static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipeline,
@@ -693,10 +767,15 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                          : NULL;
             if (resource->type == DXIL_RESOURCE_SRV_TYPED && resource->space == 1 &&
                 resource->lower < stage->image_count &&
-                stage->images[resource->lower].address != 0 &&
-                d3d12_draws_drawn_view(draws, resource, &stage->images[resource->lower],
-                                       descriptor)) {
-                continue;
+                stage->images[resource->lower].address != 0) {
+                const d3d12_draw_image_t* const image = &stage->images[resource->lower];
+                if (d3d12_draws_drawn_view(draws, resource, image, descriptor) ||
+                    d3d12_draws_memory_view(draws, resource, image, descriptor, needs_submit)) {
+                    continue;
+                }
+                if (*needs_submit) {
+                    return 0;
+                }
             }
             if (!buffer || !buffer->data || buffer->bytes < 4u) {
                 d3d12_draws_null_view(draws, resource, descriptor);
@@ -1001,6 +1080,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         target = &draws->targets[numbers[i]];
         target->last_mark = 0;
         target->last_draw = draws->draw_count;
+        target->drawn_frame = draws->frame;
         if (is_depth) {
             target->stencil_address = draw->depth.stencil_address;
             target->clear_depth = draw->depth_clear_value;
@@ -1193,14 +1273,18 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     if (!d3d12_draws_begin(draws)) {
         return D3D12_DRAW_LOST;
     }
+    if (draws->textures.host) {
+        d3d12_textures_update(&draws->textures);
+    }
     d3d12_draw_state_viewports(&draws->state, draw->viewports, draw->viewport_count);
     if (draws->state.viewports_y_turned !=
         (draw->turns_y && draw->viewport_count ? (1u << draw->viewport_count) - 1u : 0u)) {
         return D3D12_DRAW_TURNED;
     }
     /* What a draw takes of the rings it takes whole in one batch: when the batch has had all
-     * there is, it is given to the GPU and the draw begun again in the next */
-    for (again = 0; again < 2; again++) {
+     * there is, it is given to the GPU and the draw begun again in the next. Its textures stay
+     * read, as far as they were: many large ones met at once can take several. */
+    for (again = 0; again < D3D12_DRAWS_BATCHES; again++) {
         int needs_submit = 0;
         result = d3d12_draws_record(draws, draw, pipeline, &vertices, &needs_submit);
         if (result != D3D12_DRAW_TOO_LARGE || !needs_submit) {

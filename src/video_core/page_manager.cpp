@@ -72,7 +72,9 @@ struct PageManager::Impl {
                 }
                 num_read_watchers += static_cast<s8>(read_op);
             }
-            if (update_write) {
+            if (update_write && (write_op == PageOp::Watch || write_op == PageOp::Unwatch)) {
+                num_write_watchers = write_op == PageOp::Watch;
+            } else if (update_write) {
                 if (write_op == PageOp::Track) {
                     ASSERT_MSG(num_write_watchers < 255, "Too many watchers");
                 } else if (write_op == PageOp::Untrack) {

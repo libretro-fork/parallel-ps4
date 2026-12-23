@@ -5,8 +5,8 @@
  * owns the device, and its rasterizer.
  *
  * The rasterizer has each draw described by the core's C++ (gpu_d3d12_host_t) and makes it
- * (d3d12_draws.c): geometry with its shaders and constants, and of textures those that
- * were drawn into.
+ * (d3d12_draws.c): geometry with its shaders, constants and textures. It is told of the
+ * game's memory as it comes and goes and when what is watched of it is written.
  * Dispatches are not done, but for those that only clear a target's metadata, which clear
  * the target. What the emulated GPU does to the game's memory by itself (fills, copies, work
  * kept in order with the draws, occlusion counters) it does on the CPU. The presenter shows
@@ -233,25 +233,51 @@ static void gpu_d3d12_rasterizer_copy_buffer(gpu_rasterizer_t* r, uint64_t dst, 
     memmove(to, from, num_bytes);
 }
 
+/* The textures that are read from the game's memory, NULL when none are */
+static d3d12_textures_t* d3d12_presenter_textures(d3d12_presenter_t* presenter) {
+    return presenter->draws && presenter->draws->textures.host ? &presenter->draws->textures : NULL;
+}
+
+static void d3d12_presenter_memory_changes(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                           int what) {
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    d3d12_textures_t* const textures = d3d12_presenter_textures(presenter);
+    if (!textures) {
+        return;
+    }
+    presenter->host->memory_changes(r, address, size, what);
+    if (what != GPU_D3D12_MEMORY_REGISTERED) {
+        /* Other memory from now on, or none: what a texture was read from is not there */
+        d3d12_textures_gone(textures, address, size);
+    }
+}
+
+/* The CPU writes, or is about to, where the GPU may have a copy: the pages are let go of, and
+ * then the drawing thread is told. Any thread, one stopped at the write among them. */
+static int d3d12_presenter_memory_written(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    d3d12_textures_t* const textures = d3d12_presenter_textures(presenter);
+    if (!textures || !presenter->host->memory_is_mapped(address, size)) {
+        return 0;
+    }
+    presenter->host->textures->watch(address, size, 0);
+    d3d12_textures_written(textures, address, size);
+    return 1;
+}
+
 static void gpu_d3d12_rasterizer_map_memory(gpu_rasterizer_t* r, uint64_t address,
                                             uint64_t size) {
-    (void)r;
-    (void)address;
-    (void)size;
+    d3d12_presenter_memory_changes(r, address, size, GPU_D3D12_MEMORY_MAPPED);
 }
 
 static void gpu_d3d12_rasterizer_register_memory(gpu_rasterizer_t* r, uint64_t address,
                                                  uint64_t size) {
-    (void)r;
-    (void)address;
-    (void)size;
+    d3d12_presenter_memory_changes(r, address, size, GPU_D3D12_MEMORY_REGISTERED);
 }
 
 static void gpu_d3d12_rasterizer_unmap_memory(gpu_rasterizer_t* r, uint64_t address,
                                               uint64_t size) {
-    (void)r;
-    (void)address;
-    (void)size;
+    d3d12_presenter_memory_changes(r, address, size, GPU_D3D12_MEMORY_UNMAPPED);
 }
 
 /* What has been recorded is given to the GPU: it draws while the game goes on */
@@ -306,23 +332,16 @@ static uint32_t gpu_d3d12_rasterizer_read_data_from_gds(gpu_rasterizer_t* r,
     return value;
 }
 
-/* None of the game's memory is the GPU's: no write to it is the renderer's to deal with */
 static int gpu_d3d12_rasterizer_invalidate_memory(gpu_rasterizer_t* r, uint64_t address,
                                                   uint64_t size, int assume_locks) {
-    (void)r;
-    (void)address;
-    (void)size;
     (void)assume_locks;
-    return 0;
+    return d3d12_presenter_memory_written(r, address, size);
 }
 
-static int gpu_d3d12_rasterizer_on_write_fault(gpu_rasterizer_t* r, uint64_t address,
-                                               uint64_t size, int assume_locks) {
-    (void)r;
-    (void)address;
-    (void)size;
+static int gpu_d3d12_rasterizer_on_write_fault(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
+                                               int assume_locks) {
     (void)assume_locks;
-    return 0;
+    return d3d12_presenter_memory_written(r, address, size);
 }
 
 static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t address,
@@ -336,18 +355,15 @@ static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t addres
 
 static int gpu_d3d12_rasterizer_is_mapped(gpu_rasterizer_t* r, uint64_t address,
                                           uint64_t size) {
-    (void)r;
-    (void)address;
-    (void)size;
-    return 0;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    return d3d12_presenter_textures(presenter) && presenter->host->memory_is_mapped(address, size);
 }
 
 static int gpu_d3d12_rasterizer_touches_mapped(gpu_rasterizer_t* r, uint64_t address,
                                                uint64_t size) {
-    (void)r;
-    (void)address;
-    (void)size;
-    return 0;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    return d3d12_presenter_textures(presenter) &&
+           presenter->host->memory_touches_mapped(address, size);
 }
 
 static uint64_t gpu_d3d12_rasterizer_flush(gpu_rasterizer_t* r) {
@@ -746,6 +762,10 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
                                          D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_OUTPUT_IMAGES_MAX)) {
             presenter->draws->copy = host->read_memory;
             presenter->draws->waits_for_pipelines = host->waits_for_shaders();
+            if (host->textures) {
+                /* Without room for them they read as nought, and the rest is drawn */
+                d3d12_draws_textures(presenter->draws, host->textures);
+            }
             return;
         }
         d3d12_draws_destroy(presenter->draws);

@@ -253,6 +253,12 @@ gpu_presenter_t* gpu_vk_presenter_create(void* liverpool);
  * may be called from the thread that presents. */
 struct d3d12_device; /* video_core/renderer_d3d12/d3d12_device.h */
 struct d3d12_draw;   /* video_core/renderer_d3d12/d3d12_draws.h */
+struct d3d12_textures_host; /* video_core/renderer_d3d12/d3d12_textures.h */
+
+/* What becomes of a stretch of the game's memory (gpu_d3d12_host_t's memory_changes) */
+#define GPU_D3D12_MEMORY_REGISTERED 0 /* it is mapped: its pages can be watched */
+#define GPU_D3D12_MEMORY_MAPPED 1     /* and the GPU can read it */
+#define GPU_D3D12_MEMORY_UNMAPPED 2   /* it is about to go */
 
 typedef struct gpu_d3d12_host {
     /* The size the game said its picture is, once after it said so (0: nothing new), and
@@ -306,6 +312,14 @@ typedef struct gpu_d3d12_host {
     void (*read_memory)(void* to, uint64_t address, uint64_t size);
     /* Whether a draw waits for what it needs compiled, instead of being left out */
     int (*waits_for_shaders)(void);
+    /* How textures are read from the game's memory; NULL: none are */
+    const struct d3d12_textures_host* textures;
+    /* The game's memory as it comes and goes, from the threads that do that; and whether all
+     * of a stretch of it is the GPU's, or any, from any thread, one that has just written to
+     * it and faulted among them */
+    void (*memory_changes)(gpu_rasterizer_t* r, uint64_t address, uint64_t size, int what);
+    int (*memory_is_mapped)(uint64_t address, uint64_t size);
+    int (*memory_touches_mapped)(uint64_t address, uint64_t size);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

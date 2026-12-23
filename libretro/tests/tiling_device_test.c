@@ -6,7 +6,8 @@
  * place in the image (past the last mip, or past the end of the tiled data
  * that is bound) is neither read nor written. Detiled straight into an image
  * (host_spirv_detile_image_comp), texels are those the linear path gives,
- * those past the image's width left out. Skipped (exit 0) with no device.
+ * those past the image's width left out. The CPU's untiling (amdgpu/detile.h) gives what the
+ * shader gives, for macro tiled images of every kind too. Skipped (exit 0) with no device.
  *
  *   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json build-tests/tiling_device_test */
 
@@ -21,16 +22,17 @@
 #endif
 #include <vulkan/vulkan.h>
 
+#include "../../src/video_core/amdgpu/detile.h"
 #include "../../src/video_core/host_shaders/host_spirv.h"
 
 static int failures = 0;
 
-#define CHECK(cond, what)                                                                      \
-    do {                                                                                       \
-        if (!(cond)) {                                                                         \
-            printf("FAIL %s (line %d)\n", what, __LINE__);                                     \
-            ++failures;                                                                        \
-        }                                                                                      \
+#define CHECK(cond, what)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            printf("FAIL %s (line %d)\n", what, __LINE__);                                         \
+            ++failures;                                                                            \
+        }                                                                                          \
     } while (0)
 
 static PFN_vkGetInstanceProcAddr get_instance_proc;
@@ -80,6 +82,7 @@ FN(vkCmdPushConstants);
 #define TEXELS 256u /* of the image: 16 by 16, or 8 by 8 by 4 */
 #define GUARD 256u  /* words past it that nothing may touch */
 #define SENTINEL 0xdeadbeefu
+#define WORDS (1u << 20) /* the buffers': room for a few macro tiles */
 
 static VkDevice device;
 static VkQueue queue;
@@ -127,12 +130,11 @@ static void* make_buffer(VkBuffer* buffer, VkDeviceSize size, VkBufferUsageFlags
     return mapped;
 }
 
-/* Runs the shader for @bits per texel and @thickness (1 or 4) over @groups
- * groups of 64 texels, with @tiled_words of the tiled data bound */
-static int run_bits(int is_tiler, unsigned bits, int word_access, uint32_t thickness,
-                    uint32_t groups, uint32_t tiled_words) {
+/* Runs the shader for @bits per texel and @params over @groups groups of 64 texels, with
+ * @tiled_words of the tiled data bound */
+static int run_params(unsigned bits, int is_macro, int word_access, const uint32_t* params,
+                      uint32_t groups, uint32_t tiled_words) {
     static uint32_t words[32768];
-    uint32_t params[4];
     VkShaderModuleCreateInfo mi;
     VkShaderModule module;
     VkComputePipelineCreateInfo pi;
@@ -143,11 +145,8 @@ static int run_bits(int is_tiler, unsigned bits, int word_access, uint32_t thick
     VkSubmitInfo submit;
     size_t n;
     uint32_t i;
-    params[0] = 1; /* samples */
-    params[1] = thickness > 1 ? 4 : 1; /* micro tile mode: thick, thin */
-    params[2] = thickness;
-    params[3] = (uint32_t)is_tiler;
-    n = host_spirv_tiling_comp(words, 32768, bits, 0, word_access, params, 4);
+    n = host_spirv_tiling_comp(words, 32768, bits, is_macro, word_access, params,
+                               is_macro ? 12 : 4);
     if (!n)
         return 0;
     memset(&mi, 0, sizeof(mi));
@@ -199,6 +198,16 @@ static int run_bits(int is_tiler, unsigned bits, int word_access, uint32_t thick
     p_vkDestroyPipeline(device, pipeline, NULL);
     p_vkDestroyShaderModule(device, module, NULL);
     return 1;
+}
+
+static int run_bits(int is_tiler, unsigned bits, int word_access, uint32_t thickness,
+                    uint32_t groups, uint32_t tiled_words) {
+    uint32_t params[4];
+    params[0] = 1;                     /* samples */
+    params[1] = thickness > 1 ? 4 : 1; /* micro tile mode: thick, thin */
+    params[2] = thickness;
+    params[3] = (uint32_t)is_tiler;
+    return run_params(bits, 0, word_access, params, groups, tiled_words);
 }
 
 static int run(int is_tiler, uint32_t thickness, uint32_t groups, uint32_t tiled_words) {
@@ -357,8 +366,7 @@ static void into_image(unsigned bits, int volume, uint32_t thickness, uint32_t p
     pi.stage.module = module;
     pi.stage.pName = "main";
     pi.layout = image_layout;
-    CHECK(p_vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline) ==
-              VK_SUCCESS,
+    CHECK(p_vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline) == VK_SUCCESS,
           what);
 
     memset(bufs, 0, sizeof(bufs));
@@ -397,8 +405,8 @@ static void into_image(unsigned bits, int volume, uint32_t thickness, uint32_t p
                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                   VK_ACCESS_SHADER_WRITE_BIT);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, image_layout, 0, 1, &image_set,
-                              0, NULL);
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, image_layout, 0, 1, &image_set, 0,
+                              NULL);
     p_vkCmdPushConstants(cb, image_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
     p_vkCmdDispatch(cb, groups, 1, 1);
     image_barrier(image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -408,8 +416,7 @@ static void into_image(unsigned bits, int volume, uint32_t thickness, uint32_t p
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource.layerCount = ici.arrayLayers;
     copy.imageExtent = ici.extent;
-    p_vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, linear_buf, 1,
-                             &copy);
+    p_vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, linear_buf, 1, &copy);
     p_vkEndCommandBuffer(cb);
     memset(&submit, 0, sizeof(submit));
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -464,6 +471,140 @@ static void round_trip(uint32_t thickness, uint32_t pitch, uint32_t height, cons
         if (linear[i] != SENTINEL || tiled[i] != SENTINEL)
             break;
     CHECK(i == TEXELS + GUARD, what);
+}
+
+static unsigned seed = 7;
+static uint32_t pick(uint32_t n) {
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 12) % n;
+}
+
+/* The CPU's texels of a level of random size and tiling are the shader's */
+static int same_as_shader(int is_macro) {
+    static const uint32_t widths[] = {8, 16, 32, 64, 128};
+    static const uint32_t macro_modes[] = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    static const uint32_t pipes[] = {0, 10, 12};
+    static unsigned char rows[WORDS * 4];
+    const uint32_t bits = widths[pick(5)];
+    uint32_t params[12];
+    uint32_t pitch, height, slices, bytes, groups, i, slice, texel_bytes = bits / 8;
+    uint32_t swizzle = pick(16);
+    detile_t detile;
+    detile_level_t level;
+    int ok = 1;
+    memset(params, 0, sizeof(params));
+    params[0] = 1;
+    memset(&level, 0, sizeof(level));
+    if (is_macro) {
+        const uint32_t mode = macro_modes[pick(12)];
+        const uint32_t xthick = mode == 8 || mode == 14;
+        const uint32_t thick = mode == 7 || mode == 9 || mode == 10 || mode == 13 || mode == 15;
+        params[2] = xthick ? 8 : thick ? 4 : 1;
+        params[1] = params[2] > 1 ? 4 : pick(3);
+        params[4] = mode;
+        params[5] = pipes[pick(3)];
+        params[6] = 1u << pick(4);
+        params[7] = 1u << pick(4);
+        params[9] = 1 + pick(4);
+        params[8] = 1u << params[9];
+        params[10] = 64u << pick(7);
+        params[11] = 1u << pick(3);
+    } else {
+        params[2] = pick(2) ? 4 : 1;
+        params[1] = params[2] > 1 ? 4 : pick(3);
+    }
+    if (!detile_init(&detile, bits, is_macro, params, swizzle)) {
+        return 0;
+    }
+    level.is_micro = is_macro && pick(4) == 0;
+    if (is_macro && !level.is_micro) {
+        pitch = detile.macro_pitch * (1 + pick(3));
+        height = detile.macro_height * (1 + pick(2));
+    } else {
+        pitch = 8 * (1 + pick(20));
+        height = 8 * (1 + pick(6));
+    }
+    slices = params[2] * (1 + pick(3));
+    level.pitch = pitch;
+    level.height = height;
+    level.offset = 256 * pick(5);
+    bytes = pitch * height * slices * texel_bytes;
+    if (bytes + level.offset > WORDS * 2) {
+        return 0;
+    }
+    set_info_bytes(1, pitch, height, bytes);
+    info[0] = swizzle;
+    info[1] = (uint32_t)level.is_micro;
+    info[5] = (uint32_t)level.offset;
+    memset(linear, 0xCD, bytes);
+    groups = (pitch * height * slices + 63) / 64;
+    if (!run_params(bits, is_macro, bits < 32, params, groups, WORDS)) {
+        CHECK(0, "the shader for a random tiling");
+        return 1;
+    }
+    for (slice = 0; slice < slices && ok; ++slice) {
+        const unsigned char* const want =
+            (const unsigned char*)linear + (size_t)slice * pitch * height * texel_bytes;
+        const uint32_t width = pitch - pick(8);
+        const uint32_t lines = height - pick(8);
+        const size_t stride = (size_t)width * texel_bytes + 4;
+        memset(rows, 0xEE, stride * lines);
+        detile_slice(&detile, &level, slice, tiled, WORDS * 4, width, lines, rows, stride);
+        for (i = 0; i < lines && ok; ++i) {
+            ok = memcmp(rows + i * stride, want + (size_t)i * pitch * texel_bytes,
+                        (size_t)width * texel_bytes) == 0 &&
+                 rows[i * stride + stride - 1] == 0xEE;
+        }
+    }
+    if (!ok) {
+        printf("bits %u macro %d micro level %d %ux%ux%u mode %u swizzle %u:", bits, is_macro,
+               level.is_micro, pitch, height, slices, params[1], swizzle);
+        for (i = 2; i < 12; ++i) {
+            printf(" %u", params[i]);
+        }
+        puts("");
+    }
+    CHECK(ok, "the CPU's texels are the shader's");
+    return 1;
+}
+
+static void cpu_detile(void) {
+    static unsigned char rows[64 * 64 * 4];
+    detile_t detile;
+    detile_level_t level;
+    uint32_t params[12];
+    uint32_t i;
+    int tried = 0;
+    for (i = 0; i < WORDS; ++i) {
+        tiled[i] = i * 2654435761u ^ 0x5a5a5a5au;
+    }
+    for (i = 0; i < 40; ++i) {
+        tried += same_as_shader(0);
+    }
+    for (i = 0; i < 260; ++i) {
+        tried += same_as_shader(1);
+    }
+    printf("tiling_device: %d tilings untiled by the CPU as by the shader\n", tried);
+    CHECK(tried > 150, "tilings tried");
+
+    /* Data that ends in the middle: what is there, and noughts */
+    memset(params, 0, sizeof(params));
+    params[0] = params[1] = params[2] = 1;
+    memset(&level, 0, sizeof(level));
+    level.pitch = level.height = 64;
+    CHECK(detile_init(&detile, 32, 0, params, 0), "a plain tiling");
+    memset(rows, 0xEE, sizeof(rows));
+    detile_slice(&detile, &level, 0, tiled, 256 * 10 + 8, 64, 64, rows, 64 * 4);
+    CHECK(memcmp(rows + 8, (const unsigned char*)tiled + 16, 8) == 0, "the data there is");
+    {
+        static const unsigned char none[4] = {0, 0, 0, 0};
+        CHECK(memcmp(rows + 8 * 256 + 16 * 4, (const unsigned char*)tiled + 2560, 8) == 0 &&
+                  memcmp(rows + 8 * 256 + 18 * 4, none, 4) == 0 &&
+                  memcmp(rows + 63 * 256, none, 4) == 0,
+              "noughts past its end");
+    }
+    params[0] = 4;
+    CHECK(!detile_init(&detile, 32, 0, params, 0), "more than one sample is refused");
 }
 
 int main(void) {
@@ -571,12 +712,10 @@ int main(void) {
     LOADD(vkCmdPushConstants);
     p_vkGetDeviceQueue(device, 0, 0, &queue);
 
-    tiled = (uint32_t*)make_buffer(&tiled_buf, (TEXELS + GUARD) * 4,
-                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &mem);
-    linear = (uint32_t*)make_buffer(&linear_buf, (TEXELS + GUARD) * 4,
-                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                    &mem);
+    tiled = (uint32_t*)make_buffer(&tiled_buf, WORDS * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &mem);
+    linear = (uint32_t*)make_buffer(
+        &linear_buf, WORDS * 4,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &mem);
     info = (uint32_t*)make_buffer(&info_buf, 64 * 4, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &mem);
     if (!tiled || !linear || !info) {
         printf("tiling_device: no memory the host can see, skipped\n");
@@ -686,6 +825,7 @@ int main(void) {
     into_image(32, 0, 1, 8, 8, 4, 8, 8, "32-bit into the layers of an image");
     into_image(32, 1, 4, 8, 8, 4, 8, 8, "thick 32-bit into a 3D image");
 
+    cpu_detile();
     if (failures) {
         printf("tiling_device: %d failed\n", failures);
         return 1;

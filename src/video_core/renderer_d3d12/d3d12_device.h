@@ -47,6 +47,9 @@ typedef struct d3d12_device {
     /* Which adapter, as DXGI numbers them (a LUID's eight bytes); zeros where there is no
      * telling */
     uint8_t adapter_luid[8];
+    /* Bytes of the adapter's own memory the system had for this program when the device was
+     * made; 0 where there is no telling */
+    uint64_t memory_budget;
 #ifdef _WIN32
     HMODULE d3d12_module;
     HMODULE dxgi_module;
@@ -70,6 +73,9 @@ int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from);
 
 /* Waits for everything submitted, then lets it all go. */
 void d3d12_device_destroy(d3d12_device_t* device);
+
+/* The memory budget */
+uint64_t d3d12_device_memory(const d3d12_device_t* device);
 
 /* Marks the queue here: the value the fence has when the GPU is done with all submitted so
  * far. */

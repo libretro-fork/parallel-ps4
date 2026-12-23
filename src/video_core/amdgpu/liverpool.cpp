@@ -4,6 +4,8 @@
 #include <retro_atomic.h>
 #include "common/assert.h"
 #include "common/enum_names.h"
+#include "common/interval_set.h"
+#include "common/published.h"
 #include "common/scope_exit.h"
 #include "common/thread_name.h"
 #include "core/address_space.h"
@@ -20,12 +22,15 @@
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/gpu_backend.h"
+#include "video_core/page_manager.h"
 #ifdef _WIN32
 #include "libretro/libretro_bridge.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/tile_manager.h"
 #endif
 
 namespace {
@@ -1927,6 +1932,146 @@ static void D3D12ReadMemory(void* to, uint64_t address, uint64_t size) {
     Core::Memory::Instance()->CopySparseMemory(address, static_cast<u8*>(to), size);
 }
 
+/// The image a texture's descriptor describes, laid out as the Vulkan renderer has it
+/// (VideoCore::ImageInfo)
+static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* desc) {
+    AmdGpu::Image image;
+    static_assert(sizeof(image) == 4 * sizeof(words[0]));
+    memcpy(&image, words, sizeof(image));
+    liverpool_d3d12_format_t format;
+    // More than one sample is only ever drawn into, and a linear general image has no pitch
+    // the layout knows of
+    if (!image.Valid() || image.NumSamples() != 1 ||
+        image.GetTileMode() == AmdGpu::TileMode::DisplayLinearGeneral ||
+        !liverpool_d3d12_surface_format(static_cast<u32>(image.GetDataFmt()),
+                                        static_cast<u32>(image.GetNumberFmt()), &format)) {
+        return 0;
+    }
+    const VideoCore::ImageInfo info{image, Shader::ImageResource{}};
+    if (info.resources.levels > D3D12_TEXTURES_LEVELS || info.guest_size == 0) {
+        return 0;
+    }
+    desc->address = info.guest_address;
+    desc->bytes = info.guest_size;
+    desc->texel_bits = info.num_bits;
+    desc->is_tiled = info.props.is_tiled;
+    desc->is_macro_tiled = info.props.is_tiled && AmdGpu::IsMacroTiled(info.array_mode);
+    desc->is_block = info.props.is_block;
+    desc->bank_swizzle = info.bank_swizzle;
+    desc->micro_tiled_levels = info.micro_tiled_mips;
+    if (info.props.is_tiled) {
+        VideoCore::TilingParams(info, false, desc->tiling);
+    }
+    // No more levels than halve it to one texel
+    u32 largest = std::max({info.size.width, info.size.height, info.size.depth});
+    u32 levels = 1;
+    while (largest >>= 1) {
+        ++levels;
+    }
+    levels = std::min<u32>(levels, info.resources.levels);
+    for (u32 mip = 0; mip < levels; ++mip) {
+        const VideoCore::MipInfo& from = info.mips_layout[mip];
+        const u32 dim = info.props.is_block ? 4 : 1;
+        desc->levels[mip].pitch = std::max<u32>((from.pitch + dim - 1) / dim, 1);
+        desc->levels[mip].height = std::max<u32>((from.height + dim - 1) / dim, 1);
+        desc->levels[mip].offset = from.offset;
+    }
+    // A line of texels is read as a picture one high, as the shaders have it
+    // (ir/program.cpp: FlattenProgram)
+    desc->image.format = static_cast<u16>(format.format);
+    desc->image.dimensions = info.props.is_volume ? 3 : 2;
+    desc->image.sample_count = 1;
+    desc->image.mip_count = static_cast<u8>(levels);
+    desc->image.width = info.size.width;
+    desc->image.height = info.size.height;
+    desc->image.depth_or_layers =
+        static_cast<u16>(info.props.is_volume ? info.size.depth : info.resources.layers);
+    return 1;
+}
+
+/// The game's memory where it lies: in the backing, where it is one run there, which the game
+/// cannot take away or protect while it is read; else through the game's own addresses
+static const void* D3D12LendMemory(uint64_t address, uint64_t size, uint64_t* there) {
+    const Core::MemoryManager* const memory = Core::Memory::Instance();
+    u64 offset = 0;
+    u64 run = memory->BackingRun(address, size, &offset);
+    *there = run;
+    if (run == 0 || offset == ~u64{0}) {
+        *there = 0;
+        return nullptr;
+    }
+    const u8* const place = memory->BackingBase() + offset;
+    bool whole = true;
+    while (*there < size) {
+        run = memory->BackingRun(address + *there, size - *there, &offset);
+        if (run == 0 || offset == ~u64{0}) {
+            break;
+        }
+        *there += run;
+        whole = false;
+    }
+    return whole ? place : reinterpret_cast<const void*>(address);
+}
+
+/// The game's memory that is the GPU's, and its pages watched for writes: what the Vulkan
+/// rasterizer has as its own (mapped_ranges, page_manager)
+static struct D3D12Memory {
+    Common::Published<IntervalList<>> mapped;
+    VideoCore::PageManager* pages{};
+    gpu_rasterizer* rasterizer{}; ///< whose they are: another when the renderer is made anew
+} d3d12_memory;
+
+static int D3D12MemoryIsMapped(uint64_t address, uint64_t size) {
+    return size != 0 && address <= ~u64{0} - size &&
+           d3d12_memory.mapped.Read([&](const IntervalList<>& ranges) {
+               return ranges.Contains(address, address + size);
+           });
+}
+
+static int D3D12MemoryTouchesMapped(uint64_t address, uint64_t size) {
+    return size != 0 && address <= ~u64{0} - size &&
+           d3d12_memory.mapped.Read([&](const IntervalList<>& ranges) {
+               return ranges.Overlaps(address, address + size);
+           });
+}
+
+static void D3D12WatchMemory(uint64_t address, uint64_t size, int on) {
+    // Memory that is not the GPU's is not watched: a write to it would be nobody's to serve
+    if (d3d12_memory.pages && D3D12MemoryIsMapped(address, size)) {
+        d3d12_memory.pages->UpdatePageWatchers(
+            address, size, on ? VideoCore::PageOp::Watch : VideoCore::PageOp::Unwatch);
+    }
+}
+
+static void D3D12MemoryChanges(gpu_rasterizer* rasterizer, uint64_t address, uint64_t size,
+                               int what) {
+    switch (what) {
+    case GPU_D3D12_MEMORY_REGISTERED:
+        if (!d3d12_memory.pages || d3d12_memory.rasterizer != rasterizer) {
+            delete d3d12_memory.pages;
+            d3d12_memory.pages = new VideoCore::PageManager(rasterizer);
+            d3d12_memory.rasterizer = rasterizer;
+        }
+        d3d12_memory.pages->OnGpuMap(address, size);
+        break;
+    case GPU_D3D12_MEMORY_MAPPED:
+        d3d12_memory.mapped.Update(
+            [&](IntervalList<>& ranges) { ranges.Add(Interval{address, address + size}); });
+        break;
+    default:
+        D3D12WatchMemory(address, size, 0);
+        d3d12_memory.mapped.Update(
+            [&](IntervalList<>& ranges) { ranges.Subtract(address, address + size); });
+        break;
+    }
+}
+
+static const d3d12_textures_host_t d3d12_textures_host = {
+    D3D12DescribeTexture,
+    D3D12LendMemory,
+    D3D12WatchMemory,
+};
+
 /// The buffers of a stage, by the program's own numbers for them. False if it has too many.
 static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& info,
                                 d3d12_draw_buffer_t* buffers, d3d12_draw_stage_t* stage) {
@@ -1982,6 +2127,12 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
             continue;
         }
         const AmdGpu::CompMapping select = tsharp.DstSelect();
+        static_assert(sizeof(tsharp) == sizeof(out.words));
+        memcpy(out.words, &tsharp, sizeof(out.words));
+        out.first_mip = static_cast<u8>(tsharp.base_level);
+        out.mip_count = static_cast<u8>(tsharp.NumViewLevels(desc.is_array));
+        out.first_layer = static_cast<u16>(tsharp.base_array);
+        out.layer_count = static_cast<u16>(tsharp.NumViewLayers(desc.is_array));
         out.address = tsharp.Address();
         out.width = static_cast<u32>(tsharp.width) + 1;
         out.height = static_cast<u32>(tsharp.height) + 1;
@@ -2300,12 +2451,13 @@ static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
 }
 
 static const gpu_d3d12_host_t d3d12_host = {
-    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize,     D3D12AcquireFrameSlot,
-    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,       D3D12FramesNotShared,
-    D3D12FramesWanted,     D3D12FrontendAdapter,  D3D12GameSizePending, D3D12FrameImages,
-    D3D12ShareImages,      D3D12FramesShared,     D3D12AcquireImage,    D3D12PushImage,
-    D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,    D3D12DescribeFill,
-    D3D12ReadMemory,       D3D12WaitsForShaders,
+    D3D12TakeGameSize,     D3D12DefaultSize,         D3D12SetGameSize,     D3D12AcquireFrameSlot,
+    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot,    D3D12PushFrame,       D3D12FramesNotShared,
+    D3D12FramesWanted,     D3D12FrontendAdapter,     D3D12GameSizePending, D3D12FrameImages,
+    D3D12ShareImages,      D3D12FramesShared,        D3D12AcquireImage,    D3D12PushImage,
+    D3D12DrawsStart,       D3D12DrawsStop,           D3D12DescribeDraw,    D3D12DescribeFill,
+    D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host, D3D12MemoryChanges,
+    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for
@@ -2323,7 +2475,7 @@ static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
     Core::Memory::Instance()->SetRasterizer(rasterizer);
     LOG_INFO(Render, "%s",
              gpu_d3d12_presenter_draws(made)
-                 ? "The Direct3D 12 renderer: textures loaded from the game are not drawn yet"
+                 ? "The Direct3D 12 renderer: what compute shaders make is not drawn yet"
                  : "The Direct3D 12 renderer: it cannot draw here, the picture is black");
     return made;
 }

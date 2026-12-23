@@ -570,9 +570,8 @@ the held/busy protocol do not change.
    show. The test (`d3d12_draws_test.c`, drawn on the wine rig) describes draws and compares
    every pixel.
 
-   What it does not do: textures from the game's memory (a shader reads nought from one),
-   written buffers and images, and an instance's number with an offset. Such draws are left out, but for the textures, and counted by reason. Two targets
-   of different sizes or formats at one address are two images with nothing shared.
+   What it does not do: written buffers and images, and an instance's number with an offset.
+   Such draws are left out and counted by reason. Two targets of different sizes or formats at one address are two images with nothing shared.
 
    **In the tree, a game's draws described.** The front is made for this renderer when its
    device is (`D3D12DrawsStart`, `liverpool.cpp`): its modules are the translated program as
@@ -614,16 +613,34 @@ the held/busy protocol do not change.
    colour formats and `R32` can be read under another number format of their family; others
    are read as they were drawn. The samplers are the game's, with their border colours.
 
-   Reads as nought: a texture nothing was drawn into, a target the draw itself writes, and
-   more than the first slice of an array or a cube.
+   Reads as nought: a target the draw itself writes, and of one that was drawn into more than
+   the first slice of an array or a cube.
+
+   **In the tree, textures of the game's memory** (`d3d12_textures.c`, C89). Where nothing was
+   drawn, or a target of another size not drawn into for two frames, the texture is what the
+   memory there holds. It is known by its descriptor's words; the core's C++ says what image
+   they describe, laid out as `VideoCore::ImageInfo` has it. Its levels, layers or slices are
+   untiled by the CPU (`amdgpu/detile.c`, the addressing of `host_spirv.c`; the test compares
+   the two over random tilings) from the backing memory straight into the upload buffer, which
+   the GPU copies from: nothing is put together in between. Where that takes more than the
+   upload buffer has, it goes on in the next batch.
+
+   The pages a texture lies in are watched from before it is read. A write to one stops the
+   game's thread once: the page is let go of, the write told through a lock-free ring, and the
+   thread goes on. The drawing thread looks in the ring before each draw; a texture written is
+   read again when it is next drawn with, and its other pages are let go of at once, so that a
+   game that writes all of it is not stopped at each. A page at either end can be shared: a
+   write there that is not in the texture has the few bytes it has in that page compared with
+   what they were. The images are kept while the memory is under half of what the system leaves
+   the program (`QueryVideoMemoryInfo`), the ones not drawn with for longest let go first.
+
+   Not read: images of more than one sample, and formats Direct3D 12 has no equal of.
 
    Also left out, and counted: the console's own passes over its targets (resolves,
    decompressions, copies).
 
-   **To do, in that order:** textures from the game's memory: untiled (the addressing is
-   `host_spirv.c`'s, in C), kept by address, and made again when the page tracker says the
-   game wrote there; written buffers and dispatches; the warm-up from the records; the buffer
-   arenas.
+   **To do, in that order:** written buffers, images and dispatches; the warm-up from the
+   records; the buffer arenas; untiling on the GPU, once there are dispatches.
 8. The host passes in DXIL.
 
 ## What can be checked where

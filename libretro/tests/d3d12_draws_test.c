@@ -9,6 +9,8 @@
  * buffer, with an offset; a strip cut in two; quads; a shader that reads its vertex's
  * number, which has the offset in it; one draw behind another; thousands of draws with
  * large constants, more than the upload buffer holds; the picture shown in another format.
+ * Textures of the game's memory: in rows and in tiles, blocks, levels, layers, more than
+ * the upload buffer holds; read again when the game has written them and not otherwise.
  * And what is left out: a draw whose pipeline is being made, and one whose viewport is the
  * other way up.
  *
@@ -22,6 +24,7 @@
 
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
+#include "video_core/amdgpu/detile.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
@@ -865,6 +868,264 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     check(draws.target_count == 0, "targets no longer drawn into are let go");
 }
 
+/* --- Textures of the game's memory --- */
+
+#define PAGE 4096u
+#define TEXTURE_PAGES 16u
+static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
+static uint8_t* texture_memory; /* from a page's start */
+static uint8_t texture_watched[TEXTURE_PAGES];
+static int texture_is_there;
+static d3d12_texture_desc_t texture_descs[8];
+
+/* A descriptor's words are the address and which of texture_descs it is */
+static int texture_describe(const uint64_t words[4], d3d12_texture_desc_t* desc) {
+    if (words[1] >= 8u) {
+        return 0;
+    }
+    *desc = texture_descs[words[1]];
+    return 1;
+}
+
+static const void* texture_lend(uint64_t address, uint64_t size, uint64_t* there) {
+    *there = size;
+    return texture_is_there ? (const void*)(size_t)address : NULL;
+}
+
+static void texture_watch(uint64_t address, uint64_t size, int on) {
+    const uint64_t base = (uint64_t)(size_t)texture_memory;
+    uint64_t page;
+    if (address < base || address >= base + sizeof(texture_space) - PAGE) {
+        return;
+    }
+    for (page = (address - base) / PAGE; page <= (address + size - 1u - base) / PAGE; page++) {
+        texture_watched[page] = (uint8_t)on;
+    }
+}
+
+static const d3d12_textures_host_t texture_host = {texture_describe, texture_lend, texture_watch};
+
+/* The game writes there: as the fault handler does it, if the page is watched */
+static void texture_write(uint8_t* at, const void* from, size_t size) {
+    const size_t page = (size_t)(at - texture_memory) / PAGE;
+    if (texture_watched[page]) {
+        texture_watched[page] = 0;
+        d3d12_textures_written(&draws.textures, (uint64_t)(size_t)at, size);
+    }
+    memcpy(at, from, size);
+}
+
+static d3d12_texture_desc_t* texture_plain(unsigned number, const void* memory, uint16_t format,
+                                           uint32_t bits, uint32_t width, uint32_t height) {
+    d3d12_texture_desc_t* const desc = &texture_descs[number];
+    memset(desc, 0, sizeof(*desc));
+    desc->address = (uint64_t)(size_t)memory;
+    desc->texel_bits = bits;
+    desc->bytes = width * height * bits / 8u;
+    desc->image.format = format;
+    desc->image.dimensions = 2;
+    desc->image.sample_count = 1;
+    desc->image.mip_count = 1;
+    desc->image.depth_or_layers = 1;
+    desc->image.width = width;
+    desc->image.height = height;
+    desc->levels[0].pitch = width;
+    desc->levels[0].height = height;
+    return desc;
+}
+
+static void texture_name(d3d12_draw_image_t* image, unsigned number) {
+    const d3d12_texture_desc_t* const desc = &texture_descs[number];
+    unsigned i;
+    memset(image, 0, sizeof(*image));
+    image->address = desc->address;
+    image->width = desc->image.width;
+    image->height = desc->image.height;
+    image->format = desc->image.format;
+    image->number_format = LIVERPOOL_NUMBER_UNORM;
+    image->mip_count = 1;
+    image->layer_count = 1;
+    image->words[0] = desc->address;
+    image->words[1] = number;
+    for (i = 0; i < 4; i++) {
+        image->swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
+        image->format_swizzle[i] = (uint8_t)i;
+    }
+}
+
+/* Each column's texel of a quarter of the picture: red and green */
+static uint32_t texel_of(unsigned quarter) {
+    static const uint32_t texels[4] = {0x40u, 0x8000u, 0xff80u, 0x20ffu};
+    return texels[quarter & 3u];
+}
+static const float texel_pairs[4][2] = {
+    {0.251f, 0.0f}, {0.0f, 0.502f}, {0.502f, 1.0f}, {1.0f, 0.1255f}};
+static const float texel_nothing[4][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+static const float texel_changed[4][2] = {
+    {1.0f, 1.0f}, {0.0f, 0.502f}, {0.502f, 1.0f}, {1.0f, 0.1255f}};
+
+static void draw_textures(d3d12_shader_t* const* vertex, const d3d12_shader_t* sampling,
+                          ID3D12Resource* readback) {
+    /* One layer of these is 12 MiB: more of them than the upload buffer has room for */
+    enum { LARGE_WIDTH = 2048, LARGE_HEIGHT = 1536, LARGE_LAYERS = 12 };
+    const uint64_t to = COLOUR_ADDRESS + 0x2000000u;
+    static uint32_t numbers[64];
+    static uint32_t places[64];
+    const uint32_t white = 0xffffffffu;
+    d3d12_texture_desc_t* desc;
+    d3d12_draw_image_t image;
+    d3d12_draw_sampler_t sampler;
+    d3d12_draw_t draw;
+    uint32_t* texels;
+    uint32_t* large;
+    uint32_t uploads;
+    uint32_t i;
+    detile_t tiling;
+    detile_level_t level;
+    texture_memory = (uint8_t*)(((size_t)texture_space + PAGE - 1u) & ~(size_t)(PAGE - 1u));
+    texture_is_there = 1;
+    memset(&sampler, 0, sizeof(sampler));
+    check(d3d12_draws_textures(&draws, &texture_host), "textures are read");
+#define DRAW_TEXTURE(what)                                                                         \
+    describe(&draw, vertex[0], sampling, to);                                                      \
+    draw.vertex_offset = 7000;                                                                     \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &image;                                       \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;                                       \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;                                   \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;                                     \
+    draw_it(&draw, what)
+
+    /* In rows, some way into a page and on into the next */
+    texels = (uint32_t*)(void*)(texture_memory + PAGE - 32u);
+    for (i = 0; i < 16; i++) {
+        texels[i] = texel_of(i & 3u);
+    }
+    texture_plain(0, texels, DXGI_FORMAT_R8G8B8A8_UNORM, 32, 4, 4);
+    texture_name(&image, 0);
+    DRAW_TEXTURE("a texture in rows");
+    expect_pairs(to, readback, texel_pairs, "a texture in rows");
+    check(texture_watched[0] && texture_watched[1] && !texture_watched[2], "its pages watched");
+    uploads = draws.textures.uploads;
+    DRAW_TEXTURE("it again");
+    check(draws.textures.uploads == uploads, "read once");
+    /* The game writes beside it in its page: it is looked at, and not read again */
+    texture_write(texture_memory + 64, &white, 4);
+    DRAW_TEXTURE("its page written");
+    check(draws.textures.uploads == uploads && texture_watched[0], "looked at, and watched again");
+    /* And then in it: its first column */
+    for (i = 0; i < 4; i++) {
+        texture_write((uint8_t*)(texels + i * 4u), &white, 4);
+    }
+    DRAW_TEXTURE("it is written");
+    expect_pairs(to, readback, texel_changed, "a texture the game wrote");
+    check(draws.textures.uploads == uploads + 1u, "read once more");
+    /* Another write first in the page, and then in it with the page not watched */
+    texture_write(texture_memory + 64, &white, 4);
+    for (i = 0; i < 4; i++) {
+        const uint32_t texel = texel_of(0);
+        texture_write((uint8_t*)(texels + i * 4u), &texel, 4);
+    }
+    DRAW_TEXTURE("written behind another write");
+    expect_pairs(to, readback, texel_pairs, "a texture written behind another write");
+    /* The memory taken away, and back */
+    texture_is_there = 0;
+    d3d12_textures_gone(&draws.textures, (uint64_t)(size_t)texels, 64);
+    DRAW_TEXTURE("its memory gone");
+    expect_pairs(to, readback, texel_nothing, "a texture whose memory is gone");
+    texture_is_there = 1;
+    DRAW_TEXTURE("its memory back");
+    expect_pairs(to, readback, texel_pairs, "a texture whose memory is back");
+    image.words[1] = 9;
+    DRAW_TEXTURE("one that is not read");
+    expect_pairs(to, readback, texel_nothing, "a descriptor nothing is read of");
+
+    /* In tiles: where each texel is, by a tile of numbers read as one */
+    desc = texture_plain(1, texture_memory + 2u * PAGE, DXGI_FORMAT_R8G8B8A8_UNORM, 32, 8, 8);
+    desc->is_tiled = 1;
+    desc->tiling[0] = 1;
+    desc->tiling[1] = 1;
+    desc->tiling[2] = 1;
+    for (i = 0; i < 64; i++) {
+        numbers[i] = i;
+    }
+    memset(&level, 0, sizeof(level));
+    level.pitch = level.height = 8;
+    check(detile_init(&tiling, 32, 0, desc->tiling, 0), "a tiling");
+    detile_slice(&tiling, &level, 0, numbers, sizeof(numbers), 8, 8, places, 32);
+    texels = (uint32_t*)(void*)(texture_memory + 2u * PAGE);
+    for (i = 0; i < 64; i++) {
+        texels[places[i]] = texel_of((i & 7u) / 2u);
+    }
+    texture_name(&image, 1);
+    DRAW_TEXTURE("a texture in tiles");
+    expect_pairs(to, readback, texel_pairs, "a texture in tiles");
+
+    /* Two levels of two layers: the second level of the second layer */
+    desc = texture_plain(2, texture_memory + 3u * PAGE, DXGI_FORMAT_R8G8B8A8_UNORM, 32, 8, 8);
+    desc->image.mip_count = 2;
+    desc->image.depth_or_layers = 2;
+    desc->levels[1].pitch = desc->levels[1].height = 4;
+    desc->levels[1].offset = 2u * 256u;
+    desc->bytes = 2u * 256u + 2u * 64u;
+    texels = (uint32_t*)(void*)(texture_memory + 3u * PAGE + 2u * 256u + 64u);
+    for (i = 0; i < 16; i++) {
+        texels[i] = texel_of(i & 3u);
+    }
+    texture_name(&image, 2);
+    image.first_mip = 1;
+    image.first_layer = 1;
+    DRAW_TEXTURE("a level of a layer");
+    expect_pairs(to, readback, texel_pairs, "a level of a layer");
+
+    /* Blocks: two by two of them, each of one colour, the picture 7 texels down */
+    desc = texture_plain(3, texture_memory + 4u * PAGE, DXGI_FORMAT_BC1_UNORM, 64, 2, 2);
+    desc->is_block = 1;
+    desc->image.width = 8;
+    desc->image.height = 7;
+    for (i = 0; i < 4; i++) {
+        const uint32_t ends = (i & 1u) ? 0x07e007e0u : 0xf800f800u; /* green, or red */
+        memcpy(texture_memory + 4u * PAGE + i * 8u, &ends, 4);
+        memset(texture_memory + 4u * PAGE + i * 8u + 4u, 0, 4);
+    }
+    texture_name(&image, 3);
+    {
+        static const float blocks[4][2] = {{1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, 1.0f}};
+        DRAW_TEXTURE("a texture of blocks");
+        expect_pairs(to, readback, blocks, "a texture of blocks");
+    }
+
+    /* More than the upload buffer holds: read in more batches than one */
+    large = (uint32_t*)calloc(LARGE_LAYERS, (size_t)LARGE_WIDTH * LARGE_HEIGHT * 4u);
+    if (large) {
+        uint32_t* const last = large + (size_t)(LARGE_LAYERS - 1) * LARGE_WIDTH * LARGE_HEIGHT;
+        for (i = 0; i < (uint32_t)LARGE_WIDTH * LARGE_HEIGHT; i++) {
+            last[i] = texel_of(i % LARGE_WIDTH / (LARGE_WIDTH / 4));
+        }
+        desc = texture_plain(4, large, DXGI_FORMAT_R8G8B8A8_UNORM, 32, LARGE_WIDTH, LARGE_HEIGHT);
+        desc->image.depth_or_layers = LARGE_LAYERS;
+        desc->bytes *= LARGE_LAYERS;
+        texture_name(&image, 4);
+        image.first_layer = LARGE_LAYERS - 1;
+        DRAW_TEXTURE("a texture larger than the upload buffer");
+        expect_pairs(to, readback, texel_pairs, "a texture larger than the upload buffer");
+        /* Kept no longer than there is room for */
+        draws.textures.budget = 1u << 20;
+        for (i = 0; i < 8; i++) {
+            d3d12_draws_submit(&draws);
+            d3d12_draws_frame(&draws);
+        }
+        check(draws.textures.bytes <= draws.textures.budget, "let go when there are too many");
+        texture_name(&image, 0);
+        DRAW_TEXTURE("a texture drawn with after others were let go");
+        expect_pairs(to, readback, texel_pairs, "a texture drawn with after others were let go");
+        d3d12_draws_submit(&draws);
+        d3d12_device_wait(&draws.device, draws.device.fence_submitted);
+        free(large);
+    }
+    check(large != NULL, "memory for a large texture");
+#undef DRAW_TEXTURE
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -923,6 +1184,7 @@ int main(void) {
         draw_all(vertex, pixel, readback);
         draw_changed(vertex, pixels, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
+        draw_textures(vertex, sampling, readback);
     }
     d3d12_draws_destroy(&draws);
     if (readback) {
