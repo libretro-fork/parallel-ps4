@@ -325,6 +325,11 @@ typedef struct gpu_d3d12_host {
     void (*memory_changes)(gpu_rasterizer_t* r, uint64_t address, uint64_t size, int what);
     int (*memory_is_mapped)(uint64_t address, uint64_t size);
     int (*memory_touches_mapped)(uint64_t address, uint64_t size);
+    /* How what the GPU writes is brought back to the game's memory; NULL: it is not */
+    const struct d3d12_landing_host* (*readbacks)(void);
+    /* Runs @fn(@ctx) on the thread that processes the GPU's commands, between two of them, and
+     * returns once it has; from that thread itself, at once */
+    void (*run_with_draws)(void (*fn)(void* ctx), void* ctx);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

@@ -14,7 +14,8 @@
  * wrote beside it stays. (A value written over with the one the game had there before is not
  * seen: the emulated GPU's own fills are, being made here.)
  *
- * What the GPU wrote is not brought back to the game's memory.
+ * What the GPU wrote is brought back to the game's memory by d3d12_landing.h, where that is
+ * asked for: until it is, the page is marked.
  *
  * The drawing thread's. Nothing waits for the GPU. A buffer is allocated when a stretch is first
  * written. */
@@ -66,6 +67,10 @@ typedef struct d3d12_buffers {
     uint32_t now;    /* the user's count of them, by which writes are remembered */
     d3d12_buffer_t* used[D3D12_BUFFERS_USED];
     uint32_t used_count;
+    /* Told of pages shaders write that were not marked as written, and are now; and of those not
+     * marked any more. NULL: none are marked (d3d12_landing.h). */
+    void (*told_marked)(void* ctx, uint64_t address, uint64_t size, int is_marked);
+    void* told_marked_ctx;
     int writes_pending; /* shaders wrote, and nothing has been told to wait for it */
     d3d12_buffers_retired_t* retired;
     uint32_t retired_count;
@@ -109,6 +114,14 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
  * each buffer when it was not. */
 uint32_t d3d12_buffers_written_since(const d3d12_buffers_t* buffers, uint64_t address,
                                      uint64_t size, uint32_t since);
+
+/* Whether any page from @begin to @end (pages of @buffer's) is marked; and then when the last of
+ * those was written, by the GPU or by the game's changes sent there */
+int d3d12_buffers_is_marked(const d3d12_buffer_t* buffer, uint64_t begin, uint64_t end,
+                            uint32_t* written);
+/* The page at @address is marked no more; or none of @buffer's is */
+void d3d12_buffers_unmark(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer, uint64_t address);
+void d3d12_buffers_unmark_all(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer);
 
 /* @size bytes of the scratch buffer, at a multiple of @alignment there: 0 when there is no room,
  * or with *@needs_submit */

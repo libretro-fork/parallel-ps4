@@ -15,6 +15,8 @@
 #define D3D12_BUFFER_PAGE_DOUBTFUL 1u
 #define D3D12_BUFFER_PAGE_UNREAD 2u
 #define D3D12_BUFFER_PAGE_GPU 4u
+/* And that has not been brought back to the game's memory */
+#define D3D12_BUFFER_PAGE_MARKED 8u
 
 /* --- Made and let go --- */
 
@@ -179,9 +181,11 @@ void d3d12_buffers_gone(d3d12_buffers_t* buffers, uint64_t address, uint64_t siz
     uint32_t i = 0;
     while (i < buffers->count) {
         d3d12_buffer_t* const buffer = &buffers->buffers[i];
-        if (!buffer->is_own && buffer->begin >= address && buffer->end <= address + size &&
-            d3d12_buffers_drop(buffers, i)) {
-            continue;
+        if (!buffer->is_own && buffer->begin >= address && buffer->end <= address + size) {
+            d3d12_buffers_unmark_all(buffers, buffer);
+            if (d3d12_buffers_drop(buffers, i)) {
+                continue;
+            }
         }
         d3d12_buffers_doubt(buffer, address, address + size);
         i++;
@@ -241,6 +245,63 @@ uint32_t d3d12_buffers_written_since(const d3d12_buffers_t* buffers, uint64_t ad
         }
     }
     return last >= since ? last : 0;
+}
+
+/* --- Marked, until it is in the game's memory --- */
+
+/* Pages @first to @last are, those that were not in runs */
+static void d3d12_buffers_mark(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer, uint64_t first,
+                               uint64_t last) {
+    while (first <= last) {
+        uint64_t run = 0;
+        while (first + run <= last && !(buffer->pages[first + run] & D3D12_BUFFER_PAGE_MARKED)) {
+            buffer->pages[first + run] |= D3D12_BUFFER_PAGE_MARKED;
+            run++;
+        }
+        if (run != 0) {
+            buffers->told_marked(buffers->told_marked_ctx,
+                                 buffer->begin + first * D3D12_BUFFERS_PAGE,
+                                 run * D3D12_BUFFERS_PAGE, 1);
+        }
+        first += run + 1u;
+    }
+}
+
+int d3d12_buffers_is_marked(const d3d12_buffer_t* buffer, uint64_t begin, uint64_t end,
+                            uint32_t* written) {
+    uint64_t page = (begin - buffer->begin) / D3D12_BUFFERS_PAGE;
+    int any = 0;
+    if (buffer->is_own) {
+        return 0;
+    }
+    for (; page * D3D12_BUFFERS_PAGE + buffer->begin < end; page++) {
+        if (buffer->pages[page] & D3D12_BUFFER_PAGE_MARKED) {
+            any = 1;
+            if (buffer->written_at[page] > *written) {
+                *written = buffer->written_at[page];
+            }
+        }
+    }
+    return any;
+}
+
+void d3d12_buffers_unmark(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer, uint64_t address) {
+    const uint64_t page = (address - buffer->begin) / D3D12_BUFFERS_PAGE;
+    if (buffer->pages[page] & D3D12_BUFFER_PAGE_MARKED) {
+        buffer->pages[page] &= (uint8_t)~D3D12_BUFFER_PAGE_MARKED;
+        buffers->told_marked(buffers->told_marked_ctx, buffer->begin + page * D3D12_BUFFERS_PAGE,
+                             D3D12_BUFFERS_PAGE, 0);
+    }
+}
+
+void d3d12_buffers_unmark_all(d3d12_buffers_t* buffers, d3d12_buffer_t* buffer) {
+    uint64_t at;
+    if (buffer->is_own || !buffers->told_marked) {
+        return;
+    }
+    for (at = buffer->begin; at < buffer->end; at += D3D12_BUFFERS_PAGE) {
+        d3d12_buffers_unmark(buffers, buffer, at);
+    }
 }
 
 /* --- States --- */
@@ -407,6 +468,9 @@ static int d3d12_buffers_read(d3d12_buffers_t* buffers, d3d12_device_t* device,
         } else {
             d3d12_buffers_send_changed(buffer, list, stream, room, offset,
                                        page * D3D12_BUFFERS_PAGE, memory, there);
+            /* What was copied out of it before is not what it holds now */
+            buffer->written_at[page] = buffers->now;
+            buffer->last_written_at = buffers->now;
         }
         for (i = 0; i < run; i++) {
             buffer->pages[page + i] &= (uint8_t)~stale;
@@ -526,6 +590,9 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
     last = (end - 1u - buffer->begin) / D3D12_BUFFERS_PAGE;
     if (!d3d12_buffers_read(buffers, device, list, stream, buffer, first, last, needs_submit)) {
         return NULL;
+    }
+    if (use == D3D12_BUFFERS_WRITE && buffers->told_marked) {
+        d3d12_buffers_mark(buffers, buffer, first, last);
     }
     for (; use == D3D12_BUFFERS_WRITE && first <= last; first++) {
         buffer->pages[first] |= D3D12_BUFFER_PAGE_GPU;

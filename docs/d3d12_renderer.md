@@ -657,7 +657,7 @@ the held/busy protocol do not change.
    depth is a texture; a level can be made from the one before in one dispatch. Neither is
    written through the sRGB curve.
 
-   Not done: what shaders wrote is not brought back to the game's memory; a single picture a shader writes only part of starts as
+   Not done: a single picture a shader writes only part of starts as
    nought, not as what memory has; a buffer written from an address that is not a multiple of
    16 is not written; a target drawn into over a texture with levels that a shader wrote does
    not have what was in it.
@@ -683,6 +683,16 @@ the held/busy protocol do not change.
    texture's pages since; and where a target was drawn at the address, whichever is later is
    what is sampled. A level of more than 32 MiB is read as the CPU has it. A target that is
    drawn into after a shader wrote its memory as a buffer does not have that in it.
+
+   **In the tree, readbacks** (`d3d12_landing.c`, C89), where the GPU Readbacks option asks for
+   them. A page shaders write is marked, and the game's threads are stopped where they write
+   to it, and with Precise where they read it. The page is then copied out with the 64 KiB
+   around it, and the words the GPU changed are written to the game's memory, no others, so
+   what the game wrote beside them stays. Places the game has come for before are copied out
+   with every batch that writes them, and land when the GPU is done, so the game mostly finds
+   them there; if it comes too soon it waits for that batch, not for all that is recorded. The
+   global data store is read back when the emulated GPU reads it, whatever the option says.
+   Images and targets are not brought back.
 
    **To do, in that order:** the warm-up from the
    records; the buffer arenas; untiling on the GPU for the game's own textures as well.

@@ -302,6 +302,32 @@ static void d3d12_presenter_memory_changes(gpu_rasterizer_t* r, uint64_t address
     }
 }
 
+typedef struct d3d12_presenter_touched {
+    d3d12_draws_t* draws;
+    uint64_t address;
+    uint64_t size;
+} d3d12_presenter_touched_t;
+
+static void d3d12_presenter_land(void* ctx) {
+    const d3d12_presenter_touched_t* const touched = (const d3d12_presenter_touched_t*)ctx;
+    d3d12_draws_land(touched->draws, touched->address, touched->size);
+}
+
+/* What the GPU wrote there and has not brought back is there when this returns: 0 if there was
+ * none. Any thread. */
+static int d3d12_presenter_bring_back(d3d12_presenter_t* presenter, uint64_t address,
+                                      uint64_t size) {
+    if (d3d12_landing_is_wanted(&presenter->draws->landing, address, size)) {
+        d3d12_presenter_touched_t touched;
+        touched.draws = presenter->draws;
+        touched.address = address;
+        touched.size = size;
+        presenter->host->run_with_draws(d3d12_presenter_land, &touched);
+        return 1;
+    }
+    return 0;
+}
+
 /* The CPU writes, or is about to, where the GPU may have a copy: the pages are let go of, and
  * then the drawing thread is told. Any thread, one stopped at the write among them. */
 static int d3d12_presenter_memory_written(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
@@ -310,6 +336,7 @@ static int d3d12_presenter_memory_written(gpu_rasterizer_t* r, uint64_t address,
     if (!textures || !presenter->host->memory_is_mapped(address, size)) {
         return 0;
     }
+    d3d12_presenter_bring_back(presenter, address, size);
     presenter->host->textures->watch(address, size, 0);
     d3d12_textures_written(textures, address, size);
     return 1;
@@ -374,6 +401,9 @@ static void gpu_d3d12_rasterizer_in_order(gpu_rasterizer_t* r, gpu_in_order_fn f
 static uint32_t gpu_d3d12_rasterizer_read_data_from_gds(gpu_rasterizer_t* r, uint32_t gds_offset) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     uint32_t value = 0;
+    if (presenter->draws) {
+        d3d12_draws_read_gds(presenter->draws, presenter->gds, D3D12_PRESENTER_GDS_BYTES);
+    }
     if (gds_offset <= D3D12_PRESENTER_GDS_BYTES - 4) {
         memcpy(&value, presenter->gds + gds_offset, 4);
     }
@@ -392,13 +422,22 @@ static int gpu_d3d12_rasterizer_on_write_fault(gpu_rasterizer_t* r, uint64_t add
     return d3d12_presenter_memory_written(r, address, size);
 }
 
+/* The game was stopped at a read: of a page the GPU has written (precise readbacks) */
 static int gpu_d3d12_rasterizer_read_memory(gpu_rasterizer_t* r, uint64_t address, uint64_t size,
                                             int assume_locks) {
-    (void)r;
-    (void)address;
-    (void)size;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    const d3d12_landing_host_t* const readbacks =
+        d3d12_presenter_textures(presenter) ? presenter->draws->landing.host : NULL;
     (void)assume_locks;
-    return 0;
+    if (!readbacks || !readbacks->watch_reads ||
+        !presenter->host->memory_is_mapped(address, size)) {
+        return 0;
+    }
+    if (!d3d12_presenter_bring_back(presenter, address, size)) {
+        /* Another thread has seen to it meanwhile */
+        readbacks->watch_reads(address, size, 0);
+    }
+    return 1;
 }
 
 static int gpu_d3d12_rasterizer_is_mapped(gpu_rasterizer_t* r, uint64_t address, uint64_t size) {
@@ -806,6 +845,9 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
                 d3d12_draws_textures(presenter->draws, host->textures);
             }
             d3d12_draws_gds(presenter->draws, presenter->gds, D3D12_PRESENTER_GDS_BYTES);
+            if (host->textures && host->readbacks && host->readbacks()) {
+                d3d12_draws_readbacks(presenter->draws, host->readbacks());
+            }
             return;
         }
         d3d12_draws_destroy(presenter->draws);

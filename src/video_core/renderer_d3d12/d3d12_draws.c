@@ -220,6 +220,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
         !d3d12_untile_create(&draws->untile, &draws->device) ||
+        !d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, NULL) ||
         !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 3u,
                                       &draws->dispatch_signature) ||
         !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 4u,
@@ -350,6 +351,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     if (draws->indexed_signature) {
         ID3D12CommandSignature_Release(draws->indexed_signature);
     }
+    d3d12_landing_destroy(&draws->landing);
     d3d12_untile_destroy(&draws->untile);
     d3d12_buffers_destroy(&draws->buffers);
     d3d12_descriptor_pool_destroy(&draws->depth_views);
@@ -399,8 +401,16 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     if (!draws->list) {
         return draws->device.fence_submitted;
     }
+    /* What the GPU has copied out by now lands; and what the game has lately wanted is copied
+     * out of what this batch wrote, for it to find when it comes */
+    d3d12_landing_land(&draws->landing, &draws->device);
+    if (d3d12_landing_ahead(&draws->landing, draws->list)) {
+        draws->draw_count++; /* what is written from here on is written after */
+        draws->buffers.now = draws->draw_count;
+    }
     mark = d3d12_commands_submit(&draws->commands, &draws->device);
     draws->list = NULL;
+    d3d12_landing_commit(&draws->landing, mark);
     d3d12_stream_buffer_commit(&draws->stream, mark);
     d3d12_descriptor_ring_commit(&draws->descriptors, mark);
     d3d12_textures_commit(&draws->textures, mark);
@@ -1152,6 +1162,7 @@ static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buf
     desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     ID3D12Device_CreateUnorderedAccessView(draws->device.device, made->resource, NULL, &desc,
                                            descriptor);
+    draws->gds_is_new |= buffer->is_gds != 0;
     d3d12_buffers_use(&draws->buffers, made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     draws->writes = 1;
     return 1;
@@ -2047,11 +2058,14 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
 
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     int result;
+    draws->is_busy = 1;
     if (draw->arguments_address != 0) {
-        return d3d12_draws_indirect(draws, draw);
+        result = d3d12_draws_indirect(draws, draw);
+    } else {
+        result = d3d12_draws_try(draws, draw, NULL);
+        draws->results[result]++;
     }
-    result = d3d12_draws_try(draws, draw, NULL);
-    draws->results[result]++;
+    draws->is_busy = 0;
     return result;
 }
 
@@ -2143,6 +2157,7 @@ int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch)
     int result = dispatch->stage.shader ? d3d12_draws_find_compute(draws, dispatch, &pipeline)
                                         : D3D12_DRAW_NOTHING;
     int again;
+    draws->is_busy = 1;
     if (result == D3D12_DRAWN) {
         d3d12_draws_look(draws);
         d3d12_draws_target_room(draws);
@@ -2160,6 +2175,7 @@ int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch)
             d3d12_draws_submit(draws);
         }
     }
+    draws->is_busy = 0;
     draws->dispatch_results[result]++;
     return result;
 }
@@ -2214,7 +2230,8 @@ static void* d3d12_draws_copy_room(d3d12_draws_t* draws, uint64_t size, uint64_t
     return room;
 }
 
-void d3d12_draws_fill(d3d12_draws_t* draws, uint64_t address, uint32_t bytes, uint32_t value) {
+static void d3d12_draws_fill_it(d3d12_draws_t* draws, uint64_t address, uint32_t bytes,
+                                uint32_t value) {
     uint32_t done = 0;
     bytes &= ~3u;
     d3d12_draws_look(draws);
@@ -2242,7 +2259,7 @@ void d3d12_draws_fill(d3d12_draws_t* draws, uint64_t address, uint32_t bytes, ui
     }
 }
 
-int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t bytes) {
+static int d3d12_draws_copy_it(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t bytes) {
     uint32_t done = 0;
     int from_gpu;
     d3d12_draws_look(draws);
@@ -2306,6 +2323,104 @@ int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t 
         done += piece;
     }
     return !from_gpu;
+}
+
+void d3d12_draws_fill(d3d12_draws_t* draws, uint64_t address, uint32_t bytes, uint32_t value) {
+    draws->is_busy = 1;
+    d3d12_draws_fill_it(draws, address, bytes, value);
+    draws->is_busy = 0;
+}
+
+int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t bytes) {
+    int is_in_memory;
+    draws->is_busy = 1;
+    is_in_memory = d3d12_draws_copy_it(draws, to, from, bytes);
+    draws->is_busy = 0;
+    if (!is_in_memory && draws->gds != 0 && to - draws->gds < D3D12_LANDING_WINDOW) {
+        draws->gds_is_new = 1;
+    }
+    return is_in_memory;
+}
+
+/* --- Brought back --- */
+
+int d3d12_draws_readbacks(d3d12_draws_t* draws, const d3d12_landing_host_t* host) {
+    d3d12_landing_destroy(&draws->landing);
+    if (d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, host)) {
+        return 1;
+    }
+    d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, NULL);
+    return 0;
+}
+
+/* What was copied out up to @mark lands; 0: the batch being recorded, which is given to the GPU
+ * for it */
+static void d3d12_draws_land_at(d3d12_draws_t* draws, uint64_t mark) {
+    if (mark == 0) {
+        mark = d3d12_draws_submit(draws);
+    }
+    if (d3d12_device_completed(&draws->device) < mark) {
+        draws->landing.waits++;
+        d3d12_device_wait(&draws->device, mark);
+    }
+    d3d12_landing_land(&draws->landing, &draws->device);
+}
+
+void d3d12_draws_land(d3d12_draws_t* draws, uint64_t address, uint64_t size) {
+    const uint64_t none = ~(uint64_t)0;
+    uint64_t window = address & ~(D3D12_LANDING_WINDOW - 1u);
+    uint64_t mark = none;
+    /* (Busy: it is this thread that touches it, in the middle of a draw) */
+    while (!draws->is_busy && draws->landing.counts && window < address + size) {
+        ID3D12GraphicsCommandList* const list = d3d12_draws_begin(draws);
+        if (!list) {
+            break;
+        }
+        if (d3d12_landing_is_wanted(&draws->landing, window, 1)) {
+            d3d12_landing_note(&draws->landing, window);
+            if (!d3d12_landing_take(&draws->landing, list, window, &mark)) {
+                /* Every slot is taken: all of them land, and it goes on */
+                d3d12_draws_land_at(draws, 0);
+                mark = none;
+                continue;
+            }
+        }
+        window += D3D12_LANDING_WINDOW;
+    }
+    if (mark != none) {
+        d3d12_draws_land_at(draws, mark);
+    }
+    /* It goes on whatever came of it, and is not stopped there again */
+    if (draws->landing.host && draws->landing.host->watch_reads) {
+        draws->landing.host->watch_reads(address, size, 0);
+    }
+}
+
+void d3d12_draws_read_gds(d3d12_draws_t* draws, void* memory, uint32_t bytes) {
+    int needs_submit = 0;
+    d3d12_buffer_t* buffer;
+    uint32_t slot;
+    if (!draws->gds_is_new || !d3d12_draws_begin(draws)) {
+        return;
+    }
+    buffer = d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
+                               draws->gds, bytes, D3D12_BUFFERS_READ, &needs_submit);
+    if (!buffer) {
+        return;
+    }
+    slot = d3d12_landing_copy(&draws->landing, draws->list, buffer, 0, bytes);
+    if (slot == ~0u) {
+        d3d12_draws_land_at(draws, 0);
+        if (!d3d12_draws_begin(draws)) {
+            return;
+        }
+        slot = d3d12_landing_copy(&draws->landing, draws->list, buffer, 0, bytes);
+    }
+    if (slot != ~0u) {
+        d3d12_device_wait(&draws->device, d3d12_draws_submit(draws));
+        d3d12_landing_read(&draws->landing, slot, memory, bytes);
+        draws->gds_is_new = 0;
+    }
 }
 
 void d3d12_draws_left_out(d3d12_draws_t* draws, int result) {

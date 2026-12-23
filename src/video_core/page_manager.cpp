@@ -39,8 +39,9 @@ struct PageManager::Impl {
         u8 num_read_watchers;
 
         Core::MemoryPermission WritePerm() const noexcept {
-            return num_write_watchers == 0 ? Core::MemoryPermission::Write
-                                           : Core::MemoryPermission::None;
+            // No page can be written and not read
+            return num_write_watchers == 0 && num_read_watchers == 0 ? Core::MemoryPermission::Write
+                                                                     : Core::MemoryPermission::None;
         }
 
         Core::MemoryPermission ReadPerm() const noexcept {
@@ -64,7 +65,9 @@ struct PageManager::Impl {
         constexpr Core::MemoryPermission Update(PageOp write_op, bool update_write = true,
                                                 PageOp read_op = PageOp::None,
                                                 bool update_read = false) {
-            if (update_read) {
+            if (update_read && (read_op == PageOp::Watch || read_op == PageOp::Unwatch)) {
+                num_read_watchers = read_op == PageOp::Watch;
+            } else if (update_read) {
                 if (read_op == PageOp::Track) {
                     ASSERT_MSG(num_read_watchers == 0, "Too many watchers");
                 } else if (read_op == PageOp::Untrack) {
@@ -114,8 +117,8 @@ struct PageManager::Impl {
 
     /// The page states, and the protection that follows them, change one call at a time here:
     /// a state change and its (un)protect are one step to any other.
-    void UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op) {
-        combiner.Run([&] { UpdatePageWatchersOwned(addr, size, write_op); });
+    void UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op, PageOp read_op) {
+        combiner.Run([&] { UpdatePageWatchersOwned(addr, size, write_op, read_op); });
     }
 
     void UpdatePageWatchersForRegion(VAddr base_addr, const Bounds& bounds,
@@ -137,7 +140,7 @@ struct PageManager::Impl {
         }
     }
 
-    void UpdatePageWatchersOwned(VAddr addr, u64 size, PageOp write_op) {
+    void UpdatePageWatchersOwned(VAddr addr, u64 size, PageOp write_op, PageOp read_op) {
         const u64 page_start = addr >> PM_PAGE_BITS;
         const u64 page_end = Common::DivCeil(addr + size, PM_PAGE_SIZE);
 
@@ -169,7 +172,8 @@ struct PageManager::Impl {
             }
 
             // Apply the change to the page state
-            const Core::MemoryPermission new_perms = state->Update(write_op);
+            const Core::MemoryPermission new_perms =
+                state->Update(write_op, write_op != PageOp::None, read_op, read_op != PageOp::None);
             if (new_perms != perms) [[unlikely]] {
                 // If the protection changed add pending (un)protect action
                 ReleasePending(range_begin, range_pages, potential_pages, perms);
@@ -471,8 +475,8 @@ void PageManager::OnGpuUnmap(VAddr address, size_t size) {
     impl->OnUnmap(address, size);
 }
 
-void PageManager::UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op) const {
-    impl->UpdatePageWatchers(addr, size, write_op);
+void PageManager::UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op, PageOp read_op) const {
+    impl->UpdatePageWatchers(addr, size, write_op, read_op);
 }
 
 void PageManager::UpdatePageWatchersForRegion(VAddr base_addr, const Bounds& bounds,

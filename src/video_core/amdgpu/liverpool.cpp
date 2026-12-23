@@ -2044,6 +2044,42 @@ static void D3D12WatchMemory(uint64_t address, uint64_t size, int on) {
     }
 }
 
+static void D3D12WatchReads(uint64_t address, uint64_t size, int on) {
+    if (d3d12_memory.pages && D3D12MemoryIsMapped(address, size)) {
+        d3d12_memory.pages->UpdatePageWatchers(address, size, VideoCore::PageOp::None,
+                                               on ? VideoCore::PageOp::Watch
+                                                  : VideoCore::PageOp::Unwatch);
+    }
+}
+
+static void D3D12LandMemory(uint64_t address, const void* from, uint64_t size) {
+    Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<void*>(address), from, size);
+}
+
+/// What the GPU Readbacks option asks for: relaxed, what the GPU wrote is brought back where the
+/// game writes; precise, where it reads too
+static const d3d12_landing_host_t* D3D12Readbacks(void) {
+    static const d3d12_landing_host_t relaxed = {D3D12LandMemory, nullptr};
+    static const d3d12_landing_host_t precise = {D3D12LandMemory, D3D12WatchReads};
+    switch (emu_settings_get_readbacks_mode()) {
+    case EMU_READBACKS_RELAXED:
+        return &relaxed;
+    case EMU_READBACKS_PRECISE:
+        return &precise;
+    default:
+        return nullptr;
+    }
+}
+
+static void D3D12RunWithDraws(void (*fn)(void* ctx), void* ctx) {
+    AmdGpu::Liverpool* const gpu = d3d12_front.gpu;
+    if (sthread_get_current_thread_id() == gpu->GetGpuCommandProcessorThread()) {
+        fn(ctx);
+    } else {
+        gpu->SendCommand<true>([fn, ctx] { fn(ctx); });
+    }
+}
+
 static void D3D12MemoryChanges(gpu_rasterizer* rasterizer, uint64_t address, uint64_t size,
                                int what) {
     switch (what) {
@@ -2061,6 +2097,7 @@ static void D3D12MemoryChanges(gpu_rasterizer* rasterizer, uint64_t address, uin
         break;
     default:
         D3D12WatchMemory(address, size, 0);
+        D3D12WatchReads(address, size, 0);
         d3d12_memory.mapped.Update(
             [&](IntervalList<>& ranges) { ranges.Subtract(address, address + size); });
         break;
@@ -2502,7 +2539,8 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12ShareImages,      D3D12FramesShared,     D3D12AcquireImage,        D3D12PushImage,
     D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,        D3D12DescribeDispatch,
     D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
-    D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped,
+    D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
+    D3D12RunWithDraws,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for
@@ -2520,7 +2558,7 @@ static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
     Core::Memory::Instance()->SetRasterizer(rasterizer);
     LOG_INFO(Render, "%s",
              gpu_d3d12_presenter_draws(made)
-                 ? "The Direct3D 12 renderer: indirect draws and some effects are not drawn yet"
+                 ? "The Direct3D 12 renderer: some effects are not drawn yet"
                  : "The Direct3D 12 renderer: it cannot draw here, the picture is black");
     return made;
 }

@@ -27,6 +27,7 @@
 #include "video_core/renderer_d3d12/d3d12_descriptors.h"
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
+#include "video_core/renderer_d3d12/d3d12_landing.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
@@ -206,8 +207,11 @@ typedef struct d3d12_draws {
     d3d12_textures_t textures;
     d3d12_buffers_t buffers;
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
-    int may_untile;        /* nothing of the draw is set on the list yet */
-    uint64_t gds;          /* what the data store is known by; 0: there is none */
+    d3d12_landing_t landing;
+    int is_busy;    /* a draw, a dispatch or a copy is being recorded */
+    int gds_is_new; /* a shader wrote the data store since it was read back */
+    int may_untile; /* nothing of the draw is set on the list yet */
+    uint64_t gds;   /* what the data store is known by; 0: there is none */
     ID3D12CommandSignature* dispatch_signature;
     ID3D12CommandSignature* draw_signature;
     ID3D12CommandSignature* indexed_signature;
@@ -268,6 +272,17 @@ void d3d12_draws_dispatch_left_out(d3d12_draws_t* draws, int result);
 
 /* The emulated GPU's data store, @bytes of it, nought: known by @memory, which is not read */
 int d3d12_draws_gds(d3d12_draws_t* draws, const void* memory, uint32_t bytes);
+
+/* What shaders write is brought back to the game's memory from here on, for the game to find
+ * there; @host is kept. Before the first draw. Returns 0 if out of memory: it is not then. */
+int d3d12_draws_readbacks(d3d12_draws_t* draws, const d3d12_landing_host_t* host);
+/* The game touches its memory at @address, where d3d12_landing_is_wanted (any thread's to ask):
+ * what the GPU has written there is there when this returns. Waits for the GPU if it is not
+ * done with it. */
+void d3d12_draws_land(d3d12_draws_t* draws, uint64_t address, uint64_t size);
+/* The data store as shaders left it, into the memory it is known by; waits for the GPU if they
+ * have written it since */
+void d3d12_draws_read_gds(d3d12_draws_t* draws, void* memory, uint32_t bytes);
 
 /* The emulated GPU's own fills and copies, of the game's memory or the data store (as it is
  * known), where shaders have a hand in either end; the caller does them in memory too, but for

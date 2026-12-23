@@ -1535,6 +1535,131 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
     }
 }
 
+/* --- Brought back to the game's memory --- */
+
+#define LANDED_PAGES 2048u /* 128 windows: more than there are slots for */
+static uint8_t landed_space[LANDED_PAGES * PAGE + 65536u];
+static uint8_t* landed_memory; /* from a window's start */
+static uint8_t reads_stopped[LANDED_PAGES];
+static uint32_t landed_writes;
+
+static void landed_write(uint64_t address, const void* from, uint64_t size) {
+    memcpy((void*)(size_t)address, from, (size_t)size);
+    landed_writes++;
+}
+
+static void landed_watch(uint64_t address, uint64_t size, int on) {
+    const uint64_t base = (uint64_t)(size_t)landed_memory;
+    uint64_t page;
+    if (address < base || address + size > base + LANDED_PAGES * PAGE) {
+        return;
+    }
+    for (page = (address - base) / PAGE; page <= (address + size - 1u - base) / PAGE; page++) {
+        reads_stopped[page] = (uint8_t)on;
+    }
+}
+
+static void expect_memory(const uint32_t* memory, const uint32_t* words, const char* what) {
+    uint32_t i;
+    for (i = 0; i < 64 && memory[i] == words[i]; i++) {
+    }
+    if (i != 64) {
+        printf("d3d12_draws_test: %s: word %u is %u, not %u\n", what, i, memory[i], words[i]);
+    }
+    check(i == 64, what);
+}
+
+static void bring_back(const d3d12_shader_t* adding) {
+    static const d3d12_landing_host_t host = {landed_write, landed_watch};
+    static uint32_t data_store[64];
+    static uint32_t in[64];
+    uint32_t want[64];
+    uint32_t* out;
+    uint32_t* beside;
+    d3d12_draw_buffer_t buffers[2];
+    uint32_t waits;
+    uint32_t i;
+    landed_memory = (uint8_t*)(((size_t)landed_space + 65535u) & ~(size_t)65535u);
+    out = (uint32_t*)(void*)(landed_memory + 3u * PAGE + 64u);
+    beside = out + 100;
+    check(d3d12_draws_readbacks(&draws, &host), "what is written is brought back");
+    memset(buffers, 0, sizeof(buffers));
+    for (i = 0; i < 64; i++) {
+        in[i] = i + 1u;
+        out[i] = 100;
+        want[i] = 101u + i;
+    }
+    *beside = 5;
+    buffers[0].data = in;
+    buffers[0].is_host = 1;
+    buffers[1].data = out;
+    buffers[0].bytes = buffers[1].bytes = 256;
+    dispatch_it(adding, buffers, NULL, 0, 0, "written to be brought back");
+    check(out[0] == 100 && reads_stopped[3] && !reads_stopped[2] &&
+              d3d12_landing_is_wanted(&draws.landing, (uint64_t)(size_t)out, 4),
+          "the game is stopped at what is not back yet");
+    /* The game writes beside it, and that stays */
+    *beside = 6;
+    d3d12_textures_written(&draws.textures, (uint64_t)(size_t)beside, 4);
+    d3d12_draws_land(&draws, (uint64_t)(size_t)out, 4);
+    expect_memory(out, want, "brought back");
+    check(*beside == 6 && !reads_stopped[3] && draws.landing.waits == 1 &&
+              !d3d12_landing_is_wanted(&draws.landing, (uint64_t)(size_t)out, 4),
+          "with what the game wrote beside it, and stopped at no more");
+    /* The next time it is copied out unasked, and lands when the GPU is done */
+    waits = draws.landing.waits;
+    dispatch_it(adding, buffers, NULL, 0, 0, "written again");
+    d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+    check(reads_stopped[3], "not landed before there is a next batch");
+    d3d12_draws_list(&draws);
+    d3d12_draws_submit(&draws);
+    for (i = 0; i < 64; i++) {
+        want[i] += in[i];
+    }
+    expect_memory(out, want, "landed unasked");
+    check(!reads_stopped[3] && draws.landing.waits == waits, "and nothing waited");
+    /* Written once more after it was copied: the copy is not what is wanted */
+    dispatch_it(adding, buffers, NULL, 0, 0, "written, and copied out");
+    d3d12_draws_submit(&draws);
+    dispatch_it(adding, buffers, NULL, 0, 0, "and written again");
+    d3d12_draws_land(&draws, (uint64_t)(size_t)out, 256);
+    for (i = 0; i < 64; i++) {
+        want[i] += 2u * in[i];
+    }
+    expect_memory(out, want, "the last of two writes");
+    /* The game writes over what was brought back, with what it had there once */
+    d3d12_textures_written(&draws.textures, (uint64_t)(size_t)out, 256);
+    for (i = 0; i < 64; i++) {
+        out[i] = 100;
+        want[i] = 100 + in[i];
+    }
+    dispatch_it(adding, buffers, NULL, 0, 0, "written after the game");
+    d3d12_draws_land(&draws, (uint64_t)(size_t)out, 256);
+    expect_memory(out, want, "the game's words, and then the GPU's");
+    /* More than there are slots for, all of it asked for at once */
+    buffers[1].data = landed_memory;
+    buffers[1].bytes = LANDED_PAGES * PAGE;
+    memset(landed_memory, 0, 256);
+    d3d12_textures_written(&draws.textures, (uint64_t)(size_t)landed_memory, 256);
+    landed_memory[LANDED_PAGES * PAGE - 1u] = 77;
+    dispatch_it(adding, buffers, NULL, 0, 0, "a large buffer written");
+    check(reads_stopped[LANDED_PAGES - 1u], "all of its pages");
+    landed_writes = 0;
+    d3d12_draws_land(&draws, (uint64_t)(size_t)landed_memory, LANDED_PAGES * PAGE);
+    expect_memory((uint32_t*)(void*)landed_memory, in, "a large buffer brought back");
+    for (i = 0; i < LANDED_PAGES && !reads_stopped[i]; i++) {
+    }
+    check(i == LANDED_PAGES && landed_writes == 1 && landed_memory[LANDED_PAGES * PAGE - 1u] == 77,
+          "the words written, and no others");
+    /* The data store, read by the emulated GPU itself */
+    check(d3d12_draws_gds(&draws, data_store, sizeof(data_store)), "another data store");
+    check(!d3d12_draws_copy(&draws, (uint64_t)(size_t)data_store, (uint64_t)(size_t)landed_memory,
+                            sizeof(data_store)),
+          "copied into it");
+    d3d12_draws_read_gds(&draws, data_store, sizeof(data_store));
+    expect_memory(data_store, in, "the data store read back");
+}
+
 /* --- Indirect draws --- */
 
 #define ARGUMENTS_PAGE (WORDS_PAGE + 20u)
@@ -1744,6 +1869,7 @@ int main(void) {
         draw_dispatched(vertex, sampling, adding, writing, halving, readback);
         draw_untiled(vertex, sampling, adding, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
+        bring_back(adding);
     }
     d3d12_draws_destroy(&draws);
     if (readback) {
