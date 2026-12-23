@@ -168,6 +168,7 @@ void ajm_instance_delete(ajm_instance_t* instance) {
     default:
         break;
     }
+    free(instance->joined);
     free(instance);
 }
 

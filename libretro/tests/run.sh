@@ -824,6 +824,17 @@ for san in address,undefined thread; do
         $L/features/features_cpu.c -o "$OUT/node_pool_test" -lpthread
     "$OUT/node_pool_test"
 done
+# A game's read of a file into memory the GPU's tracker protects, with a thread that takes
+# copies of the pages and protects them all the while: straight into place, nothing missed
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=undefined -Isrc \
+    -I$L/include libretro/tests/guest_read_test.c src/common/guest_read.c \
+    -o "$OUT/guest_read_test" -lpthread
+"$OUT/guest_read_test"
+# AJM's jobs with their input in several buffers: joined in the instance's memory
+build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/ajm_batch_test.c src/core/libraries/ajm/ajm_batch.c \
+    -o "$OUT/ajm_batch_test"
+"$OUT/ajm_batch_test"
 # The heap sceLibcMspaceCreate makes in a caller's memory: 200000 allocations, aligned
 # allocations, resizes and frees, every block's bytes kept and the heap whole at the end. It has
 # no threads of its own (its caller holds the game's mutex), so the address sanitizer only.

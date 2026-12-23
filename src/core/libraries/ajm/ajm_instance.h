@@ -35,7 +35,8 @@ typedef struct ajm_job {
     AjmSidebandFormat format;
     bool has_gapless_decode;
     AjmSidebandGaplessDecode gapless_decode;
-    /* The input: in place for one input chunk, else a copy of them one after another */
+    /* The input: in place for one input chunk, else put one after another into the instance's
+     * memory (ajm_batch_join_input) */
     const u8* input;
     size_t input_size;
     ajm_output_t output;
@@ -48,6 +49,9 @@ typedef struct ajm_job {
     AjmSidebandGaplessDecode* p_gapless_decode;
     AjmSidebandMFrame* p_mframe;
     u8* p_codec_info;
+    /* The job's chunks, where its input is in several; else NULL */
+    const u8* joined_chunks;
+    const u8* joined_chunks_end;
 } ajm_job_t;
 
 typedef struct ajm_instance {
@@ -57,6 +61,9 @@ typedef struct ajm_instance {
     ajm_gapless_t gapless;
     AjmSidebandResampleParameters resample_parameters;
     u32 total_samples;
+    /* Where a job's input is joined, kept from job to job */
+    u8* joined;
+    size_t joined_cap;
     union {
         ajm_at9_t at9;
         ajm_mp3_t mp3;
@@ -68,6 +75,9 @@ typedef struct ajm_instance {
 ajm_instance_t* ajm_instance_new(u32 codec_type, u64 flags);
 void ajm_instance_delete(ajm_instance_t* instance);
 void ajm_instance_execute_job(ajm_instance_t* instance, ajm_job_t* job);
+/* @job's input buffers one after another in @instance's memory, as its input; nothing for a job
+ * whose input is where the game has it (ajm_batch.c) */
+void ajm_batch_join_input(ajm_instance_t* instance, ajm_job_t* job);
 /* The job of AJM_INSTANCE_STATISTICS */
 void ajm_statistics_execute_job(ajm_job_t* job);
 

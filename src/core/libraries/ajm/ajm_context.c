@@ -94,6 +94,7 @@ void ajm_context_run_job(ajm_context_t* c, u32 batch_id, ajm_job_t* job) {
                    ? (ajm_instance_t*)obj_table_hold(&c->instances, (int)index)
                    : NULL;
     C_ASSERT_MSG(instance != NULL, "ProcessBatch", "Attempting to execute job on null instance");
+    ajm_batch_join_input(instance, job);
     ajm_instance_execute_job(instance, job);
     ajm_context_release_instance(c, (int)index, instance);
 }

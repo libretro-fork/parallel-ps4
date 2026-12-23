@@ -565,17 +565,30 @@ bool PkgReader::DecodeBlock(u32 index, u8* out) {
         // Stored as it is, on whole sectors: decrypted straight into place
         return ReadSectors(start / SectorSize, BlockSize, out);
     }
+    if (size >= BlockSize) {
+        // Stored as it is, across sectors: the ones it fills whole straight into place, and
+        // the two it shares at its ends by way of the scratch
+        const u64 first = (start - skip) / SectorSize;
+        const u64 head = SectorSize - skip;
+        const u64 whole = (BlockSize - head) / SectorSize * SectorSize;
+        const u64 tail = BlockSize - head - whole;
+        u8* const scratch = sector_scratch.data();
+        if (!ReadSectors(first, SectorSize, scratch) ||
+            !ReadSectors(first + 1, whole, out + head) ||
+            !ReadSectors(first + 1 + whole / SectorSize, SectorSize, scratch + SectorSize)) {
+            return false;
+        }
+        std::memcpy(out, scratch + skip, head);
+        std::memcpy(out + head + whole, scratch + SectorSize, tail);
+        return true;
+    }
     if (span > sector_scratch.size()) {
         return false;
     }
     if (!ReadSectors((start - skip) / SectorSize, span, sector_scratch.data())) {
         return false;
     }
-    if (size >= BlockSize) {
-        std::memcpy(out, sector_scratch.data() + skip, BlockSize); // stored as it is
-    } else {
-        Inflate(sector_scratch.data() + skip, size, out, BlockSize);
-    }
+    Inflate(sector_scratch.data() + skip, size, out, BlockSize);
     return true;
 }
 

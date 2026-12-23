@@ -82,8 +82,8 @@ int ZarArchive::Run(zar_t* z, Step&& step) const {
         const size_t n = req.offset < m_size
                              ? static_cast<size_t>(std::min<u64>(req.length, m_size - req.offset))
                              : 0;
-        std::memcpy(req.dst, m_map + req.offset, n);
-        if (zar_feed(z, n) != ZAR_OK) {
+        // From where the archive is mapped: a compressed block is decoded from there
+        if (zar_lend(z, n ? m_map + req.offset : nullptr, n) != ZAR_OK) {
             return ZAR_ERROR_DATA;
         }
     }

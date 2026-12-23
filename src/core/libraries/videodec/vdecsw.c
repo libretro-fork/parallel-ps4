@@ -125,6 +125,22 @@ static bool resize_buffer(u8** buf, size_t* size, size_t* cap, size_t want) {
     return true;
 }
 
+/* @cell's access unit as @size bytes to write, with room to spare for the larger ones after it */
+static bool reserve_au(vdecsw_command* cell, size_t size) {
+    if (size > cell->au_cap) {
+        const size_t cap = size + size / 2;
+        u8* const made = (u8*)malloc(cap);
+        if (!made) {
+            return false;
+        }
+        free(cell->au);
+        cell->au = made;
+        cell->au_cap = cap;
+    }
+    cell->au_size = size;
+    return true;
+}
+
 static bool post_command(vdecsw_decoder* d, u32 type, const OrbisVdecswInputData* input) {
     u32 pos = load_relaxed_u32(&d->command_tail);
     vdecsw_command* cell;
@@ -150,7 +166,7 @@ static bool post_command(vdecsw_decoder* d, u32 type, const OrbisVdecswInputData
     if (input) {
         /* The game may reuse its buffer as soon as this call returns */
         cell->input = *input;
-        if (resize_buffer(&cell->au, &cell->au_size, &cell->au_cap, (size_t)input->au_size)) {
+        if (reserve_au(cell, (size_t)input->au_size)) {
             memcpy(cell->au, input->au_data, (size_t)input->au_size);
         } else {
             cell->au_size = 0;

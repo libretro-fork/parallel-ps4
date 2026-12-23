@@ -67,4 +67,29 @@ private:
     CallableBase* callable = nullptr;
 };
 
+/// A function kept where this is, with nothing allocated: what it captured is plain values
+/// (pointers, integers), copied with it.
+template <typename... Args>
+class InlineFunction {
+public:
+    InlineFunction() = default;
+
+    template <typename Functor>
+    InlineFunction(const Functor& functor) {
+        static_assert(sizeof(Functor) <= sizeof(storage) && alignof(Functor) <= alignof(void*),
+                      "It captures more than is kept in place");
+        static_assert(__is_trivially_copyable(Functor), "It captures more than plain values");
+        __builtin_memcpy(storage, &functor, sizeof(Functor));
+        call = [](void* self, Args... args) { (*static_cast<Functor*>(self))(args...); };
+    }
+
+    void operator()(Args... args) {
+        call(storage, args...);
+    }
+
+private:
+    void (*call)(void* self, Args... args) = nullptr;
+    alignas(void*) unsigned char storage[5 * sizeof(void*)];
+};
+
 } // namespace Common

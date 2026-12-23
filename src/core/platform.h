@@ -9,13 +9,14 @@
 #include "common/types.h"
 
 #include "common/enum_names.h"
+#include "common/unique_function.h"
 
 #include "common/combiner.h"
 
 #include <array>
-#include <functional>
+#include <cstdlib>
+#include <cstring>
 #include <unordered_map>
-#include <queue>
 
 namespace Platform {
 
@@ -34,14 +35,14 @@ enum class InterruptId : u32 {
     InterruptIdMax = 0x40, ///< Max possible value (GfxEop)
 };
 
-using IrqHandler = std::function<void(InterruptId)>;
+using IrqHandler = Common::InlineFunction<InterruptId>;
 
 /// The handlers of each interrupt, registered, unregistered and run one at a time in its own
 /// Common::Combiner: no lock, and a signal on one interrupt never waits on another's.
 struct IrqController {
     void RegisterOnce(InterruptId irq, IrqHandler handler) {
         auto& ctx = Context(irq);
-        ctx.combiner.Run([&] { ctx.one_time_subscribers.emplace(std::move(handler)); });
+        ctx.combiner.Run([&] { ctx.one_time_subscribers.Push(handler); });
     }
 
     void Register(InterruptId irq, IrqHandler handler, void* uid) {
@@ -49,7 +50,7 @@ struct IrqController {
         ctx.combiner.Run([&] {
             ASSERT_MSG(ctx.persistent_handlers.find(uid) == ctx.persistent_handlers.cend(),
                        "The handler is already registered!");
-            ctx.persistent_handlers.emplace(uid, std::move(handler));
+            ctx.persistent_handlers.emplace(uid, handler);
         });
     }
 
@@ -68,19 +69,75 @@ struct IrqController {
                 h(irq);
             }
 
-            if (!ctx.one_time_subscribers.empty()) {
-                const auto& h = ctx.one_time_subscribers.front();
+            if (!ctx.one_time_subscribers.Empty()) {
+                // Taken once it has run, as it can register another
+                IrqHandler h = ctx.one_time_subscribers.Front();
                 h(irq);
 
-                ctx.one_time_subscribers.pop();
+                ctx.one_time_subscribers.Pop();
             }
         });
     }
 
 private:
+    /// The handlers that run once, first come first: a ring, which grows only if a game has
+    /// more flips on their way than any does
+    class OneTimeRing {
+    public:
+        OneTimeRing() = default;
+        OneTimeRing(const OneTimeRing&) = delete;
+        OneTimeRing& operator=(const OneTimeRing&) = delete;
+        ~OneTimeRing() {
+            free(grown);
+        }
+        bool Empty() const {
+            return count == 0;
+        }
+        const IrqHandler& Front() const {
+            return Slots()[head];
+        }
+        void Pop() {
+            head = (head + 1) % room;
+            --count;
+        }
+        void Push(const IrqHandler& handler) {
+            if (count == room) {
+                auto* const more =
+                    static_cast<IrqHandler*>(malloc(size_t{room} * 2 * sizeof(IrqHandler)));
+                ASSERT_MSG(more, "Out of memory");
+                for (u32 i = 0; i < count; ++i) {
+                    memcpy(static_cast<void*>(&more[i]), &Slots()[(head + i) % room],
+                           sizeof(IrqHandler));
+                }
+                free(grown);
+                grown = more;
+                head = 0;
+                room *= 2;
+            }
+            memcpy(static_cast<void*>(&Slots()[(head + count) % room]), &handler,
+                   sizeof(IrqHandler));
+            ++count;
+        }
+
+    private:
+        IrqHandler* Slots() {
+            return grown ? grown : fixed;
+        }
+        const IrqHandler* Slots() const {
+            return grown ? grown : fixed;
+        }
+
+        static constexpr u32 FixedRoom = 8;
+        IrqHandler fixed[FixedRoom];
+        IrqHandler* grown = nullptr;
+        u32 room = FixedRoom;
+        u32 head = 0;
+        u32 count = 0;
+    };
+
     struct IrqContext {
         std::unordered_map<void*, IrqHandler> persistent_handlers{};
-        std::queue<IrqHandler> one_time_subscribers{};
+        OneTimeRing one_time_subscribers;
         Common::Combiner combiner;
     };
 

@@ -14,6 +14,7 @@
 
 #include <retro_atomic.h>
 #include "common/assert.h"
+#include "common/node_pool.h"
 #include "common/slot_vector.h"
 #include "common/stop_thread.h"
 #include "common/types.h"
@@ -151,7 +152,9 @@ public:
         if constexpr (wait_done) {
             // On this thread's stack until it has run
             retro_atomic_int_t done{0};
-            Command command{{}, Common::UniqueFunction<void>{[&func] { func(); }}, &done};
+            Command command{};
+            command.func = Common::InlineFunction<>{[&func] { func(); }};
+            command.done = &done;
             if (!SendToRecorder(&command)) {
                 PushCommand(&command);
             }
@@ -164,8 +167,9 @@ public:
                 retro_eventcount_commit_wait(&command_done_ec, key);
             }
         } else {
-            PushCommand(
-                new Command{{}, Common::UniqueFunction<void>{static_cast<F&&>(func)}, nullptr});
+            Command* const command = TakeCommand();
+            command->func = Common::InlineFunction<>{func};
+            PushCommand(command);
         }
     }
 
@@ -173,8 +177,10 @@ public:
     /// by them (common/target_addrs.h)
     template <typename F>
     void SendFlipCommand(F&& func) {
-        PushCommand(new Command{{}, Common::UniqueFunction<void>{static_cast<F&&>(func)}, nullptr,
-                                true});
+        Command* const command = TakeCommand();
+        command->func = Common::InlineFunction<>{func};
+        command->is_flip = true;
+        PushCommand(command);
     }
 
     void ReserveCopyBufferSpace() {
@@ -329,14 +335,26 @@ private:
     /// A function for the GPU thread to run (SendCommand)
     struct Command {
         mpsc_stack_node_t node; // first: the stack links commands through it
-        Common::UniqueFunction<void> func;
-        /// Set once it has run, where the sender waits; else the command was allocated and
-        /// is deleted once it has run.
+        node_pool_node_t free_node;
+        Common::InlineFunction<> func;
+        /// Set once it has run, where the sender waits; else the command goes back to where it
+        /// came from (TakeCommand) once it has run.
         retro_atomic_int_t* done;
         /// A flip of the game's (SendFlipCommand)
-        bool is_flip = false;
+        bool is_flip;
+        /// One of pool_commands, not allocated
+        bool is_pooled;
     };
-    /// A command taken from the stack runs, and its sender is told (or it is deleted)
+    /// The commands nobody waits for: more than a game can have flips waiting (17, driver.c),
+    /// so that sending one allocates nothing
+    static constexpr u32 NumPoolCommands = 32;
+    Command pool_commands[NumPoolCommands]{};
+    node_pool_t free_commands{};
+    /// A command to fill in and push; any thread
+    Command* TakeCommand();
+    /// It has run, or never will
+    void GiveCommand(Command* command);
+    /// A command taken from the stack runs, and its sender is told (or it is given back)
     void RunCommand(Command* command);
     /// The same on the thread that records, in order (gpu_rasterizer_in_order): *@data the
     /// Command*

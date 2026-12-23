@@ -24,6 +24,7 @@
 #include "common/combiner.h"
 #include "common/error.h"
 #include "common/event_count.h"
+#include "common/guest_read.h"
 #include "common/io_stats.h"
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
@@ -509,9 +510,8 @@ s64 PS4_SYSV_ABI sceKernelWrite(s32 fd, const void* buf, u64 nbytes) {
     return result;
 }
 
-// For a file read with read(): the guest's buffer may be a page the memory tracker protects,
-// which read() fails on with EFAULT, so such a read goes through here and is copied in, a chunk
-// at a time through a buffer of fixed size: a read never allocates, however large.
+// For what read() cannot put into the guest's memory itself, a page the memory tracker protects
+// (common/guest_read.h): of fixed size, so a read never allocates, however large.
 static constexpr u64 FileBounceSize = 256_KB;
 static thread_local std::unique_ptr<u8[]> file_buf{};
 
@@ -525,47 +525,36 @@ static s64 ReadFileBody(Core::FileSys::File* file, void* buf, u64 nbytes, s64 at
     memory->InvalidateMemory(reinterpret_cast<VAddr>(buf), std::min<u64>(nbytes, remaining));
     // The whole buffer, not only what the file has now: it may have grown since it was asked
     const bool tracked = memory->TouchesGpuMemory(reinterpret_cast<VAddr>(buf), nbytes);
-    const auto read = [&](void* dst, u64 n, u64 offset) -> s64 {
-        return at >= 0 ? file->ReadAt(dst, n, offset) : file->Read(dst, n);
-    };
     if (file->ReadsInPlace()) {
         // A mapped file or a decoder writes with the emulator's own code, whose writes to a
         // protected page the tracker's fault handler serves
-        return read(buf, nbytes, from);
-    }
-    s64 total = 0;
-    if (!tracked) {
-        // Straight into the guest's buffer: memory that is not the GPU's has no protection a
-        // read() could fail on
-        const s64 bytes = read(buf, nbytes, from);
-        if (bytes >= 0 && (static_cast<u64>(bytes) == nbytes || from + bytes >= size)) {
-            return bytes; // all of it, or to the end of the file
-        }
-        // Short of the end, or failed: a page the tracker protects though it is not GPU
-        // memory (it tracks such a region now and then). The rest goes through the copy.
-        total = bytes > 0 ? bytes : 0;
-        if (at < 0 && !file->Seek(static_cast<s64>(from) + total)) {
-            return total > 0 ? total : -1;
-        }
+        return at >= 0 ? file->ReadAt(buf, nbytes, from) : file->Read(buf, nbytes);
     }
     if (!file_buf) {
         // Once per thread, on its first read of such a file
         file_buf = std::make_unique_for_overwrite<u8[]>(FileBounceSize);
     }
-    u8* dst = static_cast<u8*>(buf);
-    while (static_cast<u64>(total) < nbytes) {
-        const u64 chunk = std::min<u64>(nbytes - total, FileBounceSize);
-        const s64 bytes = read(file_buf.get(), chunk, from + total);
-        if (bytes < 0) {
-            return total > 0 ? total : bytes;
-        }
-        std::memcpy(dst + total, file_buf.get(), bytes);
-        total += bytes;
-        if (static_cast<u64>(bytes) < chunk) {
-            break; // end of file
-        }
+    struct Source {
+        Core::FileSys::File* file;
+        const Core::MemoryManager* memory;
+        bool positional;
+    } source{file, memory, at >= 0};
+    guest_read_file_t reader{};
+    reader.ctx = &source;
+    reader.size = size;
+    reader.read = [](void* ctx, void* dst, u64 n, u64 offset) -> s64 {
+        const auto* self = static_cast<Source*>(ctx);
+        return self->positional ? self->file->ReadAt(dst, n, offset) : self->file->Read(dst, n);
+    };
+    if (at < 0) {
+        reader.seek = [](void* ctx, u64 offset) -> int {
+            return static_cast<Source*>(ctx)->file->Seek(static_cast<s64>(offset));
+        };
     }
-    return total;
+    reader.written = [](void* ctx, void* addr, u64 n) {
+        static_cast<Source*>(ctx)->memory->InvalidateMemory(reinterpret_cast<VAddr>(addr), n);
+    };
+    return guest_read(&reader, buf, nbytes, from, tracked, file_buf.get(), FileBounceSize);
 }
 
 // Counted for the frame notes (common/io_stats.h)

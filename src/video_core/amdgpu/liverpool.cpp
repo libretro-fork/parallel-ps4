@@ -178,6 +178,11 @@ static Common::Span<const u32> NextPacket(Common::Span<const u32> span, size_t o
 Liverpool::Liverpool() : guest_markers_enabled{emu_settings_get_vkguest_markers()} {
     num_counter_pairs = Libraries::Kernel::sceKernelIsNeoMode() ? 16 : 8;
     mpsc_stack_init(&commands);
+    node_pool_init(&free_commands);
+    for (Command& command : pool_commands) {
+        command.is_pooled = true;
+        node_pool_push(&free_commands, &command.free_node);
+    }
     retro_eventcount_init(&work_ec);
     retro_eventcount_init(&idle_ec);
     retro_eventcount_init(&command_done_ec);
@@ -202,13 +207,13 @@ Liverpool::~Liverpool() {
         }
     }
     cmd_copy_ring_free(copy_ring);
-    // Commands nobody will run: only the allocated ones are left, as a sender that waits
+    // Commands nobody will run: only those nobody waits for are left, as a sender that waits
     // for its command does so before the GPU thread is stopped
     for (mpsc_stack_node_t* node = mpsc_stack_drain(&commands); node;) {
         AmdGpu::Liverpool::Command* command = reinterpret_cast<Command*>(node);
         node = node->next;
         if (!command->done) {
-            delete command;
+            GiveCommand(command);
         }
     }
     retro_eventcount_free(&progress_ec);
@@ -255,6 +260,25 @@ void Liverpool::InOrder(InOrderFn fn, const void* data, u32 words, VAddr write_a
     }
 }
 
+Liverpool::Command* Liverpool::TakeCommand() {
+    node_pool_node_t* const node = node_pool_pop(&free_commands);
+    Command* const command =
+        node
+            ? reinterpret_cast<Command*>(reinterpret_cast<u8*>(node) - offsetof(Command, free_node))
+            : new Command{};
+    command->done = nullptr;
+    command->is_flip = false;
+    return command;
+}
+
+void Liverpool::GiveCommand(Command* command) {
+    if (command->is_pooled) {
+        node_pool_push(&free_commands, &command->free_node);
+    } else {
+        delete command;
+    }
+}
+
 void Liverpool::RunCommand(Command* command) {
     command->func();
     if (retro_atomic_int_t* done = command->done) {
@@ -262,7 +286,7 @@ void Liverpool::RunCommand(Command* command) {
         retro_atomic_store_release_int(done, 1);
         retro_eventcount_notify(&command_done_ec);
     } else {
-        delete command;
+        GiveCommand(command);
     }
 }
 
@@ -320,7 +344,7 @@ void Liverpool::ProcessCommands() {
                 retro_atomic_store_release_int(done, 1);
                 retro_eventcount_notify(&command_done_ec);
             } else {
-                delete command;
+                GiveCommand(command);
             }
         }
     }
@@ -537,6 +561,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     // thread with it on): the flip's handler reads the buffer's label, which
                     // the frame's end-of-pipe write sets
                     InOrder(GfxFlipInOrder, nullptr, 0);
+                    if (rasterizer && gpu_rasterizer_pipe_on(rasterizer)) {
+                        gpu_rasterizer_on_flip_sent(rasterizer);
+                    }
                     break;
                 }
                 case PM4CmdNop::PayloadType::DebugMarkerPush: {
@@ -2560,7 +2587,7 @@ extern "C" void videoout_gpu_set_vo_port(VideoOutPort* port) {
 
 extern "C" void videoout_gpu_send_flip(videoout_flip_fn fn, VideoOutPort* port, s32 index,
                                        s64 flip_arg, bool is_eop) {
-    liverpool->SendCommand([=] { fn(port, index, flip_arg, is_eop); });
+    liverpool->SendFlipCommand([=] { fn(port, index, flip_arg, is_eop); });
 }
 
 extern "C" void videoout_gpu_on_flip_irq(videoout_flip_irq_fn fn, VideoOutPort* port, u32 buf_id,

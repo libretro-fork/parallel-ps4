@@ -313,13 +313,32 @@ static void ajm_job_sideband(ajm_job_t* job, const ajm_job_chunks_t* chunks, boo
     }
 }
 
+void ajm_batch_join_input(ajm_instance_t* instance, ajm_job_t* job) {
+    ajm_job_chunks_t chunks;
+    if (!job->joined_chunks) {
+        return;
+    }
+    if (job->input_size > instance->joined_cap) {
+        /* A stream's jobs are much of a size: twice it is seldom outgrown */
+        const size_t cap = job->input_size * 2;
+        u8* const made = (u8*)malloc(cap);
+        C_ASSERT_MSG(made != NULL, "AjmJobFromBatchBuffer", "Out of memory");
+        free(instance->joined);
+        instance->joined = made;
+        instance->joined_cap = cap;
+    }
+    memset(&chunks, 0, sizeof(chunks));
+    ajm_scan_job(job->joined_chunks, job->joined_chunks_end, false, &chunks, NULL,
+                 instance->joined);
+    job->input = instance->joined;
+}
+
 /* Reads the job in [@p, @end): zeroes the sideband outputs it has, or runs it */
 static void ajm_batch_run_job(ajm_context_t* c, u32 batch_id, u32 instance_id, const u8* p,
                               const u8* end, bool run) {
     const bool statistics = instance_id == AJM_INSTANCE_STATISTICS;
     ajm_span_t local_outputs[AJM_JOB_OUTPUT_BUFFERS];
     ajm_span_t* outputs = local_outputs;
-    u8* input_copy = NULL;
     ajm_job_chunks_t chunks;
     ajm_job_t job;
 
@@ -334,14 +353,12 @@ static void ajm_batch_run_job(ajm_context_t* c, u32 batch_id, u32 instance_id, c
         return;
     }
 
-    /* The input in place when it is one buffer; else the buffers one after another */
+    /* The input in place when it is one buffer; else joined where its instance is at hand */
     if (chunks.num_inputs == 1) {
         job.input = chunks.input_one;
     } else if (chunks.num_inputs > 1) {
-        input_copy = (u8*)malloc(chunks.input_size);
-        C_ASSERT_MSG(input_copy != NULL, "AjmJobFromBatchBuffer", "Out of memory");
-        ajm_scan_job(p, end, statistics, &chunks, NULL, input_copy);
-        job.input = input_copy;
+        job.joined_chunks = p;
+        job.joined_chunks_end = end;
     }
     job.input_size = chunks.input_size;
 
@@ -359,7 +376,6 @@ static void ajm_batch_run_job(ajm_context_t* c, u32 batch_id, u32 instance_id, c
     ajm_job_sideband(&job, &chunks, statistics, false);
     ajm_context_run_job(c, batch_id, &job);
 
-    free(input_copy);
     if (outputs != local_outputs) {
         free(outputs);
     }
