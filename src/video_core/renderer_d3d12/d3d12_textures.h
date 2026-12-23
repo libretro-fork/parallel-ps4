@@ -65,6 +65,9 @@ typedef struct d3d12_textures_host {
     const void* (*lend)(uint64_t address, uint64_t size, uint64_t* there);
     /* Writes to the pages of @address, @size are told of from now on (@on), or no more */
     void (*watch)(uint64_t address, uint64_t size, int on);
+    /* Whether they can be: all of it is memory whose writes are told of. NULL: not known, and
+     * nothing is kept that would have to be sure (d3d12_still.h) */
+    int (*is_watchable)(uint64_t address, uint64_t size);
 } d3d12_textures_host_t;
 
 typedef struct d3d12_texture {

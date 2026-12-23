@@ -31,6 +31,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
+#include "video_core/renderer_d3d12/d3d12_still.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
 #include "video_core/renderer_d3d12/d3d12_textures.h"
 #include "video_core/renderer_d3d12/d3d12_untile.h"
@@ -200,6 +201,7 @@ typedef struct d3d12_draws {
     d3d12_sampler_tables_t samplers;
     d3d12_descriptor_pool_t colour_views;
     d3d12_descriptor_pool_t depth_views;
+    d3d12_still_t still; /* what draws read that the game does not write */
     d3d12_pipeline_cache_t pipelines;
     d3d12_pipeline_maker_t maker;
     d3d12_draw_state_t state;

@@ -13,12 +13,21 @@ int d3d12_commands_create(d3d12_commands_t* commands, d3d12_device_t* device) {
         hr = ID3D12Device_CreateCommandAllocator(device->device, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                  &IID_ID3D12CommandAllocator,
                                                  (void**)&commands->allocators[i]);
+        if (SUCCEEDED(hr)) {
+            hr = ID3D12Device_CreateCommandAllocator(device->device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                     &IID_ID3D12CommandAllocator,
+                                                     (void**)&commands->before_allocators[i]);
+        }
     }
     if (SUCCEEDED(hr)) {
-        hr = ID3D12Device_CreateCommandList(device->device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                            commands->allocators[0], NULL,
-                                            &IID_ID3D12GraphicsCommandList,
-                                            (void**)&commands->list);
+        hr = ID3D12Device_CreateCommandList(
+            device->device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, commands->allocators[0], NULL,
+            &IID_ID3D12GraphicsCommandList, (void**)&commands->list);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = ID3D12Device_CreateCommandList(
+            device->device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, commands->before_allocators[0], NULL,
+            &IID_ID3D12GraphicsCommandList, (void**)&commands->before);
     }
     if (FAILED(hr)) {
         d3d12_commands_destroy(commands);
@@ -26,6 +35,7 @@ int d3d12_commands_create(d3d12_commands_t* commands, d3d12_device_t* device) {
     }
     /* A list is made recording: closed here, so that every batch starts the same way */
     ID3D12GraphicsCommandList_Close(commands->list);
+    ID3D12GraphicsCommandList_Close(commands->before);
     return 1;
 }
 
@@ -34,9 +44,15 @@ void d3d12_commands_destroy(d3d12_commands_t* commands) {
     if (commands->list) {
         ID3D12GraphicsCommandList_Release(commands->list);
     }
+    if (commands->before) {
+        ID3D12GraphicsCommandList_Release(commands->before);
+    }
     for (i = 0; i < D3D12_COMMANDS_BATCHES; i++) {
         if (commands->allocators[i]) {
             ID3D12CommandAllocator_Release(commands->allocators[i]);
+        }
+        if (commands->before_allocators[i]) {
+            ID3D12CommandAllocator_Release(commands->before_allocators[i]);
         }
     }
     memset(commands, 0, sizeof(*commands));
@@ -60,15 +76,38 @@ ID3D12GraphicsCommandList* d3d12_commands_begin(d3d12_commands_t* commands,
     return commands->list;
 }
 
+ID3D12GraphicsCommandList* d3d12_commands_before(d3d12_commands_t* commands) {
+    ID3D12CommandAllocator* allocator;
+    if (!commands->recording) {
+        return NULL;
+    }
+    if (!commands->before_recording) {
+        /* The GPU is done with this one as it is with the batch's own (d3d12_commands_begin) */
+        allocator = commands->before_allocators[commands->batch];
+        if (FAILED(ID3D12CommandAllocator_Reset(allocator)) ||
+            FAILED(ID3D12GraphicsCommandList_Reset(commands->before, allocator, NULL))) {
+            return NULL;
+        }
+        commands->before_recording = 1;
+    }
+    return commands->before;
+}
+
 uint64_t d3d12_commands_submit(d3d12_commands_t* commands, d3d12_device_t* device) {
-    ID3D12CommandList* lists[1];
+    ID3D12CommandList* lists[2];
+    UINT count = 0;
     uint64_t mark;
     if (!commands->recording) {
         return device->fence_submitted;
     }
+    if (commands->before_recording) {
+        ID3D12GraphicsCommandList_Close(commands->before);
+        lists[count++] = (ID3D12CommandList*)commands->before;
+        commands->before_recording = 0;
+    }
     ID3D12GraphicsCommandList_Close(commands->list);
-    lists[0] = (ID3D12CommandList*)commands->list;
-    ID3D12CommandQueue_ExecuteCommandLists(device->queue, 1, lists);
+    lists[count++] = (ID3D12CommandList*)commands->list;
+    ID3D12CommandQueue_ExecuteCommandLists(device->queue, count, lists);
     mark = d3d12_device_mark(device);
     commands->batch_marks[commands->batch] = mark;
     commands->batch = (commands->batch + 1u) % D3D12_COMMANDS_BATCHES;

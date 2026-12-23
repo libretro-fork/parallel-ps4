@@ -22,6 +22,10 @@ typedef struct d3d12_commands {
     /* The mark the GPU has to reach before allocators[i] is used again */
     uint64_t batch_marks[D3D12_COMMANDS_BATCHES];
     ID3D12GraphicsCommandList* list;
+    /* What the GPU is to have done before the batch (d3d12_commands_before) */
+    ID3D12CommandAllocator* before_allocators[D3D12_COMMANDS_BATCHES];
+    ID3D12GraphicsCommandList* before;
+    int before_recording;
     unsigned batch; /* the one being recorded, or to be taken next */
     int recording;
 } d3d12_commands_t;
@@ -32,8 +36,12 @@ void d3d12_commands_destroy(d3d12_commands_t* commands);
 
 /* The list to record the next batch into; the same one until d3d12_commands_submit. NULL if
  * the device has been lost. */
-ID3D12GraphicsCommandList* d3d12_commands_begin(d3d12_commands_t* commands,
-                                                d3d12_device_t* device);
+ID3D12GraphicsCommandList* d3d12_commands_begin(d3d12_commands_t* commands, d3d12_device_t* device);
+
+/* A list the GPU goes through before the batch being recorded, with which it is given to the
+ * queue: for copies the batch reads, found out about while it is recorded. NULL if no batch is
+ * being recorded, or the device has been lost. */
+ID3D12GraphicsCommandList* d3d12_commands_before(d3d12_commands_t* commands);
 
 /* Gives the batch to the queue. The mark the GPU reaches when it is done with it. */
 uint64_t d3d12_commands_submit(d3d12_commands_t* commands, d3d12_device_t* device);

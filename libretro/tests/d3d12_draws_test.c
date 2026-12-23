@@ -961,9 +961,27 @@ static const void* texture_lend(uint64_t address, uint64_t size, uint64_t* there
     return texture_is_there ? (const void*)(size_t)address : NULL;
 }
 
+/* The memory of a mesh that stands still, the only one whose writes are told of for certain */
+#define MESH_PAGES 8u
+static uint8_t mesh_space[(MESH_PAGES + 1u) * PAGE];
+static uint8_t* mesh_memory;
+static uint8_t mesh_watched[MESH_PAGES];
+
+static int texture_is_watchable(uint64_t address, uint64_t size) {
+    const uint64_t base = (uint64_t)(size_t)mesh_memory;
+    return base != 0 && address >= base && address + size <= base + MESH_PAGES * PAGE;
+}
+
 static void texture_watch(uint64_t address, uint64_t size, int on) {
     const uint64_t base = (uint64_t)(size_t)texture_memory;
     uint64_t page;
+    if (texture_is_watchable(address, size)) {
+        const uint64_t at = address - (uint64_t)(size_t)mesh_memory;
+        for (page = at / PAGE; page <= (at + size - 1u) / PAGE; page++) {
+            mesh_watched[page] = (uint8_t)on;
+        }
+        return;
+    }
     if (address < base || address >= base + sizeof(texture_space) - PAGE) {
         return;
     }
@@ -972,7 +990,8 @@ static void texture_watch(uint64_t address, uint64_t size, int on) {
     }
 }
 
-static const d3d12_textures_host_t texture_host = {texture_describe, texture_lend, texture_watch};
+static const d3d12_textures_host_t texture_host = {texture_describe, texture_lend, texture_watch,
+                                                   texture_is_watchable};
 
 /* The game writes there: as the fault handler does it, if the page is watched */
 static void texture_write(uint8_t* at, const void* from, size_t size) {
@@ -1795,6 +1814,72 @@ static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
 #undef INDIRECT
 }
 
+/* --- A mesh that stands still --- */
+
+#define MESH_VERTICES 200u
+#define MESH_INDICES 2000u
+
+/* The quarter's four corners, and its last one over and over */
+static void mesh_put(unsigned quarter, float red) {
+    test_vertex_t* const mesh = (test_vertex_t*)(void*)mesh_memory;
+    uint32_t i;
+    put_quarter(50, quarter, red);
+    for (i = 0; i < sizeof(mesh_watched); i++) {
+        if (mesh_watched[i]) {
+            mesh_watched[i] = 0;
+            d3d12_textures_written(&draws.textures, (uint64_t)(size_t)(mesh_memory + i * PAGE), 8);
+        }
+    }
+    for (i = 0; i < MESH_VERTICES; i++) {
+        mesh[i] = vertex_memory[50u + (i < 3u ? i : 3u)];
+    }
+}
+
+static void draw_standing_still(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                                ID3D12Resource* readback) {
+    const uint64_t to = COLOUR_ADDRESS + 0x7000000u;
+    uint16_t* indices;
+    uint32_t copies = 0;
+    uint32_t reads = 0;
+    uint32_t i;
+    mesh_memory = (uint8_t*)(((size_t)mesh_space + PAGE - 1u) & ~(size_t)(PAGE - 1u));
+    indices = (uint16_t*)(void*)(mesh_memory + 4u * PAGE);
+    for (i = 0; i < MESH_INDICES; i++) {
+        indices[i] = (uint16_t)(i < MESH_VERTICES ? i : MESH_VERTICES - 1u);
+    }
+    mesh_put(1, 0.25f);
+    for (i = 0; i < 40; i++) {
+        d3d12_draw_t draw;
+        float reds[4];
+        if (i == 12) {
+            check(draws.still.copies == copies + 2u && draws.still.reads >= reads + 16u,
+                  "a mesh that stands still is copied once, vertices and indices");
+            check(mesh_watched[0] && mesh_watched[4], "and watched");
+            copies = draws.still.copies;
+            mesh_put(1, 0.75f); /* and is changed by the game, just before it is drawn */
+        } else if (i == 0) {
+            copies = draws.still.copies;
+            reads = draws.still.reads;
+        }
+        describe(&draw, vertex[0], pixel, to + (uint64_t)i * 0x10000u);
+        attributes[0].address = (uint64_t)(size_t)mesh_memory;
+        attributes[1].address = (uint64_t)(size_t)mesh_memory + 2u * sizeof(float);
+        attributes[0].size = MESH_VERTICES * sizeof(test_vertex_t);
+        attributes[1].size = MESH_VERTICES * sizeof(test_vertex_t) - 2u * sizeof(float);
+        draw.indices = indices;
+        draw.index_size = 2;
+        draw.vertex_count = MESH_INDICES;
+        draw_it(&draw, "a mesh that stands still");
+        reds[0] = reds[2] = reds[3] = -1.0f;
+        reds[1] = i < 12 ? 0.25f : 0.75f;
+        expect(to + (uint64_t)i * 0x10000u, readback, reds, 0.75f, "a mesh that stands still");
+        d3d12_draws_frame(&draws);
+    }
+    check(draws.still.copies == copies + 2u, "written, it is copied once more, later");
+    mesh_memory = NULL;
+    make_attributes();
+}
+
 /* --- What is kept between runs --- */
 
 #define KEPT_RECORDS 256u
@@ -2004,6 +2089,7 @@ int main(void) {
         draw_untiled(vertex, sampling, adding, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
+        draw_standing_still(vertex, pixel, readback);
     }
     d3d12_draws_destroy(&draws);
     if (!failures) {

@@ -703,7 +703,20 @@ the held/busy protocol do not change.
    with the other. The thread that makes a pipeline writes its record, but not for one the
    driver took back whole.
 
-   **To do, in that order:** the buffer arenas; untiling on the GPU for the game's own textures as well.
+   **In the tree, what stands still** (`d3d12_still.c`, C89), in place of arenas over the page
+   tracker. A stretch of memory that draws read in four frames, nearly in a row, is given a place
+   in one buffer of the GPU's own (a sixteenth of the memory there is, 64 to 512 MiB, made once),
+   its pages are watched, and draws read it there with nothing copied until the game writes it.
+   What was written is left alone for eight frames, twice as long each time, so that what
+   changes with every frame is not watched for long. The vertices its indices name are kept with
+   it. The copies are recorded in a list that runs before the batch
+   (`d3d12_commands_before`): no pass is broken into, and the buffer needs no barrier among the
+   draws. A place changes hands when it was not read for eight frames and the GPU is done with
+   it; where there is none the draw copies as before. Nothing waits. At most 128 copies and
+   16 MiB a frame. By exact stretch, so two draws that read parts of one buffer have a place
+   each.
+
+   **To do, in that order:** untiling on the GPU for the game's own textures as well.
 8. The host passes in DXIL.
 
 ## What can be checked where

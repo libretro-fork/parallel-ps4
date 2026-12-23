@@ -13,6 +13,9 @@
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 #define D3D12_DRAWS_STREAM_BYTES ((uint64_t)128 * 1024 * 1024)
+/* For what stands still: a sixteenth of the memory there is, within these */
+#define D3D12_DRAWS_STILL_LEAST ((uint64_t)64 * 1024 * 1024)
+#define D3D12_DRAWS_STILL_MOST ((uint64_t)512 * 1024 * 1024)
 #define D3D12_DRAWS_DESCRIPTORS 262144u
 #define D3D12_DRAWS_BATCHES 32
 #define D3D12_DRAWS_GROUPS_MAX 65535u     /* of a dispatch, each way */
@@ -247,8 +250,10 @@ static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, 
     d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
     if (is_gone) {
         d3d12_buffers_gone(&draws->buffers, address, size);
+        d3d12_still_written(&draws->still, address, size);
     } else {
         d3d12_buffers_written(&draws->buffers, address, size);
+        d3d12_still_written(&draws->still, address, size);
     }
 }
 
@@ -316,6 +321,14 @@ static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* ne
     return 1;
 }
 
+static uint64_t d3d12_draws_still_bytes(uint64_t memory) {
+    const uint64_t bytes = memory / 16u & ~(uint64_t)0xffff;
+    if (bytes < D3D12_DRAWS_STILL_LEAST) {
+        return D3D12_DRAWS_STILL_LEAST;
+    }
+    return bytes < D3D12_DRAWS_STILL_MOST ? bytes : D3D12_DRAWS_STILL_MOST;
+}
+
 int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host) {
     /* Half of what the system leaves the program: targets and the frontend want theirs */
     const uint64_t memory = d3d12_device_memory(&draws->device);
@@ -328,6 +341,8 @@ int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host
     draws->textures.fill = d3d12_draws_fill_texture;
     draws->textures.fill_ctx = draws;
     draws->buffers.host = host;
+    /* Without it everything read is copied each time */
+    d3d12_still_create(&draws->still, &draws->device, host, d3d12_draws_still_bytes(memory));
     return 1;
 }
 
@@ -360,6 +375,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_landing_destroy(&draws->landing);
     d3d12_untile_destroy(&draws->untile);
     d3d12_buffers_destroy(&draws->buffers);
+    d3d12_still_destroy(&draws->still);
     d3d12_descriptor_pool_destroy(&draws->depth_views);
     d3d12_descriptor_pool_destroy(&draws->colour_views);
     d3d12_sampler_tables_destroy(&draws->samplers);
@@ -414,6 +430,7 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
         draws->draw_count++; /* what is written from here on is written after */
         draws->buffers.now = draws->draw_count;
     }
+    d3d12_still_finish(&draws->still, &draws->commands);
     mark = d3d12_commands_submit(&draws->commands, &draws->device);
     draws->list = NULL;
     d3d12_landing_commit(&draws->landing, mark);
@@ -421,6 +438,7 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     d3d12_descriptor_ring_commit(&draws->descriptors, mark);
     d3d12_textures_commit(&draws->textures, mark);
     d3d12_buffers_commit(&draws->buffers, mark);
+    d3d12_still_commit(&draws->still, mark);
     for (i = 0; i < draws->target_count; i++) {
         if (draws->targets[i].last_mark == 0) {
             draws->targets[i].last_mark = mark;
@@ -638,6 +656,7 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
     uint32_t i = 0;
     draws->frame++;
     d3d12_buffers_frame(&draws->buffers, &draws->device);
+    d3d12_still_frame(&draws->still);
     if (draws->textures.host) {
         d3d12_textures_frame(&draws->textures, &draws->device, draws->frame);
     }
@@ -672,8 +691,8 @@ static uint64_t d3d12_draws_put(d3d12_draws_t* draws, uint64_t address, int is_h
 }
 
 /* What is to be read of memory, where the GPU can read it in @states: in the buffer shaders
- * write, if it is in one, else put into the upload buffer. @alignment is what the view needs.
- * Returns 0 with *@needs_submit, or for more than there is room for. */
+ * write, if it is in one, or with what stands still, else put into the upload buffer. @alignment is
+ * what the view needs. Returns 0 with *@needs_submit, or for more than there is room for. */
 typedef struct d3d12_draws_place {
     ID3D12Resource* resource;
     uint64_t offset;
@@ -701,6 +720,19 @@ static int d3d12_draws_read(d3d12_draws_t* draws, uint64_t address, int is_host,
                 place->gpu_address = buffer->gpu_address + at;
                 return 1;
             }
+        }
+        if (*needs_submit) {
+            return 0;
+        }
+    } else if (!is_host) {
+        const d3d12_still_range_t* const range =
+            d3d12_still_get(&draws->still, &draws->device, &draws->commands, &draws->stream,
+                            draws->copy, address, size, needs_submit);
+        if (range) {
+            place->resource = draws->still.resource;
+            place->offset = range->at;
+            place->gpu_address = draws->still.gpu_address + range->at;
+            return 1;
         }
         if (*needs_submit) {
             return 0;
@@ -1421,8 +1453,43 @@ static int d3d12_draws_rewrite(const d3d12_pipeline_t* pipeline) {
                : (int)pipeline->info.rewrite;
 }
 
+/* The draw's indices where the CPU reads them: in the memory behind the game's address, when
+ * that is one stretch, as the game may let go of the address meanwhile */
+static const void* d3d12_draws_indices(const d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    const uint64_t bytes = (uint64_t)draw->vertex_count * draw->index_size;
+    const void* lent = NULL;
+    uint64_t there = 0;
+    if (draw->indices && draws->textures.host) {
+        lent = draws->textures.host->lend((uint64_t)(size_t)draw->indices, bytes, &there);
+    }
+    return lent && there >= bytes ? lent : draw->indices;
+}
+
+/* The vertices the draw's indices name, looked for once in indices that stand still. Returns 0
+ * for none. */
+static int d3d12_draws_index_range(d3d12_draws_t* draws, const d3d12_draw_t* draw, uint32_t* lowest,
+                                   uint32_t* vertices) {
+    d3d12_still_range_t* const range =
+        d3d12_still_find(&draws->still, (uint64_t)(size_t)draw->indices,
+                         (uint64_t)draw->vertex_count * draw->index_size);
+    int any;
+    if (range && range->index_size == draw->index_size) {
+        *lowest = range->index_lowest;
+        *vertices = range->index_vertices;
+        return *vertices != 0;
+    }
+    any = index_range_read(d3d12_draws_indices(draws, draw), draw->vertex_count,
+                           draw->index_size == 4u, lowest, vertices);
+    if (range) {
+        range->index_size = draw->index_size;
+        range->index_lowest = *lowest;
+        range->index_vertices = *vertices;
+    }
+    return any;
+}
+
 /* D3D12_DRAWN, or why there are none */
-static int d3d12_draws_find_vertices(const d3d12_draws_t* draws, const d3d12_draw_t* draw,
+static int d3d12_draws_find_vertices(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                      const d3d12_pipeline_t* pipeline,
                                      const d3d12_draws_arguments_t* arguments,
                                      d3d12_draws_vertices_t* out) {
@@ -1453,8 +1520,7 @@ static int d3d12_draws_find_vertices(const d3d12_draws_t* draws, const d3d12_dra
         out->index_count = draw->vertex_count;
         return D3D12_DRAWN;
     }
-    if (draw->indices && !index_range_read(draw->indices, draw->vertex_count,
-                                           draw->index_size == 4u, &lowest, &vertices)) {
+    if (draw->indices && !d3d12_draws_index_range(draws, draw, &lowest, &vertices)) {
         return D3D12_DRAW_NOTHING;
     }
     out->first = lowest + draw->vertex_offset;
@@ -1535,10 +1601,12 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
                      vertices->index_add != 0 || !draw->indices;
     const uint32_t index_size = made ? 4u : draw->index_size;
     const uint64_t bytes = (uint64_t)vertices->index_count * index_size;
+    const void* const indices = made ? d3d12_draws_indices(draws, draw) : NULL;
     D3D12_INDEX_BUFFER_VIEW view;
     uint64_t offset = 0;
     void* to;
-    if (vertices->from_gpu) {
+    if (vertices->from_gpu || !made) {
+        /* As the game has them */
         d3d12_draws_place_t place;
         if (!d3d12_draws_read(draws, (uint64_t)(size_t)draw->indices, 0, bytes, draw->index_size,
                               D3D12_RESOURCE_STATE_INDEX_BUFFER, &place, needs_submit)) {
@@ -1554,26 +1622,24 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
     if (!to) {
         return 0;
     }
-    if (!made) {
-        memcpy(to, draw->indices, (size_t)bytes);
-    } else {
+    {
         uint32_t* const out = (uint32_t*)to;
         uint32_t i;
         if (d3d12_draws_rewrite(pipeline) != LIVERPOOL_D3D12_REWRITE_NONE) {
-            liverpool_d3d12_rewrite_indices(d3d12_draws_rewrite(pipeline), draw->indices,
+            liverpool_d3d12_rewrite_indices(d3d12_draws_rewrite(pipeline), indices,
                                             draw->index_size, draw->vertex_count, out);
         } else if (!draw->indices) {
             for (i = 0; i < vertices->index_count; i++) {
                 out[i] = i;
             }
         } else if (draw->index_size == 2u) {
-            const uint16_t* const in = (const uint16_t*)draw->indices;
+            const uint16_t* const in = (const uint16_t*)indices;
             const int cuts = draw->key.strip_cut != D3D12_PIPELINE_STRIP_CUT_NONE;
             for (i = 0; i < vertices->index_count; i++) {
                 out[i] = cuts && in[i] == 0xffffu ? 0xffffffffu : in[i];
             }
         } else {
-            memcpy(out, draw->indices, (size_t)bytes);
+            memcpy(out, indices, (size_t)bytes);
         }
         if (vertices->index_add != 0) {
             for (i = 0; i < vertices->index_count; i++) {

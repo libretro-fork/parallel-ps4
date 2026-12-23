@@ -2102,6 +2102,10 @@ static void D3D12WatchMemory(uint64_t address, uint64_t size, int on) {
     }
 }
 
+static int D3D12IsWatchable(uint64_t address, uint64_t size) {
+    return d3d12_memory.pages && D3D12MemoryIsMapped(address, size);
+}
+
 static void D3D12WatchReads(uint64_t address, uint64_t size, int on) {
     if (d3d12_memory.pages && D3D12MemoryIsMapped(address, size)) {
         d3d12_memory.pages->UpdatePageWatchers(address, size, VideoCore::PageOp::None,
@@ -2166,6 +2170,7 @@ static const d3d12_textures_host_t d3d12_textures_host = {
     D3D12DescribeTexture,
     D3D12LendMemory,
     D3D12WatchMemory,
+    D3D12IsWatchable,
 };
 
 /// The buffers of a stage, by the program's own numbers for them. False if it has too many.
