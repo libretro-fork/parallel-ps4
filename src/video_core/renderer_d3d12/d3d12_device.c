@@ -184,6 +184,16 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
 }
 #endif
 
+int d3d12_device_create_bare(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                             size_t why_size) {
+    memset(device, 0, sizeof(*device));
+    if (!d3d12_device_open(device, adapter_luid, why, why_size)) {
+        d3d12_device_destroy(device);
+        return 0;
+    }
+    return 1;
+}
+
 int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
                         size_t why_size) {
     D3D12_COMMAND_QUEUE_DESC queue_desc;

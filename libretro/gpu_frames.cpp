@@ -1115,6 +1115,20 @@ bool Request(retro_environment_t environment, retro_log_printf_t log,
   hw_render.context_destroy = ContextDestroy;
   hw_render.cache_context = false;
   if (!environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render)) {
+#if defined(_WIN32)
+    // A frontend that stays on its Direct3D 12 driver: the emulator's Vulkan
+    // device draws into images of Direct3D 12's then (d3d12_lent_images.h),
+    // which the frontend's opens
+    if (gpu_frames_d3d12_request(environment, Direct3D12ContextChanged)) {
+      Log(RETRO_LOG_INFO,
+          "The frontend gives a Direct3D 12 context and no Vulkan one: the "
+          "picture is handed over in that");
+      direct3d12 = true;
+      // Those images have no depth or motion beside them: no upscaler
+      gpu_upscaler_load(nullptr);
+      return true;
+    }
+#endif
     Log(RETRO_LOG_INFO,
         "The frontend gives no Vulkan context: the picture goes through "
         "system memory");
@@ -1456,7 +1470,7 @@ bool Direct3D12() { return direct3d12; }
 std::uint32_t FramesInFlight() {
 #if defined(_WIN32)
   if (direct3d12) {
-    return GPU_FRAMES_D3D12_IN_FLIGHT;
+    return gpu_frames_d3d12_in_flight();
   }
 #endif
   if (!vulkan || !vulkan->get_sync_index_mask) {

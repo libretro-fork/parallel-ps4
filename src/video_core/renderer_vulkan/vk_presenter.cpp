@@ -1125,7 +1125,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
         // What the frontend is told an image it draws from is in (libretro/gpu_frames.cpp,
         // Import)
-        const VkImageMemoryBarrier post_barrier = ImageBarrier(
+        VkImageMemoryBarrier post_barrier = ImageBarrier(
             output_image,
             read_back ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_ACCESS_NONE,
@@ -1134,6 +1134,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             Libretro::GpuFramesActive() ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                         : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
             VK_REMAINING_ARRAY_LAYERS);
+        if (output_images.IsDirect3D12()) {
+            // Read by Direct3D 12 next: given to it, in the layout any other API's use is in.
+            // It is taken back with its contents let go (the barrier before the frame is drawn)
+            post_barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            post_barrier.srcQueueFamilyIndex = instance.GetGraphicsQueueFamilyIndex();
+            post_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+        }
         vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_DEPENDENCY_BY_REGION_BIT, 0,
                              nullptr, 0, nullptr, 1, &post_barrier);

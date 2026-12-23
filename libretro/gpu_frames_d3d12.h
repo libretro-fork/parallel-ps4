@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /* The picture handed to a Direct3D 12 frontend on the GPU, in the frontend's process
- * (Windows): the images the emulator's Direct3D 12 renderer draws its frames into are
+ * (Windows): the images the emulator draws its frames into, with either renderer, are
  * opened in the frontend's device by their handles and shown from there, with no copy
  * through system memory. What gpu_frames.cpp does for a Vulkan frontend; it calls this.
  *
@@ -20,8 +20,8 @@
 
 RETRO_BEGIN_DECLS
 
-/* The frames the frontend may have in flight that still read an image handed to it: it
- * copies the image inside the frame it is given in, and that copy is the GPU's until the
+/* The frames the frontend may have in flight that still read an image handed to it, with
+ * version 1 of its interface: it copies the image inside the frame it is given in, and that copy is the GPU's until the
  * frame is shown */
 #define GPU_FRAMES_D3D12_IN_FLIGHT 2u
 
@@ -39,6 +39,10 @@ int gpu_frames_d3d12_adapter(uint8_t* adapter_luid);
  * no device yet. */
 int gpu_frames_d3d12_import(const uint64_t* handles, uint32_t count, uint32_t format,
                             const uint8_t* adapter_luid, const char** why);
+
+/* How many of the images last shown the frontend may still be reading: its sync indices, or
+ * GPU_FRAMES_D3D12_IN_FLIGHT where it has none */
+uint32_t gpu_frames_d3d12_in_flight(void);
 
 /* Whether they are open: frames are shown from them */
 int gpu_frames_d3d12_shared(void);

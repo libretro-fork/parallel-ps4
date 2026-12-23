@@ -69,6 +69,12 @@ typedef struct d3d12_device {
 int d3d12_device_create(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
                         size_t why_size);
 
+/* The device alone, with no queue: for making what other devices are to open
+ * (d3d12_lent_images.h), so no shader model is asked for either. d3d12_device_destroy lets
+ * it go. */
+int d3d12_device_create_bare(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
+                             size_t why_size);
+
 /* Another thread's view of @from: the same device and queue, with a fence and an event of its
  * own, so that the thread counts and waits for its own batches. What the two give the queue
  * runs in the order it was given. Its own to destroy, before @from. Returns 0 if the device

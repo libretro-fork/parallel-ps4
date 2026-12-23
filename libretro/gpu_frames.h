@@ -16,14 +16,15 @@ class SharedWake;
 // (gpu_frames.cpp): the emulator's finished images are imported into the
 // frontend's Vulkan device and shown from there, in place of being read back
 // into system memory and uploaded again. Linux and Windows, and a frontend
-// whose video driver is Vulkan. With the emulator's Direct3D 12 renderer
-// (Windows) it is the frontend's Direct3D 12 device they are opened in instead
-// (gpu_frames_d3d12.h), and every function here does that side's part.
+// whose video driver is Vulkan. With the emulator's Direct3D 12 renderer, or a
+// frontend that stays on its Direct3D 12 driver (Windows), it is the frontend's
+// Direct3D 12 device they are opened in instead (gpu_frames_d3d12.h), and every
+// function here does that side's part.
 namespace Libretro::GpuFrames {
 
 /// Asks the frontend for a Vulkan context, in retro_load_game, whatever its
-/// video driver: a frontend that can switches to its Vulkan driver. False when
-/// it gives none: the picture then goes through system memory as software
+/// video driver: a frontend that can switches to its Vulkan driver; and for a
+/// Direct3D 12 one if it does not (Windows). False when it gives neither: the picture then goes through system memory as software
 /// frames. @direct3d12_renderer: the emulator draws with Direct3D 12, and it is
 /// a Direct3D 12 context that is asked for.
 bool Request(retro_environment_t environment, retro_log_printf_t log,

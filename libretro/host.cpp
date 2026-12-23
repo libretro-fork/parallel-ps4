@@ -954,7 +954,10 @@ float UpscalerLodBias() {
 
 void UpscalerReady(bool ready) {
     if (shared) {
-        (void)retro_atomic_exchange_int(&shared->upscaler_ready, ready ? 1 : 0);
+        // Images of Direct3D 12's have no depth or motion beside them
+        (void)retro_atomic_exchange_int(
+            &shared->upscaler_ready,
+            ready && shared->options.gpu_frames_api == GPU_FRAMES_API_VULKAN ? 1 : 0);
     }
 }
 

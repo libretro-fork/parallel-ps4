@@ -134,7 +134,9 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
         images->retired_handles[i] = images->shared_handles[i];
     }
     images->retired_count = images->count;
-    images->retired_mark = d3d12_device_mark(device);
+    if (images->retired_count != 0) {
+        images->retired_mark = d3d12_device_mark(device);
+    }
     for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
         images->images[i] = made[i];
         images->shared_handles[i] = handles[i];

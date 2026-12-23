@@ -5,6 +5,7 @@
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 #include "libretro/libretro_bridge.h"
+#include "video_core/renderer_d3d12/d3d12_lent_images.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_output_images.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -71,6 +72,7 @@ OutputImages::Set OutputImages::Take() {
     }
     set.has_inputs = has_inputs;
     has_inputs = false;
+    is_direct3d12 = false;
     count = 0;
     return set;
 }
@@ -171,6 +173,98 @@ bool OutputImages::CreateImage(VkImage& image, VkDeviceMemory& image_memory,
     return true;
 }
 
+bool OutputImages::CreateDirect3D12Images() {
+#if defined(_WIN32)
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT,
+    };
+    const VkPhysicalDeviceImageFormatInfo2 format_info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &external_format_info,
+        .format = format,
+        .type = VK_IMAGE_TYPE_2D,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = usage,
+    };
+    VkExternalImageFormatProperties external_props = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+    };
+    VkImageFormatProperties2 props = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+        .pNext = &external_props,
+    };
+    if (vkGetPhysicalDeviceImageFormatProperties2(instance.GetPhysicalDevice(), &format_info,
+                                                  &props) != VK_SUCCESS ||
+        !(external_props.externalMemoryProperties.externalMemoryFeatures &
+          VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) {
+        Libretro::GpuFramesFailed("the emulator's Vulkan device opens no images of Direct3D 12's");
+        return false;
+    }
+
+    // The frontend's adapter, which this device was picked for (Instance::PickPhysicalDevice)
+    u8 adapter[VK_LUID_SIZE]{};
+    u64 handles[MaxCount]{};
+    char why[128]{};
+    const u32 dxgi_format = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                                ? D3D12_LENT_FORMAT_R10G10B10A2
+                                : D3D12_LENT_FORMAT_B8G8R8A8;
+    if (!Libretro::FrontendAdapter(adapter) ||
+        !d3d12_lent_images_create(adapter, extent.width, extent.height, count, dxgi_format, handles,
+                                  why, sizeof(why))) {
+        Libretro::GpuFramesFailed(why[0] ? why : "the frontend's adapter is not known");
+        return false;
+    }
+    bool made = true;
+    for (u32 i = 0; i < count && made; ++i) {
+        const VkExternalMemoryImageCreateInfo external_info = {
+            .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT,
+        };
+        const VkImageCreateInfo image_ci = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext = &external_info,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = format,
+            .extent = {extent.width, extent.height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = usage,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        u64 imported = 0;
+        made = vkCreateImage(device, &image_ci, nullptr, &images[i]) == VK_SUCCESS &&
+               Libretro::ImportDirect3D12Image(device, reinterpret_cast<u64>(images[i]), handles[i],
+                                               reinterpret_cast<void*>(vkGetDeviceProcAddr),
+                                               &imported);
+        memory[i] = reinterpret_cast<VkDeviceMemory>(imported);
+    }
+    // Sent: the handles stay open for the core, which duplicates them later
+    if (made && Libretro::ShareImagesDirect3D12(handles, count, extent.width, extent.height,
+                                                dxgi_format, adapter)) {
+        is_direct3d12 = true;
+        return true;
+    }
+    Libretro::GpuFramesFailed(made ? "the images for the frontend could not be sent"
+                                   : "the emulator's Vulkan device could not open the images made "
+                                     "for the frontend's Direct3D 12");
+    for (u32 i = 0; i < count; ++i) {
+        Libretro::CloseImageMemory(handles[i]);
+    }
+    // Made just now: the GPU has never seen them
+    DestroySet(device, Take());
+    return false;
+#else
+    return false;
+#endif
+}
+
 bool OutputImages::CreateSharedImages() {
 #if defined(__linux__) || defined(_WIN32)
     // When they are first made, and again when the picture's size changes while a game runs
@@ -182,6 +276,11 @@ bool OutputImages::CreateSharedImages() {
         Libretro::GpuFramesFailed("the emulator's Vulkan device cannot export memory");
         return false;
     }
+#if defined(_WIN32)
+    if (Libretro::GpuFramesWantedDirect3D12()) {
+        return CreateDirect3D12Images();
+    }
+#endif
     const VkPhysicalDevice physical_device = instance.GetPhysicalDevice();
 #if defined(_WIN32)
     const VkExternalMemoryHandleTypeFlagBits handle_type =

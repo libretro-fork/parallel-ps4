@@ -80,6 +80,12 @@ public:
         return input_images[1][index];
     }
 
+    /// Whether the images are Direct3D 12's, which another API reads: a finished one is
+    /// released to it (Presenter::Present)
+    bool IsDirect3D12() const {
+        return is_direct3d12;
+    }
+
     /// The frame's generation in the image shared with the frontend (Libretro::AcquireImage)
     int Generation() const {
         return generation;
@@ -115,6 +121,10 @@ private:
     /// made the plain way
     bool CreateSharedImages();
 
+    /// The same for a frontend that draws with Direct3D 12: images of its own kind, made on its
+    /// adapter and opened in this device (d3d12_lent_images.h)
+    bool CreateDirect3D12Images();
+
     /// Makes @image from @image_ci on device-local memory of its own (@image_memory), the
     /// allocation chained to @allocate_next, its size into *@out_size. False when that
     /// cannot be done.
@@ -134,6 +144,7 @@ private:
     VkImageView input_views[2][MaxCount]{};
     VkDeviceMemory input_memory[2][MaxCount]{};
     bool has_inputs = false;
+    bool is_direct3d12 = false;
     u32 count = 0;
     u32 index = 0;
     int generation = 0;

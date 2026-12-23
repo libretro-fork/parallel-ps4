@@ -64,6 +64,78 @@ bool ExportImageMemory(void* device, std::uint64_t memory, void* get_device_proc
 #endif
 }
 
+bool ImportDirect3D12Image(void* device, std::uint64_t image, std::uint64_t handle,
+                           void* get_device_proc_addr, std::uint64_t* memory) {
+#if defined(_WIN32)
+    const auto get = reinterpret_cast<PFN_vkGetDeviceProcAddr>(get_device_proc_addr);
+    const VkDevice vk_device = static_cast<VkDevice>(device);
+    const VkImage vk_image = reinterpret_cast<VkImage>(image);
+    const HANDLE nt_handle = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle));
+    if (!get) {
+        return false;
+    }
+    const auto handle_properties = reinterpret_cast<PFN_vkGetMemoryWin32HandlePropertiesKHR>(
+        get(vk_device, "vkGetMemoryWin32HandlePropertiesKHR"));
+    const auto image_requirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+        get(vk_device, "vkGetImageMemoryRequirements"));
+    const auto allocate =
+        reinterpret_cast<PFN_vkAllocateMemory>(get(vk_device, "vkAllocateMemory"));
+    const auto release = reinterpret_cast<PFN_vkFreeMemory>(get(vk_device, "vkFreeMemory"));
+    const auto bind =
+        reinterpret_cast<PFN_vkBindImageMemory>(get(vk_device, "vkBindImageMemory"));
+    if (!handle_properties || !image_requirements || !allocate || !release || !bind) {
+        return false;
+    }
+    VkMemoryWin32HandlePropertiesKHR properties{};
+    properties.sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR;
+    if (handle_properties(vk_device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT, nt_handle,
+                          &properties) != VK_SUCCESS) {
+        return false;
+    }
+    VkMemoryRequirements requirements{};
+    image_requirements(vk_device, vk_image, &requirements);
+    const std::uint32_t types = properties.memoryTypeBits & requirements.memoryTypeBits;
+    if (types == 0) {
+        return false;
+    }
+    std::uint32_t type = 0;
+    while ((types & (1u << type)) == 0) {
+        ++type;
+    }
+    // An image of Direct3D 12's is the whole of its memory
+    VkMemoryDedicatedAllocateInfo dedicated{};
+    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    dedicated.image = vk_image;
+    VkImportMemoryWin32HandleInfoKHR import{};
+    import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
+    import.pNext = &dedicated;
+    import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT;
+    import.handle = nt_handle;
+    VkMemoryAllocateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    info.pNext = &import;
+    info.allocationSize = requirements.size;
+    info.memoryTypeIndex = type;
+    VkDeviceMemory imported = VK_NULL_HANDLE;
+    if (allocate(vk_device, &info, nullptr, &imported) != VK_SUCCESS) {
+        return false;
+    }
+    if (bind(vk_device, vk_image, imported, 0) != VK_SUCCESS) {
+        release(vk_device, imported, nullptr);
+        return false;
+    }
+    *memory = reinterpret_cast<std::uint64_t>(imported);
+    return true;
+#else
+    (void)device;
+    (void)image;
+    (void)handle;
+    (void)get_device_proc_addr;
+    (void)memory;
+    return false;
+#endif
+}
+
 void CloseImageMemory(std::uint64_t handle) {
 #if defined(_WIN32)
     CloseHandle(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(handle)));

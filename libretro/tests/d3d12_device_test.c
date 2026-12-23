@@ -15,6 +15,7 @@
 
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_device.h"
+#include "video_core/renderer_d3d12/d3d12_lent_images.h"
 #include "video_core/renderer_d3d12/d3d12_output_images.h"
 
 static int failures;
@@ -95,8 +96,8 @@ int main(void) {
     check(d3d12_output_images_init(&images, &device), "the output images' targets");
     check(!d3d12_output_images_create(&images, &device, 64, 48, D3D12_OUTPUT_IMAGES_MAX + 1,
                                       DXGI_FORMAT_R8G8B8A8_UNORM, 0) &&
-              !d3d12_output_images_create(&images, &device, 0, 48, 3,
-                                          DXGI_FORMAT_R8G8B8A8_UNORM, 0) &&
+              !d3d12_output_images_create(&images, &device, 0, 48, 3, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                          0) &&
               images.count == 0,
           "too many images, or none of a size, are refused");
     check(d3d12_output_images_create(&images, &device, 64, 48, D3D12_OUTPUT_IMAGES_OFFSCREEN,
@@ -144,6 +145,23 @@ int main(void) {
     d3d12_commands_destroy(&commands);
     d3d12_device_destroy(&device);
     check(device.device == NULL && images.count == 0, "everything let go");
+
+#ifndef _WIN32
+    {
+        /* The images lent to the Vulkan renderer: a device alone, and a handle to each. A real
+         * handle is Windows' (here a number stands in for it, d3d12_output_images.c) */
+        uint64_t handles[4];
+        why[0] = 0;
+        check(d3d12_lent_images_create(NULL, 64, 48, 4, D3D12_LENT_FORMAT_R10G10B10A2, handles, why,
+                                       sizeof(why)) &&
+                  handles[0] != 0 && handles[3] != 0 && handles[0] != handles[3],
+              "images to lend, each with a handle");
+        check(!d3d12_lent_images_create(NULL, 0, 48, 4, D3D12_LENT_FORMAT_B8G8R8A8, handles, why,
+                                        sizeof(why)) &&
+                  handles[0] == 0 && handles[3] == 0 && why[0] != 0,
+              "none of no size, and it is said why");
+    }
+#endif
     if (failures) {
         return 1;
     }

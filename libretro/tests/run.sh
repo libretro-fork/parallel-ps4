@@ -522,7 +522,8 @@ for san in address,undefined thread; do
             -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
             -Isrc -I$L/include libretro/tests/d3d12_device_test.c \
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_device.c d3d12_commands.c \
-                d3d12_output_images.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d
+                d3d12_output_images.c d3d12_lent_images.c d3d12_guids.c) \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name"
         # And the renderer behind the seam: frames presented and looked at where the
         # frontend gets them, and the rasterizer that draws nothing

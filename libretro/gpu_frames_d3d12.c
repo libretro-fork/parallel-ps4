@@ -24,6 +24,8 @@ static struct {
     retro_environment_t environment;
     void (*context_changed)(void);
     struct retro_hw_render_callback hw_render;
+    /* Asks for version 2 of the interface; the frontend reads it while the core runs */
+    struct retro_hw_render_context_negotiation_interface_d3d12 negotiation;
     /* The frontend's, from its context being made until it lets it go */
     const struct retro_hw_render_interface_d3d12* frontend;
     ID3D12Resource* images[GPU_FRAMES_D3D12_IMAGES];
@@ -50,8 +52,7 @@ static void gpu_frames_d3d12_context_reset(void) {
     const struct retro_hw_render_interface_d3d12* frontend = NULL;
     gpu_frames_d3d12_release_images();
     gpu_frames_d3d12.frontend = NULL;
-    if (gpu_frames_d3d12.environment(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE,
-                                     (void*)&frontend) &&
+    if (gpu_frames_d3d12.environment(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*)&frontend) &&
         frontend && frontend->interface_type == RETRO_HW_RENDER_INTERFACE_D3D12 &&
         frontend->interface_version >= RETRO_HW_RENDER_INTERFACE_D3D12_VERSION &&
         frontend->device && frontend->set_texture) {
@@ -72,8 +73,30 @@ static void gpu_frames_d3d12_context_destroy(void) {
     gpu_frames_d3d12.frontend = NULL;
 }
 
+/* The frontend gave version 2 of the interface (libretro_d3d12.h): it reads the image where it
+ * is and says when it is done, where version 1 has to copy it inside the call */
+static int gpu_frames_d3d12_fenced(const struct retro_hw_render_interface_d3d12* frontend) {
+    return frontend->interface_version >= RETRO_HW_RENDER_INTERFACE_D3D12_VERSION_2 &&
+           frontend->get_sync_index_mask && frontend->wait_sync_index &&
+           frontend->set_texture_fenced;
+}
+
+uint32_t gpu_frames_d3d12_in_flight(void) {
+    const struct retro_hw_render_interface_d3d12* const frontend = gpu_frames_d3d12.frontend;
+    uint32_t count = 0;
+    unsigned mask;
+    if (!frontend || !gpu_frames_d3d12_fenced(frontend)) {
+        return GPU_FRAMES_D3D12_IN_FLIGHT;
+    }
+    for (mask = frontend->get_sync_index_mask(frontend->handle); mask; mask &= mask - 1u) {
+        count++;
+    }
+    return count;
+}
+
 int gpu_frames_d3d12_request(retro_environment_t environment, void (*context_changed)(void)) {
     struct retro_hw_render_callback* const hw_render = &gpu_frames_d3d12.hw_render;
+    struct retro_hw_render_context_negotiation_interface probe;
     gpu_frames_d3d12.environment = environment;
     gpu_frames_d3d12.context_changed = context_changed;
     memset(hw_render, 0, sizeof(*hw_render));
@@ -83,7 +106,25 @@ int gpu_frames_d3d12_request(retro_environment_t environment, void (*context_cha
     hw_render->context_reset = gpu_frames_d3d12_context_reset;
     hw_render->context_destroy = gpu_frames_d3d12_context_destroy;
     hw_render->cache_context = false;
-    return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, hw_render) ? 1 : 0;
+    if (!environment(RETRO_ENVIRONMENT_SET_HW_RENDER, hw_render)) {
+        return 0;
+    }
+    /* A frontend that does not know of version 2 answers nought here, and gives version 1 */
+    memset(&probe, 0, sizeof(probe));
+    probe.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12;
+    if (environment(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT,
+                    &probe) &&
+        probe.interface_version >= RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12_VERSION) {
+        gpu_frames_d3d12.negotiation.interface_type =
+            RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12;
+        gpu_frames_d3d12.negotiation.interface_version =
+            RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12_VERSION;
+        gpu_frames_d3d12.negotiation.max_render_interface_version =
+            RETRO_HW_RENDER_INTERFACE_D3D12_VERSION_2;
+        environment(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
+                    &gpu_frames_d3d12.negotiation);
+    }
+    return 1;
 }
 
 int gpu_frames_d3d12_adapter(uint8_t* adapter_luid) {
@@ -163,8 +204,17 @@ void gpu_frames_d3d12_show(retro_video_refresh_t video, uint32_t image, int have
         video(NULL, width, height, 0);
         return;
     }
-    frontend->set_texture(frontend->handle, gpu_frames_d3d12.images[image],
-                          gpu_frames_d3d12.image_format);
+    if (gpu_frames_d3d12_fenced(frontend)) {
+        /* Its last use of this turn's image, a round of its frames ago, is over: that image
+         * may be drawn into again (gpu_frames_d3d12_in_flight). No fence for this one: a
+         * frame reaches the core once the emulator's GPU work on it is done. */
+        frontend->wait_sync_index(frontend->handle);
+        frontend->set_texture_fenced(frontend->handle, gpu_frames_d3d12.images[image],
+                                     gpu_frames_d3d12.image_format, NULL, 0);
+    } else {
+        frontend->set_texture(frontend->handle, gpu_frames_d3d12.images[image],
+                              gpu_frames_d3d12.image_format);
+    }
     video(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
 }
 

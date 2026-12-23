@@ -169,8 +169,10 @@ void Instance::PickPhysicalDevice(s32 physical_device_index) {
 
     // With the picture handed to the frontend on the GPU, the frontend's GPU: an image's
     // memory cannot be handed from one GPU to another (libretro/gpu_frames.cpp).
+    // A Direct3D 12 frontend says it by the adapter's LUID.
     u8 frontend_gpu[VK_UUID_SIZE]{};
-    if (Libretro::FrontendGpu(frontend_gpu)) {
+    const bool by_luid = Libretro::GpuFramesWantedDirect3D12();
+    if (by_luid ? Libretro::FrontendAdapter(frontend_gpu) : Libretro::FrontendGpu(frontend_gpu)) {
         for (u32 i = 0; i < num_physical_devices; ++i) {
             VkPhysicalDeviceIDProperties ids = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
@@ -180,7 +182,9 @@ void Instance::PickPhysicalDevice(s32 physical_device_index) {
                 .pNext = &ids,
             };
             vkGetPhysicalDeviceProperties2(physical_devices[i], &props);
-            if (memcmp(ids.deviceUUID, frontend_gpu, VK_UUID_SIZE) == 0) {
+            if (by_luid
+                    ? ids.deviceLUIDValid && memcmp(ids.deviceLUID, frontend_gpu, VK_LUID_SIZE) == 0
+                    : memcmp(ids.deviceUUID, frontend_gpu, VK_UUID_SIZE) == 0) {
                 physical_device = physical_devices[i];
                 break;
             }
