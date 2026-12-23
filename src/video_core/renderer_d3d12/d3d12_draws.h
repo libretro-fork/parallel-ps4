@@ -32,6 +32,7 @@
 #include "video_core/renderer_d3d12/d3d12_shader.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
 #include "video_core/renderer_d3d12/d3d12_textures.h"
+#include "video_core/renderer_d3d12/d3d12_untile.h"
 
 RETRO_BEGIN_DECLS
 
@@ -204,7 +205,9 @@ typedef struct d3d12_draws {
     /* What is in the game's memory alone; with no host, none is read (d3d12_draws_textures) */
     d3d12_textures_t textures;
     d3d12_buffers_t buffers;
-    uint64_t gds; /* what the data store is known by; 0: there is none */
+    d3d12_untile_t untile; /* textures of memory that shaders wrote */
+    int may_untile;        /* nothing of the draw is set on the list yet */
+    uint64_t gds;          /* what the data store is known by; 0: there is none */
     ID3D12CommandSignature* dispatch_signature;
     ID3D12CommandSignature* draw_signature;
     ID3D12CommandSignature* indexed_signature;

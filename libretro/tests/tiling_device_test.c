@@ -555,6 +555,27 @@ static int same_as_shader(int is_macro) {
                         (size_t)width * texel_bytes) == 0 &&
                  rows[i * stride + stride - 1] == 0xEE;
         }
+        {
+            /* And read by the table a shader is given */
+            static uint32_t pieces[WORDS];
+            uint16_t order[64];
+            uint32_t shift;
+            const uint32_t count = detile_table_order(&detile, &level, slice, order, &shift);
+            const uint32_t across = (width + 7) / 8;
+            ok = ok && across * ((lines + 7) / 8) * count <= WORDS;
+            if (ok) {
+                detile_table_pieces(&detile, &level, slice, across, (lines + 7) / 8, 0, pieces);
+            }
+            for (i = 0; i < width * lines && ok; ++i) {
+                const uint32_t x = i % width;
+                const uint32_t y = i / width;
+                const uint32_t in = order[(y & 7) * 8 + (x & 7)];
+                const uint32_t from = pieces[(y / 8 * across + x / 8) * count + (in >> shift)] +
+                                      (in & ((1u << shift) - 1));
+                ok = memcmp((const unsigned char*)tiled + from,
+                            want + ((size_t)y * pitch + x) * texel_bytes, texel_bytes) == 0;
+            }
+        }
     }
     if (!ok) {
         printf("bits %u macro %d micro level %d %ux%ux%u mode %u swizzle %u:", bits, is_macro,

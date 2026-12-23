@@ -78,6 +78,15 @@ int d3d12_image_upload_begin(const d3d12_image_t* image, d3d12_device_t* device,
                              d3d12_stream_buffer_t* stream, uint32_t mip, uint32_t layer,
                              d3d12_image_upload_t* upload, int* needs_submit);
 
+/* The same with no room taken: how the level is to be laid out, from offset 0. Returns the bytes
+ * that takes, 0 if there is no such level. */
+uint64_t d3d12_image_upload_layout(const d3d12_image_t* image, d3d12_device_t* device, uint32_t mip,
+                                   uint32_t layer, d3d12_image_upload_t* upload);
+/* Records the copy of a level laid out so in @buffer at @offset (a multiple of 512) */
+void d3d12_image_upload_from(d3d12_image_t* image, ID3D12GraphicsCommandList* list,
+                             ID3D12Resource* buffer, uint64_t offset,
+                             const d3d12_image_upload_t* upload);
+
 /* Records the GPU's copy of what was written into the image. */
 void d3d12_image_upload_end(d3d12_image_t* image, ID3D12GraphicsCommandList* list,
                             const d3d12_stream_buffer_t* stream,

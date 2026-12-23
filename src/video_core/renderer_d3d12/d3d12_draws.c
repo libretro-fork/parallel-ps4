@@ -219,6 +219,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
+        !d3d12_untile_create(&draws->untile, &draws->device) ||
         !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 3u,
                                       &draws->dispatch_signature) ||
         !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 4u,
@@ -244,6 +245,70 @@ static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, 
     }
 }
 
+/* d3d12_textures_t's fill: a texture whose memory shaders wrote as a buffer is untiled from that
+ * buffer, by the GPU. The first of a draw's looks at it does it (d3d12_draws_gather), before
+ * anything of the draw is set. */
+static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* needs_submit) {
+    d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    const uint32_t looked_at = texture->looked_at;
+    const uint32_t layers = desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers;
+    d3d12_untile_batch_t batch;
+    d3d12_buffer_t* buffer;
+    uint32_t part;
+    if (draws->buffers.count == 0 || !draws->may_untile || looked_at == draws->draw_count) {
+        return 0;
+    }
+    if (!texture->is_dirty &&
+        !d3d12_buffers_written_since(&draws->buffers, desc->address, desc->bytes, looked_at)) {
+        texture->looked_at = draws->draw_count;
+        return 0;
+    }
+    if (!d3d12_buffers_gpu_wrote(&draws->buffers, desc->address, desc->bytes)) {
+        texture->looked_at = draws->draw_count;
+        return 0;
+    }
+    /* What the game wrote since is brought there too: the buffer has it all */
+    buffer = d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
+                               desc->address, desc->bytes, D3D12_BUFFERS_READ, needs_submit);
+    if (!buffer) {
+        return *needs_submit ? -1 : 0;
+    }
+    if (!d3d12_textures_image(&draws->textures, &draws->device, texture)) {
+        return 0;
+    }
+    batch.device = &draws->device;
+    batch.list = draws->list;
+    batch.stream = &draws->stream;
+    batch.descriptors = &draws->descriptors;
+    batch.buffers = &draws->buffers;
+    draws->pipeline = NULL; /* not set after this */
+    if (!texture->is_untiling) {
+        texture->is_untiling = 1;
+        texture->next_part = 0;
+    }
+    for (part = texture->next_part; part < desc->image.mip_count * layers; part++) {
+        if (!d3d12_untile_level(&draws->untile, &batch, desc, &texture->image, buffer,
+                                part % desc->image.mip_count, part / desc->image.mip_count,
+                                needs_submit)) {
+            if (*needs_submit) {
+                texture->next_part = part; /* from there on in the next batch */
+                return -1;
+            }
+            break;
+        }
+    }
+    texture->is_untiling = 0;
+    texture->looked_at = draws->draw_count;
+    if (part == 0) {
+        /* Not one the GPU untiles: as the CPU has it */
+        texture->is_dirty = 1;
+        return 0;
+    }
+    d3d12_textures_filled(&draws->textures, texture);
+    return 1;
+}
+
 int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host) {
     /* Half of what the system leaves the program: targets and the frontend want theirs */
     const uint64_t memory = d3d12_device_memory(&draws->device);
@@ -253,6 +318,8 @@ int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host
     }
     draws->textures.tell = d3d12_draws_memory_told;
     draws->textures.tell_ctx = draws;
+    draws->textures.fill = d3d12_draws_fill_texture;
+    draws->textures.fill_ctx = draws;
     draws->buffers.host = host;
     return 1;
 }
@@ -283,6 +350,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     if (draws->indexed_signature) {
         ID3D12CommandSignature_Release(draws->indexed_signature);
     }
+    d3d12_untile_destroy(&draws->untile);
     d3d12_buffers_destroy(&draws->buffers);
     d3d12_descriptor_pool_destroy(&draws->depth_views);
     d3d12_descriptor_pool_destroy(&draws->colour_views);
@@ -743,6 +811,22 @@ static d3d12_drawn_target_t* d3d12_draws_find_drawn(d3d12_draws_t* draws,
     return found;
 }
 
+/* Whether shaders wrote the image since the target there was drawn into: as a texture, or its
+ * memory as a buffer */
+static int d3d12_draws_written_after(const d3d12_draws_t* draws, const d3d12_draw_image_t* image,
+                                     const d3d12_drawn_target_t* target) {
+    return d3d12_textures_last_written(&draws->textures, image->address) > target->last_draw ||
+           (draws->buffers.count != 0 && draws->textures.host &&
+            d3d12_buffers_written_since(&draws->buffers, image->address, 1u, target->last_draw) !=
+                0);
+}
+
+/* Whether what a texture shows is what the game's memory holds, not what was drawn there */
+static int d3d12_draws_is_memory(d3d12_draws_t* draws, const d3d12_draw_image_t* image) {
+    const d3d12_drawn_target_t* const target = d3d12_draws_find_drawn(draws, image);
+    return !target || d3d12_draws_written_after(draws, image, target);
+}
+
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->cleared = 0;
@@ -777,8 +861,8 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     if (!target || target->written_draw == draws->draw_count) {
         return 0;
     }
-    if (d3d12_textures_last_written(&draws->textures, image->address) > target->last_draw) {
-        return 0; /* a shader wrote it since, as a texture */
+    if (d3d12_draws_written_after(draws, image, target)) {
+        return 0;
     }
     if (draws->textures.host && draws->frame - target->drawn_frame > D3D12_DRAWS_STALE_FRAMES &&
         (target->image.desc.width != image->width || target->image.desc.height != image->height)) {
@@ -1107,11 +1191,34 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
             return 0;
         }
     }
+    /* Textures of such memory, while nothing of the draw is set: to fill one is a dispatch */
+    for (i = 0; !writes && draws->buffers.count != 0 && draws->textures.host && stage->shader &&
+                i < stage->shader->resource_count;
+         i++) {
+        const dxil_resource_binding_t* const resource = &stage->shader->resources[i];
+        if (resource->space == 1 && resource->lower < stage->image_count &&
+            (resource->type == DXIL_RESOURCE_SRV_TYPED ||
+             resource->type == DXIL_RESOURCE_UAV_TYPED)) {
+            const d3d12_draw_image_t* const image = &stage->images[resource->lower];
+            const int is_written = resource->type == DXIL_RESOURCE_UAV_TYPED;
+            if (image->address != 0 && !(is_written && image->is_plain) &&
+                d3d12_draws_is_memory(draws, image)) {
+                draws->may_untile = 1;
+                d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
+                                   image->words, draws->frame, 0, needs_submit);
+                draws->may_untile = 0;
+                if (*needs_submit) {
+                    return 0;
+                }
+            }
+        }
+    }
     return 1;
 }
 
 /* A draw or dispatch is begun: nothing is used by it yet */
 static void d3d12_draws_begin_use(d3d12_draws_t* draws) {
+    draws->buffers.now = draws->draw_count;
     d3d12_buffers_begin(&draws->buffers);
     draws->written_image_count = 0;
     draws->writes = 0;

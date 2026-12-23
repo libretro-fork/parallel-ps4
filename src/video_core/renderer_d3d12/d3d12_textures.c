@@ -305,6 +305,37 @@ static int d3d12_textures_read(const d3d12_texture_desc_t* desc, const uint8_t* 
     return 1;
 }
 
+int d3d12_textures_image(d3d12_textures_t* textures, d3d12_device_t* device,
+                         d3d12_texture_t* texture) {
+    if (!texture->image.resource) {
+        d3d12_image_desc_t made = texture->desc.image;
+        if (texture->is_written) {
+            made.usage |= D3D12_IMAGE_WRITTEN | D3D12_IMAGE_MUTABLE;
+        }
+        if (!d3d12_image_create(&texture->image, device, &made)) {
+            texture->is_refused = 1;
+            return 0;
+        }
+        textures->bytes += texture->desc.bytes;
+    }
+    return 1;
+}
+
+void d3d12_textures_filled(d3d12_textures_t* textures, d3d12_texture_t* texture) {
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    texture->is_doubtful = 0;
+    texture->next_part =
+        desc->image.mip_count * (desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers);
+    if (texture->is_dirty) {
+        uint64_t there = 0;
+        const uint8_t* memory;
+        texture->is_dirty = 0;
+        textures->host->watch(desc->address, desc->bytes, 1);
+        memory = (const uint8_t*)textures->host->lend(desc->address, desc->bytes, &there);
+        texture->edge_hash = memory ? d3d12_textures_edges(desc, memory, there) : 0;
+    }
+}
+
 static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* device,
                                ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
                                d3d12_texture_t* texture, int* needs_submit) {
@@ -320,16 +351,8 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
     if (!memory) {
         return 0; /* not there yet: looked for again the next time */
     }
-    if (!texture->image.resource) {
-        d3d12_image_desc_t made = desc->image;
-        if (texture->is_written) {
-            made.usage |= D3D12_IMAGE_WRITTEN | D3D12_IMAGE_MUTABLE;
-        }
-        if (!d3d12_image_create(&texture->image, device, &made)) {
-            texture->is_refused = 1;
-            return 0;
-        }
-        textures->bytes += desc->bytes;
+    if (!d3d12_textures_image(textures, device, texture)) {
+        return 0;
     }
     if (texture->is_dirty) {
         /* Watched, and only then read: what is written from here on is told of */
@@ -505,6 +528,12 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
     }
     if (written_number != 0 && !texture->image.resource) {
         texture->is_written = 1; /* made so at once */
+    }
+    if (textures->fill) {
+        const int filled = textures->fill(textures->fill_ctx, texture, needs_submit);
+        if (filled < 0) {
+            return NULL;
+        }
     }
     if (!d3d12_textures_fill(textures, device, list, stream, texture, needs_submit)) {
         return NULL;

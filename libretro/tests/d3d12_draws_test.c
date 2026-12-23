@@ -940,7 +940,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 32u
+#define TEXTURE_PAGES 40u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -1427,9 +1427,117 @@ static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t*
 #undef DRAW_WRITTEN
 }
 
+/* Textures of memory a shader wrote as a buffer: untiled by the GPU */
+static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sampling,
+                         const d3d12_shader_t* adding, ID3D12Resource* readback) {
+    static const struct {
+        const char* name;
+        uint16_t format;
+        uint32_t bytes; /* a texel's */
+        int is_tiled;
+    } kinds[4] = {{"8 bits, in tiles", DXGI_FORMAT_R8_UNORM, 1, 1},
+                  {"16 bits, in tiles", DXGI_FORMAT_R8G8_UNORM, 2, 1},
+                  {"32 bits, in tiles", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 1},
+                  {"32 bits, in rows", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 0}};
+    static const uint32_t nought[64] = {0};
+    uint32_t* const from = (uint32_t*)(void*)(texture_memory + 20u * PAGE);
+    uint64_t to = COLOUR_ADDRESS + 0x6000000u;
+    d3d12_draw_sampler_t sampler;
+    unsigned kind;
+    memset(&sampler, 0, sizeof(sampler));
+    for (kind = 0; kind < 4; kind++) {
+        const uint32_t bytes = kinds[kind].bytes;
+        uint8_t* const memory = texture_memory + (21u + kind) * PAGE;
+        static uint8_t tiled[256];
+        static uint16_t numbers[64];
+        static uint16_t places[64];
+        d3d12_texture_desc_t* const desc =
+            texture_plain(6, memory, kinds[kind].format, bytes * 8u, 8, 8);
+        d3d12_draw_buffer_t buffers[2];
+        d3d12_draw_image_t image;
+        d3d12_draw_t draw;
+        float pairs[4][2];
+        detile_t tiling;
+        detile_level_t level;
+        uint32_t i;
+        printf("d3d12_draws_test: a texture a shader wrote, %s\n", kinds[kind].name);
+        /* Read before, as the game has it: nought */
+        texture_write(memory, nought, 256);
+        texture_name(&image, 6);
+        image.words[0] = kind; /* another descriptor each time */
+        if (kinds[kind].is_tiled) {
+            desc->is_tiled = 1;
+            desc->tiling[0] = desc->tiling[1] = desc->tiling[2] = 1;
+        }
+#define DRAW_UNTILED(what)                                                                         \
+    to += 0x10000u;                                                                                \
+    describe(&draw, vertex[0], sampling, to);                                                      \
+    draw.vertex_offset = 7000;                                                                     \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &image;                                       \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;                                       \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;                                   \
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;                                     \
+    draw_it(&draw, what)
+        DRAW_UNTILED("a texture before a shader writes it");
+        expect_pairs(to, readback, texel_nothing, "a texture before a shader writes it");
+        /* The same four columns for every size of texel: its first bytes */
+        for (i = 0; i < 64; i++) {
+            numbers[i] = (uint16_t)i;
+            places[i] = (uint16_t)i;
+        }
+        if (kinds[kind].is_tiled) {
+            uint8_t whole[256];
+            uint8_t rows[256];
+            memset(&level, 0, sizeof(level));
+            level.pitch = level.height = 8;
+            check(detile_init(&tiling, bytes * 8u, 0, desc->tiling, 0), "a tiling");
+            /* Where each is, by its number: the first byte of each texel */
+            memset(whole, 0, sizeof(whole));
+            for (i = 0; i < 64; i++) {
+                whole[i * bytes] = (uint8_t)i;
+            }
+            detile_slice(&tiling, &level, 0, whole, 64u * bytes, 8, 8, rows, 8u * bytes);
+            for (i = 0; i < 64; i++) {
+                places[i] = rows[i * bytes];
+            }
+        }
+        for (i = 0; i < 64; i++) {
+            const uint32_t texel = texel_of((numbers[i] & 7u) / 2u);
+            memcpy(tiled + (size_t)places[i] * bytes, &texel, bytes);
+        }
+        texture_write((uint8_t*)from, tiled, 256);
+        memset(buffers, 0, sizeof(buffers));
+        buffers[0].data = from;
+        buffers[1].data = memory;
+        buffers[0].bytes = buffers[1].bytes = 256;
+        dispatch_it(adding, buffers, NULL, 0, 0, "a texture's memory written");
+        memcpy(pairs, texel_pairs, sizeof(pairs));
+        for (i = 0; i < 4 && bytes == 1; i++) {
+            pairs[i][1] = 0.0f;
+        }
+        DRAW_UNTILED("a texture a shader wrote");
+        expect_pairs(to, readback, pairs, "a texture a shader wrote as a buffer");
+        /* Then the game writes its first two columns, beside what is left of the shader's */
+        for (i = 0; i < 64; i++) {
+            const uint32_t white = 0xffffffffu;
+            if ((i & 7u) < 2u) {
+                texture_write(memory + (size_t)places[i] * bytes, &white, bytes);
+            }
+        }
+        pairs[0][0] = 1.0f;
+        pairs[0][1] = bytes == 1 ? 0.0f : 1.0f;
+        DRAW_UNTILED("a texture a shader and the game wrote");
+        if (bytes == 4u) {
+            /* A word is the least the two are told apart by */
+            expect_pairs(to, readback, pairs, "a texture a shader and the game wrote");
+        }
+#undef DRAW_UNTILED
+    }
+}
+
 /* --- Indirect draws --- */
 
-#define ARGUMENTS_PAGE (WORDS_PAGE + 9u)
+#define ARGUMENTS_PAGE (WORDS_PAGE + 20u)
 
 /* @count words of the game's memory, or with @adding, made those by the GPU: the game's are
  * then nought */
@@ -1634,6 +1742,7 @@ int main(void) {
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_textures(vertex, sampling, readback);
         draw_dispatched(vertex, sampling, adding, writing, halving, readback);
+        draw_untiled(vertex, sampling, adding, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
     }
     d3d12_draws_destroy(&draws);

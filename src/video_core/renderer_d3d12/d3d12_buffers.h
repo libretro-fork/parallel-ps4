@@ -42,6 +42,8 @@ typedef struct d3d12_buffer {
     D3D12_RESOURCE_STATES state; /* in the list being recorded */
     uint8_t* game_had;           /* the game's memory as last looked at */
     uint8_t* pages;              /* D3D12_BUFFER_PAGE_*, one a page */
+    uint32_t* written_at;        /* when the GPU last wrote each: d3d12_buffers_t's now */
+    uint32_t last_written_at;    /* and any of them */
     int is_own;                  /* the emulated GPU's data store, not the game's memory */
     uint32_t used_number;        /* the draw or dispatch that uses it, and how */
     uint32_t used_states;
@@ -61,6 +63,7 @@ typedef struct d3d12_buffers {
     d3d12_buffer_t scratch;
     d3d12_ring_t scratch_ring;
     uint32_t number; /* of the draw or dispatch */
+    uint32_t now;    /* the user's count of them, by which writes are remembered */
     d3d12_buffer_t* used[D3D12_BUFFERS_USED];
     uint32_t used_count;
     int writes_pending; /* shaders wrote, and nothing has been told to wait for it */
@@ -101,6 +104,16 @@ void d3d12_buffers_begin(d3d12_buffers_t* buffers);
 d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
                                   uint64_t address, uint64_t size, int use, int* needs_submit);
+
+/* When the GPU last wrote any of it, if that was at @since or after: else 0. Costs a look at
+ * each buffer when it was not. */
+uint32_t d3d12_buffers_written_since(const d3d12_buffers_t* buffers, uint64_t address,
+                                     uint64_t size, uint32_t since);
+
+/* @size bytes of the scratch buffer, at a multiple of @alignment there: 0 when there is no room,
+ * or with *@needs_submit */
+int d3d12_buffers_room(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t size,
+                       uint32_t alignment, uint64_t* at, int* needs_submit);
 
 /* @buffer is used in @states by what was begun. Read states add up; one that is written is not
  * read as well (d3d12_buffers_is_free_to_read). */

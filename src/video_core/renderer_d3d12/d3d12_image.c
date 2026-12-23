@@ -97,20 +97,33 @@ static uint64_t d3d12_image_footprint(const d3d12_image_t* image, d3d12_device_t
     return total;
 }
 
-int d3d12_image_upload_begin(const d3d12_image_t* image, d3d12_device_t* device,
-                             d3d12_stream_buffer_t* stream, uint32_t mip, uint32_t layer,
-                             d3d12_image_upload_t* upload, int* needs_submit) {
+uint64_t d3d12_image_upload_layout(const d3d12_image_t* image, d3d12_device_t* device, uint32_t mip,
+                                   uint32_t layer, d3d12_image_upload_t* upload) {
     UINT row_count = 0;
     UINT64 row_bytes = 0;
-    uint64_t offset = 0;
     uint64_t total;
-    void* texels;
     memset(upload, 0, sizeof(*upload));
-    *needs_submit = 0;
     upload->subresource = d3d12_image_subresource(image, mip, layer);
     total = d3d12_image_footprint(image, device, upload->subresource, 0, &upload->placed,
                                   &row_count, &row_bytes);
     if (total == 0 || total == ~(uint64_t)0) {
+        return 0;
+    }
+    upload->row_pitch = upload->placed.Footprint.RowPitch;
+    upload->row_bytes = (uint32_t)row_bytes;
+    upload->row_count = row_count;
+    upload->slice_count = upload->placed.Footprint.Depth;
+    return total;
+}
+
+int d3d12_image_upload_begin(const d3d12_image_t* image, d3d12_device_t* device,
+                             d3d12_stream_buffer_t* stream, uint32_t mip, uint32_t layer,
+                             d3d12_image_upload_t* upload, int* needs_submit) {
+    const uint64_t total = d3d12_image_upload_layout(image, device, mip, layer, upload);
+    uint64_t offset = 0;
+    void* texels;
+    *needs_submit = 0;
+    if (total == 0) {
         return 0;
     }
     texels = d3d12_stream_buffer_take(stream, device, total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT,
@@ -120,23 +133,26 @@ int d3d12_image_upload_begin(const d3d12_image_t* image, d3d12_device_t* device,
     }
     upload->placed.Offset = offset;
     upload->texels = (uint8_t*)texels;
-    upload->row_pitch = upload->placed.Footprint.RowPitch;
-    upload->row_bytes = (uint32_t)row_bytes;
-    upload->row_count = row_count;
-    upload->slice_count = upload->placed.Footprint.Depth;
     return 1;
 }
 
 void d3d12_image_upload_end(d3d12_image_t* image, ID3D12GraphicsCommandList* list,
                             const d3d12_stream_buffer_t* stream,
                             const d3d12_image_upload_t* upload) {
+    d3d12_image_upload_from(image, list, stream->resource, upload->placed.Offset, upload);
+}
+
+void d3d12_image_upload_from(d3d12_image_t* image, ID3D12GraphicsCommandList* list,
+                             ID3D12Resource* buffer, uint64_t offset,
+                             const d3d12_image_upload_t* upload) {
     D3D12_TEXTURE_COPY_LOCATION from;
     D3D12_TEXTURE_COPY_LOCATION to;
     memset(&from, 0, sizeof(from));
     memset(&to, 0, sizeof(to));
-    from.pResource = stream->resource;
+    from.pResource = buffer;
     from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     from.PlacedFootprint = upload->placed;
+    from.PlacedFootprint.Offset = offset;
     to.pResource = image->resource;
     to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     to.SubresourceIndex = upload->subresource;

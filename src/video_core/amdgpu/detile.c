@@ -278,28 +278,90 @@ static void detile_row_short(uint8_t* out, const uint8_t* tiled, uint64_t size,
     }
 }
 
+/* How the level's tiles lie: whether over the banks, how thick they are, and the pieces each
+ * is in */
+typedef struct detile_shape {
+    int is_macro;
+    uint32_t thickness;
+    uint32_t tile_bytes;
+    uint32_t shift;
+    uint32_t count;
+} detile_shape_t;
+
+static void detile_shape_of(const detile_t* t, const detile_level_t* level, detile_shape_t* shape) {
+    shape->is_macro = t->is_macro && !level->is_micro;
+    /* The small levels of a macro tiled image are never thicker than 4 */
+    shape->thickness = !shape->is_macro && t->is_macro && t->thickness > 4 ? 4 : t->thickness;
+    shape->tile_bytes = DETILE_SIDE * DETILE_SIDE * shape->thickness * t->texel_bytes;
+    shape->shift = 13; /* a tile that is not spread is one piece: 8 KiB at most */
+    shape->count = 1;
+    if (shape->is_macro) {
+        const uint32_t piece = t->split_bytes < 256 ? t->split_bytes : 256;
+        for (shape->shift = 6; (2u << shape->shift) <= piece; ++shape->shift) {
+        }
+        shape->count = (shape->tile_bytes + (1u << shape->shift) - 1) >> shape->shift;
+    }
+}
+
+/* Where the pieces of the tile at @tile_x, @tile_y are */
+static void detile_pieces(const detile_t* t, const detile_level_t* level,
+                          const detile_shape_t* shape, uint32_t slice, uint32_t tile_x,
+                          uint32_t tile_y, uint64_t* pieces) {
+    if (shape->is_macro) {
+        detile_macro_pieces(t, level, slice, tile_x, tile_y, 1u << shape->shift, shape->count,
+                            pieces);
+    } else {
+        pieces[0] =
+            level->offset +
+            (uint64_t)(slice / shape->thickness) *
+                (((uint64_t)level->pitch * level->height * shape->thickness * t->bits + 7) / 8) +
+            ((uint64_t)tile_y * (level->pitch / DETILE_SIDE) + tile_x) * shape->tile_bytes;
+    }
+}
+
+uint32_t detile_table_order(const detile_t* t, const detile_level_t* level, uint32_t slice,
+                            uint16_t order[64], uint32_t* shift) {
+    detile_shape_t shape;
+    detile_shape_of(t, level, &shape);
+    detile_order(t, shape.thickness, slice, order);
+    *shift = shape.shift;
+    return shape.count;
+}
+
+void detile_table_pieces(const detile_t* t, const detile_level_t* level, uint32_t slice,
+                         uint32_t across, uint32_t down, uint32_t base, uint32_t* pieces) {
+    uint64_t at[DETILE_PIECES];
+    detile_shape_t shape;
+    uint32_t tile_x;
+    uint32_t tile_y;
+    uint32_t p;
+    detile_shape_of(t, level, &shape);
+    for (tile_y = 0; tile_y < down; ++tile_y) {
+        for (tile_x = 0; tile_x < across; ++tile_x) {
+            detile_pieces(t, level, &shape, slice, tile_x, tile_y, at);
+            for (p = 0; p < shape.count; ++p) {
+                *pieces++ = (uint32_t)at[p] + base;
+            }
+        }
+    }
+}
+
 void detile_slice(const detile_t* t, const detile_level_t* level, uint32_t slice, const void* tiled,
                   uint64_t size, uint32_t width, uint32_t height, void* rows, size_t row_pitch) {
     uint64_t pieces[DETILE_PIECES];
     uint8_t whole[DETILE_MAX_RUN];
     uint16_t order[64];
     const uint8_t* const from = (const uint8_t*)tiled;
-    const int is_macro = t->is_macro && !level->is_micro;
-    /* The small levels of a macro tiled image are never thicker than 4 */
-    const uint32_t thickness = !is_macro && t->is_macro && t->thickness > 4 ? 4 : t->thickness;
-    const uint32_t tile_bytes = DETILE_SIDE * DETILE_SIDE * thickness * t->texel_bytes;
-    uint32_t shift = 13; /* a tile that is not spread is one piece: 8 KiB at most */
-    uint32_t count = 1;
+    detile_shape_t shape;
+    uint32_t shift;
+    uint32_t count;
     uint32_t run;
     uint32_t tile_x;
     uint32_t tile_y;
-    detile_order(t, thickness, slice, order);
-    if (is_macro) {
-        const uint32_t piece = t->split_bytes < 256 ? t->split_bytes : 256;
-        for (shift = 6; (2u << shift) <= piece; ++shift) {
-        }
-        count = (tile_bytes + (1u << shift) - 1) >> shift;
-    }
+    detile_shape_of(t, level, &shape);
+    detile_order(t, shape.thickness, slice, order);
+    shift = shape.shift;
+    count = shape.count;
     run = DETILE_PIECES / count;
     if (run > DETILE_MAX_RUN) {
         run = DETILE_MAX_RUN;
@@ -317,20 +379,10 @@ void detile_slice(const detile_t* t, const detile_level_t* level, uint32_t slice
             for (i = 0; i < tiles; ++i) {
                 uint64_t* const at = pieces + i * count;
                 uint32_t p;
-                if (is_macro) {
-                    detile_macro_pieces(t, level, slice, tile_x + i, tile_y, 1u << shift, count,
-                                        at);
-                } else {
-                    at[0] =
-                        level->offset +
-                        (uint64_t)(slice / thickness) *
-                            (((uint64_t)level->pitch * level->height * thickness * t->bits + 7) /
-                             8) +
-                        ((uint64_t)tile_y * (level->pitch / DETILE_SIDE) + tile_x + i) * tile_bytes;
-                }
+                detile_pieces(t, level, &shape, slice, tile_x + i, tile_y, at);
                 whole[i] = 1;
                 for (p = 0; p < count; ++p) {
-                    const uint64_t bytes = is_macro ? 1u << shift : tile_bytes;
+                    const uint64_t bytes = shape.is_macro ? 1u << shift : shape.tile_bytes;
                     whole[i] = (uint8_t)(whole[i] && at[p] + bytes <= size);
                 }
             }

@@ -61,6 +61,7 @@ int d3d12_buffers_create(d3d12_buffers_t* buffers, d3d12_device_t* device) {
 static void d3d12_buffers_free(d3d12_buffer_t* buffer) {
     free(buffer->game_had);
     free(buffer->pages);
+    free(buffer->written_at);
     memset(buffer, 0, sizeof(*buffer));
 }
 
@@ -218,6 +219,28 @@ int d3d12_buffers_gpu_wrote(const d3d12_buffers_t* buffers, uint64_t address, ui
         }
     }
     return 0;
+}
+
+uint32_t d3d12_buffers_written_since(const d3d12_buffers_t* buffers, uint64_t address,
+                                     uint64_t size, uint32_t since) {
+    uint32_t last = 0;
+    uint32_t i;
+    for (i = 0; i < buffers->count; i++) {
+        const d3d12_buffer_t* const buffer = &buffers->buffers[i];
+        const uint64_t begin = address > buffer->begin ? address : buffer->begin;
+        const uint64_t end = address + size < buffer->end ? address + size : buffer->end;
+        uint64_t page;
+        if (begin >= end || buffer->is_own || buffer->last_written_at < since) {
+            continue;
+        }
+        for (page = (begin - buffer->begin) / D3D12_BUFFERS_PAGE;
+             page * D3D12_BUFFERS_PAGE + buffer->begin < end; page++) {
+            if (buffer->written_at[page] > last) {
+                last = buffer->written_at[page];
+            }
+        }
+    }
+    return last >= since ? last : 0;
 }
 
 /* --- States --- */
@@ -428,9 +451,12 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
     pages = (size_t)((end - begin) / D3D12_BUFFERS_PAGE);
     made.game_had = (uint8_t*)malloc((size_t)(end - begin));
     made.pages = (uint8_t*)malloc(pages);
-    made.resource =
-        made.game_had && made.pages ? d3d12_buffers_resource(device, end - begin) : NULL;
+    made.written_at = (uint32_t*)calloc(pages, sizeof(*made.written_at));
+    made.resource = made.game_had && made.pages && made.written_at
+                        ? d3d12_buffers_resource(device, end - begin)
+                        : NULL;
     if (!made.resource) {
+        free(made.written_at);
         free(made.pages);
         free(made.game_had);
         return ~0u;
@@ -452,6 +478,11 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
         memcpy(made.game_had + at, other->game_had, (size_t)bytes);
         memcpy(made.pages + at / D3D12_BUFFERS_PAGE, other->pages,
                (size_t)(bytes / D3D12_BUFFERS_PAGE));
+        memcpy(made.written_at + at / D3D12_BUFFERS_PAGE, other->written_at,
+               (size_t)(bytes / D3D12_BUFFERS_PAGE) * sizeof(*made.written_at));
+        if (other->last_written_at > made.last_written_at) {
+            made.last_written_at = other->last_written_at;
+        }
         d3d12_buffers_drop(buffers, i);
     }
     buffers->buffers[buffers->count] = made;
@@ -460,8 +491,7 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
 
 d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* device,
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  uint64_t address, uint64_t size, int use,
-                                  int* needs_submit) {
+                                  uint64_t address, uint64_t size, int use, int* needs_submit) {
     const uint64_t begin = address & ~(D3D12_BUFFERS_PAGE - 1);
     const uint64_t end = (address + size + D3D12_BUFFERS_PAGE - 1) & ~(D3D12_BUFFERS_PAGE - 1);
     uint32_t number = ~0u;
@@ -499,27 +529,34 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
     }
     for (; use == D3D12_BUFFERS_WRITE && first <= last; first++) {
         buffer->pages[first] |= D3D12_BUFFER_PAGE_GPU;
+        buffer->written_at[first] = buffers->now;
+        buffer->last_written_at = buffers->now;
     }
     return buffer;
+}
+
+int d3d12_buffers_room(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t size,
+                       uint32_t alignment, uint64_t* at, int* needs_submit) {
+    uint64_t wait_mark = 0;
+    int taken;
+    *needs_submit = 0;
+    for (;;) {
+        taken = d3d12_ring_take(&buffers->scratch_ring, size, alignment,
+                                d3d12_device_completed(device), at, &wait_mark);
+        if (taken != D3D12_RING_WAIT) {
+            break;
+        }
+        d3d12_device_wait(device, wait_mark);
+    }
+    *needs_submit = taken == D3D12_RING_SUBMIT;
+    return taken == D3D12_RING_TAKEN;
 }
 
 d3d12_buffer_t* d3d12_buffers_aside(d3d12_buffers_t* buffers, d3d12_device_t* device,
                                     ID3D12GraphicsCommandList* list, d3d12_buffer_t* buffer,
                                     uint64_t offset, uint64_t size, uint64_t* at,
                                     int* needs_submit) {
-    uint64_t wait_mark = 0;
-    int taken;
-    *needs_submit = 0;
-    for (;;) {
-        taken = d3d12_ring_take(&buffers->scratch_ring, size, 256u, d3d12_device_completed(device),
-                                at, &wait_mark);
-        if (taken != D3D12_RING_WAIT) {
-            break;
-        }
-        d3d12_device_wait(device, wait_mark);
-    }
-    if (taken != D3D12_RING_TAKEN) {
-        *needs_submit = taken == D3D12_RING_SUBMIT;
+    if (!d3d12_buffers_room(buffers, device, size, 256u, at, needs_submit)) {
         return NULL;
     }
     d3d12_buffers_transition(buffer, list, D3D12_RESOURCE_STATE_COPY_SOURCE);

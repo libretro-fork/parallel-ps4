@@ -72,13 +72,15 @@ typedef struct d3d12_texture {
     d3d12_image_t image;
     uint32_t serial; /* another each time the place is used for another texture */
     uint32_t used_frame;
-    uint32_t next_part;  /* of its levels' layers, what is still to be read from */
-    uint8_t is_dirty;    /* written since it was read */
-    uint8_t is_doubtful; /* something was written in a page it shares */
-    uint8_t is_refused;  /* the device makes no such image, or the upload buffer is too small */
-    uint8_t is_written;  /* by shaders: made so that they can, and theirs since */
+    uint32_t next_part;      /* of its levels' layers, what is still to be read from */
+    uint8_t is_dirty;        /* written since it was read */
+    uint8_t is_doubtful;     /* something was written in a page it shares */
+    uint8_t is_refused;      /* the device makes no such image, or the upload buffer is too small */
+    uint8_t is_written;      /* by shaders: made so that they can, and theirs since */
+    uint8_t is_untiling;     /* by the GPU, and not through with it: next_part says how far */
     uint32_t written_number; /* the draw or dispatch that last did */
-    uint64_t edge_hash;  /* of its bytes in the pages it shares */
+    uint64_t edge_hash;      /* of its bytes in the pages it shares */
+    uint32_t looked_at; /* by fill's owner: when it last saw what shaders wrote of its memory */
 } d3d12_texture_t;
 
 typedef struct d3d12_texture_words {
@@ -106,16 +108,27 @@ typedef struct d3d12_textures {
     uint32_t next_serial;
     mpsc_ring_t writes; /* d3d12_texture_write_t, from any thread */
     retro_atomic_int_t writes_lost;
-    uint64_t bytes;       /* of the images made */
-    uint64_t budget;      /* what they are kept under */
-    uint32_t uploads;     /* textures read since the start */
-    int unaligned_blocks; /* the device takes compressed images of any size */
+    uint64_t bytes;         /* of the images made */
+    uint64_t budget;        /* what they are kept under */
+    uint32_t uploads;       /* textures read since the start */
+    int unaligned_blocks;   /* the device takes compressed images of any size */
     uint32_t written_count; /* textures shaders have written, since the start */
     /* Told of what d3d12_textures_update is told of, and of pages watched no more: for others
      * that watch the same memory. May be NULL. */
     void (*tell)(void* ctx, uint64_t address, uint64_t size, int is_gone);
     void* tell_ctx;
+    /* Asked before a texture is read from the game's memory, or found to be as it was read: where
+     * shaders wrote the memory, fills it from there (d3d12_textures_filled) and returns 1. 0:
+     * they did not. -1: it could not now, with *@needs_submit. May be NULL. */
+    int (*fill)(void* ctx, d3d12_texture_t* texture, int* needs_submit);
+    void* fill_ctx;
 } d3d12_textures_t;
+
+/* For fill: the texture's image, made if there is none (0 if the device makes none); and that it
+ * has now been filled, so that it is as the game's memory is until that is written. */
+int d3d12_textures_image(d3d12_textures_t* textures, d3d12_device_t* device,
+                         d3d12_texture_t* texture);
+void d3d12_textures_filled(d3d12_textures_t* textures, d3d12_texture_t* texture);
 
 /* @budget: bytes of images kept while they are not used. Returns 0 if out of memory. */
 int d3d12_textures_create(d3d12_textures_t* textures, d3d12_device_t* device,

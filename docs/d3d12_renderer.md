@@ -657,8 +657,7 @@ the held/busy protocol do not change.
    depth is a texture; a level can be made from the one before in one dispatch. Neither is
    written through the sRGB curve.
 
-   Not done: what shaders wrote is not brought back to the game's memory; a texture is not
-   untiled from memory shaders wrote; a single picture a shader writes only part of starts as
+   Not done: what shaders wrote is not brought back to the game's memory; a single picture a shader writes only part of starts as
    nought, not as what memory has; a buffer written from an address that is not a multiple of
    16 is not written; a target drawn into over a texture with levels that a shader wrote does
    not have what was in it.
@@ -676,8 +675,17 @@ the held/busy protocol do not change.
    made one by one. Left out: several of those when a shader wrote how many, and quads, fans and
    line loops whose arguments a shader wrote, as their indices are made by the CPU.
 
+   **In the tree, textures of memory a shader wrote** (`d3d12_untile.c`, C89). Such a texture is
+   filled by the GPU, from the buffer. The shader does not work out where the console has a
+   tile: the CPU writes it a table of that (`detile_table_pieces`), a word for each 256 bytes
+   or so, from the same code its own untiler uses, and the shader looks each texel up and
+   writes rows, which are copied into the image. It is done again only when a shader wrote the
+   texture's pages since; and where a target was drawn at the address, whichever is later is
+   what is sampled. A level of more than 32 MiB is read as the CPU has it. A target that is
+   drawn into after a shader wrote its memory as a buffer does not have that in it.
+
    **To do, in that order:** the warm-up from the
-   records; the buffer arenas; untiling on the GPU, once there are dispatches.
+   records; the buffer arenas; untiling on the GPU for the game's own textures as well.
 8. The host passes in DXIL.
 
 ## What can be checked where
