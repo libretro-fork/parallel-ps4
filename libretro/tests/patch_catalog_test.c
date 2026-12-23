@@ -144,6 +144,33 @@ static size_t mask_hits(const unsigned char* data, size_t size, const int* patte
     return hits;
 }
 
+/* The memory a patch of Bloodborne's adds to the game's two graphics heaps, in bytes: its
+ * lines write the upper half of the sizes in the heap table's Master_ps4_GFXMIX row, 2287 MB
+ * (GFX_GraphicsPrivate) and 886 MB (GFX_GraphicsPrivateB). 0 if it leaves them alone */
+static unsigned long long heap_growth(const rxml_node_t* patch) {
+    unsigned long long growth = 0;
+    const rxml_node_t* list;
+    const rxml_node_t* line;
+    for (list = patch->children; list; list = list->next) {
+        for (line = list->children; line; line = line->next) {
+            const char* address = rxml_node_attrib((rxml_node_t*)line, "Address");
+            const char* value = rxml_node_attrib((rxml_node_t*)line, "Value");
+            unsigned long at;
+            unsigned long bytes;
+            if (!address || !value)
+                continue;
+            at = strtoul(address, NULL, 16);
+            if (at != 0x4b36ddaul && at != 0x4b36de2ul)
+                continue;
+            bytes = strtoul(value, NULL, 16);
+            bytes = (bytes >> 8) | ((bytes & 0xff) << 8);
+            growth += (unsigned long long)bytes << 16;
+            growth -= at == 0x4b36ddaul ? 0x8ef00000ul : 0x37600000ul;
+        }
+    }
+    return growth;
+}
+
 /* Bloodborne's Light Grid and Motion Blur Resolution groups, from shadPS4's
  * file as the core keeps it: Match Resolution picks the patch made for the
  * size the Resolution group's choice has */
@@ -192,6 +219,24 @@ static void resolution_match(void) {
             CHECK(r1800 > r1440, "3200x1800 after 2560x1440");
             CHECK(patch_catalog_match(&cat, "Light Grid", r1800, "Resolution") == -1,
                   "none made for 3200x1800");
+        }
+        {
+            /* A patch that makes the game's graphics heaps larger asks for the memory it
+             * takes: without it the second heap is not made, and a texture that no longer
+             * fits the first is read without having been made */
+            unsigned i;
+            unsigned grown = 0;
+            for (i = 0; i < cat.metadata_count; i++) {
+                const patch_catalog_metadata_t* m = &cat.metadata[i];
+                const unsigned long long growth = heap_growth(m->node);
+                if (growth == 0 || m->entry < 0)
+                    continue;
+                grown++;
+                CHECK(((unsigned long long)cat.entries[m->entry].extra_memory << 20) >= growth,
+                      cat.entries[m->entry].name);
+            }
+            CHECK(grown == 17, "the patches with larger heaps");
+            CHECK(cat.entries[r720].extra_memory == 0, "none asked for at 1280x720");
         }
     }
     free(data);
