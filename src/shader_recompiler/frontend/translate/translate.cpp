@@ -5,6 +5,7 @@
 #include "common/path_util.h"
 #include "common/string_util.h"
 #include "core/emulator_settings.h"
+#include "core/memory.h"
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/translate/translate.h"
@@ -1163,13 +1164,27 @@ template void Translator::SetDstPk<IR::U32, true>(const InstOperand& operand,
 template void Translator::SetDstPk<IR::F32, false>(const InstOperand& operand,
                                                    const pk_type<IR::F32>& value);
 
+/// The fetch shader's code, its first @num_dwords words, by way of the memory behind the game's
+/// address: this runs on the compiler thread, which must not wait for a page the GPU has written
+/// (common/backing_lend.h). What is not there reads as zeros.
+static void ReadFetchShaderCode(const Info& info, u32 sgpr_base, u32* out, size_t num_dwords) {
+    Core::Memory::Instance()->CopySparseMemory(
+        reinterpret_cast<VAddr>(GetFetchShaderCode(info, sgpr_base)), reinterpret_cast<u8*>(out),
+        num_dwords * sizeof(u32));
+}
+
+/// More than a fetch shader has: 32 attributes, each a load of its V# and one through it with a
+/// wait beside either
+static constexpr size_t MaxFetchShaderDwords = 512;
+
 void Translator::EmitFetch(const GcnInst& inst) {
     const u32 code_sgpr_base = inst.src[0].code;
 
     if (emu_settings_get_inline_fetch_shader()) {
         // Translate fetch shader inline using regular buffer bindings; useful for debugging.
-        const u32* code = GetFetchShaderCode(info, code_sgpr_base);
-        GcnCodeSlice slice(code, code + std::numeric_limits<u32>::max());
+        u32 code[MaxFetchShaderDwords];
+        ReadFetchShaderCode(info, code_sgpr_base, code, MaxFetchShaderDwords);
+        GcnCodeSlice slice(code, code + MaxFetchShaderDwords);
         GcnDecodeContext decoder;
 
         // Decode and save instructions
@@ -1201,8 +1216,9 @@ void Translator::EmitFetch(const GcnInst& inst) {
         const std::string filename =
             Common::StringFromFormat("vs_0x%016" PRIx64 ".fetch.bin", info.pgm_hash);
         const Common::FS::IOFile file = IOFile{dump_dir / filename, FileAccessMode::Create};
-        const u32* code = GetFetchShaderCode(info, code_sgpr_base);
-        file.WriteRaw<u8>(code, fetch_data.size);
+        u32 code[MaxFetchShaderDwords];
+        ReadFetchShaderCode(info, code_sgpr_base, code, MaxFetchShaderDwords);
+        file.WriteRaw<u8>(code, std::min<size_t>(fetch_data.size, sizeof(code)));
     }
 
     // The registers the fetch shader sets to 1.0, in its order among the loads

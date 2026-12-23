@@ -6,6 +6,7 @@
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
 
+#include "common/backing_lend.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -62,6 +63,11 @@ struct PipelineCache::CompileJob {
     Shader::SwStage sw_stage{};
     u32 user_data[Shader::ShaderParams::NumShaderUserData]{};
     std::span<const u32> code;
+    /// The same code by the memory behind the game's address, which is never protected, or
+    /// where that is not in one piece put together in code_joined: what the compiler thread
+    /// reads (common/backing_lend.h). Empty until it is put together, by that thread.
+    std::span<const u32> code_lent;
+    std::vector<u32> code_joined;
     VAddr code_info{};
     u64 code_hash{};
     u32 code_crc{};
@@ -1418,6 +1424,12 @@ void PipelineCache::RunJob(CompileJob& job) {
         job.code_changed = true; // the game has reused it: done again at a later draw
         return;
     }
+    if (job.kind != CompileJob::Kind::Graphics && job.code_lent.empty()) {
+        job.code_joined.resize(params.code.size());
+        Core::Memory::Instance()->CopySparseMemory(
+            params.Base(), reinterpret_cast<u8*>(job.code_joined.data()), params.code.size_bytes());
+        job.code_lent = job.code_joined;
+    }
     RunJobOn(job, params);
     if (job.kind != CompileJob::Kind::Graphics && !CodeUnchanged(job)) {
         // Changed while it was being translated: what was made from it goes
@@ -1436,6 +1448,9 @@ void PipelineCache::RunJob(CompileJob& job) {
 }
 
 void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params) {
+    // Never by the game's address: the drawing thread may be waiting for this job, and a page
+    // the GPU has written is protected from being read until that thread brings it back
+    const std::span<const u32> code = job.code_lent;
     switch (job.kind) {
     case CompileJob::Kind::Discover: {
         delete job.program;
@@ -1444,7 +1459,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         info.snapshot = &job.snapshot;
         Shader::RuntimeInfo runtime = job.runtime;
         const Shader::IR::Program ir_program =
-            Shader::TranslateProgram(params.code, pools, info, runtime, profile);
+            Shader::TranslateProgram(code, pools, info, runtime, profile);
         if (!job.finished) {
             info.snapshot = nullptr;
             break;
@@ -1453,7 +1468,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         // make it from the next draw, with the translation already done
         LOG_INFO(Render_Vulkan, "Compiling %s shader 0x%" PRIx64 " (from its discovery)",
                  Shader::NameOf(info.hw_stage), info.pgm_hash);
-        DumpShader(params.code, info.pgm_hash, info.hw_stage, 0, "bin");
+        DumpShader(code, info.pgm_hash, info.hw_stage, 0, "bin");
         Shader::Backend::Bindings binding = job.start;
         const ShaderModuleHandle module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
         Shader::StageSpecialization spec(info, runtime, profile, job.start);
@@ -1470,7 +1485,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Info& info = job.program->info;
         info.snapshot = &job.snapshot;
         Shader::Backend::Bindings binding = job.start;
-        const ShaderModuleHandle module = CompileModule(info, job.runtime, params.code, 0, binding);
+        const ShaderModuleHandle module = CompileModule(info, job.runtime, code, 0, binding);
         Shader::StageSpecialization spec(info, job.runtime, profile, job.start);
         info.snapshot = nullptr;
         job.stale = WalkerId(info.srt_walker_code) != job.snap_walker;
@@ -1489,7 +1504,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Info new_info(job.hw_stage, job.sw_stage, params);
         new_info.snapshot = &job.snapshot;
         Shader::Backend::Bindings binding = job.start;
-        job.module = CompileModule(new_info, job.runtime, params.code, job.perm_idx, binding);
+        job.module = CompileModule(new_info, job.runtime, code, job.perm_idx, binding);
         new_info.snapshot = nullptr;
         if (WalkerId(new_info.srt_walker_code) != job.snap_walker) {
             LOG_WARNING(Render_Vulkan,
@@ -1504,7 +1519,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::RuntimeInfo runtime = job.runtime;
         Shader::Backend::Bindings binding = job.start;
         const Shader::IR::Program ir_program =
-            Shader::TranslateProgram(params.code, pools, job.fresh, runtime, profile);
+            Shader::TranslateProgram(code, pools, job.fresh, runtime, profile);
         // Another renderer's binary is a module at once; SPIR-V is made one only if it differs
         const ShaderModuleHandle fresh_module =
             front.module_from_program
@@ -1518,7 +1533,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         // A shader the cache gave is never compiled: dumped here, from this translation, so a
         // dump has every shader the game draws with, the cached ones too
         if (job.perm_idx == 0) {
-            DumpShader(params.code, job.hash, job.hw_stage, 0, "bin");
+            DumpShader(code, job.hash, job.hw_stage, 0, "bin");
         }
         if (!front.module_from_program) {
             DumpShader(spv, job.hash, job.hw_stage, job.perm_idx, "spv");
@@ -1849,6 +1864,11 @@ bool PipelineCache::BindStage(Shader::Backend::Bindings& binding, HwStage stage_
     return !stage_pending;
 }
 
+/// The backing_lend_run_fn over the memory manager's backing
+static u64 CodeRun(void* ctx, u64 addr, u64 size, u64* backing_offset) {
+    return static_cast<const Core::MemoryManager*>(ctx)->BackingRun(addr, size, backing_offset);
+}
+
 PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_stage,
                                                   const Shader::ShaderParams& params,
                                                   const Shader::RuntimeInfo& runtime_info,
@@ -1869,6 +1889,11 @@ PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_s
     u64 backing_offset{};
     (void)Core::Memory::Instance()->BackingRun(job->code_info, sizeof(info), &backing_offset);
     job->code_static = backing_offset == ~u64{0};
+    Core::MemoryManager* const memory = Core::Memory::Instance();
+    if (const void* const lent = backing_lend(CodeRun, memory, memory->BackingBase(), params.Base(),
+                                              params.code.size_bytes())) {
+        job->code_lent = {static_cast<const u32*>(lent), params.code.size()};
+    }
     job->hash = params.hash;
     job->perm_idx = perm_idx;
     job->runtime = runtime_info;

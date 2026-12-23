@@ -859,6 +859,10 @@ build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=undef
     -I$L/include libretro/tests/guest_read_test.c src/common/guest_read.c \
     -o "$OUT/guest_read_test" -lpthread
 "$OUT/guest_read_test"
+# The game's memory lent to the compiler thread by the mapping that is never protected
+build $CC -std=c89 -D_GNU_SOURCE -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc \
+    libretro/tests/backing_lend_test.c src/common/backing_lend.c -o "$OUT/backing_lend_test"
+ASAN_OPTIONS=handle_segv=0:handle_sigbus=0 "$OUT/backing_lend_test"
 # AJM's jobs with their input in several buffers: joined in the instance's memory
 build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
     -Isrc -I$L/include libretro/tests/ajm_batch_test.c src/core/libraries/ajm/ajm_batch.c \
