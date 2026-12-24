@@ -312,6 +312,10 @@ public:
     void V_PK_SUB_I16(const GcnInst& inst);
     void V_PK_LSHLREV_B16(const GcnInst& inst);
     void V_PK_LSHRREV_B16(const GcnInst& inst);
+    void V_PK_ASHRREV_I16(const GcnInst& inst);
+    void V_PK_MAX_I16(const GcnInst& inst);
+    void V_PK_MIN_I16(const GcnInst& inst);
+    void V_PK_MAD_I16(const GcnInst& inst);
     void V_PK_MAD_U16(const GcnInst& inst);
     void V_PK_ADD_U16(const GcnInst& inst);
     void V_PK_SUB_U16(const GcnInst& inst);

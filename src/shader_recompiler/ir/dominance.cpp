@@ -45,19 +45,4 @@ void ComputeDominators(const IR::BlockList& post_order) {
     } while (modified);
 }
 
-void ComputeDominanceFrontiers(const IR::BlockList& post_order) {
-    for (IR::Block* block : post_order) {
-        if (block->ImmPredecessors().size() < 2) {
-            continue;
-        }
-        for (IR::Block* const pred : block->ImmPredecessors()) {
-            IR::Block* current = pred;
-            while (current != block->immediate_dominator) {
-                current->dominance_frontiers.push_back(block);
-                current = current->immediate_dominator;
-            }
-        }
-    }
-}
-
 } // namespace Shader::IR

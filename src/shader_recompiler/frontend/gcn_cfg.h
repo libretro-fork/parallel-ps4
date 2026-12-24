@@ -36,15 +36,15 @@ typedef struct gcn_block {
     struct gcn_block* next; /* in address order */
     struct gcn_block* branch_true;
     struct gcn_block* branch_false;
-    gcn_ir_block_t* ir_block; /* the translator's */
-    void* label;              /* the structurizer's (structured_control_flow.cpp) */
-    uint32_t begin;           /* the first byte's address in the code */
-    uint32_t end;             /* the address after it */
-    uint32_t begin_index;     /* the first instruction */
-    uint32_t end_index;       /* the last one: before the first if there is none */
-    uint32_t num_predecessors;
-    uint32_t cond; /* GCN_COND_* */
-    int exits;     /* the shader ends here: no branch */
+    gcn_ir_block_t* ir_block;  /* the translator's */
+    void* label;               /* the structurizer's (structured_control_flow.cpp) */
+    uint32_t begin;            /* the first byte's address in the code */
+    uint32_t end;              /* the address after it */
+    uint32_t begin_index;      /* the first instruction */
+    uint32_t end_index;        /* the last one: before the first if there is none */
+    uint32_t num_predecessors; /* the start of the shader is one of the first block */
+    uint32_t cond;             /* GCN_COND_* */
+    int exits;                 /* the shader ends here: no branch */
 } gcn_block_t;
 
 /* A graph, in storage kept from one shader to the next. The blocks stay where they are until

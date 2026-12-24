@@ -245,11 +245,9 @@ static void gcn_link_blocks(gcn_cfg_work_t* work) {
             if (target != block->end) {
                 block->cond = GCN_COND_SCC0 + (uint32_t)inst->opcode - GCN_S_CBRANCH_SCC0;
                 block->branch_false = gcn_block_at(work, block->end);
-                block->branch_false->num_predecessors++;
             }
         }
         block->branch_true = gcn_block_at(work, target);
-        block->branch_true->num_predecessors++;
     }
 }
 
@@ -276,7 +274,6 @@ static int gcn_split_scope(gcn_cfg_work_t* work, gcn_block_t* block, uint32_t op
     inner = gcn_new_block(work->cfg, first, last);
     inner->begin = work->pc[first];
     inner->end = work->pc[last];
-    inner->num_predecessors = 1;
     inner->cond = GCN_COND_TRUE;
     inner->next = block->next;
     block->next = inner;
@@ -290,7 +287,6 @@ static int gcn_split_scope(gcn_cfg_work_t* work, gcn_block_t* block, uint32_t op
         rest->exits = block->exits;
         rest->branch_true = block->branch_true;
         rest->branch_false = block->branch_false;
-        rest->num_predecessors = 2;
         rest->next = inner->next;
         inner->next = rest;
         inner->branch_true = rest;
@@ -300,7 +296,6 @@ static int gcn_split_scope(gcn_cfg_work_t* work, gcn_block_t* block, uint32_t op
         C_ASSERT(block->cond == GCN_COND_TRUE && block->branch_true, "gcn_split_scope");
         inner->branch_true = block->branch_true;
         block->branch_false = block->branch_true;
-        block->branch_true->num_predecessors++;
     }
     block->end = work->pc[first - 1];
     block->end_index = first - 1;
@@ -338,10 +333,36 @@ static void gcn_split_scopes(gcn_cfg_work_t* work) {
     }
 }
 
+/* Leaves only the blocks the shader's start leads to. One that has predecessors can be out of
+ * reach all the same, behind others that are or in a loop of such blocks: the passes after
+ * this follow predecessors back, and would go round that loop for ever. */
 static void gcn_remove_unreachable(gcn_cfg_t* cfg) {
-    gcn_block_t* block = cfg->first;
+    gcn_block_t* to_visit = cfg->first; /* linked by their labels, not in use yet */
+    gcn_block_t* block;
 
-    while (block && block->next) {
+    for (block = cfg->first; block; block = block->next) {
+        block->num_predecessors = 0;
+    }
+    if (cfg->first) {
+        cfg->first->num_predecessors = 1; /* the start of the shader */
+    }
+    while (to_visit) {
+        gcn_block_t* branches[2];
+        int i;
+
+        branches[0] = to_visit->branch_true;
+        branches[1] = to_visit->branch_false;
+        block = to_visit;
+        to_visit = (gcn_block_t*)block->label;
+        block->label = NULL;
+        for (i = 0; i < 2; i++) {
+            if (branches[i] && branches[i]->num_predecessors++ == 0) {
+                branches[i]->label = to_visit;
+                to_visit = branches[i];
+            }
+        }
+    }
+    for (block = cfg->first; block && block->next;) {
         if (block->next->num_predecessors == 0) {
             c_log(C_LOG_RENDER_RECOMPILER, C_LOG_LEVEL_WARNING, "gcn_remove_unreachable",
                   "Removing unreachable block begin=0x%x", (unsigned)block->next->begin);

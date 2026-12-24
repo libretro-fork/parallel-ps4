@@ -148,8 +148,35 @@ constexpr IR::Opcode UndefOpcode(IR::RegTag tag) noexcept {
     }
 }
 
+/// A value for @tag where nothing was ever stored in it: any will do
+IR::Value UndefValue(IR::Block* block, IR::Block::iterator insert_point, IR::RegTag tag) {
+    if (tag.type == RegType::VirtualReg) {
+        const IR::Value zero{0.f};
+        switch (tag.reg.type) {
+        case IR::Type::F32x2:
+            return IR::Value{&*block->PrependNewInst(
+                insert_point, IR::Opcode::CompositeConstructF32x2, {zero, zero})};
+        case IR::Type::F32x3:
+            return IR::Value{&*block->PrependNewInst(
+                insert_point, IR::Opcode::CompositeConstructF32x3, {zero, zero, zero})};
+        case IR::Type::F32x4:
+            return IR::Value{&*block->PrependNewInst(
+                insert_point, IR::Opcode::CompositeConstructF32x4, {zero, zero, zero, zero})};
+        case IR::Type::F64:
+            return IR::Value{0.0};
+        default:
+            break;
+        }
+    }
+    return IR::Value{&*block->PrependNewInst(insert_point, UndefOpcode(tag))};
+}
+
 class Pass {
 public:
+    Pass() {
+        m_pending_phis.reserve(256);
+    }
+
     void WriteVariable(IR::RegTag tag, IR::Block* block, const IR::Value& value) {
         current_def.SetDef(block, tag, value);
     }
@@ -170,7 +197,7 @@ public:
                 chain.push_back(std::exchange(block, preds.front()));
                 continue;
             } else if (preds.empty()) {
-                result = IR::Value{&*block->PrependNewInst(block->begin(), UndefOpcode(tag))};
+                result = UndefValue(block, block->begin(), tag);
                 WriteVariable(tag, block, result);
                 break;
             }
@@ -237,8 +264,7 @@ public:
                 // All operands are self-references or phi has no operands
                 Common::IntrusiveList<Shader::IR::Inst>& list = block->Instructions();
                 auto reinsert_point = std::ranges::find_if_not(list, IR::IsPhi);
-                same = IR::Value{
-                    &*block->PrependNewInst(reinsert_point, UndefOpcode(phi->GetRegTag()))};
+                same = UndefValue(block, reinsert_point, phi->GetRegTag());
             }
 
             // Add phi users to worklist since they may have become trivial

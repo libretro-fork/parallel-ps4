@@ -263,7 +263,7 @@ static void test_graphs(gcn_inst_list_t* list, gcn_cfg_t* cfg) {
         sum_graph(cfg);
     }
     check(refused == 0, "a graph is refused");
-    check_sum(0xaab03ab2u, "the graphs");
+    check_sum(0xcd0456c8u, "the graphs");
 }
 
 static void test_graph(gcn_inst_list_t* list, gcn_cfg_t* cfg) {

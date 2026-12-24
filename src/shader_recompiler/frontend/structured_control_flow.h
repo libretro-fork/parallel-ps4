@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "shader_recompiler/frontend/gcn_cfg.h"
+#include "shader_recompiler/frontend/gcn_structure.h"
 #include "shader_recompiler/ir/abstract_syntax_list.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/value.h"

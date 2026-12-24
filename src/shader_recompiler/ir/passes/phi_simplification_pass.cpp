@@ -17,11 +17,11 @@
 //   might be affected
 
 #include <limits>
-#include <unordered_map>
 #include <vector>
 #include "common/small_vector.h"
 
 #include "common/hash.h"
+#include "common/u64_map.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/passes/expression_elimination.h"
 #include "shader_recompiler/ir/program.h"
@@ -54,6 +54,7 @@ struct CommonOp {
 struct PhiScc {
     bool queued{};
     bool dead{};
+    u32 group{};
     u64 hash{};
     InstList phis;
 
@@ -222,15 +223,32 @@ struct PhiSccFinder {
         u32 lowlink{std::numeric_limits<u32>::max()};
         bool on_stack{};
     };
-    std::unordered_map<IR::Inst*, NodeInfo> nodes;
+    /// By the number each phi has in its scc_index until the components are known
+    std::vector<NodeInfo> nodes;
     InstList stack;
     std::vector<PhiScc> sccs;
     u32 index_counter{0};
 
-    explicit PhiSccFinder(std::span<IR::Inst*> all_phis) {
-        nodes.reserve(all_phis.size());
+    explicit PhiSccFinder(std::vector<IR::Inst*>& all_phis) {
+        for (u32 i = 0; i < all_phis.size(); i++) {
+            all_phis[i]->scc_index = i;
+        }
+        // Those that only others lead to
+        for (size_t i = 0; i < all_phis.size(); i++) {
+            for (size_t j = 0; j < all_phis[i]->NumArgs(); j++) {
+                IR::Inst* const arg = all_phis[i]->Arg(j).TryInst();
+                if (!arg || arg->GetOpcode() != IR::Opcode::Phi ||
+                    (arg->scc_index < all_phis.size() && all_phis[arg->scc_index] == arg)) {
+                    continue;
+                }
+                arg->scc_index = static_cast<u32>(all_phis.size());
+                all_phis.push_back(arg);
+            }
+        }
+        nodes.resize(all_phis.size());
+        sccs.reserve(all_phis.size());
         for (IR::Inst* phi : all_phis) {
-            if (nodes[phi].index == std::numeric_limits<u32>::max()) {
+            if (nodes[phi->scc_index].index == std::numeric_limits<u32>::max()) {
                 StrongConnect(phi);
             }
         }
@@ -257,11 +275,11 @@ private:
             dfs.emplace_back(phi, 0);
         };
 
-        push_phi(root, nodes[root]);
+        push_phi(root, nodes[root->scc_index]);
 
         while (!dfs.empty()) {
             auto& [phi, arg_idx] = dfs.back();
-            Shader::Optimization::PhiSccFinder::NodeInfo& info = nodes[phi];
+            Shader::Optimization::PhiSccFinder::NodeInfo& info = nodes[phi->scc_index];
             bool pushed_child = false;
 
             for (; arg_idx < phi->NumArgs(); arg_idx++) {
@@ -273,7 +291,7 @@ private:
                     continue;
                 }
 
-                Shader::Optimization::PhiSccFinder::NodeInfo& arg_info = nodes[arg];
+                Shader::Optimization::PhiSccFinder::NodeInfo& arg_info = nodes[arg->scc_index];
                 if (arg_info.index == std::numeric_limits<u32>::max()) {
                     arg_idx++;
                     push_phi(arg, arg_info);
@@ -293,14 +311,15 @@ private:
                 do {
                     w = stack.back();
                     stack.pop_back();
-                    nodes[w].on_stack = false;
+                    nodes[w->scc_index].on_stack = false;
                     scc.phis.push_back(w);
                 } while (w != phi);
             }
 
             dfs.pop_back();
             if (!dfs.empty()) {
-                Shader::Optimization::PhiSccFinder::NodeInfo& parent_info = nodes[dfs.back().phi];
+                Shader::Optimization::PhiSccFinder::NodeInfo& parent_info =
+                    nodes[dfs.back().phi->scc_index];
                 parent_info.lowlink = std::min(parent_info.lowlink, info.lowlink);
             }
         }
@@ -344,17 +363,32 @@ static void DeduplicateSccs(std::vector<PhiScc>& sccs) {
         Common::SmallVector<u32, 4> sccs;
         bool queued{};
     };
-    std::unordered_map<u64, SccGroup, std::identity> scc_groups;
+    if (sccs.empty()) {
+        return;
+    }
+    std::vector<SccGroup> scc_groups;
+    scc_groups.reserve(sccs.size());
+    u64_map_t group_of_hash;
+    ASSERT(u64_map_init(&group_of_hash, sizeof(u32), sccs.size()));
     for (size_t scc_idx = 0; scc_idx < sccs.size(); ++scc_idx) {
         Shader::Optimization::PhiScc& scc = sccs[scc_idx];
         scc.ComputeStructureHash();
-        scc_groups[scc.hash].sccs.emplace_back(scc_idx);
+        bool is_new;
+        u32* const group = static_cast<u32*>(u64_map_insert(&group_of_hash, scc.hash, &is_new));
+        ASSERT(group);
+        if (is_new) {
+            *group = static_cast<u32>(scc_groups.size());
+            scc_groups.emplace_back();
+        }
+        scc.group = *group;
+        scc_groups[scc.group].sccs.emplace_back(scc_idx);
     }
+    u64_map_free(&group_of_hash);
 
     std::vector<SccGroup*> worklist;
     worklist.reserve(scc_groups.size());
     for (Shader::Optimization::PhiScc const& scc : sccs) {
-        SccGroup& group = scc_groups.at(scc.hash);
+        SccGroup& group = scc_groups[scc.group];
         if (group.sccs.size() > 1 && !std::exchange(group.queued, true)) {
             worklist.push_back(&group);
         }
@@ -389,7 +423,7 @@ static void DeduplicateSccs(std::vector<PhiScc>& sccs) {
                                 continue;
                             }
                             Shader::Optimization::PhiScc& user_scc = sccs[user->scc_index];
-                            SccGroup& user_group = scc_groups[user_scc.hash];
+                            SccGroup& user_group = scc_groups[user_scc.group];
                             if (!std::exchange(user_group.queued, true)) {
                                 worklist.push_back(&user_group);
                             }
@@ -408,6 +442,7 @@ static void DeduplicateSccs(std::vector<PhiScc>& sccs) {
 
 void PhiSimplificationPass(IR::Program& program) {
     std::vector<IR::Inst*> all_phis;
+    all_phis.reserve(256);
     for (IR::Block* block : program.blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (inst.GetOpcode() != IR::Opcode::Phi) {

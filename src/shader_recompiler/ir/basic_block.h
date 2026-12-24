@@ -136,8 +136,8 @@ public:
     InstructionList instructions;
 
     Block* immediate_dominator{};
-    std::vector<Block*> dominance_frontiers;
     u32 po_index{};
+    u32 mark{}; // the last walk that was here (InstPool::NewMark)
 
     Common::SmallVector<Block*, 4> imm_predecessors;
     Common::SmallVector<Block*, 2> imm_successors;

@@ -14,7 +14,6 @@ void SsaRepairPass(IR::Program& program) {
     // Compute dominance on the current CFG
     std::vector<Shader::IR::Block*>& post_order = program.post_order_blocks;
     IR::ComputeDominators(post_order);
-    IR::ComputeDominanceFrontiers(post_order);
 
     Common::SmallVector<IR::Use, 2> invalid_uses;
     for (IR::Block* block : post_order) {

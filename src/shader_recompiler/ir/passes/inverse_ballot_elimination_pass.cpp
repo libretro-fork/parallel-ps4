@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <limits>
-#include <unordered_map>
-#include <vector>
 
+#include "common/small_vector.h"
+#include "common/u64_map.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/passes/expression_elimination.h"
 #include "shader_recompiler/ir/program.h"
@@ -60,7 +60,7 @@ static void TrySimplifyInst(IR::Inst& inst) {
 }
 
 void InverseBallotEliminationPass(IR::Program& program) {
-    std::vector<IR::Inst*> worklist;
+    Common::SmallVector<IR::Inst*, 128> worklist;
     for (IR::Block* const block : program.blocks) {
         RunLocalCSE(block);
         for (IR::Inst& inst : block->Instructions()) {
@@ -71,7 +71,12 @@ void InverseBallotEliminationPass(IR::Program& program) {
             worklist.push_back(&inst);
         }
     }
-    std::unordered_map<IR::Inst*, IR::Value> inst_map;
+    if (worklist.empty()) {
+        return;
+    }
+    // What the inverse ballot of an instruction is, as an IR::Value
+    u64_map_t inst_map;
+    ASSERT(u64_map_init(&inst_map, sizeof(IR::Value), worklist.size() * 2));
     while (!worklist.empty()) {
         IR::Inst* const inst = worklist.back();
         worklist.pop_back();
@@ -116,7 +121,10 @@ void InverseBallotEliminationPass(IR::Program& program) {
             continue;
         }
 
-        auto [it, is_new] = inst_map.try_emplace(prod);
+        bool is_new;
+        void* const slot = u64_map_insert(&inst_map, reinterpret_cast<uintptr_t>(prod), &is_new);
+        ASSERT(slot);
+        IR::Value& inverse = *static_cast<IR::Value*>(slot);
         if (is_new) {
             auto insert_point = IR::Block::InstructionList::s_iterator_to(*prod);
             IR::IREmitter ir{*block, insert_point};
@@ -131,31 +139,31 @@ void InverseBallotEliminationPass(IR::Program& program) {
                     worklist.push_back(new_arg.Inst());
                     new_phi->AddPhiOperand(phi_block, new_arg);
                 }
-                it->second = IR::Value{new_phi};
+                inverse = IR::Value{new_phi};
             } else if (prod->GetOpcode() == IR::Opcode::SelectU64) {
                 const IR::U1 a = ir.InverseBallot(IR::U64{prod->Arg(1)});
                 worklist.push_back(a.Inst());
                 const IR::U1 b = ir.InverseBallot(IR::U64{prod->Arg(2)});
                 worklist.push_back(b.Inst());
-                it->second = ir.Select(IR::U1{prod->Arg(0)}, a, b);
+                inverse = ir.Select(IR::U1{prod->Arg(0)}, a, b);
             } else {
                 const IR::U1 a = ir.InverseBallot(IR::U64{prod->Arg(0)});
                 worklist.push_back(a.Inst());
 
                 if (prod->GetOpcode() == IR::Opcode::BitwiseNot64) {
-                    it->second = ir.LogicalNot(a);
+                    inverse = ir.LogicalNot(a);
                 } else {
                     const IR::U1 b = ir.InverseBallot(IR::U64{prod->Arg(1)});
                     worklist.push_back(b.Inst());
                     switch (prod->GetOpcode()) {
                     case IR::Opcode::BitwiseAnd64:
-                        it->second = ir.LogicalAnd(a, b);
+                        inverse = ir.LogicalAnd(a, b);
                         break;
                     case IR::Opcode::BitwiseOr64:
-                        it->second = ir.LogicalOr(a, b);
+                        inverse = ir.LogicalOr(a, b);
                         break;
                     case IR::Opcode::BitwiseXor64:
-                        it->second = ir.LogicalXor(a, b);
+                        inverse = ir.LogicalXor(a, b);
                         break;
                     default:
                         break;
@@ -167,10 +175,11 @@ void InverseBallotEliminationPass(IR::Program& program) {
         const IR::UseCopy uses = prod->CopyUses();
         for (auto [user, operand] : uses) {
             if (user->GetOpcode() == IR::Opcode::InverseBallot) {
-                user->ReplaceUsesWithAndRemove(it->second);
+                user->ReplaceUsesWithAndRemove(inverse);
             }
         }
     }
+    u64_map_free(&inst_map);
 }
 
 } // namespace Shader::Optimization

@@ -8,6 +8,7 @@
 
 namespace Shader::IR {
 
-BlockList PostOrder(Block* const first_block);
+/// Fills @post_order_blocks with the blocks @first_block leads to, each after those it leads to
+void PostOrder(Block* first_block, BlockList& post_order_blocks);
 
 } // namespace Shader::IR

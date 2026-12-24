@@ -23,26 +23,19 @@ static_assert(static_cast<u32>(IR::Condition::False) == GCN_COND_FALSE &&
               static_cast<u32>(IR::Condition::Execz) == GCN_COND_EXECZ &&
               static_cast<u32>(IR::Condition::Execnz) == GCN_COND_EXECNZ);
 
-IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
-    size_t num_syntax_blocks{};
-    for (const auto& [_, type] : syntax_list) {
-        if (type == IR::AbstractSyntaxNode::Type::Block) {
-            ++num_syntax_blocks;
-        }
-    }
-    IR::BlockList blocks{};
-    blocks.reserve(num_syntax_blocks);
+void GenerateBlocks(const IR::AbstractSyntaxList& syntax_list, IR::BlockList& blocks) {
+    blocks.clear();
     for (const auto& [data, type] : syntax_list) {
         if (type == IR::AbstractSyntaxNode::Type::Block) {
             blocks.push_back(data.block);
         }
     }
-    return blocks;
 }
 
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runtime_info,
                           const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
+    program.blocks.reserve(pools.gcn_cfg.num_blocks);
     for (gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
         const u32 start = block->begin_index;
         const u32 size = block->end_index - start + 1;
@@ -65,7 +58,8 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runti
             ir_block->AddBranch(false_block);
         }
     }
-    program.post_order_blocks = Shader::IR::PostOrder(program.blocks.front());
+    program.post_order_blocks.reserve(program.blocks.size());
+    Shader::IR::PostOrder(program.blocks.front(), program.post_order_blocks);
 }
 
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
@@ -150,8 +144,8 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
 
     // Structurize control flow graph and create program.
     program.syntax_list = Shader::Gcn::BuildASL(pools);
-    program.blocks = GenerateBlocks(program.syntax_list);
-    program.post_order_blocks = Shader::IR::PostOrder(program.syntax_list.front().data.block);
+    GenerateBlocks(program.syntax_list, program.blocks);
+    Shader::IR::PostOrder(program.syntax_list.front().data.block, program.post_order_blocks);
 
     // Run optimization passes on structured graph
     Shader::Optimization::SsaRepairPass(program);
