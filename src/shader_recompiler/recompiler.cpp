@@ -108,7 +108,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     Common::SmallVector<Shader::Optimization::ResourceDiscovery, 32> resources =
         Shader::Optimization::ResourceDiscoverPass(program, profile);
-    Shader::Optimization::FlattenExtendedUserdataPass(program);
+    Shader::Optimization::FlattenExtendedUserdataPass(program, pools.srt);
     if (info.snapshot && info.snapshot->discover_only) {
         // The walker is made: all a discovery is for (GuestSnapshot), unless the shader reads
         // nothing a snapshot would hold beyond the user data the discovery already has. Then

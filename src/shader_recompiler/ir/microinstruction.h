@@ -200,6 +200,7 @@ public:
     void Invalidate();
     void ClearArgs();
 
+    /// What a pass numbers an instruction with: good within the pass
     u32 scc_index{};
 
 private:

@@ -1,20 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <algorithm>
 #include <array>
 #include <cstring>
-#include <unordered_map>
 #include <encodings/xxh3.h>
 #include <memmap.h>
-#include <queue>
 #include "common/arch.h"
-#include "common/flat_map.h"
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/run_once.h"
 #include "common/signal_context.h"
+#include "common/small_vector.h"
 #include "common/string_util.h"
 #include "common/x64_decode.h"
 #include "common/x64_emit.h"
@@ -23,10 +20,11 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
+#include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/srt.h"
+#include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/reg.h"
-#include "shader_recompiler/ir/srt_gvn_table.h"
 #include "shader_recompiler/ir/value.h"
 
 // The libretro core on aarch64 emits the same x86-64 walkers, which srt_walker_interpreter.cpp
@@ -161,14 +159,15 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
         x64_operands(&instruction, operands);
     }
 
-    ASSERT(len != 0 && instruction.mnemonic == X64_MN_MOV &&
+    ASSERT(len != 0 &&
+           (instruction.mnemonic == X64_MN_MOV || instruction.mnemonic == X64_MN_VMOVUPS) &&
            operands[0].type == X64_OPERAND_REGISTER && operands[1].type == X64_OPERAND_MEMORY);
 
-    const size_t patch_size = 3;
+    size_t patch_size = 3;
     u8* code_patch = const_cast<u8*>(reinterpret_cast<const u8*>(code));
 
-    // We can only encounter rdi or r10d as the first operand in a
-    // fault memory access for SRT walker.
+    // What a walker reads tables into (srt_program.c, and r10d alone in walkers kept from
+    // before it)
     switch (operands[0].reg) {
     case X64_REG_RDI:
         // mov rdi, [rdi + (off_dw << 2)] -> xor rdi, rdi
@@ -176,6 +175,15 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
         code_patch[1] = 0x31;
         code_patch[2] = 0xFF;
         break;
+    case X64_REG_XMM0:
+        // vmovups xmm0, [rdi + (off_dw << 2)] -> vxorps xmm0, xmm0, xmm0
+        code_patch[0] = 0xC5;
+        code_patch[1] = 0xF8;
+        code_patch[2] = 0x57;
+        code_patch[3] = 0xC0;
+        patch_size = 4;
+        break;
+    case X64_REG_R10:
     case X64_REG_R10D:
         // mov r10d, [rdi + (off_dw << 2)] -> xor r10d, r10d
         code_patch[0] = 0x45;
@@ -197,539 +205,158 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     return true;
 }
 
-using namespace Shader;
-
-struct PassInfo {
-    struct PointerListCompare {
-        bool operator()(const IR::Value& a, const IR::Value& b) const {
-            // Keep order with the following criteria:
-            // 1. If immediate, sort by immediate value
-            // 2. If not immediate, sort by instruction order
-            // 3. Immediates come first, then instructions
-            if (a.IsImmediate() && b.IsImmediate()) {
-                return a.U32() < b.U32();
-            } else if (!a.IsImmediate() && !b.IsImmediate()) {
-                IR::Inst* a_inst = a.Inst();
-                IR::Inst* b_inst = b.Inst();
-                IR::Block* a_block = a_inst->GetParent();
-                IR::Block* b_block = b_inst->GetParent();
-                if (a_block != b_block) {
-                    return a_block < b_block; // Sort by block address
-                }
-
-                auto it = a_block->Instructions().iterator_to(*a_inst);
-                auto end = a_block->Instructions().end();
-                for (; it != end; ++it) {
-                    if (&*it == b_inst) {
-                        return true;
-                    }
-                }
-                return false;
-            } else {
-                return a.IsImmediate(); // Immediates come first
-            }
-        }
-    };
-
-    // map offset to inst
-    using PtrUserList = Common::FlatMap<IR::Value, Shader::IR::Inst*, 8, PointerListCompare>;
-
-    Optimization::SrtGvnTable gvn_table;
-    // keys are GetUserData, ReadConst or ReadConstBuffer instructions that are used as pointers
-    std::unordered_map<IR::Inst*, PtrUserList> pointer_uses;
-    // GetUserData instructions corresponding to sgpr_base of SRT roots
-    Common::FlatMap<IR::ScalarReg, IR::Inst*, 1> srt_roots;
-
-    // pick a single inst for a given value number
-    std::unordered_map<u32, IR::Inst*> vn_to_inst;
-
-    // Bumped during codegen to assign offsets to readconsts
-    u16 dst_off_dw;
-
-    PtrUserList* GetUsesAsPointer(IR::Inst* inst) {
-        auto it = pointer_uses.find(inst);
-        if (it != pointer_uses.end()) {
-            return &it->second;
-        }
-        return nullptr;
-    }
-
-    // Return a single instruction that this instruction is identical to, according
-    // to value number
-    // The "original" is arbitrary. Here it's the first instruction found for a given value number
-    IR::Inst* DeduplicateInstruction(IR::Inst* inst) {
-        auto it = vn_to_inst.try_emplace(gvn_table.GetValueNumber(inst), inst);
-        return it.first->second;
-    }
-};
 } // namespace
 
 namespace Shader::Optimization {
 
 namespace {
 
-static inline u16 GetFlatbufOffset(const IR::Inst* inst) {
-    if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-        Shader::IR::BufferInstInfo inst_info = inst->Flags<IR::BufferInstInfo>();
-        return inst_info.flatbuf_off_dw;
-    }
-    if (inst->GetOpcode() == IR::Opcode::ReadConst) {
-        return inst->Flags<u16>();
-    }
-    UNREACHABLE_MSG("Instruction not supported");
-}
-
-static inline void SetFlatbufOffset(IR::Inst* inst, u16 offset) {
-    if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-        Shader::IR::BufferInstInfo inst_info = inst->Flags<IR::BufferInstInfo>();
-        inst_info.flatbuf_off_dw.Assign(offset);
-        inst->SetFlags(inst_info);
-        return;
-    }
-    if (inst->GetOpcode() == IR::Opcode::ReadConst) {
-        inst->SetFlags(offset);
-        return;
-    }
-    UNREACHABLE_MSG("Instruction not supported");
-}
-
-static bool ComputeOffset(x64_code_t* c, int reg, PassInfo& pass_info, const IR::Value& off_dw);
-
-#define ABORT_ON_FAILURE(expr)                                                                     \
-    if (!(expr)) {                                                                                 \
-        return false;                                                                              \
-    }
-
-#define POP_ABORT_ON_FAILURE(expr)                                                                 \
-    if (!(expr)) {                                                                                 \
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);                                                    \
-        return false;                                                                              \
-    }
-
-static bool EmitComputeOffsetIAdd32(x64_code_t* c, int reg, PassInfo& pass_info, IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_ri(c, X64_ADD, 32, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_alu_ri(c, X64_ADD, 32, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_ADD, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetISub32(x64_code_t* c, int reg, PassInfo& pass_info, IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_neg(c, 32, reg);
-        x64_alu_ri(c, X64_ADD, 32, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_alu_ri(c, X64_SUB, 32, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_neg(c, 32, reg);
-        x64_alu_rm(c, X64_ADD, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetIMul32(x64_code_t* c, int reg, PassInfo& pass_info, IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_imul_rri(c, 32, reg, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_imul_rri(c, 32, reg, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_imul_rm(c, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetShiftLeftLogical32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                                IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_shift_ri(c, X64_SHL, 32, reg, static_cast<u8>(inst->Arg(0).U32()));
-        x64_mov_rr(c, 32, X64_RCX, reg);
-        x64_mov_ri(c, 32, reg, inst->Arg(0).U32());
-        x64_shift_rcl(c, X64_SHL, 32, reg);
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_shift_ri(c, X64_SHL, 32, reg, static_cast<u8>(inst->Arg(1).U32()));
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_pop(c, X64_RCX);
-        x64_shift_rcl(c, X64_SHL, 32, reg);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetShiftRightLogical32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                                 IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_mov_rr(c, 32, X64_RCX, reg);
-        x64_mov_ri(c, 32, reg, inst->Arg(0).U32());
-        x64_shift_rcl(c, X64_SHR, 32, reg);
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_shift_ri(c, X64_SHR, 32, reg, static_cast<u8>(inst->Arg(1).U32()));
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_pop(c, X64_RCX);
-        x64_shift_rcl(c, X64_SHR, 32, reg);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetBitwiseAnd32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                          IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_ri(c, X64_AND, 32, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_alu_ri(c, X64_AND, 32, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_AND, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetBitwiseOr32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                         IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_ri(c, X64_OR, 32, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_alu_ri(c, X64_OR, 32, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_OR, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetBitwiseXor32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                          IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_ri(c, X64_XOR, 32, reg, inst->Arg(0).U32());
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_alu_ri(c, X64_XOR, 32, reg, inst->Arg(1).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_XOR, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetBitwiseNot32(x64_code_t* c, int reg, PassInfo& pass_info,
-                                          IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-    x64_not(c, 32, reg);
-    return true;
-}
-
-static bool EmitComputeOffsetUMin32(x64_code_t* c, int reg, PassInfo& pass_info, IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_mov_ri(c, 32, X64_RCX, inst->Arg(0).U32());
-        x64_alu_rr(c, X64_CMP, 32, reg, X64_RCX);
-        x64_cmov_rr(c, X64_CC_A, 32, reg, X64_RCX);
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_mov_ri(c, 32, X64_RCX, inst->Arg(1).U32());
-        x64_alu_rr(c, X64_CMP, 32, reg, X64_RCX);
-        x64_cmov_rr(c, X64_CC_A, 32, reg, X64_RCX);
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_CMP, 32, reg, x64_m(X64_RSP, 0));
-        x64_cmov_rm(c, X64_CC_A, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetUMax32(x64_code_t* c, int reg, PassInfo& pass_info, IR::Inst* inst) {
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_mov_ri(c, 32, X64_RCX, inst->Arg(0).U32());
-        x64_alu_rr(c, X64_CMP, 32, reg, X64_RCX);
-        x64_cmov_rr(c, X64_CC_B, 32, reg, X64_RCX);
-    } else if (inst->Arg(1).IsImmediate()) {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_mov_ri(c, 32, X64_RCX, inst->Arg(1).U32());
-        x64_alu_rr(c, X64_CMP, 32, reg, X64_RCX);
-        x64_cmov_rr(c, X64_CC_B, 32, reg, X64_RCX);
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-        x64_push(c, reg);
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_alu_rm(c, X64_CMP, 32, reg, x64_m(X64_RSP, 0));
-        x64_cmov_rm(c, X64_CC_B, 32, reg, x64_m(X64_RSP, 0));
-        x64_alu_ri(c, X64_ADD, 64, X64_RSP, 8);
-    }
-    return true;
-}
-
-static bool EmitComputeOffsetBitFieldUExtract(x64_code_t* c, int reg, PassInfo& pass_info,
-                                              IR::Inst* inst) {
-    // We asume that the count is always less than 32, Is this correct?
-    ASSERT(!inst->AreAllArgsImmediates());
-    if (inst->Arg(0).IsImmediate()) {
-        x64_mov_ri(c, 32, reg, inst->Arg(0).U32());
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(0)));
-    }
-    bool in_stack = false;
-    if (inst->Arg(1).IsImmediate()) {
-        x64_shift_ri(c, X64_SHR, 32, reg, static_cast<u8>(inst->Arg(1).U32()));
-    } else {
-        x64_push(c, reg);
-        in_stack = true;
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        x64_mov_rr(c, 32, X64_RCX, reg);
-        x64_shift_mcl(c, X64_SHR, 32, x64_m(X64_RSP, 0));
-    }
-    if (inst->Arg(2).IsImmediate()) {
-        if (in_stack) {
-            x64_pop(c, reg);
-        }
-        x64_alu_ri(c, X64_AND, 32, reg, (1U << inst->Arg(2).U32()) - 1);
-    } else {
-        if (!in_stack) {
-            x64_push(c, reg);
-        }
-        POP_ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(2)));
-        x64_mov_rr(c, 32, X64_RCX, reg);
-        x64_mov_ri(c, 32, X64_RDX, 1);
-        x64_shift_rcl(c, X64_SHL, 32, X64_RDX);
-        x64_dec(c, 32, X64_RDX);
-        x64_alu_mr(c, X64_AND, 32, x64_m(X64_RSP, 0), X64_RDX);
-        x64_pop(c, reg);
-    }
-    return true;
-}
-
-static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
-    switch (inst->GetOpcode()) {
-    case IR::Opcode::GetUserData:
-    case IR::Opcode::ReadConst:
-    case IR::Opcode::ReadConstBuffer:
-    case IR::Opcode::IAdd32:
-    case IR::Opcode::ISub32:
-    case IR::Opcode::IMul32:
-    case IR::Opcode::ShiftLeftLogical32:
-    case IR::Opcode::ShiftRightLogical32:
-    case IR::Opcode::BitwiseAnd32:
-    case IR::Opcode::BitwiseOr32:
-    case IR::Opcode::BitwiseXor32:
-    case IR::Opcode::BitwiseNot32:
-    case IR::Opcode::UMin32:
-    case IR::Opcode::UMax32:
-    case IR::Opcode::BitFieldUExtract:
-        return true;
-    default:
+static bool IsReadConstSource(const IR::Value base) {
+    IR::Inst* inst = base.TryInst();
+    if (!inst) {
         return false;
     }
+    return inst->GetOpcode() == IR::Opcode::GetUserData ||
+           inst->GetOpcode() == IR::Opcode::ReadConst ||
+           inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
 }
 
-static bool ComputeOffset(x64_code_t* c, int reg, PassInfo& pass_info, const IR::Value& off_dw) {
-    ASSERT(reg != X64_RCX && reg != X64_RDX);
-    IR::Inst* inst = off_dw.Inst();
-    switch (inst->GetOpcode()) {
-    case IR::Opcode::GetUserData:
-        x64_mov_rm(c, 32, reg, x64_m(X64_RSI, (static_cast<u32>(inst->Arg(0).ScalarReg()) << 2)));
-        return true;
-    case IR::Opcode::ReadConst:
-    case IR::Opcode::ReadConstBuffer:
-        if (u16 offset = GetFlatbufOffset(pass_info.DeduplicateInstruction(inst)); offset != 0) {
-            x64_mov_rm(c, 32, reg, x64_m(X64_RSI, (offset << 2)));
-            return true;
-        }
-        return false;
-    case IR::Opcode::IAdd32:
-        ABORT_ON_FAILURE(EmitComputeOffsetIAdd32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::ISub32:
-        ABORT_ON_FAILURE(EmitComputeOffsetISub32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::IMul32:
-        ABORT_ON_FAILURE(EmitComputeOffsetIMul32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::ShiftLeftLogical32:
-        ABORT_ON_FAILURE(EmitComputeOffsetShiftLeftLogical32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::ShiftRightLogical32:
-        ABORT_ON_FAILURE(EmitComputeOffsetShiftRightLogical32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::BitwiseAnd32:
-        ABORT_ON_FAILURE(EmitComputeOffsetBitwiseAnd32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::BitwiseOr32:
-        ABORT_ON_FAILURE(EmitComputeOffsetBitwiseOr32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::BitwiseXor32:
-        ABORT_ON_FAILURE(EmitComputeOffsetBitwiseXor32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::BitwiseNot32:
-        ABORT_ON_FAILURE(EmitComputeOffsetBitwiseNot32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::UMin32:
-        ABORT_ON_FAILURE(EmitComputeOffsetUMin32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::UMax32:
-        ABORT_ON_FAILURE(EmitComputeOffsetUMax32(c, reg, pass_info, inst));
-        return true;
-    case IR::Opcode::BitFieldUExtract:
-        ABORT_ON_FAILURE(EmitComputeOffsetBitFieldUExtract(c, reg, pass_info, inst));
-        return true;
-    default:
-        LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, %.*s",
-                  static_cast<int>((Shader::IR::NameOf(inst->GetOpcode())).size()),
-                  (Shader::IR::NameOf(inst->GetOpcode())).data());
-        return false;
-    }
-}
+// What the walker reads is described to it (srt_program.h) from the instructions that read it
+class Flattener {
+public:
+    Flattener(srt_program_t& srt_, IR::InstPool& pool)
+        : srt{srt_}, numbered{pool.NewMark()}, listed{pool.NewMark()} {}
 
-static inline bool PushPtr(x64_code_t* c, PassInfo& pass_info, const IR::Value& off_dw) {
-    x64_push(c, X64_RDI);
-    if (off_dw.IsImmediate()) {
-        x64_mov_rm(c, 64, X64_RDI, x64_m(X64_RDI, (off_dw.U32() << 2)));
-    } else {
-        ABORT_ON_FAILURE(ComputeOffset(c, X64_R10, pass_info, off_dw));
-        x64_shift_ri(c, X64_SHL, 32, X64_R10, static_cast<u8>(2));
-        x64_mov_rr(c, 32, X64_R10, X64_R10);
-        x64_mov_rm(c, 64, X64_RDI, x64_mi(X64_RDI, X64_R10, 1, 0));
-    }
-    x64_mov_ri(c, 64, X64_R10, 0xFFFFFFFFFFFFULL);
-    x64_alu_rr(c, X64_AND, 64, X64_RDI, X64_R10);
-    return true;
-}
-
-// The table @use_list's values are read from, null (a pointer the game left at 0) made the
-// zeroes (rdx: SrtZeroes()) when every read from it is at a fixed offset within them, so that
-// its values and those of tables below it read 0 with no fault, as a PS4 reads them. A table read
-// at a computed offset, or far into it, is left to the fault handler.
-static void GuardNullTable(x64_code_t* c, const PassInfo::PtrUserList& use_list) {
-    u64 end = 0;
-    for (const auto [src_off_dw, use] : use_list) {
-        if (!src_off_dw.IsImmediate()) {
-            return;
-        }
-        // A 64-bit read of a pointer at most
-        end = std::max<u64>(end, (static_cast<u64>(src_off_dw.U32()) << 2) + 8);
-    }
-    if (end > SrtZeroBytes) {
-        return;
-    }
-    x64_alu_ri(c, X64_CMP, 64, X64_RDI, 1);
-    x64_cmov_rr(c, X64_CC_B, 64, X64_RDI, X64_RDX);
-}
-
-static inline void PopPtr(x64_code_t* c) {
-    x64_pop(c, X64_RDI);
-}
-
-static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& pass_info,
-                         x64_code_t* c) {
-    if (subtree->GetOpcode() == IR::Opcode::ReadConst && subtree->Flags<u16>() == 0 ||
-        subtree->GetOpcode() == IR::Opcode::ReadConstBuffer &&
-            subtree->Flags<IR::BufferInstInfo>().flatbuf_off_dw == 0) {
-        return;
+    /// The node of the ReadConst or ReadConstBuffer @inst, whose place in the flat buffer it is
+    /// given later (SetFlatbufOffsets)
+    void AddRead(IR::Inst* inst) {
+        static_cast<void>(FromInst(inst));
+        List(inst);
     }
 
-    if (!PushPtr(c, pass_info, off_dw)) {
-        LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
-        return;
-    }
-    PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
-    ASSERT(use_list);
-    GuardNullTable(c, *use_list);
-
-    // First copy all the src data from this tree level
-    // That way, all data that was contiguous in the guest SRT is also contiguous in the
-    // flattened buffer.
-    // TODO src and dst are contiguous. Optimize with wider loads/stores
-    // TODO if this subtree is dynamically indexed, don't compact it (keep it sparse)
-    for (auto [src_off_dw, use] : *use_list) {
-        if (src_off_dw.IsImmediate()) {
-            x64_mov_rm(c, 32, X64_R10, x64_m(X64_RDI, (src_off_dw.U32() << 2)));
-        } else {
-            if (!ComputeOffset(c, X64_R10, pass_info, src_off_dw)) {
-                LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
-                continue;
+    void SetFlatbufOffsets() {
+        for (IR::Inst* const inst : reads) {
+            const u16 offset = static_cast<u16>(srt_program_slot(&srt, inst->scc_index));
+            if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
+                Shader::IR::BufferInstInfo inst_info = inst->Flags<IR::BufferInstInfo>();
+                inst_info.flatbuf_off_dw.Assign(offset);
+                inst->SetFlags(inst_info);
+            } else {
+                inst->SetFlags(offset);
             }
-            x64_shift_ri(c, X64_SHL, 32, X64_R10, static_cast<u8>(2));
-            x64_mov_rr(c, 32, X64_R10, X64_R10);
-            x64_mov_rm(c, 32, X64_R10, x64_mi(X64_RDI, X64_R10, 1, 0));
-        }
-        x64_mov_mr(c, 32, x64_m(X64_RSI, (pass_info.dst_off_dw << 2)), X64_R10);
-
-        SetFlatbufOffset(use, pass_info.dst_off_dw);
-        pass_info.dst_off_dw++;
-    }
-
-    // Then visit any children used as pointers
-    for (const auto [src_off_dw, use] : *use_list) {
-        if (pass_info.GetUsesAsPointer(use)) {
-            VisitPointer(src_off_dw, use, pass_info, c);
         }
     }
 
-    PopPtr(c);
-}
+private:
+    void List(IR::Inst* inst) {
+        if (inst->Mark(listed)) {
+            reads.push_back(inst);
+        }
+    }
 
-static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
+    srt_arg_t Add(srt_op_t op, std::initializer_list<srt_arg_t> args) {
+        const srt_arg_t node =
+            srt_program_add(&srt, op, args.begin(), static_cast<unsigned>(args.size()));
+        ASSERT_MSG(!node.is_node || node.value != 0, "Out of memory for a shader's tables");
+        return node;
+    }
+
+    srt_arg_t FromValue(const IR::Value& value) {
+        if (IR::Inst* const inst = value.TryInst()) {
+            return FromInst(inst);
+        }
+        return value.Type() == IR::Type::U32 ? srt_arg_t{value.U32(), 0} : Add(SRT_OPAQUE, {});
+    }
+
+    srt_arg_t FromInst(IR::Inst* inst) {
+        if (inst->IsMarked(numbered) || inst->IsMarked(listed)) {
+            return {inst->scc_index, 1};
+        }
+        const srt_arg_t node = Make(inst);
+        if (node.is_node) {
+            inst->Mark(numbered);
+            inst->scc_index = node.value;
+        }
+        if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
+            // Perhaps one of the shader's constants, that an offset is worked out from
+            List(inst);
+        }
+        return node;
+    }
+
+    srt_arg_t FromArgs(srt_op_t op, const IR::Inst* inst) {
+        const srt_arg_t a = FromValue(inst->Arg(0));
+        switch (inst->NumArgs()) {
+        case 1:
+            return Add(op, {a});
+        case 2:
+            return Add(op, {a, FromValue(inst->Arg(1))});
+        default:
+            const srt_arg_t b = FromValue(inst->Arg(1));
+            return Add(op, {a, b, FromValue(inst->Arg(2))});
+        }
+    }
+
+    srt_arg_t Make(IR::Inst* inst) {
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::GetUserData:
+            return Add(SRT_USER_DATA, {{static_cast<u32>(inst->Arg(0).ScalarReg()), 0}});
+        case IR::Opcode::ReadConst:
+        case IR::Opcode::ReadConstBuffer:
+            return MakeRead(inst);
+        case IR::Opcode::IAdd32:
+            return FromArgs(SRT_ADD, inst);
+        case IR::Opcode::ISub32:
+            return FromArgs(SRT_SUB, inst);
+        case IR::Opcode::IMul32:
+            return FromArgs(SRT_MUL, inst);
+        case IR::Opcode::ShiftLeftLogical32:
+            return FromArgs(SRT_SHL, inst);
+        case IR::Opcode::ShiftRightLogical32:
+            return FromArgs(SRT_SHR, inst);
+        case IR::Opcode::BitwiseAnd32:
+            return FromArgs(SRT_AND, inst);
+        case IR::Opcode::BitwiseOr32:
+            return FromArgs(SRT_OR, inst);
+        case IR::Opcode::BitwiseXor32:
+            return FromArgs(SRT_XOR, inst);
+        case IR::Opcode::BitwiseNot32:
+            return FromArgs(SRT_NOT, inst);
+        case IR::Opcode::UMin32:
+            return FromArgs(SRT_UMIN, inst);
+        case IR::Opcode::UMax32:
+            return FromArgs(SRT_UMAX, inst);
+        case IR::Opcode::BitFieldUExtract:
+            return FromArgs(SRT_UBFE, inst);
+        default:
+            return Add(SRT_OPAQUE, {});
+        }
+    }
+
+    srt_arg_t MakeRead(IR::Inst* inst) {
+        const IR::Inst* const base = inst->Arg(0).Inst();
+        const IR::Inst* const low = base->Arg(0).TryInst();
+        srt_arg_t pointer;
+        if (low && low->GetOpcode() == IR::Opcode::ReadFirstLane) {
+            pointer = Add(SRT_OPAQUE, {});
+        } else {
+            ASSERT_MSG(IsReadConstSource(base->Arg(0)),
+                       "ReadConst base low not from constant memory");
+            ASSERT_MSG(IsReadConstSource(base->Arg(1)),
+                       "ReadConst base high not from constant memory");
+            pointer = FromValue(base->Arg(0));
+        }
+        return Add(SRT_READ, {pointer, FromValue(inst->Arg(1))});
+    }
+
+    srt_program_t& srt;
+    u32 numbered; // Marks: its scc_index is its node; and it is in the list of reads as well
+    u32 listed;
+    Common::SmallVector<IR::Inst*, 64> reads;
+};
+
+static void GenerateSrtProgram(Info& info, srt_program_t& srt) {
     x64_code_t* c = SrtCode();
-
-    if (pass_info.srt_roots.empty()) {
-        return;
-    }
 
     // Register the signal handler for SRT walker, if not already registered
 #ifdef ARCH_X86_64
@@ -745,49 +372,31 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         signals->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
     }
 
+    ASSERT(info.srt_info.flattened_bufsize_dw == NUM_USER_DATA_REGS);
     const size_t walker_start = c->size;
-    info.srt_info.walker_func = reinterpret_cast<PFN_SrtWalker>(x64_curr(c));
-    pass_info.dst_off_dw = NUM_USER_DATA_REGS;
-    ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
-
-    for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
-        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
-    }
-
-    x64_ret(c);
+    const u8* const code = x64_curr(c);
+    const u32 end = srt_program_compile(&srt, c, NUM_USER_DATA_REGS, SrtZeroBytes);
     ASSERT_MSG(!c->error, "SRT walker code is too big");
+    if (end == NUM_USER_DATA_REGS) {
+        return;
+    }
+    const size_t size = c->size - walker_start;
 
-    info.srt_info.walker_func_size =
-        x64_curr(c) - reinterpret_cast<const u8*>(info.srt_info.walker_func);
+    info.srt_info.walker_func = reinterpret_cast<PFN_SrtWalker>(const_cast<u8*>(code));
+    info.srt_info.walker_func_size = size;
+    info.srt_info.flattened_bufsize_dw = end;
     // The walker as made, for the pipeline cache: the fault handler rewrites the code it runs
     // where a pointer was bad at that moment, and that rewrite must not be kept for later starts
-    {
-        const u8* const code = reinterpret_cast<const u8*>(info.srt_info.walker_func);
-        info.srt_walker_code.assign(code, code + info.srt_info.walker_func_size);
-    }
+    info.srt_walker_code.assign(code, code + size);
     // Another permutation's identical walker is used, and this copy is dropped
-    if (const u8* kept = FindOrKeepWalker(reinterpret_cast<const u8*>(info.srt_info.walker_func),
-                                          info.srt_info.walker_func_size)) {
+    if (const u8* kept = FindOrKeepWalker(code, size)) {
         c->size = walker_start;
         info.srt_info.walker_func = reinterpret_cast<PFN_SrtWalker>(const_cast<u8*>(kept));
     }
 
     if (emu_settings_get_dump_shaders()) {
-        DumpSrtProgram(info, reinterpret_cast<const u8*>(info.srt_info.walker_func),
-                       info.srt_info.walker_func_size);
+        DumpSrtProgram(info, reinterpret_cast<const u8*>(info.srt_info.walker_func), size);
     }
-
-    info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
-}
-
-static bool IsReadConstSource(const IR::Value base) {
-    IR::Inst* inst = base.TryInst();
-    if (!inst) {
-        return false;
-    }
-    return inst->GetOpcode() == IR::Opcode::GetUserData ||
-           inst->GetOpcode() == IR::Opcode::ReadConst ||
-           inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
 }
 
 void SimplifyReadConstAddressAdd(IR::Inst& inst) {
@@ -852,118 +461,30 @@ void SimplifyReadConstAddressAdd(IR::Inst& inst) {
 
 } // Anonymous namespace
 
-void FlattenExtendedUserdataPass(IR::Program& program) {
-    std::vector<Shader::IR::Block*>& post_order = program.post_order_blocks;
-    PassInfo pass_info;
+void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt) {
+    if (program.blocks.empty()) {
+        return;
+    }
+    ASSERT_MSG(srt_program_begin(&srt), "Out of memory for a shader's tables");
+    Flattener flattener{srt, *program.blocks.front()->inst_pool};
 
-    // traverse at end and assign offsets to duplicate readconsts, using
-    // vn_to_inst as the source
-    Common::SmallVector<IR::Inst*, 32> all_readconsts, visited;
-    std::queue<IR::Inst*> queue;
-
-    for (auto it = post_order.rbegin(); it != post_order.rend(); it++) {
-        IR::Block* block{*it};
-        for (IR::Inst& inst : *block) {
-            if (inst.GetOpcode() != IR::Opcode::ReadConst &&
-                inst.GetOpcode() != IR::Opcode::ReadConstBuffer) {
-                continue;
-            }
-
-            if (inst.GetOpcode() == IR::Opcode::ReadConstBuffer) {
+    const auto end = program.post_order_blocks.rend();
+    for (auto it = program.post_order_blocks.rbegin(); it != end; ++it) {
+        for (IR::Inst& inst : **it) {
+            if (inst.GetOpcode() == IR::Opcode::ReadConst) {
+                SimplifyReadConstAddressAdd(inst);
+                flattener.AddRead(&inst);
+            } else if (inst.GetOpcode() == IR::Opcode::ReadConstBuffer &&
+                       inst.Flags<IR::BufferInstInfo>().sharp_source) {
                 // Only flatten ReadConstBuffer if it was marked as a sharp source in the
                 // resource discovery pass
-                Shader::IR::BufferInstInfo inst_info = inst.Flags<IR::BufferInstInfo>();
-                if (!inst_info.sharp_source) {
-                    continue;
-                }
-            }
-
-            SimplifyReadConstAddressAdd(inst);
-
-            all_readconsts.push_back(&inst);
-
-            Shader::IR::Value offset = inst.Arg(1);
-            if (offset.IsImmediate()) {
-                continue;
-            }
-
-            queue.push(offset.Inst());
-            while (!queue.empty()) {
-                IR::Inst* inst{queue.front()};
-                queue.pop();
-
-                if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-                    Shader::IR::BufferInstInfo buffer_inst_info = inst->Flags<IR::BufferInstInfo>();
-                    if (!buffer_inst_info.sharp_source.Value()) {
-                        all_readconsts.push_back(inst);
-                        Shader::IR::Value offset = inst->Arg(1);
-                        if (!offset.IsImmediate()) {
-                            IR::Inst* arg_inst = offset.Inst();
-                            if (std::ranges::find(visited, arg_inst) == visited.end()) {
-                                visited.push_back(arg_inst);
-                                queue.push(arg_inst);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (inst->GetOpcode() == IR::Opcode::GetUserData ||
-                    inst->GetOpcode() == IR::Opcode::ReadConst ||
-                    !IsAllowedOffsetInstruction(inst)) {
-                    continue;
-                }
-                for (size_t arg = inst->NumArgs(); arg--;) {
-                    const IR::Value arg_value = inst->Arg(arg);
-                    if (arg_value.IsImmediate()) {
-                        continue;
-                    }
-                    IR::Inst* arg_inst = arg_value.Inst();
-                    if (std::ranges::find(visited, arg_inst) == visited.end()) {
-                        visited.push_back(arg_inst);
-                        queue.push(arg_inst);
-                    }
-                }
+                flattener.AddRead(&inst);
             }
         }
     }
 
-    for (Shader::IR::Inst* inst : all_readconsts) {
-        if (pass_info.DeduplicateInstruction(inst) != inst) {
-            // This is a duplicate of a readconst we've already visited
-            continue;
-        }
-
-        IR::Inst* base = inst->Arg(0).Inst();
-        if (IR::Inst* inst = base->Arg(0).TryInst();
-            inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
-            continue;
-        }
-        ASSERT_MSG(IsReadConstSource(base->Arg(0)), "ReadConst base low not from constant memory");
-        ASSERT_MSG(IsReadConstSource(base->Arg(1)), "ReadConst base high not from constant memory");
-
-        IR::Inst* ptr_lo = base->Arg(0).Inst();
-        ptr_lo = pass_info.DeduplicateInstruction(ptr_lo);
-
-        auto ptr_uses_kv = pass_info.pointer_uses.try_emplace(ptr_lo, PassInfo::PtrUserList{});
-        PassInfo::PtrUserList& user_list = ptr_uses_kv.first->second;
-
-        user_list[inst->Arg(1)] = inst;
-
-        if (ptr_lo->GetOpcode() == IR::Opcode::GetUserData) {
-            IR::ScalarReg ud_reg = ptr_lo->Arg(0).ScalarReg();
-            pass_info.srt_roots[ud_reg] = ptr_lo;
-        }
-    }
-
-    GenerateSrtProgram(program.info, pass_info);
-
-    // Assign offsets to duplicate readconsts
-    for (IR::Inst* readconst : all_readconsts) {
-        ASSERT(pass_info.vn_to_inst.contains(pass_info.gvn_table.GetValueNumber(readconst)));
-        IR::Inst* original = pass_info.DeduplicateInstruction(readconst);
-        SetFlatbufOffset(readconst, GetFlatbufOffset(original));
-    }
-
+    GenerateSrtProgram(program.info, srt);
+    flattener.SetFlatbufOffsets();
     program.info.RefreshFlatBuf();
 }
 
@@ -979,7 +500,7 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
 
 namespace Optimization {
 
-void FlattenExtendedUserdataPass(IR::Program& program) {
+void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt) {
     UNREACHABLE_MSG("FlattenExtendedUserdataPass unimplemented for target architecture.");
 }
 

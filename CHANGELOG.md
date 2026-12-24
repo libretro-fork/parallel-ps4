@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Shaders that read an image at coordinates a buffer load gave them, all four registers in order, read it somewhere else, or ended the emulator ("Mismatching types") where the image has three coordinates. The four coordinates are put back into the one vector they came from by then, and the operands of the load were taken for them. Found on made-up shaders: of 3,000, ten came out wrong with nothing said. Shaders kept from earlier versions are made again once, for this and the two below. Not run with a game yet.
+- The tables a shader's user data points to are read ahead of each draw by code made for that shader (the walker). It is C89 now (`srt_program.c`), and three faults in it are gone. Not run with a game yet.
+  - A pointer at an offset that could not be worked out left the stack out of step, and the walker returned to a wrong address.
+  - An offset with a bit field of variable width took the register that null tables are read through: a null pointer after it was read from an address near 0.
+  - `1 << x` as an offset was worked out as `1 << (x << 1)`.
+  - Beside those, values side by side in a table are copied four or two at a time, not one: the four dwords of a buffer's or a sampler's descriptor are one load and one store, those of an image's two. An offset read from a table that comes later is worked out too; what it led to was left out.
+- Translating a shader with buffers and images takes some 25% less time; the hash tables of the passes that look for its tables are gone.
 - Shaders the recompiler could not get through. Found by translating made-up compute shaders with branches from anywhere to anywhere: of 5,000, some 280 ended the emulator and 135 more kept it busy until memory ran out. All of them are translated now, and Vulkan's validator takes those looked at (3,000). Not run with a game yet.
   - **A loop in the code that nothing leads to** sent the recompiler round it for ever, taking more and more memory. Such a loop is what a compiler can leave behind where it dropped the way in. It is left out now, as single blocks out of reach already were (`gcn_cfg.c`).
   - **Two or more floats kept together over a branch** ended the emulator, "Phi node type F32x2", in the Vulkan renderer. It takes two half floats packed on either side of a branch, which the recompiler joins into one packing after it.

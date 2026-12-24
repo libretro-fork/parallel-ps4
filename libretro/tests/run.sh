@@ -763,6 +763,14 @@ for san in address,undefined thread; do
         src/shader_recompiler/frontend/gcn_cfg.c src/shader_recompiler/frontend/gcn_decode.c \
         src/shader_recompiler/frontend/gcn_format.c src/common/enum_names.c -o "$OUT/$name"
     "$OUT/$name"
+    # The walker of a shader's tables, run on made-up ones
+    name=srt_program_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc \
+        -isystem libretro/libretro-common/include libretro/tests/srt_program_test.c \
+        src/shader_recompiler/ir/passes/srt_program.c src/common/x64_emit.c \
+        src/common/x64_decode.c -o "$OUT/$name"
+    "$OUT/$name"
     # The structurizer: shaders run as their graph and as the ifs and loops made of it
     name=gcn_structure_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

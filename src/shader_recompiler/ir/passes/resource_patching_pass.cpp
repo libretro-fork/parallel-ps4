@@ -177,6 +177,19 @@ private:
 
 } // Anonymous namespace
 
+/// Component @index of @vector, an instruction's address operand. It is made of its components
+/// where it is translated, but if they were all of one vector, in order (coordinates a buffer
+/// load gave, say), the constant propagation puts that vector in its place.
+static IR::Value AddressComponent(IR::IREmitter& ir, IR::Inst* vector, u32 index) {
+    switch (vector->GetOpcode()) {
+    case IR::Opcode::CompositeConstructU32x4:
+    case IR::Opcode::CompositeConstructF32x4:
+        return vector->Arg(index);
+    default:
+        return ir.CompositeExtract(IR::Value{vector}, index);
+    }
+}
+
 using SharpSources = Common::SmallVector<const IR::Inst*, 4>;
 
 SharpLocation SharpLocationFromSource(const IR::Inst* inst) {
@@ -275,18 +288,19 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         // If index is dynamic, we will bind levels as an array
         const AmdGpu::ImageType view_type = image.GetViewType(image_res.is_array);
 
+        IR::IREmitter ir{*inst.GetParent(), IR::Block::InstructionList::s_iterator_to(inst)};
         IR::Inst* body = inst.Arg(1).Inst();
         const IR::Value lod_arg = [&] -> IR::Value {
             switch (view_type) {
             case AmdGpu::ImageType::Color1D: // x, [lod]
-                return body->Arg(1);
+                return AddressComponent(ir, body, 1);
             case AmdGpu::ImageType::Color1DArray: // x, slice, [lod]
             case AmdGpu::ImageType::Color2D:      // x, y, [lod]
-                return body->Arg(2);
+                return AddressComponent(ir, body, 2);
             case AmdGpu::ImageType::Color2DArray: // x, y, slice, [lod]
             case AmdGpu::ImageType::Cube:         // x, y, face, [lod]
             case AmdGpu::ImageType::Color3D:      // x, y, z, [lod]
-                return body->Arg(3);
+                return AddressComponent(ir, body, 3);
             case AmdGpu::ImageType::Color2DMsaa:
             case AmdGpu::ImageType::Color2DMsaaArray:
             default:
@@ -682,13 +696,13 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
     IR::F32 body4 = IR::F32{inst.Arg(5)};
     const auto get_addr_reg = [&](u32 index) -> IR::F32 {
         if (index <= 3) {
-            return IR::F32{body1->Arg(index)};
+            return IR::F32{AddressComponent(ir, body1, index)};
         }
         if (index >= 4 && index <= 7) {
-            return IR::F32{body2->Arg(index - 4)};
+            return IR::F32{AddressComponent(ir, body2, index - 4)};
         }
         if (index >= 8 && index <= 11) {
-            return IR::F32{body3->Arg(index - 8)};
+            return IR::F32{AddressComponent(ir, body3, index - 8)};
         }
         if (index == 12) {
             return body4;
@@ -884,15 +898,17 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
     const auto [coords, arg] = [&] -> std::pair<IR::Value, IR::Value> {
         switch (view_type) {
         case AmdGpu::ImageType::Color1D: // x, [lod]
-            return {body->Arg(0), body->Arg(1)};
+            return {AddressComponent(ir, body, 0), AddressComponent(ir, body, 1)};
         case AmdGpu::ImageType::Color1DArray: // x, slice, [lod]
         case AmdGpu::ImageType::Color2D:      // x, y, [lod]
-            return {ir.CompositeConstruct(body->Arg(0), body->Arg(1)), body->Arg(2)};
+            return {
+                ir.CompositeConstruct(AddressComponent(ir, body, 0), AddressComponent(ir, body, 1)),
+                AddressComponent(ir, body, 2)};
         case AmdGpu::ImageType::Color2DMsaa: // x, y. (sample is passed on different argument)
         {
             bool skip_lod = false;
             if (inst_info.has_lod) {
-                const Shader::IR::Value mipid = body->Arg(2);
+                const Shader::IR::Value mipid = AddressComponent(ir, body, 2);
                 if (mipid.IsImmediate() && mipid.U32() == 0) {
                     // if image_x_mip refers to a MSAA image, and mipid is 0, it is safe to be
                     // skipped and fragid is taken from the next arg
@@ -905,14 +921,19 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
                         "Encountered a _mip instruction with MSAA image, and mipid is non-zero");
                 }
             }
-            return {ir.CompositeConstruct(body->Arg(0), body->Arg(1)), body->Arg(skip_lod ? 3 : 2)};
+            return {
+                ir.CompositeConstruct(AddressComponent(ir, body, 0), AddressComponent(ir, body, 1)),
+                AddressComponent(ir, body, skip_lod ? 3 : 2)};
         }
         case AmdGpu::ImageType::Color2DArray:     // x, y, slice, [lod]
         case AmdGpu::ImageType::Color2DMsaaArray: // x, y, slice. (sample is passed on different
                                                   // argument)
         case AmdGpu::ImageType::Cube:             // x, y, face, [lod]
         case AmdGpu::ImageType::Color3D:          // x, y, z, [lod]
-            return {ir.CompositeConstruct(body->Arg(0), body->Arg(1), body->Arg(2)), body->Arg(3)};
+            return {ir.CompositeConstruct(AddressComponent(ir, body, 0),
+                                          AddressComponent(ir, body, 1),
+                                          AddressComponent(ir, body, 2)),
+                    AddressComponent(ir, body, 3)};
         default:
             UNREACHABLE_MSG("Unknown image type %s", AmdGpu::NameOf(view_type));
         }

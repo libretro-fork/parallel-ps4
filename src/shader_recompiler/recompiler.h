@@ -10,6 +10,7 @@
 #include "shader_recompiler/frontend/gcn_cfg.h"
 #include "shader_recompiler/frontend/gcn_structure.h"
 #include "shader_recompiler/ir/basic_block.h"
+#include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
 
 namespace Shader {
@@ -28,6 +29,8 @@ struct Pools {
     gcn_inst_list_t gcn_insts{};
     gcn_cfg_t gcn_cfg{};
     gcn_structure_t gcn_structure{};
+    // What the shader reads through its user data, for the walker
+    srt_program_t srt{};
     // The SPIR-V module a translation is written into, reset for each: its buffers keep their
     // storage, so a shader like those before it allocates nothing to be written
     spv_module_t spv;
@@ -37,6 +40,7 @@ struct Pools {
     }
     ~Pools() {
         spv_module_free(&spv);
+        srt_program_free(&srt);
         gcn_structure_free(&gcn_structure);
         gcn_cfg_free(&gcn_cfg);
         gcn_inst_list_free(&gcn_insts);

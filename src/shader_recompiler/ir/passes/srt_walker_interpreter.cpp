@@ -51,7 +51,8 @@ namespace Shader {
 
 namespace {
 
-enum class OperandKind : u8 { None, Register, Memory, Immediate };
+// Vector: xmm0, the only one the walkers use
+enum class OperandKind : u8 { None, Register, Vector, Memory, Immediate };
 
 struct Operand {
     OperandKind kind{};
@@ -105,6 +106,10 @@ Program Decode(const u8* code) {
             operand.size = static_cast<u8>(source.size);
             switch (source.type) {
             case X64_OPERAND_REGISTER:
+                if (source.reg == X64_REG_XMM0) {
+                    operand.kind = OperandKind::Vector;
+                    break;
+                }
                 operand.kind = OperandKind::Register;
                 operand.reg = GprIndex(source.reg);
                 break;
@@ -162,6 +167,7 @@ bool SafeLoadFaultHandler(void* context, void*) {
 struct Machine {
     std::array<u64, 16> gpr{};
     alignas(16) std::array<u64, 64> stack{};
+    std::array<u64, 2> xmm0{};
     u64 cmp_left{};
     u64 cmp_right{};
 
@@ -242,6 +248,15 @@ struct Machine {
             switch (op.mnemonic) {
             case X64_MN_MOV:
                 Write(a, Read(b, size));
+                break;
+            case X64_MN_VMOVUPS:
+                // From a table, or to the flattened buffer
+                if (a.kind == OperandKind::Vector) {
+                    const u64 address = Address(b);
+                    xmm0 = {SrtSafeLoad64(address), SrtSafeLoad64(address + 8)};
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(Address(a)), xmm0.data(), sizeof(xmm0));
+                }
                 break;
             case X64_MN_ADD:
                 Write(a, Read(a, size) + Read(b, size));
