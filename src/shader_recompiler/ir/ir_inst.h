@@ -30,8 +30,11 @@ enum ir_value_type {
     IR_VALUE_SCALAR_REG = 1 << 1, /* a register: the bits are its number */
     IR_VALUE_VECTOR_REG = 1 << 2,
     IR_VALUE_VIRTUAL_REG = 1 << 3, /* its number, and above that its type */
-    IR_VALUE_U1 = 1 << 6,          /* the rest are constants: the bits are the constant's, */
-    IR_VALUE_U32 = 1 << 9,         /* with zeroes above them */
+    IR_VALUE_ATTRIBUTE = 1 << 4,   /* an IR::Attribute's number */
+    IR_VALUE_U1 = 1 << 6,          /* constants, and below: the bits, zeroes above them */
+    IR_VALUE_U8 = 1 << 7,
+    IR_VALUE_U16 = 1 << 8,
+    IR_VALUE_U32 = 1 << 9,
     IR_VALUE_U64 = 1 << 10,
     IR_VALUE_F32 = 1 << 12,
     IR_VALUE_F64 = 1 << 13,

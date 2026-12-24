@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <bit>
+
 #include "common/logging/classes.h"
+#include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/structured_control_flow.h"
@@ -72,6 +75,78 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runti
     PostOrder(program.blocks.front(), program.post_order_blocks);
 }
 
+static_assert(sizeof(IR::AbstractSyntaxNode) == sizeof(ir_syntax_node_t) &&
+              sizeof(IR::Value) == sizeof(ir_value_t) &&
+              offsetof(IR::AbstractSyntaxNode, type) == offsetof(ir_syntax_node_t, type) &&
+              static_cast<u32>(IR::AbstractSyntaxNode::Type::Break) == DXIL_IR_NODE_BREAK);
+
+/// The structured program for the C passes
+static const ir_syntax_node_t* CNodes(const IR::AbstractSyntaxList& list) {
+    return reinterpret_cast<const ir_syntax_node_t*>(list.data());
+}
+
+/// What the host's shared memory cannot be used as is made of words, or put into a buffer
+static void LowerSharedMemory(IR::Program& program, const RuntimeInfo& runtime_info,
+                              const Profile& profile) {
+    if (program.info.hw_stage != HwStage::Compute) {
+        return;
+    }
+    ir_block_t* const* const blocks = IR::CBlocks(program.blocks);
+    const u32 count = static_cast<u32>(program.blocks.size());
+    if (!profile.supports_workgroup_explicit_memory_layout) {
+        ir_simplify_shared_memory(blocks, count);
+    }
+    // A buffer when there is more of it than the host has, or it is used as several types that
+    // cannot be laid over each other
+    const u32 shared_memory_size = runtime_info.hw.cs.shared_memory_size;
+    const u32 types = ir_shared_memory_types(blocks, count);
+    if (types == 0 ||
+        (shared_memory_size <= profile.max_shared_memory_size &&
+         (profile.supports_workgroup_explicit_memory_layout || std::popcount(types) == 1))) {
+        return;
+    }
+    const u32 binding = static_cast<u32>(program.info.buffers.size());
+    program.info.buffers.push_back(BufferResource{
+        .used_types = static_cast<IR::Type>(types),
+        .buffer_type = BufferType::SharedMemory,
+        .is_written = true,
+    });
+    ir_shared_memory_to_buffer(blocks, count, binding, shared_memory_size);
+}
+
+static void InsertSharedMemoryBarriers(IR::Program& program, const RuntimeInfo& runtime_info,
+                                       const Profile& profile) {
+    const HwComputeRuntimeInfo& cs = runtime_info.hw.cs;
+    if (program.info.hw_stage != HwStage::Compute || cs.shared_memory_size == 0) {
+        return;
+    }
+    // The compiler omits the barriers the shader's source asked for when the whole workgroup is
+    // in one wave: its threads then run in step, and what one wrote to shared memory is there
+    // when another reads it. (A group of 8x4 threads that fills shared memory per thread and
+    // then sums over all of them, as UE4's exposure histogram does, has no S_BARRIER in its code
+    // at all.) Only a workgroup of more than one wave has to carry its own.
+    const u32 num_threads = cs.workgroup_size[0] * cs.workgroup_size[1] * cs.workgroup_size[2];
+    ir_insert_shared_barriers(
+        CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()),
+        cs.workgroup_size.data(), num_threads <= IR_WAVE_LANES && profile.needs_lds_barriers);
+}
+
+static void LowerWaves(IR::Program& program, const RuntimeInfo& runtime_info,
+                       const Profile& profile) {
+    if (program.info.hw_stage != HwStage::Compute || profile.subgroup_size >= IR_WAVE_LANES) {
+        return;
+    }
+    const HwComputeRuntimeInfo& cs = runtime_info.hw.cs;
+    const ir_wave_info_t wave_info = {
+        .host_lanes = profile.subgroup_size,
+        .thread_count = cs.workgroup_size[0] * cs.workgroup_size[1] * cs.workgroup_size[2],
+        .shared_memory_size = cs.shared_memory_size,
+    };
+    program.info.shared_memory_scratch_size = ir_lower_waves(
+        IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()),
+        CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()), &wave_info);
+}
+
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
                              RuntimeInfo& runtime_info, const Profile& profile) {
     // Ensure first instruction is expected.
@@ -136,8 +211,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
     Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
     Shader::Optimization::LowerBufferFormatToRaw(program);
-    Shader::Optimization::SharedMemorySimplifyPass(program, profile);
-    Shader::Optimization::SharedMemoryToStoragePass(program, runtime_info, profile);
+    LowerSharedMemory(program, runtime_info, profile);
     Shader::Optimization::LowerUserClipPlanes(program, runtime_info);
     Shader::Optimization::LowerDrawStart(program, profile);
     Shader::Optimization::PhiSimplificationPass(program);
@@ -158,9 +232,9 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     // Run optimization passes on structured graph
     Shader::Optimization::SsaRepairPass(program);
     Shader::Optimization::SsaRewritePass(program);
-    Shader::Optimization::SharedMemoryBarrierPass(program, runtime_info, profile);
+    InsertSharedMemoryBarriers(program, runtime_info, profile);
     Shader::Optimization::DeadCodeEliminationPass(program);
-    Shader::Optimization::LowerWave64BallotPass(program, runtime_info, profile);
+    LowerWaves(program, runtime_info, profile);
     Shader::Optimization::LowerHardwareIntrinsics(program);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);

@@ -142,6 +142,10 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
     switch (type) {
     case IR::Type::U1:
         return ctx.U1[1];
+    case IR::Type::U8:
+        return ctx.U8;
+    case IR::Type::U16:
+        return ctx.U16;
     case IR::Type::U32:
         return ctx.U32[1];
     case IR::Type::U32x2:
@@ -432,7 +436,7 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     if (info.uses_group_shuffle) {
         spv_AddCapability(&ctx.m, u32(SpvCapabilityGroupNonUniformShuffle));
     }
-    if (info.uses_group_ballot || info.loads.Get(IR::Attribute::SubgroupLtMask)) {
+    if (info.uses_group_ballot || info.loads.GetAny(IR::Attribute::SubgroupLtMask)) {
         spv_AddCapability(&ctx.m, u32(SpvCapabilityGroupNonUniformBallot));
     }
     if (info.uses_shader_clock) {

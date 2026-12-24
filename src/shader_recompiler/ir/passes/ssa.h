@@ -33,6 +33,10 @@ void ir_simplify_phis(ir_block_t* const* blocks, uint32_t count);
  * without the mask */
 void ir_eliminate_inverse_ballots(ir_block_t* const* blocks, uint32_t count);
 
+/* Takes out those of the phis on the list that are always the one value. That can make others
+ * such, which go too. The list is empty after it. */
+void ir_drop_trivial_phis(ir_inst_pool_t* pool, ir_scratch_list_t* phis);
+
 /* Drops the instructions whose results nothing needs */
 void ir_eliminate_dead_code(ir_block_t* const* blocks, uint32_t count);
 

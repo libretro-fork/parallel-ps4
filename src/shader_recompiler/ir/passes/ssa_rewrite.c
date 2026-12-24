@@ -91,15 +91,6 @@ static ir_value_t* ssa_place(ssa_rewrite_t* ssa, ir_value_t** pages, const ir_bl
     return &(*page)[index % SSA_PAGE_BLOCKS];
 }
 
-static ir_value_t ssa_result_of(const ir_inst_t* inst) {
-    ir_value_t value;
-
-    value.value_type = IR_VALUE_INST;
-    value.value_unused = 0;
-    value.value_bits = (uint64_t)(uintptr_t)inst;
-    return value;
-}
-
 static uint32_t ssa_type_of(const ssa_variable_t* variable) {
     switch (variable->reg_type) {
     case IR_REG_SCC:
@@ -113,17 +104,22 @@ static uint32_t ssa_type_of(const ssa_variable_t* variable) {
     }
 }
 
-/* A value for @variable where nothing was ever stored in it: any will do */
-static ir_value_t ssa_undefined(ir_block_t* block, list_hook_t* place,
-                                const ssa_variable_t* variable) {
+/* A value of @value_type where nothing was ever stored: any will do */
+static ir_value_t ssa_undefined(ir_block_t* block, list_hook_t* place, uint32_t value_type) {
     ir_inst_t* inst;
     uint32_t op = DXIL_IR_OP_UndefU32;
     uint32_t num_args = 0;
     uint32_t i;
 
-    switch (ssa_type_of(variable)) {
+    switch (value_type) {
     case IR_VALUE_U1:
         op = DXIL_IR_OP_UndefU1;
+        break;
+    case IR_VALUE_U8:
+        op = DXIL_IR_OP_UndefU8;
+        break;
+    case IR_VALUE_U16:
+        op = DXIL_IR_OP_UndefU16;
         break;
     case IR_VALUE_U32:
         break;
@@ -168,7 +164,7 @@ static ir_value_t ssa_undefined(ir_block_t* block, list_hook_t* place,
     for (i = 0; i < num_args; i++) {
         ir_arg_init(&inst->args[i], IR_VALUE_F32, 0);
     }
-    return ssa_result_of(inst);
+    return ir_value_of(inst);
 }
 
 /* What @variable is at the end of @block */
@@ -193,7 +189,7 @@ static ir_value_t ssa_read(ssa_rewrite_t* ssa, const ssa_variable_t* variable, i
             continue;
         }
         if (block->previous_count <= 1) {
-            result = ssa_undefined(block, block->inst_list.next, variable);
+            result = ssa_undefined(block, block->inst_list.next, ssa_type_of(variable));
         } else {
             /* It may need a phi, which is the variable's value here from now on: so a loop
              * ends in it */
@@ -204,7 +200,7 @@ static ir_value_t ssa_read(ssa_rewrite_t* ssa, const ssa_variable_t* variable, i
             phi->reg_tag[1] = variable->reg_index;
             phi->reg_tag[2] = variable->value_type;
             ir_scratch_push(ssa->pool, &ssa->phis, phi);
-            result = ssa_result_of(phi);
+            result = ir_value_of(phi);
         }
         *place = result;
         break;
@@ -340,10 +336,9 @@ static int ssa_only_value(const ir_inst_t* phi, ir_value_t* only) {
     return 1;
 }
 
-/* Takes out the phis that are always the one value. That can make others such. */
-static void ssa_drop_trivial_phis(ssa_rewrite_t* ssa) {
-    while (ssa->phis.item_count) {
-        ir_inst_t* const phi = (ir_inst_t*)ir_scratch_pop(&ssa->phis);
+void ir_drop_trivial_phis(ir_inst_pool_t* pool, ir_scratch_list_t* phis) {
+    while (phis->item_count) {
+        ir_inst_t* const phi = (ir_inst_t*)ir_scratch_pop(phis);
         const ir_arg_t* use;
         ir_value_t only;
 
@@ -352,21 +347,17 @@ static void ssa_drop_trivial_phis(ssa_rewrite_t* ssa) {
         }
         if (only.value_type == IR_VALUE_NONE) {
             ir_block_t* const block = (ir_block_t*)phi->parent;
-            ssa_variable_t variable;
 
-            variable.reg_type = phi->reg_tag[0];
-            variable.reg_index = phi->reg_tag[1];
-            variable.value_type = phi->reg_tag[2];
-            only = ssa_undefined(block, ir_block_after_phis(block), &variable);
+            only = ssa_undefined(block, ir_block_after_phis(block), (uint32_t)phi->flags);
         }
         for (use = phi->uses; use; use = use->next_use) {
             ir_inst_t* const user = ir_arg_user(use);
 
             if (user->op == DXIL_IR_OP_Phi && user != phi) {
-                ir_scratch_push(ssa->pool, &ssa->phis, user);
+                ir_scratch_push(pool, phis, user);
             }
         }
-        ir_inst_replace_with(phi, only.value_type, only.value_bits);
+        ir_inst_replace_with_value(phi, only);
         list_hook_unlink(&phi->hook);
     }
 }
@@ -405,6 +396,6 @@ void ir_ssa_rewrite(ir_block_t* const* blocks, uint32_t count) {
         }
     }
     ssa_complete_phis(&ssa);
-    ssa_drop_trivial_phis(&ssa);
+    ir_drop_trivial_phis(ssa.pool, &ssa.phis);
     ir_scratch_reset(ssa.pool);
 }

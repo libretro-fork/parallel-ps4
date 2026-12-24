@@ -140,3 +140,54 @@ int ir_block_dominates(const ir_block_t* other, const ir_block_t* block) {
     }
     return block == other;
 }
+
+static ir_value_t make(ir_place_t place, uint32_t op, const ir_value_t* operands, uint32_t count) {
+    ir_inst_t* const inst = ir_block_insert(place.block, place.before, op, count);
+    uint32_t i;
+
+    for (i = 0; i < count; i++) {
+        ir_arg_init(&inst->args[i], operands[i].value_type, operands[i].value_bits);
+    }
+    return ir_value_of(inst);
+}
+
+ir_value_t ir_make_0(ir_place_t place, uint32_t op) {
+    return make(place, op, NULL, 0);
+}
+
+ir_value_t ir_make_1(ir_place_t place, uint32_t op, ir_value_t a) {
+    return make(place, op, &a, 1);
+}
+
+ir_value_t ir_make_2(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b) {
+    ir_value_t operands[2];
+
+    operands[0] = a;
+    operands[1] = b;
+    return make(place, op, operands, 2);
+}
+
+ir_value_t ir_make_3(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c) {
+    ir_value_t operands[3];
+
+    operands[0] = a;
+    operands[1] = b;
+    operands[2] = c;
+    return make(place, op, operands, 3);
+}
+
+ir_value_t ir_make_4(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c,
+                     ir_value_t d) {
+    ir_value_t operands[4];
+
+    operands[0] = a;
+    operands[1] = b;
+    operands[2] = c;
+    operands[3] = d;
+    return make(place, op, operands, 4);
+}
+
+ir_value_t ir_make_attribute_u32(ir_place_t place, uint32_t attribute, uint32_t component) {
+    return ir_make_2(place, DXIL_IR_OP_GetAttributeU32, ir_value(IR_VALUE_ATTRIBUTE, attribute),
+                     ir_value_u32(component));
+}

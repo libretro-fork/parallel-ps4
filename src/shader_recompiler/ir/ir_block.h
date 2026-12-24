@@ -56,6 +56,96 @@ void ir_dominators(ir_block_t* const* blocks, uint32_t count);
 /* Whether every way to @block goes through @other. After ir_dominators. */
 int ir_block_dominates(const ir_block_t* other, const ir_block_t* block);
 
+/* A node of the program's structure: IR::AbstractSyntaxNode as the C code sees it, whose type is
+ * one of DXIL_IR_NODE_* */
+typedef struct ir_syntax_node {
+    union {
+        ir_block_t* block;
+        struct {
+            ir_value_t cond;
+            ir_block_t* body;
+            ir_block_t* merge;
+        } if_node;
+        struct {
+            ir_block_t* merge;
+        } end_if;
+        struct {
+            ir_block_t* body;
+            ir_block_t* continue_block;
+            ir_block_t* merge;
+        } loop;
+        struct {
+            ir_value_t cond;
+            ir_block_t* loop_header;
+            ir_block_t* merge;
+        } repeat;
+        struct {
+            ir_value_t cond;
+            ir_block_t* merge;
+            ir_block_t* skip;
+        } break_node;
+    } data;
+    uint32_t type;
+} ir_syntax_node_t;
+
+/* --- Instructions made --- */
+
+/* Where: before @before, of @block */
+typedef struct ir_place {
+    ir_block_t* block;
+    list_hook_t* before;
+} ir_place_t;
+
+/* Instructions of so many operands, their flags 0; what is given back is their result */
+ir_value_t ir_make_0(ir_place_t place, uint32_t op);
+ir_value_t ir_make_1(ir_place_t place, uint32_t op, ir_value_t a);
+ir_value_t ir_make_2(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b);
+ir_value_t ir_make_3(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c);
+ir_value_t ir_make_4(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c,
+                     ir_value_t d);
+/* Component @component of an attribute of whole numbers (IR::Attribute's number) */
+ir_value_t ir_make_attribute_u32(ir_place_t place, uint32_t attribute, uint32_t component);
+
+static INLINE ir_value_t ir_value(uint32_t value_type, uint64_t value_bits) {
+    ir_value_t value;
+    value.value_type = value_type;
+    value.value_unused = 0;
+    value.value_bits = value_bits;
+    return value;
+}
+
+static INLINE ir_value_t ir_value_u32(uint32_t number) {
+    return ir_value(IR_VALUE_U32, number);
+}
+
+static INLINE ir_value_t ir_value_u64(uint64_t number) {
+    return ir_value(IR_VALUE_U64, number);
+}
+
+static INLINE ir_value_t ir_value_of(const ir_inst_t* inst) {
+    return ir_value(IR_VALUE_INST, (uint64_t)(uintptr_t)inst);
+}
+
+static INLINE ir_value_t ir_arg_value(const ir_inst_t* inst, uint32_t index) {
+    return ir_value(inst->args[index].value_type, inst->args[index].value_bits);
+}
+
+/* The instruction whose result the value is, or NULL */
+static INLINE ir_inst_t* ir_value_inst(ir_value_t value) {
+    return value.value_type == IR_VALUE_INST ? (ir_inst_t*)(uintptr_t)value.value_bits : NULL;
+}
+
+static INLINE void ir_inst_replace_with_value(ir_inst_t* inst, ir_value_t value) {
+    ir_inst_replace_with(inst, value.value_type, value.value_bits);
+}
+
+static INLINE ir_place_t ir_place_before(ir_inst_t* inst) {
+    ir_place_t place;
+    place.block = (ir_block_t*)inst->parent;
+    place.before = &inst->hook;
+    return place;
+}
+
 static INLINE ir_inst_t* ir_inst_of(list_hook_t* hook) {
     return (ir_inst_t*)(void*)hook;
 }

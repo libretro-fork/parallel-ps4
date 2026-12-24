@@ -816,6 +816,17 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/passes/ssa_registers.c \
         src/shader_recompiler/ir/passes/ssa_rewrite.c -o "$OUT/$name"
     "$OUT/$name"
+    # And those that make of its waves, shared memory and doubles what a host has: 64 threads in
+    # step, before and after
+    name=ir_lower_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/ir_lower_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/passes/lanes.c \
+        src/shader_recompiler/ir/passes/lower_ops.c \
+        src/shader_recompiler/ir/passes/shared_memory.c \
+        src/shader_recompiler/ir/passes/ssa_rewrite.c -o "$OUT/$name"
+    "$OUT/$name"
     # The pipeline cache's pack: records found again, the last of a name, data 8-aligned, a
     # record cut short or changed ending the pack there
     name=blob_pack_test-$(echo $san | tr , -)
