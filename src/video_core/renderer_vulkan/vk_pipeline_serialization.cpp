@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion =
-    27u; // 27: ballots of waves on subgroups of 32, all classes of floats
+    28u; // 28: layers of unnormalized arrays, constants of swizzles, image atomics
 static constexpr u32 ShaderMetaVersion = 8u;    // 8: the fetch shader's 1.0 registers
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization

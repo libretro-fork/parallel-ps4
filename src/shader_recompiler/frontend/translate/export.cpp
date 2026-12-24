@@ -3,7 +3,6 @@
 
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/position.h"
-#include "shader_recompiler/ir/reinterpret.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 
@@ -109,8 +108,7 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
         if (swizzled_comp.IsEmpty()) {
             continue;
         }
-        IR::F32 converted =
-            ApplyWriteNumberConversion(ir, swizzled_comp, color_buffer.num_conversion);
+        IR::F32 converted = ir.ToFormat(swizzled_comp, color_buffer.num_conversion);
         if (needs_unorm_fixup) {
             // FIXME: Fix-up for GPUs where float-to-unorm rounding is off from expected.
             converted = ir.FPSub(converted, ir.Imm32(1.f / 127500.f));

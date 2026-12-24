@@ -1089,6 +1089,7 @@ void EmitContext::DefineImagesAndSamplers() {
     }
     if (any_atomic) {
         image_u32 = spv_TypePointer(&m, u32(SpvStorageClassImage), U32[1]);
+        image_s32 = spv_TypePointer(&m, u32(SpvStorageClassImage), S32[1]);
         image_f32 = spv_TypePointer(&m, u32(SpvStorageClassImage), F32[1]);
     }
     if (info.samplers.empty()) {

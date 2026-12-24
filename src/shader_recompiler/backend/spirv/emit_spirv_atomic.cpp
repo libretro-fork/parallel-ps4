@@ -178,13 +178,20 @@ Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id va
                   Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id, Id)) {
     Shader::Backend::SPIRV::EmitContext::TextureDefinition const& texture =
         ctx.images[handle & 0xFFFF];
+    // The pointer, the operand and the result are of the image's type
+    const bool is_signed = texture.data_types == &ctx.S32;
     const Id fixed_coords{FixImageAtomicCoords(ctx, coords, texture.view_type)};
-    const Id pointer{
-        spv_OpImageTexelPointer(&ctx.m, ctx.image_u32, texture.id, fixed_coords, ctx.ConstU32(0U))};
+    const Id pointer{spv_OpImageTexelPointer(&ctx.m, is_signed ? ctx.image_s32 : ctx.image_u32,
+                                             texture.id, fixed_coords, ctx.ConstU32(0U))};
+    if (is_signed) {
+        value = spv_OpBitcast(&ctx.m, ctx.S32[1], value);
+    }
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
-    return atomic_func(&ctx.m, ctx.U32[1], pointer, scope, semantics, value);
+    const Id result =
+        atomic_func(&ctx.m, is_signed ? ctx.S32[1] : ctx.U32[1], pointer, scope, semantics, value);
+    return is_signed ? spv_OpBitcast(&ctx.m, ctx.U32[1], result) : result;
 }
 
 Id ImageAtomicF32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,
@@ -205,13 +212,21 @@ Id ImageAtomicU32CmpSwap(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords
                          Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id, Id, Id, Id)) {
     Shader::Backend::SPIRV::EmitContext::TextureDefinition const& texture =
         ctx.images[handle & 0xFFFF];
+    // The pointer, the operand and the result are of the image's type
+    const bool is_signed = texture.data_types == &ctx.S32;
     const Id fixed_coords{FixImageAtomicCoords(ctx, coords, texture.view_type)};
-    const Id pointer{
-        spv_OpImageTexelPointer(&ctx.m, ctx.image_u32, texture.id, fixed_coords, ctx.ConstU32(0U))};
+    const Id pointer{spv_OpImageTexelPointer(&ctx.m, is_signed ? ctx.image_s32 : ctx.image_u32,
+                                             texture.id, fixed_coords, ctx.ConstU32(0U))};
+    if (is_signed) {
+        value = spv_OpBitcast(&ctx.m, ctx.S32[1], value);
+        cmp_value = spv_OpBitcast(&ctx.m, ctx.S32[1], cmp_value);
+    }
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
-    return atomic_func(&ctx.m, ctx.U32[1], pointer, scope, semantics, semantics, value, cmp_value);
+    const Id result = atomic_func(&ctx.m, is_signed ? ctx.S32[1] : ctx.U32[1], pointer, scope,
+                                  semantics, semantics, value, cmp_value);
+    return is_signed ? spv_OpBitcast(&ctx.m, ctx.U32[1], result) : result;
 }
 // A float atomic min or max made of integer atomics, for devices without
 // VK_EXT_shader_atomic_float2 (NVIDIA): float order is signed integer order for values that
@@ -532,12 +547,16 @@ Id EmitImageAtomicFMin32(EmitContext& ctx, IR::Inst* inst, Imm32 handle_imm, Id 
         [&](Id v) { return EmitImageAtomicSMin32(ctx, inst, Imm32(handle), coords, v); });
 }
 
-Id EmitImageAtomicInc32(EmitContext&, IR::Inst*, Imm32, Id, Id) {
-    UNREACHABLE_MSG("SPIR-V Instruction");
+/// The operand is where it wraps, which is taken for all ones as a buffer's is
+Id EmitImageAtomicInc32(EmitContext& ctx, IR::Inst* inst, Imm32 handle_imm, Id coords, Id) {
+    u32 handle = handle_imm;
+    return ImageAtomicU32(ctx, inst, handle, coords, ctx.ConstU32(1U), &spv_OpAtomicIAdd);
 }
 
-Id EmitImageAtomicDec32(EmitContext&, IR::Inst*, Imm32, Id, Id) {
-    UNREACHABLE_MSG("SPIR-V Instruction");
+/// The operand is where it wraps, which is taken for all ones as a buffer's is
+Id EmitImageAtomicDec32(EmitContext& ctx, IR::Inst* inst, Imm32 handle_imm, Id coords, Id) {
+    u32 handle = handle_imm;
+    return ImageAtomicU32(ctx, inst, handle, coords, ctx.ConstU32(1U), &spv_OpAtomicISub);
 }
 
 Id EmitImageAtomicAnd32(EmitContext& ctx, IR::Inst* inst, Imm32 handle_imm, Id coords, Id value) {

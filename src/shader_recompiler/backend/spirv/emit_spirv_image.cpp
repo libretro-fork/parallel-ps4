@@ -83,8 +83,10 @@ struct ImageOperands {
         u32 op_mask{};
         Id value{};
         if (offset.IsImmediate()) {
-            op_mask = SpvImageOperandsConstOffsetMask;
-            value = ctx.ConstS32(static_cast<s32>(offset.U32()));
+            // One number is of a 1D image, which is a 2D one of height 1 to the host. Made here,
+            // both are constants, as a constant offset has to be
+            Add(SpvImageOperandsConstOffsetMask, ctx.ConstS32(static_cast<s32>(offset.U32()), 0));
+            return;
         } else {
             IR::Inst* const inst{offset.Inst()};
             if (inst->AreAllArgsImmediates()) {

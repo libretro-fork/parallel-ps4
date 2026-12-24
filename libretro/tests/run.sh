@@ -827,6 +827,17 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/passes/shared_memory.c \
         src/shader_recompiler/ir/passes/ssa_rewrite.c -o "$OUT/$name"
     "$OUT/$name"
+    # What it makes of buffers, images and samplers: formats and addresses against plain C, what
+    # shaders do to descriptors, the operands of samples
+    name=ir_resources_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/ir_resources_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/passes/formats.c \
+        src/shader_recompiler/ir/passes/resource_args.c \
+        src/shader_recompiler/ir/passes/resources.c src/shader_recompiler/ir/passes/usage.c -lm \
+        -o "$OUT/$name"
+    "$OUT/$name"
     # The pipeline cache's pack: records found again, the last of a name, data 8-aligned, a
     # record cut short or changed ending the pack there
     name=blob_pack_test-$(echo $san | tr , -)

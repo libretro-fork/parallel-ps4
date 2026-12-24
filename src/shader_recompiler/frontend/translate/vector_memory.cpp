@@ -555,7 +555,9 @@ void Translator::IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst) {
     info.is_array.Assign(mimg.da);
     info.is_r128.Assign(mimg.r128);
 
-    const IR::Value value = ir.GetVectorReg(val_reg);
+    const bool is_float = op == AtomicOp::Fmin || op == AtomicOp::Fmax;
+    const IR::Value value = is_float ? IR::Value{ir.GetVectorReg<IR::F32>(val_reg)}
+                                     : IR::Value{ir.GetVectorReg(val_reg)};
     const IR::Value tsharp_low =
         ir.CompositeConstruct(ir.GetScalarReg(tsharp_reg), ir.GetScalarReg(tsharp_reg + 1),
                               ir.GetScalarReg(tsharp_reg + 2), ir.GetScalarReg(tsharp_reg + 3));
@@ -572,7 +574,7 @@ void Translator::IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst) {
     const IR::Value prev = [&] {
         switch (op) {
         case AtomicOp::Swap:
-            return ir.ImageAtomicExchange(handle, body, value, {});
+            return ir.ImageAtomicExchange(handle, body, value, info);
         case AtomicOp::CmpSwap: {
             const IR::Value cmp_val = ir.GetVectorReg(val_reg + 1);
             return ir.ImageAtomicCmpSwap(handle, body, value, cmp_val, info);
@@ -606,7 +608,7 @@ void Translator::IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst) {
         }
     }();
     if (mimg.glc) {
-        ir.SetVectorReg(val_reg, IR::U32{prev});
+        ir.SetVectorReg(val_reg, IR::U32F32{prev});
     }
 }
 
@@ -743,26 +745,29 @@ void Translator::IMAGE_GATHER(const GcnInst& inst) {
 void Translator::IMAGE_GET_LOD(const GcnInst& inst) {
     const Shader::Gcn::InstControlMIMG& mimg = inst.control.mimg;
     IR::VectorReg dst_reg{inst.dst[0].code};
-    IR::VectorReg addr_reg{inst.src[0].code};
+    const IR::VectorReg addr_reg{inst.src[0].code};
     const IR::ScalarReg tsharp_reg{inst.src[2].code * 4};
+    const IR::ScalarReg sampler_reg{inst.src[3].code * 4};
 
     IR::TextureInstInfo info{};
     info.is_array.Assign(mimg.da);
+    info.is_unnormalized.Assign(mimg.unrm);
     info.is_r128.Assign(mimg.r128);
+    info.is_level_query.Assign(1);
 
-    const IR::Value tsharp_low =
-        ir.CompositeConstruct(ir.GetScalarReg(tsharp_reg), ir.GetScalarReg(tsharp_reg + 1),
-                              ir.GetScalarReg(tsharp_reg + 2), ir.GetScalarReg(tsharp_reg + 3));
-    const IR::Value tsharp_high = mimg.r128
-                                      ? IR::Value{}
-                                      : ir.CompositeConstruct(ir.GetScalarReg(tsharp_reg + 4),
-                                                              ir.GetScalarReg(tsharp_reg + 5),
-                                                              ir.GetScalarReg(tsharp_reg + 6),
-                                                              ir.GetScalarReg(tsharp_reg + 7));
+    const auto scalars = [&](IR::ScalarReg reg) {
+        return ir.CompositeConstruct(ir.GetScalarReg(reg), ir.GetScalarReg(reg + 1),
+                                     ir.GetScalarReg(reg + 2), ir.GetScalarReg(reg + 3));
+    };
+    const IR::Value tsharp_high = mimg.r128 ? IR::Value{} : scalars(tsharp_reg + 4);
+    const IR::Value handle = ir.ImageHandle(scalars(tsharp_reg), tsharp_high);
     const IR::Value body = ir.CompositeConstruct(
         ir.GetVectorReg<IR::F32>(addr_reg), ir.GetVectorReg<IR::F32>(addr_reg + 1),
         ir.GetVectorReg<IR::F32>(addr_reg + 2), ir.GetVectorReg<IR::F32>(addr_reg + 3));
-    const IR::Value lod = ir.ImageQueryLod(ir.ImageHandle(tsharp_low, tsharp_high), body, info);
+    const IR::F32 zero = ir.Imm32(0.f);
+    const IR::Value none = ir.CompositeConstruct(zero, zero, zero, zero);
+    const IR::Value lod =
+        ir.ImageSampleRaw(handle, scalars(sampler_reg), body, none, none, zero, info);
     if (mimg.dmask & 1) {
         ir.SetVectorReg(dst_reg++, IR::F32{ir.CompositeExtract(lod, 0)});
     }

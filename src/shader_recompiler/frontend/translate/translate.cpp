@@ -12,8 +12,8 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/condition.h"
+#include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/reg.h"
-#include "shader_recompiler/ir/reinterpret.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/resource.h"
@@ -1236,14 +1236,16 @@ void Translator::EmitFetch(const GcnInst& inst) {
 
         // Read the V# of the attribute to figure out component number and type.
         const AmdGpu::Buffer buffer = attrib.GetSharp(info);
-        const Shader::IR::Value values =
-            ir.CompositeConstruct(ir.GetAttribute(attr, 0), ir.GetAttribute(attr, 1),
-                                  ir.GetAttribute(attr, 2), ir.GetAttribute(attr, 3));
-        const Shader::IR::Value converted =
-            IR::ApplyReadNumberConversionVec4(ir, values, buffer.GetNumberConversion());
-        const Shader::IR::Value swizzled = ApplySwizzle(ir, converted, buffer.DstSelect());
+        const AmdGpu::NumberConversion conversion = buffer.GetNumberConversion();
+        const AmdGpu::CompMapping swizzle = buffer.DstSelect();
         for (u32 i = 0; i < attrib.num_elements; i++) {
-            ir.SetVectorReg(dst_reg++, IR::F32{ir.CompositeExtract(swizzled, i)});
+            const u32 selector = static_cast<u32>(swizzle.array[i]);
+            IR::F32 value = ir.Imm32(selector == IR_SELECT_ONE ? 1.f : 0.f);
+            if (selector >= IR_SELECT_COMPONENT) {
+                value = ir.FromFormat(ir.GetAttribute(attr, selector - IR_SELECT_COMPONENT),
+                                      conversion);
+            }
+            ir.SetVectorReg(dst_reg++, value);
         }
     }
     set_ones(static_cast<u32>(fetch_data.attributes.size()));

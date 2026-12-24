@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "common/logging/classes.h"
+#include "core/emulator_settings.h"
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
@@ -147,6 +148,63 @@ static void LowerWaves(IR::Program& program, const RuntimeInfo& runtime_info,
         CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()), &wave_info);
 }
 
+/// What the program uses, for the back ends and the pipelines
+static void CollectShaderInfo(IR::Program& program) {
+    Info& info = program.info;
+    ir_usage_t usage{};
+    usage.loads = info.loads.flags.data();
+    usage.stores = info.stores.flags.data();
+    ir_collect_usage(IR::CBlocks(program.post_order_blocks),
+                     static_cast<u32>(program.post_order_blocks.size()), &usage);
+    const auto uses = [&usage](u32 bits) { return (usage.bits & bits) != 0; };
+    info.uses_patches |= usage.patches;
+    info.shared_types |= static_cast<IR::Type>(usage.shared_types);
+    info.stores_tess_level_outer |= uses(IR_USES_TESS_LEVEL_OUTER);
+    info.stores_tess_level_inner |= uses(IR_USES_TESS_LEVEL_INNER);
+    info.uses_shared_int64_atomics |= uses(IR_USES_SHARED_INT64_ATOMICS);
+    info.uses_fp16 |= uses(IR_USES_FP16);
+    info.uses_fp64 |= uses(IR_USES_FP64);
+    info.has_storage_images |= uses(IR_USES_STORAGE_IMAGES);
+    info.uses_group_quad |= uses(IR_USES_QUAD);
+    info.uses_group_shuffle |= uses(IR_USES_SHUFFLE);
+    info.uses_group_ballot |= uses(IR_USES_BALLOT);
+    info.has_discard |= uses(IR_USES_DISCARD);
+    info.has_bitwise_xor |= uses(IR_USES_XOR);
+    info.has_image_gather |= uses(IR_USES_GATHER);
+    info.has_image_query |= uses(IR_USES_IMAGE_QUERY);
+    info.uses_image_atomic_float_min_max |= uses(IR_USES_IMAGE_FLOAT_MIN_MAX);
+    info.uses_buffer_atomic_float_min_max |= uses(IR_USES_BUFFER_FLOAT_MIN_MAX);
+    info.uses_buffer_int64_atomics |= uses(IR_USES_BUFFER_INT64_ATOMICS);
+    info.uses_lane_id |= uses(IR_USES_LANE_ID);
+    info.uses_shader_clock |= uses(IR_USES_CLOCK);
+    info.uses_pack_10_11_11 |= uses(IR_USES_PACK_10_11_11);
+    info.uses_unpack_10_11_11 |= uses(IR_USES_UNPACK_10_11_11);
+
+    if (uses(IR_USES_FLAT_BUFFER) && !info.has_flatbuf) {
+        info.buffers.push_back({
+            .used_types = IR::Type::U32,
+            .buffer_type = BufferType::Flatbuf,
+        });
+        info.has_flatbuf = true;
+    }
+    info.uses_dma = uses(IR_USES_GAME_MEMORY) && emu_settings_get_direct_memory_access_enabled();
+    info.readconst_types = Info::ReadConstType::None;
+    if (info.uses_dma) {
+        info.readconst_types = Info::ReadConstType::Immediate | Info::ReadConstType::Dynamic;
+        info.buffers.push_back({
+            .used_types = IR::Type::U64,
+            .buffer_type = BufferType::BdaPagetable,
+            .is_written = true,
+        });
+        info.buffers.push_back({
+            .used_types = IR::Type::U32,
+            .buffer_type = BufferType::FaultBuffer,
+            .is_written = true,
+        });
+        LOG_ERROR(Render, "Enabling DMA for shader 0x%" PRIx64, info.pgm_hash);
+    }
+}
+
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
                              RuntimeInfo& runtime_info, const Profile& profile) {
     // Ensure first instruction is expected.
@@ -191,8 +249,8 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     }
     Shader::Optimization::RingAccessElimination(program, runtime_info);
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
-    Common::SmallVector<Shader::Optimization::ResourceDiscovery, 32> resources =
-        Shader::Optimization::ResourceDiscoverPass(program, profile);
+    ir_resource_t* const resources =
+        ir_discover_resources(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()));
     Shader::Optimization::FlattenExtendedUserdataPass(program, pools.srt);
     if (info.snapshot && info.snapshot->discover_only) {
         // The walker is made: all a discovery is for (GuestSnapshot), unless the shader reads
@@ -210,7 +268,6 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     }
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
     Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
-    Shader::Optimization::LowerBufferFormatToRaw(program);
     LowerSharedMemory(program, runtime_info, profile);
     Shader::Optimization::LowerUserClipPlanes(program, runtime_info);
     Shader::Optimization::LowerDrawStart(program, profile);
@@ -238,7 +295,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerHardwareIntrinsics(program);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);
-    Shader::Optimization::CollectShaderInfoPass(program, profile);
+    CollectShaderInfo(program);
     Shader::IR::DumpProgram(program, info, "", &runtime_info);
 
     return program;

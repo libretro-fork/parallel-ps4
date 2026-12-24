@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- What the shader recompiler makes of buffers, images and samplers is C89: finding the descriptors a shader uses and what it did to them (`resources.c`), addresses, samples and the memory all of the GPU shares (`resource_args.c`), formats the host does not have (`formats.c`), and what a shader has to ask the host for (`usage.c`). A shader's list of resources is no longer 11 KiB on the stack, or the heap past 32 of them. Reads by a format work out only the components the swizzle picks, and additions of 0 are not made. Faults that are gone:
+  - Words 1 to 3 of a buffer's descriptor read from the first user registers after a word 0 the shader has as a constant were taken for one read of all four: the constant was dropped.
+  - `IMAGE_GET_LOD` asked with the first sampler of the shader, whichever that was, and was SPIR-V without a meaning if there was none. It uses its own.
+  - Sampling an array or a cube map by texels divided the layer or the face by the size too.
+  - The 0 and 1 a swizzle puts into what is read of a storage image were converted as if they were read, where the format needs a conversion.
+  - `IMAGE_ATOMIC_SWAP` took an array for a plain image, and an image of four words for one of eight. `IMAGE_ATOMIC_INC` and `IMAGE_ATOMIC_DEC` ended the emulator, and so did using what `IMAGE_ATOMIC_FMIN` or `FMAX` gave back. Atomics on images of signed numbers were SPIR-V that Vulkan does not allow, as were constant offsets of 1D images.
+  - Each of these ended the emulator: a number other than a count of lanes added to what `DS_APPEND` or `DS_CONSUME` gave, a sample's offset that came out of a float operation, a descriptor of which a word cannot be read ahead (now it is as if nothing was bound, and logged), and some ways to write what is done to a descriptor.
+  Shaders kept from earlier versions are made again once. Checked with 4,200 made-up shaders against the old code, and formats and addresses against plain C; not run with a game yet.
 - Seven more passes of the shader recompiler are C89: reads and writes of lanes, barriers for shared memory, waves of 64 on subgroups of 32 (`lanes.c`), shared memory made of words or put into a buffer (`shared_memory.c`), classes of floats, counts of lanes and doubles worked out as floats (`lower_ops.c`). Faults in them that are gone:
   - On a GPU with subgroups of 32 (NVIDIA's, for one), compute shaders that look at the mask of a condition across a whole wave got a wrong mask in threads 32 to 63: its lower half was the upper half's, and its upper half was whatever lay behind. The two halves were also read as one value of 64 bits, which where the driver cannot lay shared memory over itself is other memory than what was written.
   - Reading a lane of a register that held a constant, or the result of another such read, ended the emulator.

@@ -8,6 +8,7 @@
 #include "shader_recompiler/ir/debug_print.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
+#include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
@@ -20,6 +21,24 @@ namespace {
                     (functionName).c_str(), lineNumber);
 }
 } // Anonymous namespace
+
+static F32 FromC(ir_value_t value) {
+    return F32{Value{static_cast<Type>(value.value_type), value.value_bits}};
+}
+
+F32 IREmitter::FromFormat(const F32& number, AmdGpu::NumberConversion conversion) {
+    return FromC(ir_convert_read({block, insertion_point.Hook()},
+                                 ir_value(static_cast<u32>(number.Kind()), number.Bits()),
+                                 static_cast<u32>(conversion)));
+}
+
+F32 IREmitter::ToFormat(const F32& number, AmdGpu::NumberConversion conversion) {
+    const ir_value_t written = ir_convert_write(
+        {block, insertion_point.Hook()}, ir_value(static_cast<u32>(number.Kind()), number.Bits()),
+        static_cast<u32>(conversion));
+    ASSERT_MSG(written.value_type != IR_VALUE_NONE, "Nothing is written as sRGB by a shader");
+    return FromC(written);
+}
 
 U1 IREmitter::Imm1(bool value) const {
     return U1{Value{value}};
@@ -2190,10 +2209,6 @@ Value IREmitter::ImageGatherDref(const Value& handle, const Value& coords, const
 Value IREmitter::ImageQueryDimension(const Value& handle, const IR::U32& lod,
                                      const IR::U1& skip_mips, TextureInstInfo info) {
     return Inst(Opcode::ImageQueryDimensions, Flags{info}, handle, lod, skip_mips);
-}
-
-Value IREmitter::ImageQueryLod(const Value& handle, const Value& coords, TextureInstInfo info) {
-    return Inst(Opcode::ImageQueryLod, Flags{info}, handle, coords);
 }
 
 Value IREmitter::ImageGradient(const Value& handle, const Value& coords,

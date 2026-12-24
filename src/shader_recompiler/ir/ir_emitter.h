@@ -22,6 +22,10 @@ public:
     explicit IREmitter(Block& block_, Block::iterator insertion_point_)
         : block{&block_}, insertion_point{insertion_point_} {}
 
+    /// @number of a format the host does not have, as the shader reads it, and as it is written
+    [[nodiscard]] F32 FromFormat(const F32& number, AmdGpu::NumberConversion conversion);
+    [[nodiscard]] F32 ToFormat(const F32& number, AmdGpu::NumberConversion conversion);
+
     [[nodiscard]] U1 Imm1(bool value) const;
     [[nodiscard]] U8 Imm8(u8 value) const;
     [[nodiscard]] U16 Imm16(u16 value) const;
@@ -396,8 +400,6 @@ public:
     [[nodiscard]] Value ImageQueryDimension(const Value& handle, const U32& lod,
                                             const U1& skip_mips, TextureInstInfo info);
 
-    [[nodiscard]] Value ImageQueryLod(const Value& handle, const Value& coords,
-                                      TextureInstInfo info);
     [[nodiscard]] Value ImageGather(const Value& handle, const Value& coords, const Value& offset,
                                     TextureInstInfo info);
     [[nodiscard]] Value ImageGatherDref(const Value& handle, const Value& coords,

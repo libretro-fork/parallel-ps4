@@ -7,7 +7,7 @@
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/passes/fold_constants.h"
 #include "shader_recompiler/ir/passes/lower.h"
-#include "shader_recompiler/ir/passes/resource_pass.h"
+#include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/passes/ssa.h"
 #include "shader_recompiler/ir/program.h"
@@ -61,11 +61,9 @@ inline void ConstantPropagationPass(IR::BlockList& post_order_blocks) {
     }
 }
 void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt);
-ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile);
-void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& sharp_usages,
-                          const Profile& profile);
-void CollectShaderInfoPass(IR::Program& program, const Profile& profile);
-void LowerBufferFormatToRaw(IR::Program& program);
+/// Gives the resources ir_discover_resources found their bindings, and makes of their uses what
+/// the host has
+void ResourcePatchingPass(Shader::Info& info, ir_resource_t* resources, const Profile& profile);
 void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info);
 void LowerDrawStart(IR::Program& program, const Profile& profile);
 void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtime_info);
