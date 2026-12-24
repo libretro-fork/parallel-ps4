@@ -224,8 +224,8 @@ static bool IsReadConstSource(const IR::Value base) {
 // What the walker reads is described to it (srt_program.h) from the instructions that read it
 class Flattener {
 public:
-    Flattener(srt_program_t& srt_, IR::InstPool& pool)
-        : srt{srt_}, numbered{pool.NewMark()}, listed{pool.NewMark()} {}
+    Flattener(srt_program_t& srt_, ir_inst_pool_t* pool)
+        : srt{srt_}, numbered{ir_inst_pool_new_mark(pool)}, listed{ir_inst_pool_new_mark(pool)} {}
 
     /// The node of the ReadConst or ReadConstBuffer @inst, whose place in the flat buffer it is
     /// given later (SetFlatbufOffsets)
@@ -466,7 +466,7 @@ void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt) {
         return;
     }
     ASSERT_MSG(srt_program_begin(&srt), "Out of memory for a shader's tables");
-    Flattener flattener{srt, *program.blocks.front()->inst_pool};
+    Flattener flattener{srt, program.blocks.front()->pool};
 
     const auto end = program.post_order_blocks.rend();
     for (auto it = program.post_order_blocks.rbegin(); it != end; ++it) {

@@ -218,6 +218,12 @@ inline Use UseRange::iterator::operator*() const noexcept {
     return Use{static_cast<Inst*>(ir_arg_user(use)), use->operand};
 }
 
+/// An instruction in no block (ir_inst_new)
+[[nodiscard]] inline Inst* CreateInst(ir_inst_pool_t* pool, IR::Opcode op, u64 flags) {
+    return static_cast<Inst*>(
+        ir_inst_new(pool, static_cast<u32>(op), static_cast<u32>(NumArgsOf(op)), flags));
+}
+
 /// What a translation makes its instructions in
 class InstPool {
 public:
@@ -228,11 +234,8 @@ public:
     InstPool(const InstPool&) = delete;
     InstPool& operator=(const InstPool&) = delete;
 
-    [[nodiscard]] Inst* Create(IR::Opcode op, u64 flags) {
-        Inst* const inst = static_cast<Inst*>(
-            ir_inst_new(&pool, static_cast<u32>(op), static_cast<u32>(NumArgsOf(op)), flags));
-        inst->SetRegTag(EMPTY_REG_TAG);
-        return inst;
+    [[nodiscard]] ir_inst_pool_t* Pool() noexcept {
+        return &pool;
     }
 
     /// For Inst::Mark

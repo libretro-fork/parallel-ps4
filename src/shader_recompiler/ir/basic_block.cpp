@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <algorithm>
 #include <initializer_list>
 #include <map>
 #include "common/string_util.h"
@@ -10,32 +9,25 @@
 
 namespace Shader::IR {
 
-Block::Block(InstPool& inst_pool_) : inst_pool{&inst_pool_} {}
-
-Block::~Block() {
-    // The instructions' memory is given back whole
-    instructions.forget();
-}
-
 void Block::AppendNewInst(Opcode op, std::initializer_list<Value> args) {
     PrependNewInst(end(), op, args);
 }
 
 Block::iterator Block::PrependNewInst(iterator insertion_point, const Inst& base_inst) {
     ASSERT_MSG(base_inst.GetOpcode() != Opcode::Phi, "Copying phi node");
-    Inst* const inst{inst_pool->Create(base_inst.GetOpcode(), base_inst.flags)};
+    Inst* const inst{CreateInst(pool, base_inst.GetOpcode(), base_inst.flags)};
     inst->SetParent(this);
     for (size_t index = 0; index < base_inst.NumArgs(); ++index) {
         inst->SetArg(index, base_inst.Arg(index));
     }
-    return instructions.insert(insertion_point, *inst);
+    return Instructions().insert(insertion_point, *inst);
 }
 
 Block::iterator Block::PrependNewInst(iterator insertion_point, Opcode op,
                                       std::initializer_list<Value> args, u32 flags) {
-    Inst* const inst{inst_pool->Create(op, flags)};
+    Inst* const inst{CreateInst(pool, op, flags)};
     inst->SetParent(this);
-    const auto result_it{instructions.insert(insertion_point, *inst)};
+    const auto result_it{Instructions().insert(insertion_point, *inst)};
 
     if (inst->NumArgs() != args.size()) {
         UNREACHABLE_MSG("Invalid number of arguments %zu in %.*s", args.size(),
@@ -47,17 +39,6 @@ Block::iterator Block::PrependNewInst(iterator insertion_point, Opcode op,
         ir_arg_init(&inst->args[index++], static_cast<u32>(arg.Kind()), arg.Bits());
     }
     return result_it;
-}
-
-void Block::AddBranch(Block* block) {
-    if (std::ranges::find(imm_successors, block) != imm_successors.end()) {
-        UNREACHABLE_MSG("Successor already inserted");
-    }
-    if (std::ranges::find(block->imm_predecessors, this) != block->imm_predecessors.end()) {
-        UNREACHABLE_MSG("Predecessor already inserted");
-    }
-    imm_successors.push_back(block);
-    block->imm_predecessors.push_back(this);
 }
 
 static std::string BlockToIndex(const std::map<const Block*, size_t>& block_to_index,
@@ -155,12 +136,12 @@ std::string DumpBlock(const Block& block, const std::map<const Block*, size_t>& 
         ret += Common::StringFromFormat(" $%llu", static_cast<unsigned long long>(it->second));
     }
     ret += " predecessors [";
-    for (Shader::IR::Block* block : block.ImmPredecessors()) {
-        const auto it{block_to_index.find(block)};
+    for (u32 i = 0; i < block.previous_count; ++i) {
+        const auto it{block_to_index.find(static_cast<const Block*>(block.previous[i]))};
         ASSERT(it != block_to_index.end());
         ret += Common::StringFromFormat("$%llu, ", static_cast<unsigned long long>(it->second));
     }
-    if (!block.ImmPredecessors().empty()) {
+    if (block.previous_count != 0) {
         ret.pop_back();
         ret.pop_back();
     }

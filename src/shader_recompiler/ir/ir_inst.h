@@ -25,14 +25,45 @@ RETRO_BEGIN_DECLS
 
 /* What a value is: IR::Type's numbers, those the C code asks for */
 enum ir_value_type {
-    IR_VALUE_NONE = 0,      /* no value, or an operand not set yet */
-    IR_VALUE_INST = 1 << 0, /* an instruction's result: the bits are its address */
-    IR_VALUE_U1 = 1 << 6,   /* the rest are constants: the bits are the constant's, with */
-    IR_VALUE_U32 = 1 << 9,  /* zeroes above them */
+    IR_VALUE_NONE = 0,            /* no value, or an operand not set yet */
+    IR_VALUE_INST = 1 << 0,       /* an instruction's result: the bits are its address */
+    IR_VALUE_SCALAR_REG = 1 << 1, /* a register: the bits are its number */
+    IR_VALUE_VECTOR_REG = 1 << 2,
+    IR_VALUE_VIRTUAL_REG = 1 << 3, /* its number, and above that its type */
+    IR_VALUE_U1 = 1 << 6,          /* the rest are constants: the bits are the constant's, */
+    IR_VALUE_U32 = 1 << 9,         /* with zeroes above them */
     IR_VALUE_U64 = 1 << 10,
     IR_VALUE_F32 = 1 << 12,
-    IR_VALUE_F64 = 1 << 13
+    IR_VALUE_F64 = 1 << 13,
+    IR_VALUE_U32X2 = 1 << 14, /* and types that only results have */
+    IR_VALUE_U32X3 = 1 << 15,
+    IR_VALUE_U32X4 = 1 << 16,
+    IR_VALUE_F32X2 = 1 << 20,
+    IR_VALUE_F32X3 = 1 << 21,
+    IR_VALUE_F32X4 = 1 << 22
 };
+
+/* Which register a phi stands for (ir_inst_t's reg_tag[0]): IR::RegType's numbers. Those before
+ * IR_REG_FIXED_END, with a register's number added, count the hardware's registers through. */
+enum ir_reg_type {
+    IR_REG_SCALAR = 0,
+    IR_REG_VECTOR = 104,
+    IR_REG_SCC = IR_REG_VECTOR + 256,
+    IR_REG_EXEC,
+    IR_REG_VCC_LO,
+    IR_REG_VCC_HI,
+    IR_REG_M0,
+    IR_REG_FIXED_END,
+    IR_REG_GOTO_VARIABLE,
+    IR_REG_VIRTUAL, /* reg_tag[2] is its type */
+    IR_REG_NONE
+};
+
+typedef struct ir_value {
+    uint32_t value_type;
+    uint32_t value_unused;
+    uint64_t value_bits;
+} ir_value_t;
 
 typedef struct ir_inst ir_inst_t;
 typedef struct ir_inst_chunk ir_inst_chunk_t;
@@ -48,14 +79,27 @@ typedef struct ir_arg {
     struct ir_arg** use_link;
 } ir_arg_t;
 
-/* Not thread-safe: a pool belongs to one translation. A zeroed pool is an empty one. */
-typedef struct ir_inst_pool {
+/* Memory handed out one piece after another and given back whole */
+typedef struct ir_chunks {
     unsigned char* free_at; /* in the current chunk */
     size_t free_left;
-    ir_inst_chunk_t* chunks; /* all of them, kept from one translation to the next */
-    ir_inst_chunk_t* current;
-    uint32_t last_mark; /* ir_inst_pool_new_mark's */
+    ir_inst_chunk_t* first_chunk; /* of all of them, kept from one translation to the next */
+    ir_inst_chunk_t* current_chunk;
+} ir_chunks_t;
+
+/* Not thread-safe: a pool belongs to one translation. A zeroed pool is an empty one. */
+typedef struct ir_inst_pool {
+    ir_chunks_t kept;    /* the instructions, their operands, the blocks' lists */
+    ir_chunks_t scratch; /* what a pass notes while it runs (ir_scratch_take) */
+    uint32_t last_mark;  /* ir_inst_pool_new_mark's */
 } ir_inst_pool_t;
+
+/* A list of addresses that grows, in the scratch memory. All zeroes is an empty one. */
+typedef struct ir_scratch_list {
+    void** items;
+    uint32_t item_count;
+    uint32_t item_capacity;
+} ir_scratch_list_t;
 
 struct ir_inst {
     list_hook_t hook; /* in its block. It has to come first. */
@@ -83,6 +127,29 @@ void ir_inst_pool_reset(ir_inst_pool_t* pool);
  * been to */
 uint32_t ir_inst_pool_new_mark(ir_inst_pool_t* pool);
 
+/* Memory that stays until the pool is reset, 8-aligned, not cleared. Out of memory stops the
+ * emulator, here and below. */
+void* ir_inst_pool_take(ir_inst_pool_t* pool, size_t bytes);
+
+/* Memory for the pass that runs, the same way. It gives all of it back as it ends. */
+void* ir_scratch_take(ir_inst_pool_t* pool, size_t bytes);
+void* ir_scratch_take_zeroed(ir_inst_pool_t* pool, size_t bytes);
+void ir_scratch_reset(ir_inst_pool_t* pool);
+
+void ir_scratch_list_grow(ir_inst_pool_t* pool, ir_scratch_list_t* list, uint32_t item_capacity);
+
+static INLINE void ir_scratch_push(ir_inst_pool_t* pool, ir_scratch_list_t* list, void* item) {
+    if (list->item_count == list->item_capacity) {
+        ir_scratch_list_grow(pool, list, list->item_capacity ? list->item_capacity * 2 : 32);
+    }
+    list->items[list->item_count++] = item;
+}
+
+/* The last item, taken off the list */
+static INLINE void* ir_scratch_pop(ir_scratch_list_t* list) {
+    return list->items[--list->item_count];
+}
+
 /* An instruction in no block, with @num_args operands not set yet; a phi begins with none. Out
  * of memory stops the emulator. */
 ir_inst_t* ir_inst_new(ir_inst_pool_t* pool, uint32_t op, uint32_t num_args, uint64_t flags);
@@ -106,6 +173,11 @@ void ir_inst_replace_uses(ir_inst_t* inst, uint32_t value_type, uint64_t value_b
 /* Whether an instruction is there for more than its result */
 int ir_op_has_side_effects(uint32_t op);
 
+/* The type of an instruction's result (IR::Inst::Type), and of the operand an opcode takes first
+ * (IR::ArgTypeOf) */
+uint32_t ir_inst_result_type(const ir_inst_t* inst);
+uint32_t ir_op_first_operand_type(uint32_t op);
+
 /* The instruction @arg is an operand of: its address lies ahead of the first operand */
 static INLINE ir_inst_t* ir_arg_user(const ir_arg_t* arg) {
     return ((ir_inst_t* const*)(const void*)(arg - arg->operand))[-1];
@@ -114,6 +186,11 @@ static INLINE ir_inst_t* ir_arg_user(const ir_arg_t* arg) {
 /* A phi's blocks lie behind its operands */
 static INLINE void** ir_inst_phi_blocks(const ir_inst_t* phi) {
     return (void**)(void*)(phi->args + phi->arg_capacity);
+}
+
+/* The instruction whose result the operand is, or NULL */
+static INLINE ir_inst_t* ir_arg_inst(const ir_arg_t* arg) {
+    return arg->value_type == IR_VALUE_INST ? (ir_inst_t*)(uintptr_t)arg->value_bits : NULL;
 }
 
 /* Sets the value of an operand that is no instruction's result */
@@ -148,6 +225,14 @@ static INLINE void ir_inst_set_arg(ir_inst_t* inst, uint32_t index, uint32_t val
                                    uint64_t value_bits) {
     ir_arg_drop(&inst->args[index]);
     ir_arg_init(&inst->args[index], value_type, value_bits);
+}
+
+/* Puts a value in the place of the instruction's result and leaves nothing of the instruction
+ * (Void), which stays where it is in its block */
+void ir_inst_replace_with(ir_inst_t* inst, uint32_t value_type, uint64_t value_bits);
+
+static INLINE void ir_inst_replace_with_inst(ir_inst_t* inst, const ir_inst_t* other) {
+    ir_inst_replace_with(inst, IR_VALUE_INST, (uint64_t)(uintptr_t)other);
 }
 
 RETRO_END_DECLS

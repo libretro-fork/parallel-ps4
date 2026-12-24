@@ -178,17 +178,17 @@ CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/translate/,data_s
 	export.cpp scalar_alu.cpp scalar_flow.cpp scalar_memory.cpp translate.cpp vector_alu.cpp \
 	vector_interpolation.cpp vector_memory.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/,abstract_syntax_list.cpp attribute.cpp \
-	basic_block.cpp dominance.cpp ir_emitter.cpp microinstruction.cpp opcodes.cpp patch.cpp \
-	post_order.cpp program.cpp type.cpp value.cpp)
+	basic_block.cpp ir_emitter.cpp microinstruction.cpp opcodes.cpp patch.cpp \
+	program.cpp type.cpp value.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/passes/,\
-	dead_code_elimination_pass.cpp flatten_extended_userdata_pass.cpp hull_shader_transform.cpp \
-	inject_clip_distance_attributes.cpp inverse_ballot_elimination_pass.cpp \
+	flatten_extended_userdata_pass.cpp hull_shader_transform.cpp \
+	inject_clip_distance_attributes.cpp \
 	lower_buffer_format_to_raw.cpp lower_fp64_to_fp32.cpp lower_hardware_intrinsics.cpp \
-	lower_phis_to_regs_pass.cpp lower_user_clip_planes.cpp lower_wave64_pass.cpp \
-	phi_simplification_pass.cpp readlane_elimination_pass.cpp resource_discover_pass.cpp \
+	lower_user_clip_planes.cpp lower_wave64_pass.cpp \
+	readlane_elimination_pass.cpp resource_discover_pass.cpp \
 	resource_patching_pass.cpp ring_access_elimination.cpp shader_info_collection_pass.cpp \
 	shared_memory_barrier_pass.cpp shared_memory_simplify_pass.cpp shared_memory_to_storage_pass.cpp \
-	srt_walker_interpreter.cpp ssa_repair_pass.cpp ssa_rewrite_pass.cpp)
+	srt_walker_interpreter.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/,recompiler.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shadnet/,client.cpp server_probe.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/amdgpu/,liverpool.cpp pixel_format.cpp regs.cpp \
@@ -261,7 +261,9 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	web_browser_dialog/webbrowserdialog.c zlib/zlib.c music/music_player_service.c \
 	hmd/hmd.c hmd/hmd_distortion.c hmd/hmd_reprojection.c hmd/hmd_setup_dialog.c \
 	videodec/vdecsw.c videodec/video_utils.c videodec/videodec.c videodec/videodec2.c)
-CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,ir_inst.c passes/fold_constants.c passes/srt_program.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,ir_block.c ir_inst.c \
+	passes/dead_code.c passes/fold_constants.c passes/inverse_ballot.c passes/phi_simplification.c \
+	passes/srt_program.c passes/ssa_registers.c passes/ssa_rewrite.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/,gcn_cfg.c gcn_decode.c gcn_format.c \
 	gcn_structure.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c spv_positions.c)

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstring>
+#include <span>
 #include <type_traits>
 
 #include "shader_recompiler/ir/attribute.h"

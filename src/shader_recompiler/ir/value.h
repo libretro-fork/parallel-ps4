@@ -150,11 +150,16 @@ private:
 static_assert(sizeof(VirtualReg) == sizeof(u64) && sizeof(void*) == sizeof(u64));
 static_assert(static_cast<u32>(IR::Type::Void) == IR_VALUE_NONE &&
               static_cast<u32>(IR::Type::Opaque) == IR_VALUE_INST &&
+              static_cast<u32>(IR::Type::ScalarReg) == IR_VALUE_SCALAR_REG &&
+              static_cast<u32>(IR::Type::VectorReg) == IR_VALUE_VECTOR_REG &&
+              static_cast<u32>(IR::Type::VirtualReg) == IR_VALUE_VIRTUAL_REG &&
               static_cast<u32>(IR::Type::U1) == IR_VALUE_U1 &&
               static_cast<u32>(IR::Type::U32) == IR_VALUE_U32 &&
               static_cast<u32>(IR::Type::U64) == IR_VALUE_U64 &&
               static_cast<u32>(IR::Type::F32) == IR_VALUE_F32 &&
-              static_cast<u32>(IR::Type::F64) == IR_VALUE_F64);
+              static_cast<u32>(IR::Type::F64) == IR_VALUE_F64 &&
+              static_cast<u32>(IR::Type::U32x2) == IR_VALUE_U32X2 &&
+              static_cast<u32>(IR::Type::F32x4) == IR_VALUE_F32X4);
 static_assert(std::is_trivially_copyable_v<Value>);
 
 template <IR::Type type_>

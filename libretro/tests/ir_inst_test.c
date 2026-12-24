@@ -701,8 +701,8 @@ int main(void) {
 
     memset(&pool, 0, sizeof(pool));
     work(&pool);
-    chunks = pool.chunks;
-    last = pool.current;
+    chunks = pool.kept.first_chunk;
+    last = pool.kept.current_chunk;
     if (chunks == last) {
         fail("one chunk was enough: not much of a test", 0);
     }
@@ -710,7 +710,7 @@ int main(void) {
         random_state = 1;
         ir_inst_pool_reset(&pool);
         work(&pool);
-        if (pool.chunks != chunks || pool.current != last) {
+        if (pool.kept.first_chunk != chunks || pool.kept.current_chunk != last) {
             fail("the same work took more memory", (unsigned long)round);
         }
     }

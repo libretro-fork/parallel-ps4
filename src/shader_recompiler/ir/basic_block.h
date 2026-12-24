@@ -5,20 +5,21 @@
 
 #include <initializer_list>
 #include <map>
-#include <span>
+#include <type_traits>
 #include <vector>
 #include "common/intrusive_list_cpp.h"
 
 #include "common/object_pool.h"
 #include "common/types.h"
+#include "shader_recompiler/ir/ir_block.h"
 #include "shader_recompiler/ir/microinstruction.h"
 #include "shader_recompiler/ir/reg.h"
-#include "shader_recompiler/ir/ssa.h"
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
 
-class Block {
+/// The C block (ir_block.h) as the C++ uses it, with what only the C++ keeps of one
+class Block : public ir_block_t {
 public:
     using InstructionList = Common::IntrusiveList<Inst>;
     using size_type = InstructionList::size_type;
@@ -27,14 +28,12 @@ public:
     using reverse_iterator = InstructionList::reverse_iterator;
     using const_reverse_iterator = InstructionList::const_reverse_iterator;
 
-    explicit Block(InstPool& inst_pool_);
-    ~Block();
+    explicit Block(InstPool& inst_pool) {
+        ir_block_init(this, inst_pool.Pool());
+    }
 
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
-
-    Block(Block&&) = default;
-    Block& operator=(Block&&) = default;
 
     void AppendNewInst(Opcode op, std::initializer_list<Value> args);
 
@@ -42,20 +41,16 @@ public:
     iterator PrependNewInst(iterator insertion_point, Opcode op,
                             std::initializer_list<Value> args = {}, u32 flags = 0);
 
-    void AddBranch(Block* block);
+    void AddBranch(Block* block) {
+        ir_block_add_next(this, block);
+    }
 
+    /// The list is its root alone, which is what the C block has
     [[nodiscard]] InstructionList& Instructions() noexcept {
-        return instructions;
+        return *reinterpret_cast<InstructionList*>(&inst_list);
     }
     [[nodiscard]] const InstructionList& Instructions() const noexcept {
-        return instructions;
-    }
-
-    [[nodiscard]] std::span<Block* const> ImmPredecessors() const noexcept {
-        return imm_predecessors;
-    }
-    [[nodiscard]] std::span<Block* const> ImmSuccessors() const noexcept {
-        return imm_successors;
+        return *reinterpret_cast<const InstructionList*>(&inst_list);
     }
 
     template <typename T>
@@ -69,83 +64,80 @@ public:
     }
 
     [[nodiscard]] bool empty() const {
-        return instructions.empty();
+        return Instructions().empty();
     }
     [[nodiscard]] size_type size() const {
-        return instructions.size();
+        return Instructions().size();
     }
 
     [[nodiscard]] Inst& front() {
-        return instructions.front();
+        return Instructions().front();
     }
     [[nodiscard]] const Inst& front() const {
-        return instructions.front();
+        return Instructions().front();
     }
 
     [[nodiscard]] Inst& back() {
-        return instructions.back();
+        return Instructions().back();
     }
     [[nodiscard]] const Inst& back() const {
-        return instructions.back();
+        return Instructions().back();
     }
 
     [[nodiscard]] iterator begin() {
-        return instructions.begin();
+        return Instructions().begin();
     }
     [[nodiscard]] const_iterator begin() const {
-        return instructions.cbegin();
+        return Instructions().cbegin();
     }
     [[nodiscard]] iterator end() {
-        return instructions.end();
+        return Instructions().end();
     }
     [[nodiscard]] const_iterator end() const {
-        return instructions.cend();
+        return Instructions().cend();
     }
 
     [[nodiscard]] reverse_iterator rbegin() {
-        return instructions.rbegin();
+        return Instructions().rbegin();
     }
     [[nodiscard]] const_reverse_iterator rbegin() const {
-        return instructions.rbegin();
+        return Instructions().rbegin();
     }
     [[nodiscard]] reverse_iterator rend() {
-        return instructions.rend();
+        return Instructions().rend();
     }
     [[nodiscard]] const_reverse_iterator rend() const {
-        return instructions.rend();
+        return Instructions().rend();
     }
 
     [[nodiscard]] const_iterator cbegin() const {
-        return instructions.cbegin();
+        return Instructions().cbegin();
     }
     [[nodiscard]] const_iterator cend() const {
-        return instructions.cend();
+        return Instructions().cend();
     }
 
     [[nodiscard]] const_reverse_iterator crbegin() const {
-        return instructions.crbegin();
+        return Instructions().crbegin();
     }
     [[nodiscard]] const_reverse_iterator crend() const {
-        return instructions.crend();
+        return Instructions().crend();
     }
 
-    SsaState ssa_state;
     U1 branch_cond{};
-
-    InstPool* inst_pool;
-    InstructionList instructions;
-
-    Block* immediate_dominator{};
-    u32 po_index{};
-    u32 mark{}; // the last walk that was here (InstPool::NewMark)
-
-    Common::SmallVector<Block*, 4> imm_predecessors;
-    Common::SmallVector<Block*, 2> imm_successors;
-
     u32 definition{};
 };
 
+static_assert(sizeof(Block::InstructionList) == sizeof(list_hook_t) &&
+              std::is_standard_layout_v<Block::InstructionList> &&
+              std::is_trivially_destructible_v<Block>);
+
 using BlockList = std::vector<Block*>;
+
+/// The blocks for the C passes: a C block is the first thing in a Block, at its address
+inline ir_block_t* const* CBlocks(const BlockList& blocks) noexcept {
+    return reinterpret_cast<ir_block_t* const*>(blocks.data());
+}
 
 [[nodiscard]] std::string DumpBlock(const Block& block);
 

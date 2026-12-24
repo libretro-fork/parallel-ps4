@@ -805,6 +805,17 @@ for san in address,undefined thread; do
         libretro/tests/ir_inst_test.c src/shader_recompiler/ir/ir_inst.c \
         src/shader_recompiler/ir/passes/fold_constants.c -o "$OUT/$name"
     "$OUT/$name"
+    # The recompiler's passes around values made once: made-up programs run before and after each
+    name=ir_passes_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/ir_passes_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/passes/dead_code.c \
+        src/shader_recompiler/ir/passes/inverse_ballot.c \
+        src/shader_recompiler/ir/passes/phi_simplification.c \
+        src/shader_recompiler/ir/passes/ssa_registers.c \
+        src/shader_recompiler/ir/passes/ssa_rewrite.c -o "$OUT/$name"
+    "$OUT/$name"
     # The pipeline cache's pack: records found again, the last of a name, data 8-aligned, a
     # record cut short or changed ending the pack there
     name=blob_pack_test-$(echo $san | tr , -)

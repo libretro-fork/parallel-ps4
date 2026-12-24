@@ -9,6 +9,7 @@
 #include "shader_recompiler/ir/passes/fold_constants.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
+#include "shader_recompiler/ir/passes/ssa.h"
 #include "shader_recompiler/ir/program.h"
 
 namespace Shader {
@@ -18,10 +19,31 @@ void InjectClipDistanceAttributes(IR::Program& program, RuntimeInfo& runtime_inf
 
 namespace Shader::Optimization {
 
-void SsaRewritePass(IR::Program& program);
-void SsaRepairPass(IR::Program& program);
-void PhiSimplificationPass(IR::Program& program);
-void InverseBallotEliminationPass(IR::Program& program);
+// The passes in C (ssa.h)
+inline void SsaRewritePass(IR::Program& program) {
+    ir_ssa_rewrite(IR::CBlocks(program.post_order_blocks),
+                   static_cast<u32>(program.post_order_blocks.size()));
+}
+inline void SsaRepairPass(IR::Program& program) {
+    ir_ssa_repair(IR::CBlocks(program.post_order_blocks),
+                  static_cast<u32>(program.post_order_blocks.size()), &program.next_reg_index);
+}
+inline void PhiSimplificationPass(IR::Program& program) {
+    ir_simplify_phis(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()));
+}
+inline void InverseBallotEliminationPass(IR::Program& program) {
+    ir_eliminate_inverse_ballots(IR::CBlocks(program.blocks),
+                                 static_cast<u32>(program.blocks.size()));
+}
+inline void LowerPhisToRegsPass(IR::Program& program) {
+    ir_lower_phis(IR::CBlocks(program.post_order_blocks),
+                  static_cast<u32>(program.post_order_blocks.size()), &program.next_reg_index);
+}
+inline void DeadCodeEliminationPass(IR::Program& program) {
+    ir_eliminate_dead_code(IR::CBlocks(program.post_order_blocks),
+                           static_cast<u32>(program.post_order_blocks.size()));
+}
+
 /// Whether an instruction's result can differ between invocations of one workgroup whatever its
 /// arguments are: the invocation's index, a per-lane mask count, what an atomic returns, and the
 /// subgroup operations a workgroup of two host subgroups gives two different results for.
@@ -33,8 +55,6 @@ std::vector<IR::Block*> FindWave64UniformBlocks(
 void LowerWave64BallotPass(IR::Program& program, const RuntimeInfo& runtime_info,
                            const Profile& profile);
 void LowerHardwareIntrinsics(IR::Program& program);
-void LowerPhisToRegsPass(IR::Program& program);
-void DeadCodeEliminationPass(IR::Program& program);
 /// fold_constants.h, for every block, those that lead to others first
 inline void ConstantPropagationPass(IR::BlockList& post_order_blocks) {
     for (auto it = post_order_blocks.rbegin(); it != post_order_blocks.rend(); ++it) {

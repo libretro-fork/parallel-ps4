@@ -7,7 +7,6 @@
 #include "shader_recompiler/frontend/structured_control_flow.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
-#include "shader_recompiler/ir/post_order.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
@@ -30,6 +29,17 @@ void GenerateBlocks(const IR::AbstractSyntaxList& syntax_list, IR::BlockList& bl
             blocks.push_back(data.block);
         }
     }
+}
+
+/// Fills @post_order_blocks with the blocks @first_block leads to, each after those it leads to
+static void PostOrder(IR::Block* first_block, IR::BlockList& post_order_blocks) {
+    ir_scratch_list_t found{};
+    ir_post_order(first_block, &found);
+    post_order_blocks.resize(found.item_count);
+    for (u32 i = 0; i < found.item_count; ++i) {
+        post_order_blocks[i] = static_cast<IR::Block*>(static_cast<ir_block_t*>(found.items[i]));
+    }
+    ir_scratch_reset(first_block->pool);
 }
 
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runtime_info,
@@ -59,7 +69,7 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runti
         }
     }
     program.post_order_blocks.reserve(program.blocks.size());
-    Shader::IR::PostOrder(program.blocks.front(), program.post_order_blocks);
+    PostOrder(program.blocks.front(), program.post_order_blocks);
 }
 
 IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Info& info,
@@ -136,16 +146,14 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
 
     // Prepare for structurization by clearing flow graph and lowering phis
     for (Shader::IR::Block* ir_block : program.blocks) {
-        ir_block->imm_predecessors.clear();
-        ir_block->imm_successors.clear();
-        ir_block->ssa_state.Reset();
+        ir_block_clear_edges(ir_block);
     }
     Shader::Optimization::LowerPhisToRegsPass(program);
 
     // Structurize control flow graph and create program.
     program.syntax_list = Shader::Gcn::BuildASL(pools);
     GenerateBlocks(program.syntax_list, program.blocks);
-    Shader::IR::PostOrder(program.syntax_list.front().data.block, program.post_order_blocks);
+    PostOrder(program.syntax_list.front().data.block, program.post_order_blocks);
 
     // Run optimization passes on structured graph
     Shader::Optimization::SsaRepairPass(program);

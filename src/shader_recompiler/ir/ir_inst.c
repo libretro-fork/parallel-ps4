@@ -4,6 +4,7 @@
 #include "shader_recompiler/ir/ir_inst.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "common/c_bridge.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_opcodes.h"
@@ -15,15 +16,16 @@ struct ir_inst_chunk {
     size_t bytes; /* behind this */
 };
 
-static void pool_enter_chunk(ir_inst_pool_t* pool, ir_inst_chunk_t* chunk) {
-    pool->current = chunk;
-    pool->free_at = chunk ? (unsigned char*)(chunk + 1) : NULL;
-    pool->free_left = chunk ? chunk->bytes : 0;
+static void enter_chunk(ir_chunks_t* chunks, ir_inst_chunk_t* chunk) {
+    chunks->current_chunk = chunk;
+    chunks->free_at = chunk ? (unsigned char*)(chunk + 1) : NULL;
+    chunks->free_left = chunk ? chunk->bytes : 0;
 }
 
 /* Memory when the current chunk has not that much left: the next chunk's, or a new one's */
-static void* pool_take_more(ir_inst_pool_t* pool, size_t bytes) {
-    ir_inst_chunk_t* chunk = pool->current ? pool->current->next : pool->chunks;
+static void* chunks_take_more(ir_chunks_t* chunks, size_t bytes) {
+    ir_inst_chunk_t* chunk =
+        chunks->current_chunk ? chunks->current_chunk->next : chunks->first_chunk;
     void* memory;
 
     if (!chunk || chunk->bytes < bytes) {
@@ -31,50 +33,84 @@ static void* pool_take_more(ir_inst_pool_t* pool, size_t bytes) {
         ir_inst_chunk_t* const added = (ir_inst_chunk_t*)malloc(sizeof(*added) + wanted);
 
         if (!added) {
-            c_unreachable(__FILE__, __LINE__, "pool_take_more", "out of memory");
+            c_unreachable(__FILE__, __LINE__, "chunks_take_more", "out of memory");
         }
         added->bytes = wanted;
         added->next = chunk;
-        if (pool->current) {
-            pool->current->next = added;
+        if (chunks->current_chunk) {
+            chunks->current_chunk->next = added;
         } else {
-            pool->chunks = added;
+            chunks->first_chunk = added;
         }
         chunk = added;
     }
-    pool_enter_chunk(pool, chunk);
-    memory = pool->free_at;
-    pool->free_at += bytes;
-    pool->free_left -= bytes;
+    enter_chunk(chunks, chunk);
+    memory = chunks->free_at;
+    chunks->free_at += bytes;
+    chunks->free_left -= bytes;
     return memory;
 }
 
 /* @bytes is a multiple of 8, and so is every address given */
-static INLINE void* pool_take(ir_inst_pool_t* pool, size_t bytes) {
-    void* memory = pool->free_at;
+static INLINE void* chunks_take(ir_chunks_t* chunks, size_t bytes) {
+    void* memory = chunks->free_at;
 
-    if (pool->free_left < bytes) {
-        return pool_take_more(pool, bytes);
+    if (chunks->free_left < bytes) {
+        return chunks_take_more(chunks, bytes);
     }
-    pool->free_at += bytes;
-    pool->free_left -= bytes;
+    chunks->free_at += bytes;
+    chunks->free_left -= bytes;
     return memory;
 }
 
-void ir_inst_pool_free(ir_inst_pool_t* pool) {
-    ir_inst_chunk_t* chunk = pool->chunks;
+static void chunks_free(ir_chunks_t* chunks) {
+    ir_inst_chunk_t* chunk = chunks->first_chunk;
 
     while (chunk) {
         ir_inst_chunk_t* next = chunk->next;
         free(chunk);
         chunk = next;
     }
-    pool->chunks = NULL;
-    pool_enter_chunk(pool, NULL);
+    chunks->first_chunk = NULL;
+    enter_chunk(chunks, NULL);
+}
+
+void ir_inst_pool_free(ir_inst_pool_t* pool) {
+    chunks_free(&pool->kept);
+    chunks_free(&pool->scratch);
 }
 
 void ir_inst_pool_reset(ir_inst_pool_t* pool) {
-    pool_enter_chunk(pool, pool->chunks);
+    enter_chunk(&pool->kept, pool->kept.first_chunk);
+    ir_scratch_reset(pool);
+}
+
+void* ir_inst_pool_take(ir_inst_pool_t* pool, size_t bytes) {
+    return chunks_take(&pool->kept, (bytes + 7) & ~(size_t)7);
+}
+
+void* ir_scratch_take(ir_inst_pool_t* pool, size_t bytes) {
+    return chunks_take(&pool->scratch, (bytes + 7) & ~(size_t)7);
+}
+
+void* ir_scratch_take_zeroed(ir_inst_pool_t* pool, size_t bytes) {
+    void* const memory = ir_scratch_take(pool, bytes);
+    memset(memory, 0, bytes);
+    return memory;
+}
+
+void ir_scratch_reset(ir_inst_pool_t* pool) {
+    enter_chunk(&pool->scratch, pool->scratch.first_chunk);
+}
+
+void ir_scratch_list_grow(ir_inst_pool_t* pool, ir_scratch_list_t* list, uint32_t item_capacity) {
+    void** const items = (void**)ir_scratch_take(pool, item_capacity * sizeof(void*));
+
+    if (list->item_count) {
+        memcpy(items, list->items, list->item_count * sizeof(void*));
+    }
+    list->items = items;
+    list->item_capacity = item_capacity;
 }
 
 uint32_t ir_inst_pool_new_mark(ir_inst_pool_t* pool) {
@@ -100,8 +136,8 @@ static ir_arg_t* lay_args(ir_inst_t* inst, void* memory, uint32_t num_args) {
 }
 
 ir_inst_t* ir_inst_new(ir_inst_pool_t* pool, uint32_t op, uint32_t num_args, uint64_t flags) {
-    ir_inst_t* const inst = (ir_inst_t*)pool_take(pool, sizeof(*inst) + sizeof(ir_inst_t*) +
-                                                            num_args * sizeof(ir_arg_t));
+    ir_inst_t* const inst = (ir_inst_t*)chunks_take(
+        &pool->kept, sizeof(*inst) + sizeof(ir_inst_t*) + num_args * sizeof(ir_arg_t));
 
     list_hook_init(&inst->hook);
     inst->args = lay_args(inst, inst + 1, num_args);
@@ -116,7 +152,7 @@ ir_inst_t* ir_inst_new(ir_inst_pool_t* pool, uint32_t op, uint32_t num_args, uin
     inst->definition = 0;
     inst->mark = 0;
     inst->scc_index = 0;
-    inst->reg_tag[0] = 0;
+    inst->reg_tag[0] = IR_REG_NONE;
     inst->reg_tag[1] = 0;
     inst->reg_tag[2] = 0;
     return inst;
@@ -131,10 +167,11 @@ void ir_inst_reserve_args(ir_inst_t* inst, uint32_t num_args) {
     if (num_args <= inst->arg_capacity) {
         return;
     }
-    args = lay_args(inst,
-                    pool_take(inst->pool, sizeof(ir_inst_t*) + num_args * sizeof(ir_arg_t) +
-                                              (is_phi ? num_args * sizeof(void*) : 0)),
-                    num_args);
+    args =
+        lay_args(inst,
+                 chunks_take(&inst->pool->kept, sizeof(ir_inst_t*) + num_args * sizeof(ir_arg_t) +
+                                                    (is_phi ? num_args * sizeof(void*) : 0)),
+                 num_args);
     for (i = 0; i < inst->num_args; i++) {
         const ir_arg_t* const from = &inst->args[i];
 
@@ -203,6 +240,67 @@ void ir_inst_replace_uses(ir_inst_t* inst, uint32_t value_type, uint64_t value_b
         ir_arg_init(use, value_type, value_bits);
         use = next;
     }
+}
+
+void ir_inst_replace_with(ir_inst_t* inst, uint32_t value_type, uint64_t value_bits) {
+    ir_inst_replace_uses(inst, value_type, value_bits);
+    drop_args(inst, 0);
+    inst->op = DXIL_IR_OP_Void;
+    inst->num_args = 0;
+}
+
+/* IR::Type's numbers by the names the list of opcodes has for them */
+enum ir_type_name {
+    IR_TYPE_Void = 0,
+    IR_TYPE_Opaque = 1 << 0,
+    IR_TYPE_ScalarReg = 1 << 1,
+    IR_TYPE_VectorReg = 1 << 2,
+    IR_TYPE_VirtualReg = 1 << 3,
+    IR_TYPE_Attribute = 1 << 4,
+    IR_TYPE_Patch = 1 << 5,
+    IR_TYPE_U1 = 1 << 6,
+    IR_TYPE_U8 = 1 << 7,
+    IR_TYPE_U16 = 1 << 8,
+    IR_TYPE_U32 = 1 << 9,
+    IR_TYPE_U64 = 1 << 10,
+    IR_TYPE_F16 = 1 << 11,
+    IR_TYPE_F32 = 1 << 12,
+    IR_TYPE_F64 = 1 << 13,
+    IR_TYPE_U32x2 = 1 << 14,
+    IR_TYPE_U32x3 = 1 << 15,
+    IR_TYPE_U32x4 = 1 << 16,
+    IR_TYPE_F16x2 = 1 << 17,
+    IR_TYPE_F16x3 = 1 << 18,
+    IR_TYPE_F16x4 = 1 << 19,
+    IR_TYPE_F32x2 = 1 << 20,
+    IR_TYPE_F32x3 = 1 << 21,
+    IR_TYPE_F32x4 = 1 << 22,
+    IR_TYPE_F64x2 = 1 << 23,
+    IR_TYPE_F64x3 = 1 << 24,
+    IR_TYPE_F64x4 = 1 << 25,
+    IR_TYPE_StringLiteral = 1 << 26
+};
+
+uint32_t ir_inst_result_type(const ir_inst_t* inst) {
+#define IR_RESULT_TYPE(name, type) IR_TYPE_##type,
+    static const uint32_t types[] = {DXIL_IR_OPCODES(IR_RESULT_TYPE) IR_TYPE_Void};
+#undef IR_RESULT_TYPE
+
+    if (inst->op == DXIL_IR_OP_Phi) {
+        return (uint32_t)inst->flags;
+    }
+    if (inst->op == DXIL_IR_OP_GetVirtualRegister) {
+        return (uint32_t)(inst->args[0].value_bits >> 32);
+    }
+    return types[inst->op];
+}
+
+uint32_t ir_op_first_operand_type(uint32_t op) {
+#define IR_FIRST_OPERAND(name, count, first, b, c, d, e, f) IR_TYPE_##first,
+    static const uint32_t types[] = {DXIL_IR_OPCODE_OPERANDS(IR_FIRST_OPERAND) IR_TYPE_Void};
+#undef IR_FIRST_OPERAND
+
+    return types[op];
 }
 
 int ir_op_has_side_effects(uint32_t op) {
