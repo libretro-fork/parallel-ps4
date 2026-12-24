@@ -21,7 +21,7 @@ typedef struct dxil_ir_file_header {
     uint32_t user_data_buffer;
     uint32_t geometry[4]; /* input, output, the most vertices, instances */
     /* What is done to a vertex shader's position, and from bit 8 the buffer it is done with;
-     * the bytes a compute shader's group shares */
+     * the bytes a compute shader's group shares; what a pixel shader's targets hold */
     uint32_t stage_own;
 } dxil_ir_file_header_t;
 
@@ -85,8 +85,9 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->geometry[1] = program->geometry_output;
     header->geometry[2] = program->geometry_max_vertices;
     header->geometry[3] = program->geometry_instances;
-    header->stage_own = program->stage == DXIL_SHADER_COMPUTE
-                            ? program->shared_memory_size
+    header->stage_own = program->stage == DXIL_SHADER_COMPUTE ? program->shared_memory_size
+                        : program->stage == DXIL_SHADER_PIXEL
+                            ? program->target_types
                             : program->position_changes | program->position_buffer << 8;
 }
 
@@ -162,8 +163,11 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->shared_memory_size = 0;
     program->position_changes = 0;
     program->position_buffer = 0;
+    program->target_types = 0;
     if (program->stage == DXIL_SHADER_COMPUTE) {
         program->shared_memory_size = header.stage_own;
+    } else if (program->stage == DXIL_SHADER_PIXEL) {
+        program->target_types = header.stage_own;
     } else {
         program->position_changes = header.stage_own & 0xffu;
         program->position_buffer = header.stage_own >> 8;

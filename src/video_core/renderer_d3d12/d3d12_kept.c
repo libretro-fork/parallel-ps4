@@ -6,12 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 
 typedef struct d3d12_kept_walk {
     d3d12_pipeline_cache_t* cache;
     d3d12_pipeline_maker_t* maker;
     const d3d12_kept_host_t* host;
+    const d3d12_passes_t* passes;
     uint32_t records;
 } d3d12_kept_walk_t;
 
@@ -36,7 +38,10 @@ static void d3d12_kept_ask(void* ctx, const void* record, size_t size) {
     for (i = 0; i < D3D12_PIPELINE_STAGES; i++) {
         shaders[i] = NULL;
         if (key->stage_hashes[i] != 0) {
-            shaders[i] = walk->host->kept_shader(key->stage_hashes[i]);
+            shaders[i] = d3d12_passes_kept(walk->passes, key->stage_hashes[i]);
+            if (!shaders[i]) {
+                shaders[i] = walk->host->kept_shader(key->stage_hashes[i]);
+            }
             if (!shaders[i]) {
                 return;
             }
@@ -49,13 +54,15 @@ static void d3d12_kept_ask(void* ctx, const void* record, size_t size) {
 }
 
 void d3d12_kept_load(d3d12_pipeline_cache_t* cache, struct d3d12_pipeline_maker* maker,
-                     const d3d12_kept_host_t* host, d3d12_kept_counts_t* counts) {
+                     const d3d12_kept_host_t* host, const d3d12_passes_t* passes,
+                     d3d12_kept_counts_t* counts) {
     d3d12_kept_walk_t walk;
     uint32_t i;
     memset(counts, 0, sizeof(*counts));
     walk.cache = cache;
     walk.maker = maker;
     walk.host = host;
+    walk.passes = passes;
     walk.records = 0;
     host->each_record(d3d12_kept_ask, &walk);
     d3d12_pipeline_maker_finish(maker);

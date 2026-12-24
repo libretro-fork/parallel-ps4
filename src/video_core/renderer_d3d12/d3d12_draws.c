@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "shader_recompiler/backend/dxil/dxil_host.h"
-#include "shader_recompiler/backend/dxil/dxil_shader.h"
 #include "video_core/amdgpu/index_range.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
@@ -40,132 +39,24 @@
 
 /* --- The game's picture shown --- */
 
-static dxil_ir_value_t d3d12_draws_value(unsigned type, uint32_t bits) {
-    dxil_ir_value_t value;
-    memset(&value, 0, sizeof(value));
-    value.type = type;
-    value.payload = bits;
-    return value;
-}
-
-/* A pixel shader that gives the texture laid over the target: image 0, sampler 0, at the
- * coordinates the full-screen vertex shader hands on. The container's size, 0 if not. */
-static size_t d3d12_draws_show_pixel(void* out, size_t room, dxil_emit_result_t* result) {
-    dxil_ir_program_t program;
-    dxil_ir_node_t nodes[2];
-    dxil_ir_block_t block;
-    dxil_ir_inst_t insts[12];
-    dxil_ir_value_t args[40];
-    dxil_ir_image_t image;
-    dxil_limits_t limits;
-    dxil_module_t* module;
-    void* storage;
-    void* scratch;
-    size_t storage_size;
-    size_t scratch_size;
-    size_t size = 0;
-    uint32_t inst = 0;
-    uint32_t arg = 0;
-    uint32_t i;
-    memset(&program, 0, sizeof(program));
-    memset(nodes, 0, sizeof(nodes));
-    memset(&block, 0, sizeof(block));
-    memset(insts, 0, sizeof(insts));
-    memset(&image, 0, sizeof(image));
-    image.kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
-    image.component = DXIL_SIGNATURE_FLOAT32;
-#define SHOW_INST(op, kind, count)                                                                 \
-    insts[inst].opcode = (uint16_t)(op);                                                           \
-    insts[inst].type = (kind);                                                                     \
-    insts[inst].arg_count = (uint16_t)(count);                                                     \
-    insts[inst].first_arg = arg;                                                                   \
-    inst++
-#define SHOW_ARG(kind, bits) args[arg++] = d3d12_draws_value((kind), (bits))
-    for (i = 0; i < 2; i++) { /* 0, 1: the coordinates */
-        SHOW_INST(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3);
-        SHOW_ARG(DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_PARAM0);
-        SHOW_ARG(DXIL_IR_TYPE_U32, i);
-        SHOW_ARG(DXIL_IR_TYPE_U32, 0);
-    }
-    SHOW_INST(DXIL_IR_OP_CompositeConstructF32x2, DXIL_IR_TYPE_F32X2, 2); /* 2 */
-    SHOW_ARG(DXIL_IR_TYPE_OPAQUE, 0);
-    SHOW_ARG(DXIL_IR_TYPE_OPAQUE, 1);
-    SHOW_INST(DXIL_IR_OP_ImageSampleImplicitLod, DXIL_IR_TYPE_F32X4, 4); /* 3 */
-    SHOW_ARG(DXIL_IR_TYPE_U32, 0);
-    SHOW_ARG(DXIL_IR_TYPE_OPAQUE, 2);
-    SHOW_ARG(DXIL_IR_TYPE_VOID, 0);
-    SHOW_ARG(DXIL_IR_TYPE_VOID, 0);
-    for (i = 0; i < 4; i++) {
-        if (i < 3) {
-            SHOW_INST(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2);
-            SHOW_ARG(DXIL_IR_TYPE_OPAQUE, 3);
-            SHOW_ARG(DXIL_IR_TYPE_U32, i);
-        }
-        SHOW_INST(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3);
-        SHOW_ARG(DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_RENDER_TARGET0);
-        if (i < 3) {
-            SHOW_ARG(DXIL_IR_TYPE_OPAQUE, inst - 2u);
-        } else {
-            SHOW_ARG(DXIL_IR_TYPE_F32, 0x3f800000u); /* the picture is not seen through */
-        }
-        SHOW_ARG(DXIL_IR_TYPE_U32, i);
-    }
-#undef SHOW_INST
-#undef SHOW_ARG
-    block.inst_count = inst;
-    nodes[0].type = DXIL_IR_NODE_BLOCK;
-    nodes[1].type = DXIL_IR_NODE_RETURN;
-    program.stage = DXIL_SHADER_PIXEL;
-    program.nodes = nodes;
-    program.node_count = 2;
-    program.blocks = &block;
-    program.block_count = 1;
-    program.insts = insts;
-    program.inst_count = inst;
-    program.args = args;
-    program.arg_count = arg;
-    program.images = &image;
-    program.image_count = 1;
-    program.user_data_buffer = DXIL_IR_NO_BUFFER;
-    dxil_emit_limits(&program, &limits);
-    storage_size = dxil_module_storage(&limits);
-    scratch_size = dxil_emit_scratch_size(&program);
-    storage = malloc(storage_size);
-    scratch = malloc(scratch_size ? scratch_size : 1u);
-    if (storage && scratch) {
-        module = dxil_module_init(storage, storage_size, &limits);
-        if (module && dxil_emit(&program, module, scratch, scratch_size, result)) {
-            size = dxil_shader_write(out, room, &result->shader, module);
-        }
-    }
-    free(scratch);
-    free(storage);
-    return size;
-}
-
 static int d3d12_draws_show_create(d3d12_draws_t* draws) {
     enum { SHOW_ROOM = 16384 };
     d3d12_pipeline_shader_t shaders[D3D12_PIPELINE_STAGES];
     d3d12_pipeline_layout_scratch_t* const layout_scratch =
         (d3d12_pipeline_layout_scratch_t*)malloc(sizeof(*layout_scratch));
-    dxil_emit_result_t* const result = (dxil_emit_result_t*)malloc(sizeof(*result));
     const size_t host_scratch_size = dxil_host_scratch_size();
     void* const host_scratch = malloc(host_scratch_size);
     uint8_t* const vertex = (uint8_t*)malloc(SHOW_ROOM);
-    uint8_t* const pixel = (uint8_t*)malloc(SHOW_ROOM);
     d3d12_pipeline_key_t key;
     int made = 0;
     memset(shaders, 0, sizeof(shaders));
-    if (layout_scratch && result && host_scratch && vertex && pixel) {
+    if (layout_scratch && host_scratch && vertex) {
         d3d12_pipeline_shader_t* const vs = &shaders[D3D12_PIPELINE_STAGE_VERTEX];
         d3d12_pipeline_shader_t* const ps = &shaders[D3D12_PIPELINE_STAGE_PIXEL];
         vs->bytecode = vertex;
         vs->bytecode_size =
             dxil_host_fullscreen_vertex(vertex, SHOW_ROOM, host_scratch, host_scratch_size);
-        ps->bytecode = pixel;
-        ps->bytecode_size = d3d12_draws_show_pixel(pixel, SHOW_ROOM, result);
-        ps->resources = result->resources;
-        ps->resource_count = result->shader.resource_count;
+        d3d12_shader_stage(draws->passes.shaders[D3D12_PASS_SHOW], ps);
         d3d12_pipeline_key_init(&key);
         key.target_count = 1;
         key.target_formats[0] = draws->show_format;
@@ -175,14 +66,12 @@ static int d3d12_draws_show_create(d3d12_draws_t* draws) {
         key.sample_count = 1;
         key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
         key.depth_clip_enable = 1;
-        made = vs->bytecode_size != 0 && ps->bytecode_size != 0 &&
+        made = vs->bytecode_size != 0 &&
                d3d12_pipeline_create(&draws->show_pipeline, &draws->device, &key, shaders, 0, NULL,
                                      layout_scratch) == D3D12_PIPELINE_OK;
     }
-    free(pixel);
     free(vertex);
     free(host_scratch);
-    free(result);
     free(layout_scratch);
     return made;
 }
@@ -204,6 +93,31 @@ static int d3d12_draws_signature_create(d3d12_draws_t* draws, D3D12_INDIRECT_ARG
         draws->device.device, &desc, NULL, &IID_ID3D12CommandSignature, (void**)signature));
 }
 
+/* How many samples a pixel can have, of the formats the most targets are */
+static uint32_t d3d12_draws_sample_counts(d3d12_device_t* device) {
+    static const DXGI_FORMAT formats[2] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_D32_FLOAT};
+    uint32_t counts = 1u;
+    uint32_t bit;
+    for (bit = 1; bit <= 4u; bit++) {
+        uint32_t i;
+        uint32_t has = 0;
+        for (i = 0; i < 2; i++) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels;
+            memset(&levels, 0, sizeof(levels));
+            levels.Format = formats[i];
+            levels.SampleCount = 1u << bit;
+            if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device,
+                                                           D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                                                           &levels, sizeof(levels))) &&
+                levels.NumQualityLevels != 0) {
+                has++;
+            }
+        }
+        counts |= has == 2u ? 1u << bit : 0u;
+    }
+    return counts;
+}
+
 int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format) {
     memset(draws, 0, sizeof(*draws));
     draws->show_format = show_format;
@@ -211,6 +125,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         memset(&draws->device, 0, sizeof(draws->device));
         return 0;
     }
+    draws->sample_counts = d3d12_draws_sample_counts(&draws->device);
     draws->targets = (d3d12_drawn_target_t*)calloc(D3D12_DRAWS_TARGETS, sizeof(*draws->targets));
     if (!draws->targets || !d3d12_commands_create(&draws->commands, &draws->device) ||
         !d3d12_stream_buffer_create(&draws->stream, &draws->device, D3D12_DRAWS_STREAM_BYTES) ||
@@ -232,7 +147,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       &draws->indexed_signature) ||
         !d3d12_pipeline_cache_init(&draws->pipelines) ||
         !d3d12_pipeline_maker_start(&draws->maker, &draws->device) ||
-        !d3d12_draws_show_create(draws)) {
+        !d3d12_passes_create(&draws->passes) || !d3d12_draws_show_create(draws)) {
         d3d12_draws_destroy(draws);
         return 0;
     }
@@ -242,7 +157,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
 void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
                       d3d12_kept_counts_t* counts) {
     d3d12_pipeline_maker_keep(&draws->maker, host);
-    d3d12_kept_load(&draws->pipelines, &draws->maker, host, counts);
+    d3d12_kept_load(&draws->pipelines, &draws->maker, host, &draws->passes, counts);
 }
 
 /* The game wrote memory that is watched, or it is another's: textures and buffers both watch */
@@ -441,8 +356,10 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_pipeline_maker_stop(&draws->maker);
     d3d12_pipeline_cache_destroy(&draws->pipelines);
     d3d12_pipeline_destroy(&draws->show_pipeline);
+    d3d12_passes_destroy(&draws->passes);
     for (i = 0; i < draws->target_count; i++) {
         d3d12_image_destroy(&draws->targets[i].image);
+        d3d12_image_destroy(&draws->targets[i].single);
     }
     free(draws->targets);
     if (draws->textures.host) {
@@ -590,6 +507,9 @@ static void d3d12_draws_target_drop(d3d12_draws_t* draws, uint32_t number) {
         d3d12_descriptor_pool_give_back(&draws->depth_views, target->view_read_only);
     }
     d3d12_draws_let_go(draws, &target->image);
+    if (target->single.resource) {
+        d3d12_draws_let_go(draws, &target->single);
+    }
     draws->bound_any = 0; /* another target can have its view's place */
     draws->target_count--;
     if (number != draws->target_count) {
@@ -731,7 +651,8 @@ d3d12_drawn_target_t* d3d12_draws_target_at(d3d12_draws_t* draws, uint64_t addre
     for (i = 0; i < draws->target_count; i++) {
         d3d12_drawn_target_t* const target = &draws->targets[i];
         if (target->address == address && !(target->image.desc.usage & D3D12_IMAGE_DEPTH) &&
-            (!found || draws->frame - target->used_frame < draws->frame - found->used_frame)) {
+            (!found ||
+             draws->draw_count - target->last_draw < draws->draw_count - found->last_draw)) {
             found = target;
         }
     }
@@ -969,6 +890,7 @@ static int d3d12_draws_is_memory(d3d12_draws_t* draws, const d3d12_draw_image_t*
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->cleared = 0;
+    target->single_draw = target->written_draw - 1u;
     if (target->image.desc.usage & D3D12_IMAGE_DEPTH) {
         d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         ID3D12GraphicsCommandList_ClearDepthStencilView(
@@ -980,6 +902,73 @@ static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t
             draws->list, d3d12_descriptor_pool_handle(&draws->colour_views, target->view),
             target->clear_colour, 0, NULL);
     }
+}
+
+/* --- Samples --- */
+
+/* What was drawn last at @address, of the kind; NULL for nothing */
+static d3d12_drawn_target_t* d3d12_draws_latest(d3d12_draws_t* draws, uint64_t address,
+                                                int is_depth) {
+    d3d12_drawn_target_t* found = NULL;
+    uint32_t i;
+    for (i = 0; address != 0 && i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        if (target->address == address &&
+            ((target->image.desc.usage & D3D12_IMAGE_DEPTH) != 0) == is_depth &&
+            (!found ||
+             draws->draw_count - target->last_draw < draws->draw_count - found->last_draw)) {
+            found = target;
+        }
+    }
+    return found;
+}
+
+/* Whether the device makes one of the samples of a pixel of @format by itself. It does not of
+ * whole numbers, which have no mean. */
+static int d3d12_draws_resolves(d3d12_draws_t* draws, uint16_t format) {
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support;
+    memset(&support, 0, sizeof(support));
+    support.Format = (DXGI_FORMAT)format;
+    return SUCCEEDED(ID3D12Device_CheckFeatureSupport(
+               draws->device.device, D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) &&
+           (support.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE) != 0;
+}
+
+/* @to, as large as @from, is the mean of its samples */
+static void d3d12_draws_resolve_image(d3d12_draws_t* draws, d3d12_image_t* from,
+                                      d3d12_image_t* to) {
+    d3d12_image_transition(from, draws->list, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+    d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+    ID3D12GraphicsCommandList_ResolveSubresource(draws->list, to->resource, 0, from->resource, 0,
+                                                 (DXGI_FORMAT)from->desc.format);
+}
+
+/* The colour target with one sample a pixel: itself, if it has no more. NULL if there is no
+ * such image to be had. */
+static d3d12_image_t* d3d12_draws_single(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    if (target->cleared) {
+        d3d12_draws_clear_pending(draws, target);
+    }
+    if (target->image.desc.sample_count <= 1) {
+        return &target->image;
+    }
+    if ((target->image.desc.usage & D3D12_IMAGE_DEPTH) ||
+        !d3d12_draws_resolves(draws, target->image.desc.format)) {
+        return NULL;
+    }
+    if (!target->single.resource) {
+        d3d12_image_desc_t desc = target->image.desc;
+        desc.sample_count = 1;
+        if (!d3d12_image_create(&target->single, &draws->device, &desc)) {
+            return NULL;
+        }
+        target->single_draw = target->written_draw - 1u;
+    }
+    if (target->single_draw != target->written_draw) {
+        d3d12_draws_resolve_image(draws, &target->image, &target->single);
+        target->single_draw = target->written_draw;
+    }
+    return &target->single;
 }
 
 /* A view of what was drawn where the texture is, in the state to be read. Returns 0 when there
@@ -994,6 +983,7 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     /* A target was written with its components where the format has them, so they are read
      * from there: the texture's own order in the format is for what the game's memory holds */
     const uint8_t* order = NULL;
+    d3d12_image_t* read;
     d3d12_image_view_desc_t view;
     int multisampled;
     int is_depth;
@@ -1009,8 +999,12 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     }
     multisampled = resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS ||
                    resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
+    read = &target->image;
     if (multisampled != (target->image.desc.sample_count > 1)) {
-        return 0;
+        read = multisampled ? NULL : d3d12_draws_single(draws, target);
+        if (!read) {
+            return 0;
+        }
     }
     memset(&view, 0, sizeof(view));
     switch (resource->kind) {
@@ -1057,9 +1051,9 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     target->last_mark = 0;
     if (!(is_depth && target->last_draw == draws->draw_count)) {
         /* This draw's own depth target is in a state to be tested against as well */
-        d3d12_image_transition(&target->image, draws->list, D3D12_DRAWS_SAMPLED);
+        d3d12_image_transition(read, draws->list, D3D12_DRAWS_SAMPLED);
     }
-    d3d12_image_view_sampled(&target->image, &draws->device, &view, descriptor);
+    d3d12_image_view_sampled(read, &draws->device, &view, descriptor);
     return 1;
 }
 
@@ -2219,10 +2213,274 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     return result;
 }
 
+/* --- The console's own passes over its targets --- */
+
+/* All of the target was written, by what has just been counted as a draw */
+static void d3d12_draws_passed(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    target->cleared = 0;
+    target->last_mark = 0;
+    target->last_draw = draws->draw_count;
+    target->written_draw = draws->draw_count;
+    target->drawn_frame = draws->frame;
+    target->used_frame = draws->frame;
+}
+
+/* The same place of both, from the corner: @from has as many samples as @to, or they are of
+ * one size */
+static void d3d12_draws_pass_copy(d3d12_draws_t* draws, d3d12_image_t* from, d3d12_image_t* to) {
+    d3d12_image_transition(from, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (from->desc.width == to->desc.width && from->desc.height == to->desc.height) {
+        ID3D12GraphicsCommandList_CopyResource(draws->list, to->resource, from->resource);
+    } else {
+        D3D12_TEXTURE_COPY_LOCATION source;
+        D3D12_TEXTURE_COPY_LOCATION destination;
+        D3D12_BOX box;
+        memset(&source, 0, sizeof(source));
+        memset(&destination, 0, sizeof(destination));
+        source.pResource = from->resource;
+        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        destination.pResource = to->resource;
+        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        memset(&box, 0, sizeof(box));
+        box.right = from->desc.width < to->desc.width ? from->desc.width : to->desc.width;
+        box.bottom = from->desc.height < to->desc.height ? from->desc.height : to->desc.height;
+        box.back = 1;
+        ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &destination, 0, 0, 0, &source,
+                                                    &box);
+    }
+}
+
+/* A pass that takes a draw: sample @sample of what was drawn at @address, by @shader, into
+ * the draw's target @number */
+static int d3d12_draws_pass_sample(d3d12_draws_t* draws, const d3d12_draw_t* pass, uint32_t number,
+                                   uint64_t address, const d3d12_drawn_target_t* from,
+                                   unsigned number_format, uint32_t shader) {
+    d3d12_draw_image_t image;
+    d3d12_draw_buffer_t buffer;
+    d3d12_draw_t draw;
+    uint32_t words[4];
+    memset(words, 0, sizeof(words));
+    words[0] = pass->pass_sample % from->image.desc.sample_count;
+    memset(&buffer, 0, sizeof(buffer));
+    buffer.data = words;
+    buffer.bytes = sizeof(words);
+    buffer.is_host = 1;
+    memset(&image, 0, sizeof(image));
+    image.address = address;
+    image.width = from->image.desc.width;
+    image.height = from->image.desc.height;
+    image.format = from->image.desc.format;
+    image.number_format = (uint8_t)number_format;
+    image.mip_count = 1;
+    image.is_plain = 1;
+    image.layer_count = 1;
+    image.swizzle[0] = LIVERPOOL_SWIZZLE_RED;
+    image.swizzle[1] = LIVERPOOL_SWIZZLE_GREEN;
+    image.swizzle[2] = LIVERPOOL_SWIZZLE_BLUE;
+    image.swizzle[3] = LIVERPOOL_SWIZZLE_ALPHA;
+    memset(&draw, 0, sizeof(draw));
+    d3d12_pipeline_key_init(&draw.key);
+    draw.key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = d3d12_passes_hash(D3D12_PASS_VERTEX);
+    draw.key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = d3d12_passes_hash(shader);
+    draw.key.target_count = 1;
+    draw.key.target_formats[0] = pass->key.target_formats[number];
+    draw.key.target_number_formats[0] = pass->key.target_number_formats[number];
+    draw.key.target_write_masks[0] =
+        pass->pass == D3D12_DRAW_PASS_RESOLVE ? 0xf : pass->key.target_write_masks[number];
+    draw.key.logic_op = LIVERPOOL_LOGIC_COPY;
+    draw.key.sample_count = 1;
+    draw.key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    draw.key.depth_clip_enable = 1;
+    draw.stages[D3D12_PIPELINE_STAGE_VERTEX].shader = draws->passes.shaders[D3D12_PASS_VERTEX];
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].shader = draws->passes.shaders[shader];
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].buffers = &buffer;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].buffer_count = 1;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &image;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+    draw.targets[0] = pass->targets[number];
+    draw.viewports[0].y = (float)draw.targets[0].height;
+    draw.viewports[0].width = (float)draw.targets[0].width;
+    draw.viewports[0].height = -(float)draw.targets[0].height;
+    draw.viewports[0].max_depth = 1.0f;
+    draw.viewports[0].scissor_width = draw.targets[0].width;
+    draw.viewports[0].scissor_height = draw.targets[0].height;
+    draw.viewport_count = 1;
+    draw.vertex_count = 3;
+    draw.instance_count = 1;
+    return d3d12_draws_try(draws, &draw, NULL);
+}
+
+static int d3d12_draws_pass_clear(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    const d3d12_draw_target_t* const wanted = &draw->targets[0];
+    uint32_t i;
+    if (wanted->address == 0 || wanted->meta_address == 0 ||
+        draw->key.target_formats[0] == DXGI_FORMAT_UNKNOWN) {
+        return D3D12_DRAW_NOTHING;
+    }
+    if (!d3d12_draws_latest(draws, wanted->address, 0)) {
+        /* Cleared, and not drawn into yet: made so */
+        d3d12_draws_target_room(draws);
+        i = d3d12_draws_target(draws, wanted, draw->key.target_formats[0], draw->key.sample_count,
+                               0, 0.0f);
+        if (i == D3D12_DRAWS_TARGETS) {
+            return D3D12_DRAW_NO_TARGET;
+        }
+        draws->draw_count++;
+        draws->targets[i].number_format = draw->key.target_number_formats[0];
+        d3d12_draws_passed(draws, &draws->targets[i]);
+        return D3D12_DRAWN;
+    }
+    if (!d3d12_draws_begin(draws)) {
+        return D3D12_DRAW_LOST;
+    }
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        if (target->address == wanted->address && target->cleared &&
+            !(target->image.desc.usage & D3D12_IMAGE_DEPTH)) {
+            memcpy(target->clear_colour, wanted->clear_colour, sizeof(target->clear_colour));
+            target->last_mark = 0;
+            target->used_frame = draws->frame;
+            d3d12_draws_clear_pending(draws, target);
+        }
+    }
+    return D3D12_DRAWN;
+}
+
+static int d3d12_draws_pass_resolve(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    const uint16_t format = draw->key.target_formats[1];
+    d3d12_drawn_target_t* from;
+    d3d12_drawn_target_t* to;
+    d3d12_image_t* source;
+    uint32_t number;
+    int is_one_size;
+    d3d12_draws_target_room(draws);
+    from = d3d12_draws_latest(draws, draw->targets[0].address, 0);
+    if (!from || draw->targets[1].address == 0 ||
+        draw->targets[1].address == draw->targets[0].address || format == DXGI_FORMAT_UNKNOWN) {
+        return D3D12_DRAW_NOTHING;
+    }
+    source = &from->image;
+    is_one_size = source->desc.width == draw->targets[1].width &&
+                  source->desc.height == draw->targets[1].height;
+    if (source->desc.sample_count > 1 && !d3d12_draws_resolves(draws, source->desc.format)) {
+        /* Whole numbers have no mean: the first sample */
+        const unsigned component = d3d12_draws_number_class(from->number_format);
+        if (component != d3d12_draws_number_class(draw->key.target_number_formats[1])) {
+            return D3D12_DRAW_NOTHING;
+        }
+        return d3d12_draws_pass_sample(draws, draw, 1u, from->address, from, from->number_format,
+                                       d3d12_passes_colour(component));
+    }
+    if (liverpool_d3d12_typeless_format((DXGI_FORMAT)source->desc.format) !=
+        liverpool_d3d12_typeless_format((DXGI_FORMAT)format)) {
+        return D3D12_DRAW_NOTHING;
+    }
+    number = d3d12_draws_target(draws, &draw->targets[1], format, 1u, 0, 0.0f);
+    if (number == D3D12_DRAWS_TARGETS) {
+        return D3D12_DRAW_NO_TARGET;
+    }
+    if (!d3d12_draws_begin(draws)) {
+        return D3D12_DRAW_LOST;
+    }
+    to = &draws->targets[number];
+    if (source->desc.sample_count > 1 && is_one_size) {
+        if (from->cleared) {
+            d3d12_draws_clear_pending(draws, from);
+        }
+        d3d12_draws_resolve_image(draws, source, &to->image);
+    } else {
+        source = d3d12_draws_single(draws, from);
+        if (!source) {
+            return D3D12_DRAW_NO_TARGET;
+        }
+        d3d12_draws_pass_copy(draws, source, &to->image);
+    }
+    draws->draw_count++;
+    from->last_mark = 0;
+    from->used_frame = draws->frame;
+    to->number_format = draw->key.target_number_formats[1];
+    memcpy(to->clear_colour, draw->targets[1].clear_colour, sizeof(to->clear_colour));
+    d3d12_draws_passed(draws, to);
+    return D3D12_DRAWN;
+}
+
+static int d3d12_draws_pass_depth_to_colour(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    const d3d12_drawn_target_t* from;
+    d3d12_draws_target_room(draws);
+    from = d3d12_draws_latest(draws, draw->depth.address, 1);
+    if (!from || from->image.desc.sample_count <= 1 || draw->targets[0].address == 0 ||
+        draw->key.target_formats[0] == DXGI_FORMAT_UNKNOWN ||
+        (draw->pass_stencil && from->stencil_address == 0)) {
+        return D3D12_DRAW_NOTHING;
+    }
+    return d3d12_draws_pass_sample(
+        draws, draw, 0, draw->pass_stencil ? from->stencil_address : from->address, from,
+        draw->pass_stencil ? LIVERPOOL_NUMBER_UINT : LIVERPOOL_NUMBER_FLOAT,
+        d3d12_passes_plane(draw->pass_stencil != 0,
+                           d3d12_draws_number_class(draw->key.target_number_formats[0])));
+}
+
+static int d3d12_draws_pass_depth_copy(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    d3d12_draw_target_t wanted = draw->depth_to;
+    d3d12_drawn_target_t* from;
+    d3d12_drawn_target_t* to;
+    uint32_t number;
+    d3d12_draws_target_room(draws);
+    from = d3d12_draws_latest(draws, draw->depth.address, 1);
+    if (!from || wanted.address == 0 || wanted.address == draw->depth.address) {
+        return D3D12_DRAW_NOTHING;
+    }
+    wanted.width = from->image.desc.width;
+    wanted.height = from->image.desc.height;
+    number = d3d12_draws_target(draws, &wanted, from->image.desc.format,
+                                from->image.desc.sample_count, 1, draw->depth_clear_value);
+    if (number == D3D12_DRAWS_TARGETS) {
+        return D3D12_DRAW_NO_TARGET;
+    }
+    if (!d3d12_draws_begin(draws)) {
+        return D3D12_DRAW_LOST;
+    }
+    if (from->cleared) {
+        d3d12_draws_clear_pending(draws, from);
+    }
+    to = &draws->targets[number];
+    d3d12_draws_pass_copy(draws, &from->image, &to->image);
+    draws->draw_count++;
+    from->last_mark = 0;
+    from->used_frame = draws->frame;
+    to->stencil_address = wanted.stencil_address;
+    to->clear_depth = draw->depth_clear_value;
+    d3d12_draws_passed(draws, to);
+    return D3D12_DRAWN;
+}
+
+static int d3d12_draws_pass(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+    /* What was told of the game's memory is known first, as before a draw */
+    d3d12_draws_look(draws);
+    switch (draw->pass) {
+    case D3D12_DRAW_PASS_CLEAR:
+        return d3d12_draws_pass_clear(draws, draw);
+    case D3D12_DRAW_PASS_RESOLVE:
+        return d3d12_draws_pass_resolve(draws, draw);
+    case D3D12_DRAW_PASS_DEPTH_TO_COLOUR:
+        return d3d12_draws_pass_depth_to_colour(draws, draw);
+    case D3D12_DRAW_PASS_DEPTH_COPY:
+        return d3d12_draws_pass_depth_copy(draws, draw);
+    default:
+        return D3D12_DRAW_NOTHING;
+    }
+}
+
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     int result;
     draws->is_busy = 1;
-    if (draw->arguments_address != 0) {
+    draw->key.sample_count = (uint8_t)liverpool_d3d12_sample_count(
+        draw->key.sample_count ? draw->key.sample_count : 1u, draws->sample_counts);
+    if (draw->pass != D3D12_DRAW_PASS_NONE) {
+        result = d3d12_draws_pass(draws, draw);
+        draws->results[result]++;
+    } else if (draw->arguments_address != 0) {
         result = d3d12_draws_indirect(draws, draw);
     } else {
         result = d3d12_draws_try(draws, draw, NULL);
@@ -2665,10 +2923,8 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
     D3D12_VIEWPORT viewport;
     D3D12_RECT scissor;
     d3d12_image_view_desc_t view_desc;
+    d3d12_image_t* image;
     int needs_submit = 0;
-    if (from->image.desc.sample_count > 1) {
-        return 0;
-    }
     if (!d3d12_descriptor_ring_take(&draws->descriptors, &draws->device, 1, &cpu, &gpu,
                                     &needs_submit)) {
         if (!needs_submit) {
@@ -2697,7 +2953,8 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
         }
     }
     list = d3d12_draws_list(draws);
-    if (!list) {
+    image = list ? d3d12_draws_single(draws, from) : NULL;
+    if (!image) {
         return 0;
     }
     memset(&view_desc, 0, sizeof(view_desc));
@@ -2706,9 +2963,9 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
     view_desc.layer_count = 1;
     /* As it is stored: what is shown is not made linear on the way */
     view_desc.format = d3d12_draws_plain_format(from->image.desc.format);
-    d3d12_image_view_sampled(&from->image, &draws->device, &view_desc, cpu);
+    d3d12_image_view_sampled(image, &draws->device, &view_desc, cpu);
     from->last_mark = 0;
-    d3d12_image_transition(&from->image, list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    d3d12_image_transition(image, list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     viewport.TopLeftX = 0.0f;
     viewport.TopLeftY = 0.0f;
     viewport.Width = (float)width;

@@ -1245,6 +1245,9 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         element->index = attribute;
         element->semantic = DXIL_SEMANTIC_TARGET;
         element->row = (uint8_t)attribute;
+        if ((ctx->program->target_types >> (attribute * 2u)) & 3u) {
+            element->type = (uint8_t)((ctx->program->target_types >> (attribute * 2u)) & 3u);
+        }
         return 1;
     }
     if (stage == DXIL_SHADER_VERTEX && !output &&

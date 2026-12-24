@@ -937,6 +937,219 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     check(draws.target_count == 0, "targets no longer drawn into are let go");
 }
 
+/* --- More samples than one, and the console's own passes --- */
+
+/* A pass of the test's: what targets it is of is filled in after */
+static void describe_pass(d3d12_draw_t* draw, uint32_t pass) {
+    unsigned i;
+    memset(draw, 0, sizeof(*draw));
+    d3d12_pipeline_key_init(&draw->key);
+    draw->pass = pass;
+    for (i = 0; i < 2; i++) {
+        draw->key.target_formats[i] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        draw->key.target_number_formats[i] = LIVERPOOL_NUMBER_FLOAT;
+        draw->key.target_write_masks[i] = 0xf;
+        draw->targets[i].width = TARGET_SIZE;
+        draw->targets[i].height = TARGET_SIZE;
+    }
+}
+
+static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                              const d3d12_shader_t* whole, const d3d12_shader_t* sampling,
+                              ID3D12Resource* readback) {
+    const uint64_t at = COLOUR_ADDRESS + 0x4000000u;
+    const uint64_t depth_at = DEPTH_ADDRESS + 0x4000000u;
+    static const float first[4][2] = {{0.75f, 0.5f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+    static const float both[4][2] = {{0.75f, 0.5f}, {0.0f, 0.0f}, {0.5f, 0.5f}, {0.0f, 0.0f}};
+    static const float depths[4][2] = {{0.25f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+    static const float with_stencil[4][2] = {
+        {0.25f, 0.4f}, {0.0f, 0.4f}, {0.0f, 0.4f}, {0.0f, 0.4f}};
+    static const float cleared[4][2] = {
+        {0.25f, 0.75f}, {0.25f, 0.75f}, {0.25f, 0.75f}, {0.25f, 0.75f}};
+    d3d12_drawn_target_t* target;
+    d3d12_draw_image_t image;
+    d3d12_draw_sampler_t sampler;
+    d3d12_draw_t draw;
+    float reds[4];
+    uint32_t row_pitch = 0;
+    const uint8_t* pixels;
+    unsigned i;
+    check((draws.sample_counts & 5u) == 5u, "a pixel can have four samples");
+
+    /* Resolved: the quarter as it is, and, with its edge moved half a pixel on, the pixels
+     * there half of it */
+    put_quarter(7200, 0, 0.75f);
+    vertex_memory[7202].position[0] += 1.0f / TARGET_SIZE;
+    vertex_memory[7203].position[0] += 1.0f / TARGET_SIZE;
+    describe(&draw, vertex[0], pixel, at);
+    draw.key.sample_count = 4;
+    draw.vertex_offset = 7200;
+    draw_it(&draw, "four samples a pixel");
+    describe_pass(&draw, D3D12_DRAW_PASS_RESOLVE);
+    draw.targets[0].address = at;
+    draw.targets[1].address = at + 0x10000u;
+    draw_it(&draw, "a resolve");
+    target = d3d12_draws_target_at(&draws, at + 0x10000u);
+    pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    check(pixels != NULL, "a resolved target");
+    if (pixels) {
+        float pixel_there[3];
+        memcpy(&pixel_there[0], pixels + 3u * 16u, sizeof(float));
+        memcpy(&pixel_there[1], pixels + 4u * 16u, sizeof(float));
+        memcpy(&pixel_there[2], pixels + 5u * 16u, sizeof(float));
+        check(pixel_there[0] == 0.75f && pixel_there[1] == 0.375f && pixel_there[2] == 0.0f,
+              "the mean of a pixel's samples");
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+
+    /* Read by a shader that knows nothing of its samples, before and after more is drawn */
+    memset(&image, 0, sizeof(image));
+    memset(&sampler, 0, sizeof(sampler));
+    image.address = at + 0x20000u;
+    image.width = TARGET_SIZE;
+    image.height = TARGET_SIZE;
+    image.format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    for (i = 0; i < 4; i++) {
+        image.swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
+        image.format_swizzle[i] = (uint8_t)i;
+    }
+    put_quarter(7210, 0, 0.75f);
+    put_quarter(7220, 2, 0.5f);
+    for (i = 0; i < 2; i++) {
+        describe(&draw, vertex[0], pixel, at + 0x20000u);
+        draw.key.sample_count = 4;
+        draw.vertex_offset = 7210u + i * 10u;
+        draw_it(&draw, "four samples, to be read as one");
+        describe(&draw, vertex[0], sampling, at + 0x30000u);
+        draw.vertex_offset = 7000; /* draw_sampled's: the texture over the target once */
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &image;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+        draw_it(&draw, "read as one");
+        expect_pairs(at + 0x30000u, readback, i ? both : first,
+                     i ? "samples read as one, drawn into since" : "samples read as one");
+    }
+
+    /* Whole numbers: the first sample, bit for bit */
+    describe(&draw, vertex[0], whole, at + 0x40000u);
+    draw.key.sample_count = 4;
+    draw.key.target_formats[0] = DXGI_FORMAT_R32G32B32A32_UINT;
+    draw.key.target_number_formats[0] = LIVERPOOL_NUMBER_UINT;
+    draw.vertex_offset = 7210;
+    draw_it(&draw, "whole numbers");
+    describe_pass(&draw, D3D12_DRAW_PASS_RESOLVE);
+    draw.targets[0].address = at + 0x40000u;
+    draw.targets[1].address = at + 0x50000u;
+    draw.key.target_formats[0] = draw.key.target_formats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
+    draw.key.target_number_formats[0] = draw.key.target_number_formats[1] = LIVERPOOL_NUMBER_UINT;
+    draw_it(&draw, "whole numbers resolved");
+    reds[0] = 0.75f;
+    reds[1] = reds[2] = reds[3] = -1.0f;
+    expect(at + 0x50000u, readback, reds, 0.75f, "whole numbers resolved");
+
+    /* Depth and stencil, a sample of each into a colour's red and green */
+    put_quarter(7230, 0, 0.75f);
+    vertex_constants[1] = 0.25f;
+    describe(&draw, vertex[0], pixel, at + 0x60000u);
+    draw.key.sample_count = 4;
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    draw.key.depth_present = 1;
+    draw.key.stencil_present = 1;
+    draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4); /* on, written, always */
+    draw.depth.address = depth_at;
+    draw.depth.stencil_address = depth_at + 0x8000u;
+    draw.depth.width = TARGET_SIZE;
+    draw.depth.height = TARGET_SIZE;
+    draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH | D3D12_DRAW_CLEAR_STENCIL;
+    draw.stencil_clear_value = 102; /* 0.4 of 255 */
+    draw.vertex_offset = 7230;
+    draw_it(&draw, "depth of four samples");
+    vertex_constants[1] = 0.5f;
+    for (i = 0; i < 2; i++) {
+        const uint64_t from = depth_at + (i ? 0x10000u : 0u);
+        const uint64_t to = at + 0x70000u + i * 0x10000u;
+        if (i) {
+            describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_COPY);
+            draw.depth.address = depth_at;
+            draw.depth_to.address = from;
+            draw.depth_to.stencil_address = from + 0x8000u;
+            draw_it(&draw, "depth copied");
+        }
+        describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_TO_COLOUR);
+        draw.depth.address = from;
+        draw.targets[0].address = to;
+        draw.key.target_write_masks[0] = 1;
+        draw.pass_sample = 3;
+        draw_it(&draw, "depth to colour");
+        expect_pairs(to, readback, depths, "depth to colour");
+        draw.pass_stencil = 1;
+        draw.key.target_write_masks[0] = 2;
+        draw_it(&draw, "stencil to colour");
+        expect_pairs(to, readback, with_stencil, "stencil to colour, beside the depth");
+    }
+
+    /* The sample asked for: the edge half a pixel on has the first of that pixel's left of it
+     * and the fourth right */
+    vertex_constants[1] = 0.25f;
+    describe(&draw, vertex[0], pixel, at + 0xc0000u);
+    draw.key.sample_count = 4;
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4);
+    draw.depth.address = depth_at + 0x20000u;
+    draw.depth.width = TARGET_SIZE;
+    draw.depth.height = TARGET_SIZE;
+    draw.vertex_offset = 7200;
+    draw_it(&draw, "depth with an edge in a pixel");
+    vertex_constants[1] = 0.5f;
+    for (i = 0; i < 4; i += 3) {
+        describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_TO_COLOUR);
+        draw.depth.address = depth_at + 0x20000u;
+        draw.targets[0].address = at + 0xd0000u;
+        draw.pass_sample = i;
+        draw_it(&draw, "one sample of depth");
+        target = d3d12_draws_target_at(&draws, at + 0xd0000u);
+        pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+        check(pixels != NULL, "one sample of depth");
+        if (pixels) {
+            float depth;
+            memcpy(&depth, pixels + 4u * 16u, sizeof(float));
+            check(depth == (i ? 0.0f : 0.25f), "the sample that was asked for");
+            ID3D12Resource_Unmap(readback, 0, NULL);
+        }
+    }
+
+    /* Cleared by its metadata, and the clear written into it by the console's own pass, of
+     * a colour the target was not drawn with; and before anything was drawn into it */
+    describe(&draw, vertex[0], pixel, at + 0x90000u);
+    draw.targets[0].meta_address = 0x778000;
+    draw.vertex_offset = 7210;
+    draw_it(&draw, "a target with metadata");
+    check(d3d12_draws_written(&draws, 0x778000), "its metadata written");
+    for (i = 0; i < 2; i++) {
+        const uint64_t to = at + 0x90000u + i * 0x10000u;
+        describe_pass(&draw, D3D12_DRAW_PASS_CLEAR);
+        draw.targets[0].address = to;
+        draw.targets[0].meta_address = 0x778000 + i * 0x1000u;
+        draw.targets[0].clear_colour[0] = 0.25f;
+        draw.targets[0].clear_colour[1] = 0.75f;
+        draw_it(&draw, "a clear written");
+        expect_pairs(to, readback, cleared, "a clear written into the target");
+    }
+
+    /* Nothing was drawn there */
+    describe_pass(&draw, D3D12_DRAW_PASS_RESOLVE);
+    draw.targets[0].address = 0x123400;
+    draw.targets[1].address = at + 0x10000u;
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAW_NOTHING, "nothing to resolve");
+    for (i = 0; i < 700; i++) {
+        d3d12_draws_frame(&draws);
+    }
+    check(draws.target_count == 0, "targets of samples let go");
+}
+
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
@@ -2185,6 +2398,7 @@ int main(void) {
     d3d12_shader_t* pixel;
     const d3d12_shader_t* pixels[2];
     d3d12_shader_t* reading;
+    d3d12_shader_t* whole;
     d3d12_shader_t* sampling;
     d3d12_shader_t* adding;
     d3d12_shader_t* writing;
@@ -2222,6 +2436,9 @@ int main(void) {
     pixel = translate();
     build_pixel_program(PIXEL_WORDS - 1u, 1);
     reading = translate();
+    build_pixel_program(PIXEL_WORDS - 1u, 0);
+    program.target_types = DXIL_SIGNATURE_UINT32;
+    whole = translate();
     build_sampling_program();
     sampling = translate();
     build_adding_program();
@@ -2233,8 +2450,8 @@ int main(void) {
     pixels[0] = pixel;
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
-    check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && sampling &&
-              adding && writing && halving && starting && readback,
+    check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
+              sampling && adding && writing && halving && starting && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -2253,6 +2470,7 @@ int main(void) {
         draw_all(vertex, pixel, readback);
         draw_changed(vertex, pixels, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
+        draw_multisampled(vertex, pixel, whole, sampling, readback);
         draw_textures(vertex, sampling, readback);
         draw_dispatched(vertex, sampling, adding, writing, halving, readback);
         draw_untiled(vertex, sampling, adding, readback);
@@ -2280,6 +2498,7 @@ int main(void) {
     d3d12_shader_free(vertex[3]);
     d3d12_shader_free(starting);
     d3d12_shader_free(reading);
+    d3d12_shader_free(whole);
     d3d12_shader_free(sampling);
     d3d12_shader_free(adding);
     d3d12_shader_free(writing);

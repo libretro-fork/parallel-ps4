@@ -28,6 +28,7 @@
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
 #include "video_core/renderer_d3d12/d3d12_landing.h"
+#include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
@@ -104,6 +105,19 @@ typedef struct d3d12_draw_target {
 #define D3D12_DRAW_CLEAR_DEPTH 1u
 #define D3D12_DRAW_CLEAR_STENCIL 2u
 
+/* The console's own passes over its targets, which it is asked for as draws. Nothing of the
+ * draw is looked at but what is named here, with the targets' formats in the key. */
+#define D3D12_DRAW_PASS_NONE 0u
+/* What targets[0] was cleared to by its metadata is written into it */
+#define D3D12_DRAW_PASS_CLEAR 1u
+/* targets[0]'s samples made one, in targets[1] */
+#define D3D12_DRAW_PASS_RESOLVE 2u
+/* Sample @pass_sample of @depth, or with @pass_stencil of its stencil, into targets[0] where
+ * its write mask lets it */
+#define D3D12_DRAW_PASS_DEPTH_TO_COLOUR 3u
+/* @depth, with its stencil, copied to @depth_to */
+#define D3D12_DRAW_PASS_DEPTH_COPY 4u
+
 typedef struct d3d12_draw {
     /* All that is the registers' and the shaders' hashes, with the targets' formats. The
      * vertex inputs are filled in here, from the attributes. */
@@ -143,6 +157,10 @@ typedef struct d3d12_draw {
     uint32_t arguments_stride;
     uint32_t arguments_count;
     uint64_t count_address;
+    uint32_t pass; /* D3D12_DRAW_PASS_* */
+    uint32_t pass_sample;
+    uint32_t pass_stencil;
+    d3d12_draw_target_t depth_to;
 } d3d12_draw_t;
 
 /* A dispatch */
@@ -166,7 +184,7 @@ typedef struct d3d12_dispatch {
 #define D3D12_DRAW_TOO_LARGE 7       /* it reads more than the upload buffer holds */
 #define D3D12_DRAW_LOST 8            /* the device gives no list */
 #define D3D12_DRAW_ARGUMENTS 9       /* a shader made its arguments, and the CPU has to know */
-#define D3D12_DRAW_SPECIAL 10        /* it only resolves, copies or decompresses a target */
+#define D3D12_DRAW_SPECIAL 10        /* it is of no primitives */
 #define D3D12_DRAW_SHADER_WAITED 11  /* a shader of its is being translated */
 #define D3D12_DRAW_SHADER_REFUSED 12 /* the translator does not take one */
 #define D3D12_DRAW_STAGES 13         /* it has stages the renderer has not */
@@ -191,6 +209,10 @@ typedef struct d3d12_drawn_target {
     float clear_colour[4];
     float clear_depth;
     int cleared; /* by what was written there: to be made so at the next draw into it */
+    /* A multisampled colour target as one sample a pixel, for what reads it so: made when it
+     * is first asked for, and what the target was at the draw @single_draw */
+    d3d12_image_t single;
+    uint32_t single_draw;
 } d3d12_drawn_target_t;
 
 typedef struct d3d12_draws {
@@ -257,6 +279,8 @@ typedef struct d3d12_draws {
     /* The game's picture shown: its own pipeline, for one format of target */
     d3d12_pipeline_t show_pipeline;
     uint16_t show_format;
+    d3d12_passes_t passes;
+    uint32_t sample_counts; /* those the device has, a bit for each power of two */
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
     uint32_t dispatch_results[D3D12_DRAW_RESULTS];

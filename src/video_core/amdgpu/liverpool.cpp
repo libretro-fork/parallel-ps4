@@ -2280,16 +2280,105 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
     return true;
 }
 
-/// Whether the draw is one of the console's own passes over its targets, which draw nothing
-/// of the game's
-static bool D3D12SpecialDraw(const AmdGpu::Regs& regs) {
+/// Where colour target @cb is and what it is, into the draw's target and its key. Returns false
+/// for a format there is none of.
+static bool D3D12DescribeColour(const AmdGpu::Regs& regs, u32 cb, d3d12_draw_t* draw) {
+    const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
+    liverpool_d3d12_format_t format;
+    if (!liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
+                                        static_cast<u32>(col_buf.GetNumberFmt()), &format)) {
+        return false;
+    }
+    draw->key.target_formats[cb] = static_cast<u16>(format.format);
+    draw->key.target_number_formats[cb] = static_cast<u8>(col_buf.GetNumberFmt());
+    d3d12_draw_target_t& target = draw->targets[cb];
+    const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_cb_extent[cb];
+    // Each slice of an array is a target of its own
+    target.address = col_buf.Address() + u64(col_buf.BaseSlice()) * col_buf.GetColorSliceSize();
+    target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
+    target.width = hint.Valid() ? hint.width : col_buf.Pitch();
+    target.height = hint.Valid() ? hint.height : col_buf.Height();
+    const VkClearValue clear = Vulkan::LiverpoolToVK::ColorBufferClearValue(col_buf);
+    memcpy(target.clear_colour, clear.color.float32, sizeof(target.clear_colour));
+    return true;
+}
+
+/// Where the depth target is, that is read (or, @is_written, the one that is written, where a
+/// game has the two apart)
+static void D3D12DescribeDepth(const AmdGpu::Regs& regs, bool is_written,
+                               d3d12_draw_target_t* target) {
+    const AmdGpu::DepthBuffer& db = regs.depth_buffer;
+    const VAddr depth = is_written ? db.DepthWriteAddress() : db.DepthAddress();
+    const VAddr stencil = is_written ? db.StencilWriteAddress() : db.StencilAddress();
+    const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_db_extent;
+    target->address = db.DepthValid() ? depth : stencil;
+    // A slice of a depth array too: its own number in the address's low bits, which are nought
+    target->address |= regs.depth_view.slice_start & 0xffu;
+    target->stencil_address = db.StencilValid() ? stencil : 0;
+    target->meta_address =
+        db.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
+    target->width = hint.Valid() ? hint.width : db.Pitch();
+    target->height = hint.Valid() ? hint.height : db.Height();
+}
+
+/// The console's own passes over its targets, asked for as draws that draw nothing of the
+/// game's (Rasterizer::ClassifyDraw and FilterDraw): the draw is described as one of
+/// D3D12_DRAW_PASS_*. Returns D3D12_DRAWN, or why there is nothing to do for it.
+static int D3D12DescribePass(const AmdGpu::Regs& regs, d3d12_draw_t* draw) {
     using Mode = AmdGpu::ColorControl::OperationMode;
     const Mode mode = regs.color_control.mode;
     const AmdGpu::DepthRenderControl& db_control = regs.depth_render_control;
-    return mode == Mode::EliminateFastClear || mode == Mode::FmaskDecompress ||
-           mode == Mode::Resolve || regs.primitive_type == AmdGpu::PrimitiveType::None ||
-           ((db_control.depth_copy || db_control.stencil_copy) && regs.color_buffers[0] &&
-            regs.depth_buffer.NumSamples() > 1);
+    const AmdGpu::DepthBuffer& db = regs.depth_buffer;
+    const AmdGpu::ColorBuffer& first = regs.color_buffers[0];
+    draw->pass = D3D12_DRAW_PASS_NONE;
+    if (mode == Mode::EliminateFastClear || mode == Mode::FmaskDecompress) {
+        if (!first || !D3D12DescribeColour(regs, 0, draw)) {
+            return D3D12_DRAW_NOTHING;
+        }
+        draw->pass = D3D12_DRAW_PASS_CLEAR;
+        draw->key.sample_count = static_cast<u8>(first.NumSamples());
+        return D3D12_DRAWN;
+    }
+    if (mode == Mode::Resolve) {
+        if (!first || !regs.color_buffers[1] || !D3D12DescribeColour(regs, 0, draw) ||
+            !D3D12DescribeColour(regs, 1, draw)) {
+            return D3D12_DRAW_NOTHING;
+        }
+        draw->pass = D3D12_DRAW_PASS_RESOLVE;
+        return D3D12_DRAWN;
+    }
+    if (regs.primitive_type == AmdGpu::PrimitiveType::None) {
+        return D3D12_DRAW_SPECIAL;
+    }
+    if ((db_control.depth_copy || db_control.stencil_copy) && first && db.NumSamples() > 1) {
+        // Depth is the colour's red and stencil its green, and the target's mask says which of
+        // the two the game is after
+        const u32 mask = regs.color_target_mask.GetMask(0);
+        const bool want_depth = db_control.depth_copy && (mask & 1);
+        const bool want_stencil = db_control.stencil_copy && (mask & 2);
+        if (!(want_depth ? db.DepthValid() : want_stencil && db.StencilValid()) ||
+            !D3D12DescribeColour(regs, 0, draw)) {
+            return D3D12_DRAW_NOTHING;
+        }
+        D3D12DescribeDepth(regs, false, &draw->depth);
+        draw->key.target_write_masks[0] = static_cast<u8>(first.Swizzle().ApplyMask(mask));
+        draw->pass_sample = db_control.copy_sample;
+        draw->pass_stencil = !want_depth;
+        draw->pass = D3D12_DRAW_PASS_DEPTH_TO_COLOUR;
+        return D3D12_DRAWN;
+    }
+    const AmdGpu::DepthRenderOverride& forced = regs.depth_render_override;
+    if (mode == Mode::Disable &&
+        ((forced.force_z_dirty && forced.force_z_valid && db.DepthValid() && db.DepthWriteValid() &&
+          db.DepthAddress() != db.DepthWriteAddress()) ||
+         (forced.force_stencil_dirty && forced.force_stencil_valid && db.StencilValid() &&
+          db.StencilWriteValid() && db.StencilAddress() != db.StencilWriteAddress()))) {
+        D3D12DescribeDepth(regs, false, &draw->depth);
+        D3D12DescribeDepth(regs, true, &draw->depth_to);
+        draw->depth_clear_value = regs.depth_clear;
+        draw->pass = D3D12_DRAW_PASS_DEPTH_COPY;
+    }
+    return D3D12_DRAWN;
 }
 
 /// The colour and depth targets, and what of the pipeline's key they are
@@ -2304,14 +2393,10 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
         if (!col_buf || !regs.color_target_mask.GetMask(cb) || !(from.mrt_mask & (1u << cb))) {
             continue;
         }
-        liverpool_d3d12_format_t format;
-        if (!liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
-                                            static_cast<u32>(col_buf.GetNumberFmt()), &format)) {
+        if (!D3D12DescribeColour(regs, cb, draw)) {
             continue;
         }
         key.target_count = static_cast<u8>(cb + 1);
-        key.target_formats[cb] = static_cast<u16>(format.format);
-        key.target_number_formats[cb] = static_cast<u8>(col_buf.GetNumberFmt());
         key.target_write_masks[cb] = static_cast<u8>(from.write_masks[cb]);
         static_assert(sizeof(from.blend_controls[cb]) == sizeof(key.blend_controls[cb]));
         memcpy(&key.blend_controls[cb], &from.blend_controls[cb], sizeof(u32));
@@ -2321,15 +2406,6 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
         if (from.color_buffers[cb].blend_self_scale) {
             key.targets_self_scale |= static_cast<u8>(1u << cb);
         }
-        d3d12_draw_target_t& target = draw->targets[cb];
-        const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_cb_extent[cb];
-        // Each slice of an array is a target of its own
-        target.address = col_buf.Address() + u64(col_buf.BaseSlice()) * col_buf.GetColorSliceSize();
-        target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
-        target.width = hint.Valid() ? hint.width : col_buf.Pitch();
-        target.height = hint.Valid() ? hint.height : col_buf.Height();
-        const VkClearValue clear = Vulkan::LiverpoolToVK::ColorBufferClearValue(col_buf);
-        memcpy(target.clear_colour, clear.color.float32, sizeof(target.clear_colour));
     }
 
     const AmdGpu::DepthBuffer& db = regs.depth_buffer;
@@ -2339,15 +2415,7 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
         !(regs.depth_control.stencil_enable && stencil)) {
         return;
     }
-    const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_db_extent;
-    draw->depth.address = depth ? db.DepthAddress() : db.StencilAddress();
-    // A slice of a depth array too: its own number in the address's low bits, which are nought
-    draw->depth.address |= regs.depth_view.slice_start & 0xffu;
-    draw->depth.stencil_address = stencil ? db.StencilAddress() : 0;
-    draw->depth.meta_address =
-        db.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
-    draw->depth.width = hint.Valid() ? hint.width : db.Pitch();
-    draw->depth.height = hint.Valid() ? hint.height : db.Height();
+    D3D12DescribeDepth(regs, false, &draw->depth);
     key.depth_format = static_cast<u16>(
         liverpool_d3d12_depth_format(depth ? static_cast<u32>(db.z_info.format) : 0,
                                      stencil ? static_cast<u32>(db.stencil_info.format) : 0));
@@ -2385,8 +2453,9 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     Vulkan::PipelineCache& front = *d3d12_front.cache;
     const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
     Core::MemoryManager* const memory = Core::Memory::Instance();
-    if (D3D12SpecialDraw(regs)) {
-        return D3D12_DRAW_SPECIAL;
+    if (const int result = D3D12DescribePass(regs, draw);
+        result != D3D12_DRAWN || draw->pass != D3D12_DRAW_PASS_NONE) {
+        return result;
     }
     if (regs.clipper_control.dx_rasterization_kill) {
         return D3D12_DRAW_NOTHING;

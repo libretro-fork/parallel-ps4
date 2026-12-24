@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12 renderer: multisampling. The console's own passes over its render targets were left out, so a game with MSAA had nothing in the images it resolves into and then reads. They are done now: resolves, clears written into the target, depth and stencil copied to another target, one sample of depth or stencil put into a colour. A multisampled target read as a plain texture is resolved for it, and only again once more was drawn. Checked on vkd3d-proton with a software Vulkan driver; not run with a game yet. Custom sample positions and sample masks are not taken over.
+- Direct3D 12 renderer: shaders write whole numbers to render targets that hold them. They were declared as writing floats, which Direct3D has no defined result for. Shaders kept from earlier versions are made again once.
 - Direct3D 12 renderer: many more shaders can be translated. A shader with any one of these was left out whole, and what it draws or computes with it:
   - memory a compute shader's threads share, with its atomic operations, and barriers;
   - values packed into and out of a word (half floats, 8, 10 and 16-bit normalized and whole numbers, 11-11-10 floats);

@@ -173,6 +173,10 @@ typedef struct dxil_ir_program {
      * buffer that holds four floats: x's scale and offset, then y's */
     uint32_t position_changes;
     uint32_t position_buffer;
+    /* What a pixel shader's targets hold, two bits each from the first on: 0 for floats,
+     * otherwise DXIL_SIGNATURE_UINT32 or DXIL_SIGNATURE_SINT32. The program gives the bits of
+     * whole numbers as floats. */
+    uint32_t target_types;
 } dxil_ir_program_t;
 
 /* The program's depths run from -w to w: made nought to w, which is all Direct3D has */

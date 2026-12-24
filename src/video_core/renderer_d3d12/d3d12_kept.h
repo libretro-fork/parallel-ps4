@@ -15,6 +15,7 @@
 RETRO_BEGIN_DECLS
 
 struct d3d12_pipeline_maker;
+struct d3d12_passes;
 
 typedef struct d3d12_kept_host {
     /* Takes over @record, made with malloc, to be kept under the key's hash. From the thread
@@ -36,9 +37,10 @@ typedef struct d3d12_kept_counts {
 
 /* Makes every pipeline kept, and returns once they are filed: before the first draw. What
  * cannot be read, has a shader that was not kept or is refused is left for the game to ask
- * for. */
+ * for. @passes: the renderer's own shaders, which it has and @host does not. */
 void d3d12_kept_load(d3d12_pipeline_cache_t* cache, struct d3d12_pipeline_maker* maker,
-                     const d3d12_kept_host_t* host, d3d12_kept_counts_t* counts);
+                     const d3d12_kept_host_t* host, const struct d3d12_passes* passes,
+                     d3d12_kept_counts_t* counts);
 
 /* Keeps the pipeline just made of @key */
 void d3d12_kept_save(const d3d12_kept_host_t* host, const uint8_t* adapter_identity,

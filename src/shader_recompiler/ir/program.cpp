@@ -316,6 +316,19 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
             flat.view.position_buffer = static_cast<u32>(info.buffers.size());
         }
     }
+    // Whole numbers go to a target of them as they are (SPIR-V: the output's type)
+    flat.view.target_types = 0;
+    if (runtime_info && info.hw_stage == HwStage::Fragment) {
+        for (u32 i = 0; i < MaxColorBuffers; ++i) {
+            const AmdGpu::NumberFormat num_format = runtime_info->hw.fs.color_buffers[i].num_format;
+            if (AmdGpu::IsInteger(num_format)) {
+                flat.view.target_types |=
+                    (num_format == AmdGpu::NumberFormat::Uint ? u32(DXIL_SIGNATURE_UINT32)
+                                                              : u32(DXIL_SIGNATURE_SINT32))
+                    << (i * 2);
+            }
+        }
+    }
     flat.view.stage = FlatStage(info.hw_stage);
     for (u32 i = 0; i < 3; ++i) {
         flat.view.group_size[i] = runtime_info && info.hw_stage == HwStage::Compute

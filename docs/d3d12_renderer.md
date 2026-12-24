@@ -653,8 +653,18 @@ the held/busy protocol do not change.
 
    Not read: images of more than one sample, and formats Direct3D 12 has no equal of.
 
-   Also left out, and counted: the console's own passes over its targets (resolves,
-   decompressions, copies).
+   **In the tree, more samples than one.** The console's own passes over its targets are asked
+   for as draws. They are described as what they are (`D3D12_DRAW_PASS_*`), take none of the
+   game's shaders, and are done as Direct3D does them best: a resolve with `ResolveSubresource`,
+   or the first sample where the target holds whole numbers, which have no mean; a clear by
+   metadata written into the target; depth with its stencil copied from one target to another;
+   one sample of depth or stencil put into a colour target. Those of them that take a shader
+   have it from `d3d12_passes.c` (C89, made at the start as DXIL) and are draws like the game's
+   from there on, their pipelines made ahead and kept with the others. A colour target of
+   several samples that something reads as if it had one (a texture, the picture shown) is
+   resolved into an image beside it when it is, and again only after more was drawn. A game is
+   given the most samples the device has that are no more than it asks for. Not taken over: the
+   places a game sets for its samples, and its sample mask.
 
    **In the tree, dispatches, and what shaders write.** A dispatch is described
    (`d3d12_dispatch_t`) and made as a draw is, of the same tables; its size can be what a
@@ -743,7 +753,7 @@ the held/busy protocol do not change.
    when the two buffers for it (32 MiB each) are in use, the CPU untiles as before: neither
    waits for the other.
 
-   **To do:** resolves of targets with more than one sample; geometry and tessellation; targets
+   **To do:** geometry and tessellation; targets
    whose memory shaders wrote as a buffer; more of the indirect draws.
 8. The host passes in DXIL.
 
