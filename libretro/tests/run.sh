@@ -783,11 +783,12 @@ for san in address,undefined thread; do
     "$OUT/$name"
     # The walker of a shader's tables, run on made-up ones
     name=srt_program_test-$(echo $san | tr , -)
-    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc \
         -isystem libretro/libretro-common/include libretro/tests/srt_program_test.c \
-        src/shader_recompiler/ir/passes/srt_program.c src/common/x64_emit.c \
-        src/common/x64_decode.c -o "$OUT/$name"
+        src/shader_recompiler/ir/passes/srt_program.c src/shader_recompiler/ir/passes/srt_walkers.c \
+        src/common/x64_emit.c src/common/x64_decode.c $L/encodings/encoding_xxh3.c $L/rthreads/rthreads.c \
+        $L/features/features_cpu.c -o "$OUT/$name" -lpthread
     "$OUT/$name"
     # The structurizer: shaders run as their graph and as the ifs and loops made of it
     name=gcn_structure_test-$(echo $san | tr , -)
@@ -796,7 +797,16 @@ for san in address,undefined thread; do
         -isystem libretro/libretro-common/include libretro/tests/gcn_structure_test.c \
         src/shader_recompiler/frontend/gcn_structure.c src/shader_recompiler/frontend/gcn_cfg.c \
         src/shader_recompiler/frontend/gcn_decode.c src/shader_recompiler/frontend/gcn_format.c \
-        src/common/enum_names.c -o "$OUT/$name"
+        src/shader_recompiler/frontend/gcn_syntax.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/common/enum_names.c -o "$OUT/$name"
+    "$OUT/$name"
+    # Fetch shaders: attributes written as code and found again
+    name=gcn_fetch_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -Wframe-larger-than=4096 -fno-omit-frame-pointer -fsanitize=$san -Isrc \
+        -isystem libretro/libretro-common/include libretro/tests/gcn_fetch_test.c \
+        src/shader_recompiler/frontend/gcn_fetch.c src/shader_recompiler/frontend/gcn_decode.c \
+        src/shader_recompiler/frontend/gcn_format.c src/common/enum_names.c -o "$OUT/$name"
     "$OUT/$name"
     # The recompiler's instructions with their uses, and the folding of constants
     name=ir_inst_test-$(echo $san | tr , -)
@@ -1296,6 +1306,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1 && command -v aarch64-linux-gnu-gcc >
             -o "$OUT/host_thread_test-aarch64" -lpthread
         qemu-aarch64 "$OUT/host_thread_test-aarch64"
     done
+    # Walkers run without x86-64, and their reads through bad pointers
+    aarch64-linux-gnu-gcc -std=gnu89 -O2 -g -Wall -Wdeclaration-after-statement -Isrc -I$L/include \
+        libretro/tests/srt_program_test.c src/shader_recompiler/ir/passes/srt_program.c \
+        src/shader_recompiler/ir/passes/srt_walkers.c src/common/x64_emit.c src/common/x64_decode.c \
+        $L/encodings/encoding_xxh3.c $L/rthreads/rthreads.c $L/features/features_cpu.c $L/compat/compat_strl.c -static \
+        -o "$OUT/srt_program_test-aarch64" -lpthread
+    qemu-aarch64 "$OUT/srt_program_test-aarch64"
 fi
 # A thread's name, its own, on four threads
 for san in address,undefined thread; do

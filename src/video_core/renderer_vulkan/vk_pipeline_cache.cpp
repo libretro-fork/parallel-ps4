@@ -823,7 +823,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 }
                 Shader::GuestSnapshot& snap = job->stage_snapshots[stage];
                 if (infos[stage]->sw_stage == Shader::SwStage::Vertex && job->has_fetch) {
-                    for (const Shader::Gcn::VertexAttribute& attrib : job->fetch.attributes) {
+                    for (const Shader::Gcn::VertexAttribute& attrib : job->fetch.Attributes()) {
                         job->snap_reads.push_back({attrib.sgpr_base, attrib.dword_offset,
                                                    infos[stage]->ReadUdReg<std::array<u32, 4>>(
                                                        attrib.sgpr_base, attrib.dword_offset)});
@@ -1099,7 +1099,7 @@ bool PipelineCache::RefreshGraphicsStages() {
         // Without vertex input dynamic state, the pipeline needs to specialize on format.
         // Stride will still be handled outside the pipeline using dynamic state.
         u32 vertex_binding = 0;
-        for (const Shader::Gcn::VertexAttribute& attrib : fetch_shader->attributes) {
+        for (const Shader::Gcn::VertexAttribute& attrib : fetch_shader->Attributes()) {
             const AmdGpu::Buffer buffer = attrib.GetSharp(*vs_info);
             ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
                        "Vertex attribute binding count exceeded limit: %u >= %u", vertex_binding,
@@ -1202,12 +1202,12 @@ void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     if (info.has_fetch_shader) {
         Shader::Gcn::FetchShaderData fetch;
         if (Shader::Gcn::ParseFetchShader(info, fetch)) {
-            for (const Shader::Gcn::VertexAttribute& attrib : fetch.attributes) {
+            for (const Shader::Gcn::VertexAttribute& attrib : fetch.Attributes()) {
                 job.snap_reads.push_back(
                     {attrib.sgpr_base, attrib.dword_offset,
                      info.ReadUdReg<std::array<u32, 4>>(attrib.sgpr_base, attrib.dword_offset)});
             }
-            job.snap_fetch = static_cast<Shader::Gcn::FetchShaderData&&>(fetch);
+            job.snap_fetch = fetch;
             job.has_snap_fetch = true;
         }
     }

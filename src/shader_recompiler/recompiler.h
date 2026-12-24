@@ -5,10 +5,9 @@
 
 #include <vector>
 #include "common/assert.h"
-#include "common/object_pool.h"
 #include "shader_recompiler/backend/spirv/spv_module.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
-#include "shader_recompiler/frontend/gcn_structure.h"
+#include "shader_recompiler/frontend/gcn_syntax.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
@@ -19,10 +18,8 @@ struct Profile;
 struct RuntimeInfo;
 
 struct Pools {
-    static constexpr u32 BlockPoolSize = 32;
-
     IR::InstPool inst_pool;
-    Common::ObjectPool<IR::Block> block_pool;
+    // (the blocks and the program's lists are in it too, until the next translation)
     // A translation's decoded instructions and its control flow graph's blocks: kept from one
     // translation to the next with their storage, where each was allocated anew
     gcn_inst_list_t gcn_insts{};
@@ -34,7 +31,7 @@ struct Pools {
     // storage, so a shader like those before it allocates nothing to be written
     spv_module_t spv;
 
-    explicit Pools() : block_pool{BlockPoolSize} {
+    explicit Pools() {
         spv_module_init(&spv, spv_module_heap_grow, nullptr);
     }
     ~Pools() {
@@ -48,7 +45,6 @@ struct Pools {
     Pools& operator=(const Pools&) = delete;
 
     void ReleaseContents() {
-        block_pool.ReleaseContents();
         inst_pool.ReleaseContents();
     }
 };

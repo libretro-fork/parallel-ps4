@@ -96,7 +96,7 @@ struct StageSpecialization {
         : info{&info_}, runtime_info{runtime_info_}, start{start_} {
         if (info_.sw_stage == SwStage::Vertex && Gcn::ParseFetchShader(info_, fetch_shader_data)) {
             // Specialize shader on VS input number types to follow spec.
-            ForEachSharp(vs_attribs, fetch_shader_data.attributes,
+            ForEachSharp(vs_attribs, fetch_shader_data.Attributes(),
                          [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
                              using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
                              if (const auto step_rate = desc.GetStepRate();
@@ -161,7 +161,7 @@ struct StageSpecialization {
         }
     }
 
-    void ForEachSharp(auto& spec_list, auto& desc_list, auto&& func) {
+    void ForEachSharp(auto& spec_list, const auto& desc_list, auto&& func) {
         for (const auto& desc : desc_list) {
             auto& spec = spec_list.emplace_back();
             const auto sharp = desc.GetSharp(*info);

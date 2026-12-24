@@ -5,7 +5,7 @@
 #define SHADPS4_SHADER_RECOMPILER_FRONTEND_GCN_STRUCTURE_H
 
 /* A shader's control flow graph as statements within statements: ifs and loops, no gotos.
- * What structured_control_flow.cpp then makes the shader's blocks of. */
+ * What gcn_syntax.c then makes the shader's blocks of. */
 
 #include "shader_recompiler/frontend/gcn_cfg.h"
 
@@ -38,7 +38,7 @@ typedef struct gcn_stmt {
     struct gcn_stmt* last;
     struct gcn_stmt* op;
     struct gcn_stmt* cond;
-    gcn_ir_block_t* block;
+    struct ir_block* block;
     uint32_t id;
     gcn_stmt_type_t type;
 } gcn_stmt_t;
@@ -60,7 +60,7 @@ void gcn_structure_free(gcn_structure_t* structure);
 
 /* A statement @block's code is, put after @sibling */
 gcn_stmt_t* gcn_structure_insert_code(gcn_structure_t* structure, gcn_stmt_t* sibling,
-                                      gcn_ir_block_t* block);
+                                      struct ir_block* block);
 
 /* The code gone on to from @stmt or one after it before anything else is, or null */
 gcn_stmt_t* gcn_structure_next_code(gcn_stmt_t* stmt);

@@ -354,9 +354,9 @@ void EmitContext::DefineInputs() {
         if (!Gcn::ParseFetchShader(info, fetch_shader)) {
             break;
         }
-        ASSERT(fetch_shader.attributes.size() <= IR::NumParams);
-        for (u32 semantic = 0; semantic < fetch_shader.attributes.size(); ++semantic) {
-            Shader::Gcn::VertexAttribute const& attrib = fetch_shader.attributes[semantic];
+        static_assert(GCN_FETCH_ATTRIBUTES_MAX <= IR::NumParams);
+        for (u32 semantic = 0; semantic < fetch_shader.num_attributes; ++semantic) {
+            Shader::Gcn::VertexAttribute const& attrib = fetch_shader.Attributes()[semantic];
             const AmdGpu::Buffer sharp = attrib.GetSharp(info);
             const Id type{GetAttributeType(*this, sharp.GetNumberFmt())[4]};
             Id id{DefineInput(type, semantic)};

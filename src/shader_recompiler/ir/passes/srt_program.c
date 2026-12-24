@@ -40,6 +40,7 @@ int srt_program_begin(srt_program_t* program) {
 void srt_program_free(srt_program_t* program) {
     free(program->nodes);
     free(program->buckets);
+    free(program->walker_code);
     memset(program, 0, sizeof(*program));
 }
 
@@ -485,4 +486,35 @@ uint32_t srt_program_compile(srt_program_t* program, x64_code_t* code, uint32_t 
         x64_ret(code);
     }
     return slot;
+}
+
+const uint8_t* srt_program_walker(srt_program_t* program, uint32_t first_slot, uint32_t zero_bytes,
+                                  size_t* size, uint32_t* end) {
+    size_t capacity = program->walker_capacity ? program->walker_capacity : 4096;
+
+    for (;; capacity *= 2) {
+        x64_code_t code;
+        uint32_t i;
+
+        if (capacity > program->walker_capacity) {
+            uint8_t* bytes;
+            free(program->walker_code);
+            bytes = (uint8_t*)malloc(capacity);
+            program->walker_code = bytes;
+            program->walker_capacity = bytes ? capacity : 0;
+            if (!bytes) {
+                return NULL;
+            }
+        }
+        x64_init(&code, program->walker_code, program->walker_capacity);
+        *end = srt_program_compile(program, &code, first_slot, zero_bytes);
+        *size = code.size;
+        if (!code.error) {
+            return program->walker_code;
+        }
+        /* From the start again, with no read placed */
+        for (i = 0; i < program->count; i++) {
+            program->nodes[i].slot = 0;
+        }
+    }
 }

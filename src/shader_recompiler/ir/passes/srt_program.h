@@ -63,6 +63,9 @@ typedef struct srt_program {
     uint32_t capacity;
     uint32_t* buckets;
     uint32_t num_buckets; /* a power of two */
+    /* The walker made last (srt_program_walker) */
+    uint8_t* walker_code;
+    size_t walker_capacity;
 } srt_program_t;
 
 /* Empties @program (zeroed before its first use). 0 if there is no memory for it */
@@ -80,6 +83,12 @@ srt_arg_t srt_program_add(srt_program_t* program, srt_op_t op, const srt_arg_t* 
  * is written if there is none. */
 uint32_t srt_program_compile(srt_program_t* program, x64_code_t* code, uint32_t first_slot,
                              uint32_t zero_bytes);
+
+/* srt_program_compile into memory of @program's own, as much as it takes. Gives the walker, good
+ * until the next, and in @size how long it is, 0 if there is nothing to read; and in @end what
+ * srt_program_compile gives. NULL if there is no memory for it. */
+const uint8_t* srt_program_walker(srt_program_t* program, uint32_t first_slot, uint32_t zero_bytes,
+                                  size_t* size, uint32_t* end);
 
 /* Where the walker puts the read @node: a dword of the flat buffer, or 0 */
 uint32_t srt_program_slot(const srt_program_t* program, uint32_t node);

@@ -14,6 +14,13 @@ void ir_block_init(ir_block_t* block, ir_inst_pool_t* pool) {
     block->pool = pool;
 }
 
+ir_block_t* ir_block_new(ir_inst_pool_t* pool) {
+    ir_block_t* const block = (ir_block_t*)ir_inst_pool_take(pool, sizeof(*block));
+
+    ir_block_init(block, pool);
+    return block;
+}
+
 void ir_block_add_next(ir_block_t* block, ir_block_t* next) {
     uint32_t i;
 

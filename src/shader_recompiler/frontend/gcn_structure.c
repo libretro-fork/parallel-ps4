@@ -390,7 +390,7 @@ void gcn_structure_free(gcn_structure_t* structure) {
 }
 
 gcn_stmt_t* gcn_structure_insert_code(gcn_structure_t* structure, gcn_stmt_t* sibling,
-                                      gcn_ir_block_t* block) {
+                                      struct ir_block* block) {
     gcn_stmt_t* code = gcn_stmt_new(structure, GCN_STMT_CODE);
 
     code->block = block;

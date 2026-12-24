@@ -27,10 +27,16 @@ struct ir_block {
      * loops */
     uint32_t post_order_index;
     uint32_t visit_mark;             /* the last walk that was here (ir_inst_pool_new_mark) */
+    uint32_t block_definition;       /* a backend's name for it */
     ir_block_t* immediate_dominator; /* ir_dominators */
+    ir_value_t branch_cond;          /* what the branch at its end asks, until the blocks are
+                                        joined up as ifs and loops (gcn_syntax.h) */
 };
 
 void ir_block_init(ir_block_t* block, ir_inst_pool_t* pool);
+
+/* One in the pool's memory */
+ir_block_t* ir_block_new(ir_inst_pool_t* pool);
 
 /* Control can go from @block to @next, which it could not before. More than two ways on, or one
  * twice, stops the emulator. */

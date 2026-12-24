@@ -2539,10 +2539,10 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     draw->vertex_offset = is_indirect ? 0 : regs.index_offset;
     if (const Shader::Gcn::FetchShaderData* const fetch = front.FetchShader();
         fetch && !fetch->Empty()) {
-        if (fetch->attributes.size() > D3D12_PIPELINE_VERTEX_INPUTS) {
+        if (fetch->num_attributes > D3D12_PIPELINE_VERTEX_INPUTS) {
             return D3D12_DRAW_SHADER_REFUSED;
         }
-        for (const Shader::Gcn::VertexAttribute& attrib : fetch->attributes) {
+        for (const Shader::Gcn::VertexAttribute& attrib : fetch->Attributes()) {
             const AmdGpu::Buffer buffer = attrib.GetSharp(*vs_info);
             d3d12_vertex_attribute_t& out = d3d12_front.attributes[draw->attribute_count++];
             out = {};

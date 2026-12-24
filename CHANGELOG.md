@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The tables a shader's user data points to, and the way from a shader's blocks to its ifs and loops, are C89 to the end: the walkers kept and how ARM runs them (`srt_walkers.c`), the list both backends go through (`gcn_syntax.c`) and the fetch shader's parser (`gcn_fetch.c`). 1,500 made-up shaders in 19 setups come out as before, byte for byte, with half the allocations. Not run with a game yet.
+  - Walkers are kept with no lock by any thread: with Direct3D 12 the thread that draws and the one that compiles could both be at it, and one could write over the other's.
+  - A walker from the pipeline cache that ran into a bad pointer ended the emulator, if no walker had been made since the start, or this one came before the first that was. The handler of such faults is there from the first walker on, and for all of them. So it is when two threads run into the same one at once.
+  - On ARM a walker is made into 16-byte steps as it is kept, and a draw runs those. Each draw took two turns at a lock and looked the walker up in a map.
+  - A fetch shader with more than 8 attributes took memory from the heap each time it was looked at. All 32 fit now.
+  - An attribute 256 bytes or more into its vertex, where the fetch shader says so and not the buffer's descriptor, was read from the wrong place.
+  - The recompiler's blocks and lists are in the memory it keeps from one shader to the next; `common/object_pool.h` is gone. Shaders are compiled again once.
 - What the stages of the console's pipeline hand on to each other through memory is C89 in the shader recompiler: hull and domain shaders (`tessellation.c`), the rings of vertex and geometry shaders (`rings.c`), copy shaders (`copy_shader.c`), user clip planes, a draw's first vertex and emulated clip distances (`clipping.c`), and finding what a shader reads through its user data (`user_data.c`). What a copy shader says is no longer kept with each geometry shader, nor in the pipeline cache, which only the translation needed; translating a made-up geometry shader takes 40% fewer allocations. Faults that are gone:
   - Hull and domain shaders that read or wrote control points 64 bits at a time (`DS_READ_B64`, `DS_WRITE2_B64` and the like) had the first of each two numbers for both: y was x, and w was z.
   - A domain shader that takes a number of the patch's by an index only it knows read any of them, or ended the emulator. It gets the one it asks for.

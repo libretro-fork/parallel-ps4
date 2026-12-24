@@ -1174,18 +1174,14 @@ static void ReadFetchShaderCode(const Info& info, u32 sgpr_base, u32* out, size_
         num_dwords * sizeof(u32));
 }
 
-/// More than a fetch shader has: 32 attributes, each a load of its V# and one through it with a
-/// wait beside either
-static constexpr size_t MaxFetchShaderDwords = 512;
-
 void Translator::EmitFetch(const GcnInst& inst) {
     const u32 code_sgpr_base = inst.src[0].code;
 
     if (emu_settings_get_inline_fetch_shader()) {
         // Translate fetch shader inline using regular buffer bindings; useful for debugging.
-        u32 code[MaxFetchShaderDwords];
-        ReadFetchShaderCode(info, code_sgpr_base, code, MaxFetchShaderDwords);
-        const u32* const end = code + MaxFetchShaderDwords;
+        u32 code[GCN_FETCH_WORDS_MAX];
+        ReadFetchShaderCode(info, code_sgpr_base, code, GCN_FETCH_WORDS_MAX);
+        const u32* const end = code + GCN_FETCH_WORDS_MAX;
         GcnInst sub_inst;
 
         for (const u32* next = code; next != end;) {
@@ -1216,20 +1212,20 @@ void Translator::EmitFetch(const GcnInst& inst) {
         const std::string filename =
             Common::StringFromFormat("vs_0x%016" PRIx64 ".fetch.bin", info.pgm_hash);
         const Common::FS::IOFile file = IOFile{dump_dir / filename, FileAccessMode::Create};
-        u32 code[MaxFetchShaderDwords];
-        ReadFetchShaderCode(info, code_sgpr_base, code, MaxFetchShaderDwords);
+        u32 code[GCN_FETCH_WORDS_MAX];
+        ReadFetchShaderCode(info, code_sgpr_base, code, GCN_FETCH_WORDS_MAX);
         file.WriteRaw<u8>(code, std::min<size_t>(fetch_data.size, sizeof(code)));
     }
 
     // The registers the fetch shader sets to 1.0, in its order among the loads
     u32 one = 0;
     const auto set_ones = [&](u32 loaded) {
-        for (; one < fetch_data.ones.size() && fetch_data.ones[one].attributes <= loaded; ++one) {
+        for (; one < fetch_data.num_ones && fetch_data.ones[one].attributes <= loaded; ++one) {
             ir.SetVectorReg(IR::VectorReg(fetch_data.ones[one].vgpr), ir.Imm32(1.f));
         }
     };
-    for (u32 semantic = 0; semantic < fetch_data.attributes.size(); ++semantic) {
-        Shader::Gcn::VertexAttribute const& attrib = fetch_data.attributes[semantic];
+    for (u32 semantic = 0; semantic < fetch_data.num_attributes; ++semantic) {
+        Shader::Gcn::VertexAttribute const& attrib = fetch_data.Attributes()[semantic];
         set_ones(semantic);
         const IR::Attribute attr{IR::Attribute::Param0 + semantic};
         IR::VectorReg dst_reg{attrib.dest_vgpr};
@@ -1248,7 +1244,7 @@ void Translator::EmitFetch(const GcnInst& inst) {
             ir.SetVectorReg(dst_reg++, value);
         }
     }
-    set_ones(static_cast<u32>(fetch_data.attributes.size()));
+    set_ones(fetch_data.num_attributes);
 }
 
 void Translator::LogMissingOpcode(const GcnInst& inst) {
@@ -1280,7 +1276,8 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
         TranslateInstruction(inst);
     }
     if (cond != IR::Condition::True && cond != IR::Condition::False) {
-        block->branch_cond = ir.ConditionRef(ir.Condition(cond));
+        const IR::U1 kept{ir.ConditionRef(ir.Condition(cond))};
+        block->branch_cond = ir_value(static_cast<u32>(kept.Kind()), kept.Bits());
     }
 }
 

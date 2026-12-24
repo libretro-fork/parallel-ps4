@@ -463,12 +463,12 @@ void GraphicsPipeline::GetVertexInputs(
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     // The dynamic state's structs carry a structure type, the pipeline's do not
     constexpr bool is_dynamic = Common::IsSame<Binding, VkVertexInputBindingDescription2EXT>;
-    if (fetch_shader.Empty() || fetch_shader.attributes.empty()) {
+    if (fetch_shader.Empty() || fetch_shader.num_attributes == 0) {
         return;
     }
     const Shader::Info& vs_info = GetStage(Shader::SwStage::Vertex);
-    for (u32 semantic = 0; semantic < fetch_shader.attributes.size(); ++semantic) {
-        const Shader::Gcn::VertexAttribute& attrib = fetch_shader.attributes[semantic];
+    for (u32 semantic = 0; semantic < fetch_shader.num_attributes; ++semantic) {
+        const Shader::Gcn::VertexAttribute& attrib = fetch_shader.Attributes()[semantic];
         const InstanceIdType step_rate = attrib.GetStepRate();
         const AmdGpu::Buffer buffer = attrib.GetSharp(vs_info);
         Attribute attribute{};

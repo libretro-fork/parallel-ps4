@@ -8,7 +8,7 @@
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
-#include "shader_recompiler/frontend/structured_control_flow.h"
+#include "shader_recompiler/frontend/gcn_syntax.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/program.h"
@@ -26,54 +26,45 @@ static_assert(static_cast<u32>(IR::Condition::False) == GCN_COND_FALSE &&
               static_cast<u32>(IR::Condition::Execz) == GCN_COND_EXECZ &&
               static_cast<u32>(IR::Condition::Execnz) == GCN_COND_EXECNZ);
 
-void GenerateBlocks(const IR::AbstractSyntaxList& syntax_list, IR::BlockList& blocks) {
-    blocks.clear();
-    for (const auto& [data, type] : syntax_list) {
-        if (type == IR::AbstractSyntaxNode::Type::Block) {
-            blocks.push_back(data.block);
-        }
-    }
-}
-
-/// Fills @post_order_blocks with the blocks @first_block leads to, each after those it leads to
-static void PostOrder(IR::Block* first_block, IR::BlockList& post_order_blocks) {
+/// The blocks @first_block leads to, each after those it leads to
+static IR::BlockList PostOrder(ir_block_t* first_block) {
     ir_scratch_list_t found{};
     ir_post_order(first_block, &found);
-    post_order_blocks.resize(found.item_count);
-    for (u32 i = 0; i < found.item_count; ++i) {
-        post_order_blocks[i] = static_cast<IR::Block*>(static_cast<ir_block_t*>(found.items[i]));
-    }
+    const size_t bytes = found.item_count * sizeof(ir_block_t*);
+    auto** const blocks = static_cast<ir_block_t**>(ir_inst_pool_take(first_block->pool, bytes));
+    std::memcpy(blocks, found.items, bytes);
     ir_scratch_reset(first_block->pool);
+    return IR::CppBlocks(blocks, found.item_count);
 }
 
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runtime_info,
                           const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
-    program.blocks.reserve(pools.gcn_cfg.num_blocks);
+    ir_inst_pool_t* const pool = pools.inst_pool.Pool();
+    auto** const blocks = static_cast<ir_block_t**>(
+        ir_inst_pool_take(pool, pools.gcn_cfg.num_blocks * sizeof(ir_block_t*)));
+    u32 num_blocks = 0;
     for (gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
         const u32 start = block->begin_index;
         const u32 size = block->end_index - start + 1;
-        Shader::IR::Block* ir_block = pools.block_pool.Create(pools.inst_pool);
-        block->ir_block = ir_block;
-        translator.Translate(ir_block, block->begin, static_cast<IR::Condition>(block->cond),
+        block->ir_block = ir_block_new(pool);
+        translator.Translate(static_cast<IR::Block*>(block->ir_block), block->begin,
+                             static_cast<IR::Condition>(block->cond),
                              {pools.gcn_insts.insts + start, size});
-        program.blocks.push_back(ir_block);
+        blocks[num_blocks++] = block->ir_block;
     }
+    program.blocks = IR::CppBlocks(blocks, num_blocks);
     translator.EmitPrologue(program.blocks.front());
     ASSERT_MSG(!program.info.translation_failed, "Shader translation has failed");
     for (const gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
-        IR::Block* ir_block = block->ir_block;
         if (block->branch_true) {
-            IR::Block* true_block = block->branch_true->ir_block;
-            ir_block->AddBranch(true_block);
+            ir_block_add_next(block->ir_block, block->branch_true->ir_block);
         }
         if (block->branch_false) {
-            IR::Block* false_block = block->branch_false->ir_block;
-            ir_block->AddBranch(false_block);
+            ir_block_add_next(block->ir_block, block->branch_false->ir_block);
         }
     }
-    program.post_order_blocks.reserve(program.blocks.size());
-    PostOrder(program.blocks.front(), program.post_order_blocks);
+    program.post_order_blocks = PostOrder(program.blocks.front());
 }
 
 static_assert(sizeof(IR::AbstractSyntaxNode) == sizeof(ir_syntax_node_t) &&
@@ -433,9 +424,12 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerPhisToRegsPass(program);
 
     // Structurize control flow graph and create program.
-    program.syntax_list = Shader::Gcn::BuildASL(pools);
-    GenerateBlocks(program.syntax_list, program.blocks);
-    PostOrder(program.syntax_list.front().data.block, program.post_order_blocks);
+    gcn_syntax_t syntax;
+    gcn_syntax_build(&syntax, &pools.gcn_structure, &pools.gcn_cfg, pools.inst_pool.Pool());
+    program.syntax_list = {reinterpret_cast<const IR::AbstractSyntaxNode*>(syntax.syntax_nodes),
+                           syntax.node_count};
+    program.blocks = IR::CppBlocks(syntax.syntax_blocks, syntax.block_count);
+    program.post_order_blocks = PostOrder(syntax.syntax_blocks[0]);
 
     // Run optimization passes on structured graph
     Shader::Optimization::SsaRepairPass(program);

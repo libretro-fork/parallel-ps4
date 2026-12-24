@@ -9,12 +9,19 @@
 #define _GNU_SOURCE
 #endif
 
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <ucontext.h>
+#endif
+
+#include <rthreads/rthreads.h>
 
 #include "shader_recompiler/ir/passes/srt_program.h"
+#include "shader_recompiler/ir/passes/srt_walkers.h"
 
 #define USER_DATA 16
 #define TABLES 24
@@ -222,7 +229,27 @@ static uint8_t* make_code(size_t size) {
 __attribute__((no_sanitize("function")))
 #endif
 static void
-test_walkers(srt_program_t* program, uint8_t* mem, size_t mem_size) {
+run_native_to(const uint8_t* code, const uint32_t* data, uint32_t* out) {
+    walker_t walker;
+
+    memcpy(&walker, &code, sizeof(walker));
+    walker(data, out, zeroes);
+}
+
+#define WALKER_MAX ((size_t)1 << 20)
+
+static srt_step_t steps[1 << 16];
+static uint32_t steps_flat[sizeof(flat) / sizeof(flat[0])];
+
+static int run_steps(const uint8_t* code, size_t size) {
+    if (!srt_steps_decode(code, size, steps, sizeof(steps) / sizeof(steps[0]))) {
+        return 0;
+    }
+    srt_steps_run(steps, user_data, flat, zeroes);
+    return 1;
+}
+
+static void test_walkers(srt_program_t* program, uint8_t* mem) {
     static uint32_t reads[NODES_MAX];
     static srt_arg_t values[NODES_MAX];
     static srt_arg_t pointers[NODES_MAX];
@@ -284,9 +311,9 @@ test_walkers(srt_program_t* program, uint8_t* mem, size_t mem_size) {
             }
         }
 
-        x64_init(&code, mem, mem_size);
-        end = srt_program_compile(program, &code, USER_DATA, ZERO_BYTES);
-        if (code.error || end > sizeof(flat) / sizeof(flat[0])) {
+        code.p = (uint8_t*)(uintptr_t)srt_program_walker(program, USER_DATA, ZERO_BYTES, &code.size,
+                                                         &end);
+        if (!code.p || code.size > WALKER_MAX || end > sizeof(flat) / sizeof(flat[0])) {
             fail("the walker does not fit", round);
             continue;
         }
@@ -302,10 +329,20 @@ test_walkers(srt_program_t* program, uint8_t* mem, size_t mem_size) {
         }
         memset(flat, 0xEE, sizeof(flat));
         memcpy(flat, user_data, sizeof(user_data));
-        {
-            walker_t walker;
-            memcpy(&walker, &mem, sizeof(walker));
-            walker(user_data, flat, zeroes);
+        if (!run_steps(code.p, code.size)) {
+            fail("a walker is not decoded", round);
+            continue;
+        }
+        if (mem) {
+            /* As x86-64 too: the same */
+            memcpy(steps_flat, flat, sizeof(flat));
+            memset(flat, 0xEE, sizeof(flat));
+            memcpy(flat, user_data, sizeof(user_data));
+            memcpy(mem, code.p, code.size);
+            run_native_to(mem, user_data, flat);
+            if (memcmp(steps_flat, flat, sizeof(flat)) != 0) {
+                fail("the steps are not the walker", round);
+            }
         }
         for (i = 0; i < num_reads; i++) {
             const uint32_t slot = srt_program_slot(program, reads[i]);
@@ -330,6 +367,314 @@ test_walkers(srt_program_t* program, uint8_t* mem, size_t mem_size) {
         failures++;
     }
 }
+
+#define KEPT_MAX 200u
+#define KEEPERS 4
+
+static srt_walkers_t walkers;
+static uint32_t kept_memory[1 << 16];
+static const void* kept_by[KEEPERS][KEPT_MAX];
+
+static size_t made_up_walker(unsigned index, uint8_t* bytes) {
+    const size_t size = 20 + index % 90;
+    size_t i;
+
+    for (i = 0; i < size; i++) {
+        bytes[i] = (uint8_t)(index * 31u + i * (index % 7u + 1u));
+    }
+    memcpy(bytes, &index, sizeof(index));
+    return size;
+}
+
+static void keep_all(void* data) {
+    const void** const kept = (const void**)data;
+    unsigned i;
+
+    for (i = 0; i < KEPT_MAX; i++) {
+        uint8_t bytes[128];
+        const size_t size = made_up_walker(i, bytes);
+        kept[i] = srt_walkers_keep(&walkers, bytes, size);
+    }
+}
+
+/* The same walkers kept by several threads at once: one copy of each */
+static void test_store(void) {
+    sthread_t* threads[KEEPERS];
+    uint8_t bytes[128];
+    unsigned i;
+    unsigned k;
+    int round;
+
+    for (round = 0; round < 50; round++) {
+        memset(kept_memory, 0, sizeof(kept_memory));
+        srt_walkers_init(&walkers, kept_memory, sizeof(kept_memory));
+        for (k = 0; k < KEEPERS; k++) {
+            threads[k] = sthread_create(keep_all, (void*)kept_by[k]);
+        }
+        for (k = 0; k < KEEPERS; k++) {
+            sthread_join(threads[k]);
+        }
+        for (i = 0; i < KEPT_MAX; i++) {
+            const size_t size = made_up_walker(i, bytes);
+            const void* const kept = kept_by[0][i];
+            if (!kept || !srt_walkers_contain(&walkers, kept) || ((size_t)kept & 7) ||
+                memcmp(kept, bytes, size) != 0) {
+                fail("a walker was not kept", (int)i);
+                return;
+            }
+            for (k = 1; k < KEEPERS; k++) {
+                if (kept_by[k][i] != kept) {
+                    fail("a walker was kept twice", (int)i);
+                }
+            }
+        }
+        /* One changed since is another */
+        i = (unsigned)round;
+        ((uint8_t*)(uintptr_t)kept_by[0][i])[5] ^= 0xFF;
+        k = (unsigned)made_up_walker(i, bytes);
+        if (srt_walkers_keep(&walkers, bytes, k) == kept_by[0][i]) {
+            fail("a changed walker was given", (int)i);
+        }
+    }
+    /* Full: none, however often it is asked, and what was kept is still found */
+    srt_walkers_init(&walkers, kept_memory, 1024);
+    for (i = 0; i < KEPT_MAX; i++) {
+        const size_t size = made_up_walker(i, bytes);
+        const uint8_t* const kept = (const uint8_t*)srt_walkers_keep(&walkers, bytes, size);
+        kept_by[0][i] = kept;
+        if (kept && kept + size > (const uint8_t*)kept_memory + 1024) {
+            fail("a walker is past the end", (int)i);
+        }
+    }
+    if (!kept_by[0][0] || kept_by[0][KEPT_MAX - 1]) {
+        fail("the end of the memory", 0);
+    }
+    k = (unsigned)made_up_walker(0, bytes);
+    if (srt_walkers_keep(&walkers, bytes, k) != kept_by[0][0]) {
+        fail("a walker kept is not found once it is full", 0);
+    }
+    if (srt_walkers_contain(&walkers, kept_memory + 256) ||
+        !srt_walkers_contain(&walkers, kept_memory)) {
+        fail("what memory is the walkers'", 0);
+    }
+}
+
+/* A read through a bad pointer made one of 0, for each kind there is */
+static void test_read_zero(void) {
+    static const uint32_t table[8] = {11, 22, 33, 44, 55, 66, 77, 88};
+    int kind;
+
+    for (kind = 0; kind < 6; kind++) {
+        uint8_t bytes[64];
+        uint32_t out[16];
+        const uint8_t* at;
+        x64_code_t code;
+        x64_mem_t from = x64_m(X64_RDI, kind == 5 ? 0x1000 : 8);
+        srt_step_t made[8];
+        uint8_t after[16];
+        size_t start;
+        size_t next;
+
+        memset(bytes, 0xCC, sizeof(bytes));
+        x64_init(&code, bytes, sizeof(bytes));
+        x64_push(&code, X64_RDI);
+        start = code.size;
+        if (kind == 0) {
+            x64_mov_rm(&code, 32, X64_R10, from);
+        } else if (kind == 1 || kind == 5) {
+            x64_mov_rm(&code, 64, X64_R10, from);
+        } else if (kind == 2) {
+            x64_mov_rm(&code, 64, X64_RDI, from);
+        } else if (kind == 3) {
+            x64_vmovups_rm(&code, 0, 0, from);
+        } else {
+            x64_mov_rm(&code, 32, X64_R10, x64_mi(X64_RDI, X64_R10, 1, 0));
+        }
+        next = code.size;
+        if (kind == 3) {
+            x64_vmovups_mr(&code, 0, x64_m(X64_RSI, 0), 0);
+        } else {
+            x64_mov_mr(&code, 64, x64_m(X64_RSI, 0), kind == 2 ? X64_RDI : X64_R10);
+        }
+        x64_pop(&code, X64_RDI);
+        x64_ret(&code);
+        /* As it is, first */
+        memset(out, 0xEE, sizeof(out));
+        if (kind != 5) {
+            if (!srt_steps_decode(bytes, code.size, made, 8)) {
+                fail("a read not decoded", kind);
+                continue;
+            }
+            srt_steps_run(made, table, out, zeroes);
+            if (out[0] != table[kind == 4 ? 0 : 2] || (kind == 3 && out[3] != table[5])) {
+                fail("a read as it is", kind);
+            }
+        }
+        memcpy(after, bytes + next, sizeof(after));
+        if (!srt_walker_read_zero(bytes + start) || bytes[0] != 0x57 ||
+            memcmp(after, bytes + next, sizeof(after)) != 0) {
+            fail("a read not cleared", kind);
+        }
+        for (at = bytes + start + (kind == 3 ? 4 : 3); at < bytes + next; at++) {
+            if (*at != 0x90) {
+                fail("what is left of a cleared read", kind);
+            }
+        }
+        /* A second thread that faulted there */
+        if (!srt_walker_read_zero(bytes + start) ||
+            memcmp(after, bytes + next, sizeof(after)) != 0) {
+            fail("a read cleared before", kind);
+        }
+#if defined(__x86_64__) && !defined(_WIN32)
+        {
+            uint8_t* const mem = make_code(4096);
+            memset(out, 0xEE, sizeof(out));
+            memcpy(mem, bytes, sizeof(bytes));
+            run_native_to(mem, table, out);
+            if (out[0] || out[1] || (kind == 3 && (out[2] || out[3])) || out[4] != 0xEEEEEEEEu) {
+                fail("a cleared read is not 0", kind);
+            }
+            munmap(mem, 4096);
+        }
+#endif
+        /* What is no read of a table is not touched */
+        memcpy(after, bytes + next, sizeof(after));
+        if (srt_walker_read_zero(bytes + next) || memcmp(after, bytes + next, sizeof(after)) != 0) {
+            fail("a write taken for a read", kind);
+        }
+    }
+}
+
+/* A walker of many pages: its memory is made larger as it goes, and nothing is lost in that. And
+ * one of an offset that goes around: 32 bits of it count. */
+static void test_long(srt_program_t* program) {
+    enum { READS = 2000 };
+    static uint32_t table[READS * 2];
+    static uint32_t out[READS + USER_DATA + 1];
+    static uint32_t nodes[READS];
+    uint64_t pointer = (uint64_t)(uintptr_t)table;
+    uint32_t data[USER_DATA];
+    uint8_t bytes[64];
+    srt_step_t made[8];
+    x64_code_t code;
+    srt_arg_t args[2];
+    srt_arg_t ud;
+    const uint8_t* walker;
+    uint32_t end;
+    size_t size;
+    unsigned i;
+
+    memset(data, 0, sizeof(data));
+    memcpy(data, &pointer, sizeof(pointer));
+    for (i = 0; i < READS * 2; i++) {
+        table[i] = i * 2654435761u;
+    }
+    srt_program_begin(program);
+    args[0] = number(0);
+    ud = srt_program_add(program, SRT_USER_DATA, args, 1);
+    args[0] = ud;
+    for (i = 0; i < READS; i++) {
+        args[1] = number(i * 2);
+        nodes[i] = srt_program_add(program, SRT_READ, args, 2).value;
+    }
+    walker = srt_program_walker(program, USER_DATA, ZERO_BYTES, &size, &end);
+    if (!walker || size < 8192 || end != USER_DATA + READS ||
+        !srt_steps_decode(walker, size, steps, sizeof(steps) / sizeof(steps[0]))) {
+        fail("a long walker", (int)size);
+        return;
+    }
+    srt_steps_run(steps, data, out, zeroes);
+    for (i = 0; i < READS; i++) {
+        if (srt_program_slot(program, nodes[i]) != USER_DATA + i ||
+            out[USER_DATA + i] != table[i * 2]) {
+            fail("a read of a long walker", (int)i);
+            return;
+        }
+    }
+
+    x64_init(&code, bytes, sizeof(bytes));
+    x64_mov_ri(&code, 32, X64_R10, 0x40000003u);
+    x64_shift_ri(&code, X64_SHL, 32, X64_R10, 2);
+    x64_mov_rm(&code, 32, X64_R10, x64_mi(X64_RDI, X64_R10, 1, 0));
+    x64_mov_mr(&code, 32, x64_m(X64_RSI, 0), X64_R10);
+    x64_ret(&code);
+    if (!srt_steps_decode(bytes, code.size, made, 8)) {
+        fail("an offset that goes around", 0);
+        return;
+    }
+    srt_steps_run(made, table, out, zeroes);
+    if (out[0] != table[3]) {
+        fail("an offset that goes around", 1);
+    }
+}
+
+/* Code that is no walker's, or stops short */
+static void test_not_decoded(void) {
+    static const uint8_t push_ret[] = {0x57, 0x5F, 0xC3};
+    static const uint8_t no_ret[] = {0x57, 0x5F};
+    static const uint8_t pop_first[] = {0x5F, 0xC3};
+    static const uint8_t call_it[] = {0xFF, 0xD0, 0xC3};
+    static const uint8_t store_to_table[] = {0x44, 0x89, 0x17, 0xC3};
+    static uint8_t deep[2000];
+    srt_step_t made[4];
+
+    memset(deep, 0x57, sizeof(deep) - 1);
+    deep[sizeof(deep) - 1] = 0xC3;
+    if (srt_steps_decode(push_ret, sizeof(push_ret), made, 4) != 3 ||
+        srt_steps_decode(push_ret, sizeof(push_ret), made, 2) ||
+        srt_steps_decode(no_ret, sizeof(no_ret), made, 4) ||
+        srt_steps_decode(pop_first, sizeof(pop_first), made, 4) ||
+        srt_steps_decode(call_it, sizeof(call_it), made, 4) ||
+        srt_steps_decode(store_to_table, sizeof(store_to_table), made, 4) ||
+        srt_steps_decode(deep, sizeof(deep), steps, sizeof(steps) / sizeof(steps[0]))) {
+        fail("what is a walker and what is not", 0);
+    }
+}
+
+#if defined(__aarch64__) && defined(__linux__)
+static void on_fault(int number, siginfo_t* info, void* context) {
+    mcontext_t* const machine = &((ucontext_t*)context)->uc_mcontext;
+
+    (void)info;
+    if (!srt_is_table_load(machine->pc)) {
+        signal(number, SIG_DFL);
+        return;
+    }
+    machine->regs[0] = 0;
+    machine->pc = machine->regs[30];
+}
+
+/* Reads through bad pointers, with the emulator's handler of their faults */
+static void test_faults(void) {
+    static const uint32_t bad[2] = {8, 0};
+    uint8_t bytes[64];
+    uint32_t out[8];
+    x64_code_t code;
+    srt_step_t made[8];
+    struct sigaction action;
+
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = on_fault;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &action, NULL);
+    x64_init(&code, bytes, sizeof(bytes));
+    x64_mov_rm(&code, 64, X64_RDI, x64_m(X64_RDI, 0));
+    x64_vmovups_rm(&code, 0, 0, x64_m(X64_RDI, 16));
+    x64_vmovups_mr(&code, 0, x64_m(X64_RSI, 0), 0);
+    x64_mov_rm(&code, 32, X64_R10, x64_m(X64_RDI, 4));
+    x64_mov_mr(&code, 32, x64_m(X64_RSI, 16), X64_R10);
+    x64_ret(&code);
+    memset(out, 0xEE, sizeof(out));
+    if (!srt_steps_decode(bytes, code.size, made, 8)) {
+        fail("a walker of bad pointers not decoded", 0);
+        return;
+    }
+    srt_steps_run(made, bad, out, zeroes);
+    if (out[0] || out[1] || out[2] || out[3] || out[4] || out[5] != 0xEEEEEEEEu) {
+        fail("a bad pointer's table is not 0", 0);
+    }
+}
+#endif
 
 static void test_shapes(srt_program_t* program, uint8_t* mem, size_t mem_size) {
     x64_code_t code;
@@ -390,21 +735,25 @@ static void test_shapes(srt_program_t* program, uint8_t* mem, size_t mem_size) {
 }
 
 int main(void) {
-    const size_t size = (size_t)1 << 20;
-    uint8_t* mem = make_code(size);
+    static uint8_t bytes[4096];
+    uint8_t* mem = make_code(WALKER_MAX);
     srt_program_t program;
 
-    if (!mem) {
-        printf("srt_program_test: skipped, no x86-64 code runs here\n");
-        return 0;
-    }
     memset(&program, 0, sizeof(program));
-    test_shapes(&program, mem, size);
-    test_walkers(&program, mem, size);
+    test_shapes(&program, bytes, sizeof(bytes));
+    test_walkers(&program, mem);
+    test_store();
+    srt_program_free(&program);
+    test_long(&program);
+    test_read_zero();
+    test_not_decoded();
+#if defined(__aarch64__) && defined(__linux__)
+    test_faults();
+#endif
     srt_program_free(&program);
     if (failures) {
         return 1;
     }
-    printf("srt_program_test: ok\n");
+    printf("srt_program_test: ok%s\n", mem ? "" : " (no x86-64 code runs here)");
     return 0;
 }

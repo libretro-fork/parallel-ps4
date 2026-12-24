@@ -21,7 +21,7 @@ constexpr u32 SrtZeroBytes = 64 * 1024;
 const u32* SrtZeroes();
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size);
 #if defined(__aarch64__) && defined(__linux__)
-// Runs an x86-64 walker on aarch64 (srt_walker_interpreter.cpp)
+// Runs an x86-64 walker on aarch64 (srt_walkers.h)
 void RunSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst, const u32* zeroes);
 #endif
 

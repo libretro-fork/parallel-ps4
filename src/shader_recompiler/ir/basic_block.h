@@ -5,11 +5,10 @@
 
 #include <initializer_list>
 #include <map>
+#include <span>
 #include <type_traits>
-#include <vector>
 #include "common/intrusive_list_cpp.h"
 
-#include "common/object_pool.h"
 #include "common/types.h"
 #include "shader_recompiler/ir/ir_block.h"
 #include "shader_recompiler/ir/microinstruction.h"
@@ -18,7 +17,7 @@
 
 namespace Shader::IR {
 
-/// The C block (ir_block.h) as the C++ uses it, with what only the C++ keeps of one
+/// The C block (ir_block.h) as the C++ uses it: the same, made by ir_block_new
 class Block : public ir_block_t {
 public:
     using InstructionList = Common::IntrusiveList<Inst>;
@@ -28,10 +27,7 @@ public:
     using reverse_iterator = InstructionList::reverse_iterator;
     using const_reverse_iterator = InstructionList::const_reverse_iterator;
 
-    explicit Block(InstPool& inst_pool) {
-        ir_block_init(this, inst_pool.Pool());
-    }
-
+    Block() = delete;
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
 
@@ -55,12 +51,12 @@ public:
 
     template <typename T>
     void SetDefinition(T def) {
-        definition = std::bit_cast<u32>(def);
+        block_definition = std::bit_cast<u32>(def);
     }
 
     template <typename T>
     [[nodiscard]] T Definition() const noexcept {
-        return std::bit_cast<T>(definition);
+        return std::bit_cast<T>(block_definition);
     }
 
     [[nodiscard]] bool empty() const {
@@ -123,20 +119,24 @@ public:
     [[nodiscard]] const_reverse_iterator crend() const {
         return Instructions().crend();
     }
-
-    U1 branch_cond{};
-    u32 definition{};
 };
 
-static_assert(sizeof(Block::InstructionList) == sizeof(list_hook_t) &&
+static_assert(sizeof(Block) == sizeof(ir_block_t) &&
+              sizeof(Block::InstructionList) == sizeof(list_hook_t) &&
               std::is_standard_layout_v<Block::InstructionList> &&
               std::is_trivially_destructible_v<Block>);
 
-using BlockList = std::vector<Block*>;
+/// A program's blocks, in the pool's memory
+using BlockList = std::span<Block* const>;
 
 /// The blocks for the C passes: a C block is the first thing in a Block, at its address
 inline ir_block_t* const* CBlocks(const BlockList& blocks) noexcept {
     return reinterpret_cast<ir_block_t* const*>(blocks.data());
+}
+
+/// And theirs for the C++
+inline BlockList CppBlocks(ir_block_t* const* blocks, u32 count) noexcept {
+    return {reinterpret_cast<Block* const*>(blocks), count};
 }
 
 [[nodiscard]] std::string DumpBlock(const Block& block);

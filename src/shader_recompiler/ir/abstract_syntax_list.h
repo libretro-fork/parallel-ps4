@@ -4,7 +4,7 @@
 #pragma once
 
 #include <map>
-#include <vector>
+#include <span>
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
@@ -52,7 +52,8 @@ struct AbstractSyntaxNode {
     Data data{};
     Type type{};
 };
-using AbstractSyntaxList = std::vector<AbstractSyntaxNode>;
+/// In the pool's memory: gcn_syntax_build's nodes (ir_syntax_node_t)
+using AbstractSyntaxList = std::span<const AbstractSyntaxNode>;
 
 std::string DumpASLNode(const AbstractSyntaxNode& node,
                         const std::map<const Block*, size_t>& block_to_index,

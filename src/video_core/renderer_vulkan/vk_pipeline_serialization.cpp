@@ -16,7 +16,7 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion =
     29u; // 29: second words of 64-bit reads and writes of control points
-static constexpr u32 ShaderMetaVersion = 9u; // 9: no copy shader's words
+static constexpr u32 ShaderMetaVersion = 10u; // 10: gcn_fetch_t
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -583,26 +583,22 @@ bool Info::Deserialize(Serialization::Archive& ar) {
 }
 
 void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {
+    constexpr size_t head = offsetof(gcn_fetch_t, attributes);
     Serialization::Writer fetch{ar};
-    ar.Grow(6 + 2 * sizeof(size_t) + attributes.size() * sizeof(VertexAttribute) +
-            ones.size() * sizeof(VertexOne));
-
-    fetch.Write(size);
-    fetch.Write(vertex_offset_sgpr);
-    fetch.Write(instance_offset_sgpr);
-    fetch.Write(attributes);
-    fetch.Write(ones);
+    ar.Grow(head + num_attributes * sizeof(attributes[0]) + num_ones * sizeof(ones[0]));
+    fetch.Write(static_cast<const gcn_fetch_t*>(this), head);
+    fetch.Write(attributes, num_attributes * sizeof(attributes[0]));
+    fetch.Write(ones, num_ones * sizeof(ones[0]));
 }
 
 bool Gcn::FetchShaderData::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader fetch{ar};
-
-    fetch.Read(size);
-    fetch.Read(vertex_offset_sgpr);
-    fetch.Read(instance_offset_sgpr);
-    fetch.Read(attributes);
-    fetch.Read(ones);
-
+    fetch.Read(static_cast<gcn_fetch_t*>(this), offsetof(gcn_fetch_t, attributes));
+    if (num_attributes > GCN_FETCH_ATTRIBUTES_MAX || num_ones > GCN_FETCH_ATTRIBUTES_MAX) {
+        return false;
+    }
+    fetch.Read(attributes, num_attributes * sizeof(attributes[0]));
+    fetch.Read(ones, num_ones * sizeof(ones[0]));
     return true;
 }
 
@@ -660,9 +656,9 @@ bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
     spec.Read(fetch_data_size);
 
     if (fetch_data_size) {
-        Gcn::FetchShaderData fetch_data;
-        fetch_data.Deserialize(ar);
-        fetch_shader_data = fetch_data;
+        if (!fetch_shader_data.Deserialize(ar)) {
+            return false;
+        }
     }
 
     spec.Read(vs_attribs);

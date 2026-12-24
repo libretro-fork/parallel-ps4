@@ -3,8 +3,9 @@
 
 #pragma once
 
-#include "common/small_vector.h"
+#include <span>
 #include "common/types.h"
+#include "shader_recompiler/frontend/gcn_fetch.h"
 #include "shader_recompiler/info.h"
 
 namespace Serialization {
@@ -13,7 +14,8 @@ struct Archive;
 
 namespace Shader::Gcn {
 
-struct VertexAttribute {
+/// gcn_fetch_attribute_t with what takes the shader's user data to say
+struct VertexAttribute : gcn_fetch_attribute_t {
     enum InstanceIdType : u8 {
         None = 0,
         OverStepRate0 = 1,
@@ -21,20 +23,11 @@ struct VertexAttribute {
         Plain = 3,
     };
 
-    u8 dest_vgpr;     ///< Destination VGPR to load first component.
-    u8 num_elements;  ///< Number of components to load
-    u8 sgpr_base;     ///< SGPR that contains the pointer to the list of vertex V#
-    u8 dword_offset;  ///< The dword offset of the V# that describes this attribute.
-    u8 instance_data; ///< Indicates that the buffer will be accessed in instance rate
-    u8 inst_offset;   ///< Instruction offset applied on the formatted buffer loads
-    u8 data_format;   ///< Data format override when typed buffer loads are used
-    u8 num_format;    ///< Number format override when typed buffer loads are used
-
     InstanceIdType GetStepRate() const {
         return static_cast<InstanceIdType>(instance_data);
     }
 
-    constexpr AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept {
+    AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept {
         auto buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
         buffer.base_address += inst_offset;
         if (data_format) {
@@ -43,30 +36,24 @@ struct VertexAttribute {
         }
         return buffer;
     }
-
-    bool operator==(const VertexAttribute& other) const = default;
 };
+static_assert(sizeof(VertexAttribute) == sizeof(gcn_fetch_attribute_t));
 
-/// A register the fetch shader sets to 1.0 (v_mov_b32 vN, 1.0): the component an attribute
-/// with fewer elements than the vertex shader reads is given, an alpha or a w
-struct VertexOne {
-    u8 vgpr;       ///< The register
-    u8 attributes; ///< How many attributes the fetch shader loaded before it
+struct FetchShaderData : gcn_fetch_t {
+    FetchShaderData() noexcept {
+        size = 0;
+        num_attributes = 0;
+        num_ones = 0;
+        vertex_offset_sgpr = -1;
+        instance_offset_sgpr = -1;
+    }
 
-    bool operator==(const VertexOne& other) const = default;
-};
-
-struct FetchShaderData {
-    u32 size = 0;
-    Common::SmallVector<VertexAttribute, 8> attributes;
-    Common::SmallVector<VertexOne, 4> ones;
-    s8 vertex_offset_sgpr = -1;   ///< SGPR of vertex offset from VADDR
-    s8 instance_offset_sgpr = -1; ///< SGPR of instance offset from VADDR
+    std::span<const VertexAttribute> Attributes() const noexcept {
+        return {static_cast<const VertexAttribute*>(attributes), num_attributes};
+    }
 
     bool operator==(const FetchShaderData& other) const {
-        return attributes == other.attributes && ones == other.ones &&
-               vertex_offset_sgpr == other.vertex_offset_sgpr &&
-               instance_offset_sgpr == other.instance_offset_sgpr;
+        return gcn_fetch_is_equal(this, &other) != 0;
     }
 
     bool Empty() const {

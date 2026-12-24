@@ -9,14 +9,8 @@
 
 #include "shader_recompiler/frontend/gcn_decode.h"
 
-#ifdef __cplusplus
-namespace Shader::IR {
-class Block;
-}
-typedef Shader::IR::Block gcn_ir_block_t;
-#else
-typedef struct gcn_ir_block gcn_ir_block_t;
-#endif
+/* ir_block.h's */
+struct ir_block;
 
 RETRO_BEGIN_DECLS
 
@@ -36,8 +30,8 @@ typedef struct gcn_block {
     struct gcn_block* next; /* in address order */
     struct gcn_block* branch_true;
     struct gcn_block* branch_false;
-    gcn_ir_block_t* ir_block;  /* the translator's */
-    void* label;               /* the structurizer's (structured_control_flow.cpp) */
+    struct ir_block* ir_block; /* the translator's */
+    void* label;               /* the structurizer's (gcn_structure.c) */
     uint32_t begin;            /* the first byte's address in the code */
     uint32_t end;              /* the address after it */
     uint32_t begin_index;      /* the first instruction */

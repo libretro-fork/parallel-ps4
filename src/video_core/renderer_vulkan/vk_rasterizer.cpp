@@ -383,8 +383,9 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
         const u64 wanted = SPV_POSITIONS_PLACES(vertices, instances);
         const Shader::Info& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
         const Shader::Gcn::FetchShaderData& fetch = pipeline->GetFetchShader();
-        const u64 vertex_buffer =
-            fetch.attributes.empty() ? 0 : u64(fetch.attributes[0].GetSharp(vs_info).base_address);
+        const u64 vertex_buffer = fetch.num_attributes == 0
+                                      ? 0
+                                      : u64(fetch.Attributes()[0].GetSharp(vs_info).base_address);
         // Which mesh it is: its buffers and where in them it starts
         const u64 mesh = draw_match_signature(vertex_buffer, index_address,
                                               u64(vertex_offset) << 32 | lowest, vertices, 0);
