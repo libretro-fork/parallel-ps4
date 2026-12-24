@@ -461,6 +461,51 @@ static void misuse_values(ir_block_t* const* order, uint32_t count) {
     }
 }
 
+/* Two branches with the same operation: it is done once behind them, where that is the same */
+static void test_common_operation(uint32_t op, uint64_t operand_type, int is_moved) {
+    ir_block_t* diamond[4];
+    ir_value_t results[2];
+    ir_inst_t* phi;
+    ir_inst_t* user;
+    uint32_t i;
+
+    ir_inst_pool_reset(&pool);
+    for (i = 0; i < 4; i++) {
+        diamond[i] = &block_storage[i];
+        ir_block_init(diamond[i], &pool);
+    }
+    ir_block_add_next(diamond[0], diamond[1]);
+    ir_block_add_next(diamond[0], diamond[2]);
+    ir_block_add_next(diamond[1], diamond[3]);
+    ir_block_add_next(diamond[2], diamond[3]);
+    phi = ir_block_insert(diamond[3], &diamond[3]->inst_list, DXIL_IR_OP_Phi, 0);
+    for (i = 0; i < 2; i++) {
+        ir_inst_t* const branch =
+            ir_block_insert(diamond[1 + i], &diamond[1 + i]->inst_list, op, 1);
+
+        ir_arg_init(&branch->args[0], (uint32_t)operand_type, 8 + i * 4);
+        results[i] = ir_value_of(branch);
+        phi->flags = ir_inst_result_type(branch);
+        ir_inst_add_phi_arg(phi, diamond[1 + i], results[i].value_type, results[i].value_bits);
+    }
+    user = ir_block_insert(diamond[3], &diamond[3]->inst_list, DXIL_IR_OP_SetM0, 1);
+    ir_arg_init(&user->args[0], IR_VALUE_INST, (uint64_t)(uintptr_t)phi);
+    ir_simplify_phis(diamond, 4);
+    if ((ir_arg_inst(&user->args[0])->op == op) != is_moved) {
+        fail("an operation of two branches", op);
+    }
+}
+
+static void test_common_operations(void) {
+    test_common_operation(DXIL_IR_OP_BitCastU32F32, IR_VALUE_F32, 1);
+    test_common_operation(DXIL_IR_OP_ConvertF32U32, IR_VALUE_U32, 1);
+    test_common_operation(DXIL_IR_OP_LoadSharedU32, IR_VALUE_U32, 0);
+    test_common_operation(DXIL_IR_OP_SharedAtomicInc32, IR_VALUE_U32, 0);
+    test_common_operation(DXIL_IR_OP_ReadFirstLane, IR_VALUE_U32, 0);
+    test_common_operation(DXIL_IR_OP_GetPatch, IR_VALUE_PATCH, 0);
+    test_common_operation(DXIL_IR_OP_GetUserData, IR_VALUE_SCALAR_REG, 0);
+}
+
 int main(void) {
     static ir_block_t* order[BLOCKS_MAX];
     ir_scratch_list_t found;
@@ -531,6 +576,7 @@ int main(void) {
                (unsigned long)ballots_after, (unsigned long)ballots_before);
         failures++;
     }
+    test_common_operations();
     ir_inst_pool_free(&pool);
     if (failures) {
         return 1;

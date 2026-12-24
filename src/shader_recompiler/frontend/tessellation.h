@@ -22,17 +22,4 @@ struct TessellationDataConstantBuffer {
     u32 first_edge_tess_factor_index;
 };
 
-// Assign names to dword fields of TessellationDataConstantBuffer
-enum class TessConstantAttribute : u32 {
-    LsStride,
-    HsCpStride,
-    HsNumPatch,
-    HsOutputBase,
-    PatchConstSize,
-    PatchConstBase,
-    PatchOutputSize,
-    OffChipTessellationFactorThreshold,
-    FirstEdgeTessFactorIndex,
-};
-
 } // namespace Shader

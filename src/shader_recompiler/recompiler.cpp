@@ -148,6 +148,163 @@ static void LowerWaves(IR::Program& program, const RuntimeInfo& runtime_info,
         CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()), &wave_info);
 }
 
+/// Drops the pixels beyond the clip distances the vertex shader exports, where the host's
+/// hardware interpolates them wrongly
+static void EmulateClipDistances(IR::Program& program, RuntimeInfo& runtime_info) {
+    HwFragmentRuntimeInfo& fs = runtime_info.hw.fs;
+    if (program.info.sw_stage != SwStage::Fragment || !fs.clip_distance_emulation) {
+        return;
+    }
+    // How many the vertex shader has is not known yet: four are taken for the most there are (of
+    // eight), so that they take one input
+    ir_discard_by_distances(program.blocks.front(), IR_ATTRIBUTE_PARAMETER_0 + fs.num_inputs,
+                            MaxEmulatedClipDistances);
+    ++fs.num_inputs;
+}
+
+/// Makes the host's inputs, outputs and tessellation levels of what a hull or domain shader
+/// does. False for a discovery without the draw's tessellation constants: it has found where
+/// they are and stopped (GuestSnapshot::tess_wanted), the program not changed.
+static bool LowerTessellation(IR::Program& program, RuntimeInfo& runtime_info) {
+    Info& info = program.info;
+    ir_block_t* const* const blocks = IR::CBlocks(program.blocks);
+    const u32 count = static_cast<u32>(program.blocks.size());
+    const auto check = [&info](const char* wrong) {
+        ASSERT_MSG(!wrong, "%s (shader 0x%" PRIx64 ")", wrong, info.pgm_hash);
+    };
+
+    ir_tess_sharp_t sharp{};
+    check(ir_find_tess_constants(blocks, count, &sharp));
+    info.tess_consts_ptr_base = sharp.pointer_register == IR_TESS_NO_POINTER
+                                    ? IR::ScalarReg::Max
+                                    : static_cast<IR::ScalarReg>(sharp.pointer_register);
+    info.tess_consts_dword_offset = static_cast<s32>(sharp.word_offset);
+    TessellationDataConstantBuffer constants;
+    info.ReadTessConstantBuffer(constants);
+    runtime_info.InitFromTessConstants(constants);
+    if (info.snapshot && info.snapshot->discover_only && !info.snapshot->tess) {
+        // Found where the constants are; their values are the next draw's (GuestSnapshot)
+        if (info.snapshot->tess_wanted) {
+            *info.snapshot->tess_wanted = true;
+        }
+        return false;
+    }
+
+    ir_tess_info_t tess{};
+    tess.input_stride = constants.ls_stride;
+    tess.output_stride = constants.hs_cp_stride;
+    tess.patch_words = constants.patch_const_size / 4;
+    if (info.sw_stage == SwStage::TessellationControl) {
+        const SwTessControlRuntimeInfo& tcs = runtime_info.sw.tcs;
+        const bool is_quad = tcs.tess_type == AmdGpu::TessellationType::Quad;
+        const bool is_isoline = tcs.tess_type == AmdGpu::TessellationType::Isoline;
+        tess.is_hull = true;
+        tess.is_passthrough = tcs.IsPassthrough();
+        tess.outer_count = is_isoline ? 2 : is_quad ? 4 : 3;
+        tess.inner_count = is_isoline ? 0 : is_quad ? 2 : 1;
+    }
+    check(ir_resolve_tess_constants(blocks, count, &sharp, &tess));
+    Optimization::ConstantPropagationPass(program.post_order_blocks);
+    check(ir_lower_tessellation(blocks, count, &tess));
+    return true;
+}
+
+static_assert(sizeof(OutputMap) == 4 &&
+              static_cast<u32>(Output::ViewportIndex) == IR_OUTPUT_VIEWPORT_INDEX &&
+              static_cast<u32>(Output::ClipDist7) == IR_OUTPUT_END - 1);
+
+/// Makes outputs and inputs of what the stages before the rasterizer hand on through memory
+static void LowerRings(IR::Program& program, const RuntimeInfo& runtime_info) {
+    Info& info = program.info;
+    ir_block_t* const* const blocks = IR::CBlocks(program.blocks);
+    const u32 count = static_cast<u32>(program.blocks.size());
+    const char* wrong = nullptr;
+    switch (info.hw_stage) {
+    case HwStage::Local:
+        wrong = ir_lower_local_outputs(blocks, count);
+        break;
+    case HwStage::Export:
+        wrong = ir_lower_export_ring(blocks, count, runtime_info.hw.es.vertex_data_size);
+        break;
+    case HwStage::Geometry: {
+        const HwGeometryRuntimeInfo& gs = runtime_info.hw.gs;
+        gcn_copy_shader_t copy;
+        ASSERT_MSG(gcn_copy_shader_parse(&copy, gs.vs_copy.data(), gs.vs_copy.size()),
+                   "The copy shader of geometry shader 0x%" PRIx64 " cannot be read",
+                   info.pgm_hash);
+        info.gs_num_params = copy.parameter_count;
+        u32 vertex_words = gs.out_vertex_data_size;
+        if (copy.load_count > vertex_words) {
+            LOG_WARNING(Render_Recompiler,
+                        "VERT_ITEMSIZE %u is different than actual number of dwords per vertex %u",
+                        vertex_words, copy.load_count);
+            vertex_words = copy.load_count;
+        }
+        const ir_geometry_info_t geometry = {
+            .copy = &copy,
+            .outputs = reinterpret_cast<const u8*>(gs.outputs.data()),
+            .vertex_count = gs.output_vertices,
+            .vertex_words = vertex_words,
+        };
+        wrong = ir_lower_geometry_rings(blocks, count, &geometry);
+        break;
+    }
+    default:
+        break;
+    }
+    ASSERT_MSG(!wrong, "%s (shader 0x%" PRIx64 ")", wrong, info.pgm_hash);
+}
+
+/// Lowers the fixed-function user clip planes in PA_CL_UCP_*, enabled by the UCP_ENA bits of
+/// PA_CL_CLIP_CNTL, to clip distances. Planes apply to the post-transform position and change per
+/// draw, so they are supplied through a per-draw uniform buffer.
+static void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info) {
+    Info& info = program.info;
+    if (info.hw_stage != HwStage::Vertex) {
+        return;
+    }
+    const u32 binding = static_cast<u32>(info.buffers.size());
+    info.buffers.push_back(BufferResource{
+        .used_types = IR::Type::F32,
+        .buffer_type = BufferType::ClipPlanes,
+    });
+    const HwVertexRuntimeInfo& vs = runtime_info.hw.vs;
+    if (vs.user_clip_plane_mask == 0) {
+        return;
+    }
+    // GCN clips against user planes and shader-exported distances independently, but both share
+    // the eight ClipDistance slots here, and the guest's exports own their indices. Lowering is
+    // skipped for such shaders, which restores the previous behavior of clipping by the exported
+    // distances alone.
+    for (u32 i = 0; i < vs.num_outputs; ++i) {
+        for (const Output output : vs.outputs[i]) {
+            if (output >= Output::ClipDist0 && output <= Output::ClipDist7) {
+                LOG_WARNING(Render_Recompiler,
+                            "Skipping user clip planes: shader 0x%" PRIx64
+                            " exports its own clip distances",
+                            info.pgm_hash);
+                return;
+            }
+        }
+    }
+    ir_lower_clip_planes(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()),
+                         vs.user_clip_plane_mask, binding);
+}
+
+/// An indirect draw's first vertex and instance, read from the draw's own arguments where the
+/// device does not tell the shader what they are
+static void LowerDrawStart(IR::Program& program, const Profile& profile) {
+    Info& info = program.info;
+    if (profile.numbers_from_draw_start && info.sw_stage == SwStage::Vertex &&
+        ir_lower_draw_start(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()),
+                            static_cast<u32>(info.buffers.size()))) {
+        info.buffers.push_back(BufferResource{
+            .used_types = IR::Type::U32,
+            .buffer_type = BufferType::DrawStart,
+        });
+    }
+}
+
 /// What the program uses, for the back ends and the pipelines
 static void CollectShaderInfo(IR::Program& program) {
     Info& info = program.info;
@@ -227,7 +384,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
 
     // On NVIDIA GPUs HW interpolation of clip distance values seems broken, and we need to emulate
     // it with expensive discard in PS.
-    Shader::InjectClipDistanceAttributes(program, runtime_info);
+    EmulateClipDistances(program, runtime_info);
 
     // Run optimization passes on unstructured graph
     if (!profile.support_float64) {
@@ -236,18 +393,12 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::SsaRewritePass(program);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::ReadLaneEliminationPass(program);
-    if (info.sw_stage == SwStage::TessellationControl) {
-        if (!Shader::Optimization::TessellationPreprocess(program, runtime_info)) {
-            return program;
-        }
-        Shader::Optimization::HullShaderTransform(program, runtime_info);
-    } else if (info.sw_stage == SwStage::TessellationEval) {
-        if (!Shader::Optimization::TessellationPreprocess(program, runtime_info)) {
-            return program;
-        }
-        Shader::Optimization::DomainShaderTransform(program, runtime_info);
+    if ((info.sw_stage == SwStage::TessellationControl ||
+         info.sw_stage == SwStage::TessellationEval) &&
+        !LowerTessellation(program, runtime_info)) {
+        return program;
     }
-    Shader::Optimization::RingAccessElimination(program, runtime_info);
+    LowerRings(program, runtime_info);
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     ir_resource_t* const resources =
         ir_discover_resources(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()));
@@ -269,8 +420,8 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
     Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
     LowerSharedMemory(program, runtime_info, profile);
-    Shader::Optimization::LowerUserClipPlanes(program, runtime_info);
-    Shader::Optimization::LowerDrawStart(program, profile);
+    LowerUserClipPlanes(program, runtime_info);
+    LowerDrawStart(program, profile);
     Shader::Optimization::PhiSimplificationPass(program);
     Shader::Optimization::InverseBallotEliminationPass(program);
     Shader::IR::DumpProgram(program, info, "pre-lower-phi.");

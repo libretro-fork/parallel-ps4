@@ -391,6 +391,7 @@ private:
     IR::U32 VMovRelSHelper(u32 src_vgprno, const IR::U32 m0);
     void VMovRelDHelper(u32 dst_vgprno, const IR::U32 src_val, const IR::U32 m0);
 
+    void ExportPosition(IR::Attribute attribute, u32 comp, const IR::F32& value);
     void ExportRenderTarget(const GcnInst& inst);
     void ExportDepth(const GcnInst& inst);
     void LogMissingOpcode(const GcnInst& inst);

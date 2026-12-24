@@ -12,7 +12,6 @@
 #include "common/small_vector.h"
 #include "common/types.h"
 #include "shader_recompiler/backend/bindings.h"
-#include "shader_recompiler/frontend/copy_shader.h"
 #include "shader_recompiler/frontend/tessellation.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/passes/srt.h"
@@ -179,7 +178,7 @@ struct Info : InfoPersistent {
     AttributeFlags stores{};
 
     ReadConstType readconst_types{};
-    CopyShaderData gs_copy_data;
+    u32 gs_num_params{}; ///< A geometry shader's, by its copy shader
     u32 uses_patches{};
 
     VAddr pgm_base;

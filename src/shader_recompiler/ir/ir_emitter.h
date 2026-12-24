@@ -22,6 +22,11 @@ public:
     explicit IREmitter(Block& block_, Block::iterator insertion_point_)
         : block{&block_}, insertion_point{insertion_point_} {}
 
+    /// Where its instructions go, for C code that makes some (ir_block.h)
+    [[nodiscard]] ir_place_t Place() const noexcept {
+        return {block, insertion_point.Hook()};
+    }
+
     /// @number of a format the host does not have, as the shader reads it, and as it is written
     [[nodiscard]] F32 FromFormat(const F32& number, AmdGpu::NumberConversion conversion);
     [[nodiscard]] F32 ToFormat(const F32& number, AmdGpu::NumberConversion conversion);

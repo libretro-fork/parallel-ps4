@@ -838,6 +838,18 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/passes/resources.c src/shader_recompiler/ir/passes/usage.c -lm \
         -o "$OUT/$name"
     "$OUT/$name"
+    # What the stages of the pipeline hand on through memory: made-up accesses of a tessellation's
+    # held against what they were made for, copy shaders and rings, clip planes
+    name=ir_stages_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/ir_stages_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/passes/clipping.c \
+        src/shader_recompiler/ir/passes/fold_constants.c src/shader_recompiler/ir/passes/rings.c \
+        src/shader_recompiler/ir/passes/tessellation.c \
+        src/shader_recompiler/frontend/copy_shader.c src/shader_recompiler/frontend/gcn_decode.c \
+        src/shader_recompiler/frontend/gcn_format.c src/common/enum_names.c -o "$OUT/$name"
+    "$OUT/$name"
     # The pipeline cache's pack: records found again, the last of a name, data 8-aligned, a
     # record cut short or changed ending the pack there
     name=blob_pack_test-$(echo $san | tr , -)

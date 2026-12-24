@@ -11,21 +11,16 @@
 #include "common/path_util.h"
 #include "common/run_once.h"
 #include "common/signal_context.h"
-#include "common/small_vector.h"
 #include "common/string_util.h"
 #include "common/x64_decode.h"
 #include "common/x64_emit.h"
 #include "core/emulator_settings.h"
 #include "core/signals.h"
 #include "shader_recompiler/info.h"
-#include "shader_recompiler/ir/ir_emitter.h"
-#include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
-#include "shader_recompiler/ir/reg.h"
-#include "shader_recompiler/ir/value.h"
 
 // The libretro core on aarch64 emits the same x86-64 walkers, which srt_walker_interpreter.cpp
 // runs there (RunSrtWalker)
@@ -211,150 +206,6 @@ namespace Shader::Optimization {
 
 namespace {
 
-static bool IsReadConstSource(const IR::Value base) {
-    IR::Inst* inst = base.TryInst();
-    if (!inst) {
-        return false;
-    }
-    return inst->GetOpcode() == IR::Opcode::GetUserData ||
-           inst->GetOpcode() == IR::Opcode::ReadConst ||
-           inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
-}
-
-// What the walker reads is described to it (srt_program.h) from the instructions that read it
-class Flattener {
-public:
-    Flattener(srt_program_t& srt_, ir_inst_pool_t* pool)
-        : srt{srt_}, numbered{ir_inst_pool_new_mark(pool)}, listed{ir_inst_pool_new_mark(pool)} {}
-
-    /// The node of the ReadConst or ReadConstBuffer @inst, whose place in the flat buffer it is
-    /// given later (SetFlatbufOffsets)
-    void AddRead(IR::Inst* inst) {
-        static_cast<void>(FromInst(inst));
-        List(inst);
-    }
-
-    void SetFlatbufOffsets() {
-        for (IR::Inst* const inst : reads) {
-            const u16 offset = static_cast<u16>(srt_program_slot(&srt, inst->scc_index));
-            if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-                Shader::IR::BufferInstInfo inst_info = inst->Flags<IR::BufferInstInfo>();
-                inst_info.flatbuf_off_dw.Assign(offset);
-                inst->SetFlags(inst_info);
-            } else {
-                inst->SetFlags(offset);
-            }
-        }
-    }
-
-private:
-    void List(IR::Inst* inst) {
-        if (inst->Mark(listed)) {
-            reads.push_back(inst);
-        }
-    }
-
-    srt_arg_t Add(srt_op_t op, std::initializer_list<srt_arg_t> args) {
-        const srt_arg_t node =
-            srt_program_add(&srt, op, args.begin(), static_cast<unsigned>(args.size()));
-        ASSERT_MSG(!node.is_node || node.value != 0, "Out of memory for a shader's tables");
-        return node;
-    }
-
-    srt_arg_t FromValue(const IR::Value& value) {
-        if (IR::Inst* const inst = value.TryInst()) {
-            return FromInst(inst);
-        }
-        return value.Type() == IR::Type::U32 ? srt_arg_t{value.U32(), 0} : Add(SRT_OPAQUE, {});
-    }
-
-    srt_arg_t FromInst(IR::Inst* inst) {
-        if (inst->IsMarked(numbered) || inst->IsMarked(listed)) {
-            return {inst->scc_index, 1};
-        }
-        const srt_arg_t node = Make(inst);
-        if (node.is_node) {
-            inst->Mark(numbered);
-            inst->scc_index = node.value;
-        }
-        if (inst->GetOpcode() == IR::Opcode::ReadConstBuffer) {
-            // Perhaps one of the shader's constants, that an offset is worked out from
-            List(inst);
-        }
-        return node;
-    }
-
-    srt_arg_t FromArgs(srt_op_t op, const IR::Inst* inst) {
-        const srt_arg_t a = FromValue(inst->Arg(0));
-        switch (inst->NumArgs()) {
-        case 1:
-            return Add(op, {a});
-        case 2:
-            return Add(op, {a, FromValue(inst->Arg(1))});
-        default:
-            const srt_arg_t b = FromValue(inst->Arg(1));
-            return Add(op, {a, b, FromValue(inst->Arg(2))});
-        }
-    }
-
-    srt_arg_t Make(IR::Inst* inst) {
-        switch (inst->GetOpcode()) {
-        case IR::Opcode::GetUserData:
-            return Add(SRT_USER_DATA, {{static_cast<u32>(inst->Arg(0).ScalarReg()), 0}});
-        case IR::Opcode::ReadConst:
-        case IR::Opcode::ReadConstBuffer:
-            return MakeRead(inst);
-        case IR::Opcode::IAdd32:
-            return FromArgs(SRT_ADD, inst);
-        case IR::Opcode::ISub32:
-            return FromArgs(SRT_SUB, inst);
-        case IR::Opcode::IMul32:
-            return FromArgs(SRT_MUL, inst);
-        case IR::Opcode::ShiftLeftLogical32:
-            return FromArgs(SRT_SHL, inst);
-        case IR::Opcode::ShiftRightLogical32:
-            return FromArgs(SRT_SHR, inst);
-        case IR::Opcode::BitwiseAnd32:
-            return FromArgs(SRT_AND, inst);
-        case IR::Opcode::BitwiseOr32:
-            return FromArgs(SRT_OR, inst);
-        case IR::Opcode::BitwiseXor32:
-            return FromArgs(SRT_XOR, inst);
-        case IR::Opcode::BitwiseNot32:
-            return FromArgs(SRT_NOT, inst);
-        case IR::Opcode::UMin32:
-            return FromArgs(SRT_UMIN, inst);
-        case IR::Opcode::UMax32:
-            return FromArgs(SRT_UMAX, inst);
-        case IR::Opcode::BitFieldUExtract:
-            return FromArgs(SRT_UBFE, inst);
-        default:
-            return Add(SRT_OPAQUE, {});
-        }
-    }
-
-    srt_arg_t MakeRead(IR::Inst* inst) {
-        const IR::Inst* const base = inst->Arg(0).Inst();
-        const IR::Inst* const low = base->Arg(0).TryInst();
-        srt_arg_t pointer;
-        if (low && low->GetOpcode() == IR::Opcode::ReadFirstLane) {
-            pointer = Add(SRT_OPAQUE, {});
-        } else {
-            ASSERT_MSG(IsReadConstSource(base->Arg(0)),
-                       "ReadConst base low not from constant memory");
-            ASSERT_MSG(IsReadConstSource(base->Arg(1)),
-                       "ReadConst base high not from constant memory");
-            pointer = FromValue(base->Arg(0));
-        }
-        return Add(SRT_READ, {pointer, FromValue(inst->Arg(1))});
-    }
-
-    srt_program_t& srt;
-    u32 numbered; // Marks: its scc_index is its node; and it is in the list of reads as well
-    u32 listed;
-    Common::SmallVector<IR::Inst*, 64> reads;
-};
-
 static void GenerateSrtProgram(Info& info, srt_program_t& srt) {
     x64_code_t* c = SrtCode();
 
@@ -399,66 +250,6 @@ static void GenerateSrtProgram(Info& info, srt_program_t& srt) {
     }
 }
 
-void SimplifyReadConstAddressAdd(IR::Inst& inst) {
-    // This handles the following pattern by combining the addition with the offset
-    // s_add_u32    s12, s2, <offset>
-    // s_addc_u32   s13, s3, 0
-    // s_load_dword s16, s[12:13], 0x0
-
-    if (inst.GetOpcode() != IR::Opcode::ReadConst) {
-        return;
-    }
-    IR::Inst* addr = inst.Arg(0).Inst();
-    IR::Inst* hi = addr->Arg(1).TryInst();
-    IR::Inst* lo = addr->Arg(0).TryInst();
-    if (!hi || !lo) {
-        return;
-    }
-
-    if (lo->GetOpcode() != IR::Opcode::IAdd32 || hi->GetOpcode() != IR::Opcode::IAdd32) {
-        return;
-    }
-
-    IR::Value add_offset;
-    IR::Value base;
-    if (base = lo->Arg(0); IsReadConstSource(base)) {
-        add_offset = lo->Arg(1);
-    } else if (base = lo->Arg(1); IsReadConstSource(base)) {
-        add_offset = lo->Arg(0);
-    } else {
-        return;
-    }
-
-    IR::Inst* sel = hi->Arg(1).TryInst();
-    if (!sel || sel->GetOpcode() != IR::Opcode::SelectU32) {
-        return;
-    }
-
-    IR::Value sel_true = sel->Arg(1);
-    IR::Value sel_false = sel->Arg(2);
-    if (!sel_true.IsImmediate() || !sel_false.IsImmediate() || sel_true.U32() != 1 ||
-        sel_false.U32() != 0) {
-        return;
-    }
-
-    addr->SetArg(0, base);
-    addr->SetArg(1, hi->Arg(0));
-    for (auto [user, operand] : addr->Uses()) {
-        ASSERT(user->GetOpcode() == IR::Opcode::ReadConst && operand == 0);
-        IR::IREmitter ir{*user->GetParent(), IR::Block::InstructionList::s_iterator_to(*user)};
-        IR::U32 offset = IR::U32{user->Arg(1)};
-        IR::U32 dw_add_offset =
-            add_offset.IsImmediate()
-                ? ir.Imm32(add_offset.U32() >> 2u)
-                : IR::U32{ir.ShiftRightLogical(IR::U32{add_offset}, ir.Imm32(2u))};
-        if (offset.IsImmediate() && dw_add_offset.IsImmediate()) {
-            user->SetArg(1, ir.Imm32(offset.U32() + dw_add_offset.U32()));
-        } else {
-            user->SetArg(1, ir.IAdd(offset, dw_add_offset));
-        }
-    }
-}
-
 } // Anonymous namespace
 
 void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt) {
@@ -466,25 +257,13 @@ void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt) {
         return;
     }
     ASSERT_MSG(srt_program_begin(&srt), "Out of memory for a shader's tables");
-    Flattener flattener{srt, program.blocks.front()->pool};
-
-    const auto end = program.post_order_blocks.rend();
-    for (auto it = program.post_order_blocks.rbegin(); it != end; ++it) {
-        for (IR::Inst& inst : **it) {
-            if (inst.GetOpcode() == IR::Opcode::ReadConst) {
-                SimplifyReadConstAddressAdd(inst);
-                flattener.AddRead(&inst);
-            } else if (inst.GetOpcode() == IR::Opcode::ReadConstBuffer &&
-                       inst.Flags<IR::BufferInstInfo>().sharp_source) {
-                // Only flatten ReadConstBuffer if it was marked as a sharp source in the
-                // resource discovery pass
-                flattener.AddRead(&inst);
-            }
-        }
-    }
-
+    ir_scratch_list_t reads{};
+    const char* const wrong =
+        ir_find_table_reads(IR::CBlocks(program.post_order_blocks),
+                            static_cast<u32>(program.post_order_blocks.size()), &srt, &reads);
+    ASSERT_MSG(!wrong, "%s (shader 0x%" PRIx64 ")", wrong, program.info.pgm_hash);
     GenerateSrtProgram(program.info, srt);
-    flattener.SetFlatbufOffsets();
+    ir_place_table_reads(program.blocks.front()->pool, &srt, &reads);
     program.info.RefreshFlatBuf();
 }
 

@@ -188,6 +188,27 @@ static void find_rings(phi_rings_t* rings) {
     }
 }
 
+/* Whether an operation of one operand gives the same behind the phi as before it. Not where it
+ * reads or changes what others may in between, asks other lanes, of which not the same run
+ * there, or takes a register, a constant or the like that a phi cannot be. */
+static int is_movable(uint32_t op) {
+    switch (op) {
+    case DXIL_IR_OP_LoadSharedU16:
+    case DXIL_IR_OP_LoadSharedU32:
+    case DXIL_IR_OP_LoadSharedU64:
+    case DXIL_IR_OP_ReadFirstLane:
+    case DXIL_IR_OP_GroupAny:
+    case DXIL_IR_OP_InverseBallot:
+    case DXIL_IR_OP_GetGotoVariable:
+    case DXIL_IR_OP_GetPcLo:
+        return 0;
+    default:
+        break;
+    }
+    /* A constant's type, that is a value's */
+    return ir_op_first_operand_type(op) >= IR_VALUE_U1 && !ir_op_has_side_effects(op);
+}
+
 /* Whether all the ring takes from outside is the same operation of something */
 static int has_common_source(const phi_rings_t* rings, uint32_t ring_number, phi_source_t* source) {
     const phi_ring_t* const ring = &rings->rings[ring_number];
@@ -215,8 +236,7 @@ static int has_common_source(const phi_rings_t* rings, uint32_t ring_number, phi
                 source->op = operand->op;
                 if (is_extract(operand->op)) {
                     source->component = (uint32_t)operand->args[1].value_bits;
-                } else if (operand->num_args != 1 || operand->op == DXIL_IR_OP_InverseBallot ||
-                           operand->op == DXIL_IR_OP_GetUserData) {
+                } else if (operand->num_args != 1 || !is_movable(operand->op)) {
                     return 0;
                 }
             } else if (operand->op != source->op ||

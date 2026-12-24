@@ -764,7 +764,7 @@ void EmitContext::DefineOutputs() {
     }
     case SwStage::Geometry: {
         DefineVertexBlock();
-        for (u32 attr_id = 0; attr_id < info.gs_copy_data.num_attrs; attr_id++) {
+        for (u32 attr_id = 0; attr_id < info.gs_num_params; attr_id++) {
             const Id id{DefineOutput(F32[4], attr_id)};
             NameFmt(&m, id, "out_attr%u", attr_id);
             output_params[attr_id] = GetAttributeInfo(AmdGpu::NumberFormat::Float, id, 4, true);

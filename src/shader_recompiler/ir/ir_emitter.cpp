@@ -27,15 +27,14 @@ static F32 FromC(ir_value_t value) {
 }
 
 F32 IREmitter::FromFormat(const F32& number, AmdGpu::NumberConversion conversion) {
-    return FromC(ir_convert_read({block, insertion_point.Hook()},
-                                 ir_value(static_cast<u32>(number.Kind()), number.Bits()),
+    return FromC(ir_convert_read(Place(), ir_value(static_cast<u32>(number.Kind()), number.Bits()),
                                  static_cast<u32>(conversion)));
 }
 
 F32 IREmitter::ToFormat(const F32& number, AmdGpu::NumberConversion conversion) {
-    const ir_value_t written = ir_convert_write(
-        {block, insertion_point.Hook()}, ir_value(static_cast<u32>(number.Kind()), number.Bits()),
-        static_cast<u32>(conversion));
+    const ir_value_t written =
+        ir_convert_write(Place(), ir_value(static_cast<u32>(number.Kind()), number.Bits()),
+                         static_cast<u32>(conversion));
     ASSERT_MSG(written.value_type != IR_VALUE_NONE, "Nothing is written as sRGB by a shader");
     return FromC(written);
 }

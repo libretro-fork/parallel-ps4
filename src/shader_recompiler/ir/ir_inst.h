@@ -31,6 +31,7 @@ enum ir_value_type {
     IR_VALUE_VECTOR_REG = 1 << 2,
     IR_VALUE_VIRTUAL_REG = 1 << 3, /* its number, and above that its type */
     IR_VALUE_ATTRIBUTE = 1 << 4,   /* an IR::Attribute's number */
+    IR_VALUE_PATCH = 1 << 5,       /* an IR::Patch's */
     IR_VALUE_U1 = 1 << 6,          /* constants, and below: the bits, zeroes above them */
     IR_VALUE_U8 = 1 << 7,
     IR_VALUE_U16 = 1 << 8,

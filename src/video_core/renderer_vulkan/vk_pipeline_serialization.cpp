@@ -15,8 +15,8 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion =
-    28u; // 28: layers of unnormalized arrays, constants of swizzles, image atomics
-static constexpr u32 ShaderMetaVersion = 8u;    // 8: the fetch shader's 1.0 registers
+    29u; // 29: second words of 64-bit reads and writes of control points
+static constexpr u32 ShaderMetaVersion = 9u; // 9: no copy shader's words
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -502,7 +502,7 @@ void PipelineCache::Sync() {
 namespace Shader {
 
 // What the translation found besides InfoPersistent, kept so that a pipeline from the cache is
-// described as the one compiled was: field by field, as some hold padding or a map
+// described as the one compiled was: field by field, as some hold padding
 /// InfoExtras' writer and reader of a field
 struct InfoFieldWriter {
     Serialization::Writer& writer;
@@ -548,9 +548,7 @@ static void InfoExtras(Io&& io, InfoT& info) {
     io(info.stores_tess_level_inner);
     io(info.translation_failed);
     io(info.fs_interpolation);
-    io(info.gs_copy_data.num_attrs);
-    io(info.gs_copy_data.output_vertices);
-    io(info.gs_copy_data.num_comps);
+    io(info.gs_num_params);
 }
 
 void Info::Serialize(Serialization::Archive& ar) const {
@@ -565,12 +563,6 @@ void Info::Serialize(Serialization::Archive& ar) const {
         info.Write(srt_walker_code.data(), srt_walker_code.size());
     }
     InfoExtras(InfoFieldWriter{info}, *this);
-    info.Write(static_cast<u64>(gs_copy_data.attr_map.size()));
-    for (const std::pair<const u32, std::pair<IR::Attribute, u32>>& entry : gs_copy_data.attr_map) {
-        info.Write(entry.first);
-        info.Write(entry.second.first);
-        info.Write(entry.second.second);
-    }
 }
 
 bool Info::Deserialize(Serialization::Archive& ar) {
@@ -587,17 +579,6 @@ bool Info::Deserialize(Serialization::Archive& ar) {
         ar.Advance(srt_info.walker_func_size);
     }
     InfoExtras(InfoFieldReader{info}, *this);
-    u64 attrs{};
-    info.Read(attrs);
-    gs_copy_data.attr_map.clear();
-    for (u64 i = 0; i < attrs; ++i) {
-        u32 key{};
-        std::pair<IR::Attribute, u32> value{};
-        info.Read(key);
-        info.Read(value.first);
-        info.Read(value.second);
-        gs_copy_data.attr_map.emplace(key, value);
-    }
     return true;
 }
 

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- What the stages of the console's pipeline hand on to each other through memory is C89 in the shader recompiler: hull and domain shaders (`tessellation.c`), the rings of vertex and geometry shaders (`rings.c`), copy shaders (`copy_shader.c`), user clip planes, a draw's first vertex and emulated clip distances (`clipping.c`), and finding what a shader reads through its user data (`user_data.c`). What a copy shader says is no longer kept with each geometry shader, nor in the pipeline cache, which only the translation needed; translating a made-up geometry shader takes 40% fewer allocations. Faults that are gone:
+  - Hull and domain shaders that read or wrote control points 64 bits at a time (`DS_READ_B64`, `DS_WRITE2_B64` and the like) had the first of each two numbers for both: y was x, and w was z.
+  - A domain shader that takes a number of the patch's by an index only it knows read any of them, or ended the emulator. It gets the one it asks for.
+  - Where two branches each read shared memory, counted an atomic up or down, or took the first lane's value, that was done behind them instead: after what else the branches wrote, or once more. It stays where it is.
+  - A copy shader with an offset moved into a register as a small constant was read wrongly.
+  Shaders kept from earlier versions are made again once. Checked with 13,500 made-up shaders of every stage against the old code; not run with a game yet.
 - What the shader recompiler makes of buffers, images and samplers is C89: finding the descriptors a shader uses and what it did to them (`resources.c`), addresses, samples and the memory all of the GPU shares (`resource_args.c`), formats the host does not have (`formats.c`), and what a shader has to ask the host for (`usage.c`). A shader's list of resources is no longer 11 KiB on the stack, or the heap past 32 of them. Reads by a format work out only the components the swizzle picks, and additions of 0 are not made. Faults that are gone:
   - Words 1 to 3 of a buffer's descriptor read from the first user registers after a word 0 the shader has as a constant were taken for one read of all four: the constant was dropped.
   - `IMAGE_GET_LOD` asked with the first sampler of the shader, whichever that was, and was SPIR-V without a meaning if there was none. It uses its own.

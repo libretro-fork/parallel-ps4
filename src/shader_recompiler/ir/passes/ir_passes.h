@@ -10,11 +10,12 @@
 #include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/passes/ssa.h"
+#include "shader_recompiler/ir/passes/stages.h"
+#include "shader_recompiler/ir/passes/user_data.h"
 #include "shader_recompiler/ir/program.h"
 
 namespace Shader {
 struct Profile;
-void InjectClipDistanceAttributes(IR::Program& program, RuntimeInfo& runtime_info);
 } // namespace Shader
 
 namespace Shader::Optimization {
@@ -64,13 +65,5 @@ void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt);
 /// Gives the resources ir_discover_resources found their bindings, and makes of their uses what
 /// the host has
 void ResourcePatchingPass(Shader::Info& info, ir_resource_t* resources, const Profile& profile);
-void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info);
-void LowerDrawStart(IR::Program& program, const Profile& profile);
-void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtime_info);
-/// False for a discovery without the draw's tessellation constants: it has found where they
-/// are and stopped (GuestSnapshot::tess_wanted), the program not transformed
-bool TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info);
-void HullShaderTransform(IR::Program& program, const RuntimeInfo& runtime_info);
-void DomainShaderTransform(const IR::Program& program, const RuntimeInfo& runtime_info);
 
 } // namespace Shader::Optimization

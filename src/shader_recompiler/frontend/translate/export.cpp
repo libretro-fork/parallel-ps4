@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/enum_names.h"
 #include "shader_recompiler/frontend/translate/translate.h"
-#include "shader_recompiler/ir/position.h"
+#include "shader_recompiler/ir/passes/stages.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 
@@ -165,6 +166,31 @@ void Translator::ExportDepth(const GcnInst& inst) {
     }
 }
 
+void Translator::ExportPosition(IR::Attribute attribute, u32 comp, const IR::F32& value) {
+    const HwVertexRuntimeInfo& vs = runtime_info.hw.vs;
+    if (attribute != IR::Attribute::Position0) {
+        const Output output = vs.outputs[u32(attribute) - u32(IR::Attribute::Position1)][comp];
+        // Certain outputs are supposed to be set by the last pre-rasterization stage. We don't
+        // currently have a mechanism for passing these on when emulating rect/quad lists using
+        // tessellation, which comes after, so just ignore the export for now.
+        const bool for_last_stage = output == Output::PointSize ||
+                                    output == Output::RenderTargetIndex ||
+                                    output == Output::ViewportIndex;
+        if (output == Output::None || (for_last_stage && info.sw_stage == SwStage::Vertex &&
+                                       runtime_info.sw.vs.tess_emulated_primitive)) {
+            LOG_WARNING(Render_Recompiler, "The %c component of %s (%s) is not passed on, skipping",
+                        "xyzw"[comp], NameOf(attribute).c_str(),
+                        enum_name(&enum_names_Shader_Output, static_cast<s64>(output)));
+            return;
+        }
+    }
+    ASSERT_MSG(ir_export_position(ir.Place(), static_cast<u32>(attribute), comp,
+                                  {static_cast<u32>(value.Kind()), 0, value.Bits()},
+                                  reinterpret_cast<const u8*>(vs.outputs.data())),
+               "Unhandled output on the %c component of %s", "xyzw"[comp],
+               NameOf(attribute).c_str());
+}
+
 void Translator::EmitExport(const GcnInst& inst) {
     if (info.hw_stage == HwStage::Fragment && inst.control.exp.vm) {
         ir.Discard(ir.LogicalNot(ir.GetExec()));
@@ -180,9 +206,6 @@ void Translator::EmitExport(const GcnInst& inst) {
 
     ASSERT_MSG(!inst.control.exp.compr, "Compressed exports only supported for render targets");
 
-    const bool tess_emulated_primitive =
-        info.sw_stage == SwStage::Vertex && runtime_info.sw.vs.tess_emulated_primitive;
-
     u32 mask = inst.control.exp.en;
     for (u32 i = 0; i < 4; i++, mask >>= 1) {
         if ((mask & 1) == 0) {
@@ -190,7 +213,7 @@ void Translator::EmitExport(const GcnInst& inst) {
         }
         IR::F32 const value = ir.GetVectorReg<IR::F32>(IR::VectorReg(inst.src[i].code));
         if (IsPosition(attrib)) {
-            IR::ExportPosition(ir, runtime_info.hw.vs, tess_emulated_primitive, attrib, i, value);
+            ExportPosition(attrib, i, value);
         } else {
             ir.SetAttribute(attrib, value, i);
         }

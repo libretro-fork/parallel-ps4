@@ -171,8 +171,11 @@ int ir_lower_buffer_format(ir_inst_t* inst, const ir_format_t* format);
 #define IR_BUFFER_INDEX ((uint64_t)1 << 0)
 #define IR_BUFFER_OFFSET ((uint64_t)1 << 1)
 #define IR_BUFFER_INST_OFFSET(flags) ((uint32_t)((flags) >> 2) & 0xFFFu)
+#define IR_BUFFER_SYSTEM_COHERENT ((uint64_t)1 << 14)
+#define IR_BUFFER_GLOBALLY_COHERENT ((uint64_t)1 << 15)
 #define IR_BUFFER_SHARP_SOURCE ((uint64_t)1 << 24)
 #define IR_BUFFER_FLAT_OFFSET(flags) ((uint32_t)((flags) >> 48))
+#define IR_BUFFER_FLAT_OFFSET_MASK ((uint64_t)0xFFFF << 48)
 
 /* TextureInstInfo's */
 #define IR_TEXTURE_IS_DEPTH 0x0001u
