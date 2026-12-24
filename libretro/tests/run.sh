@@ -677,6 +677,20 @@ for san in address,undefined thread; do
             -Isrc -I$L/include libretro/tests/liverpool_to_d3d12_test.c \
             src/video_core/renderer_d3d12/liverpool_to_d3d12.c -o "$OUT/$name"
         "$OUT/$name"
+        # Compute shaders with every operation that is more than one of DXIL's, and memory
+        # their threads share: translated here for the validator below, and run by the
+        # wine rig, where what they give is checked
+        name=dxil_compute_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -I$L/include libretro/tests/dxil_compute_test.c \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
+                dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_pipeline.c liverpool_to_d3d12.c \
+                d3d12_device.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lm
+        mkdir -p "$OUT/dxil_compute"
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" "$OUT/dxil_compute"
     else
         echo "d3d12_device_test: skipped, no vkd3d headers on this machine"
     fi
@@ -735,6 +749,10 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/threads_cs.dxil" "$OUT/dxil_emit/strip_gs.dxil" \
             "$OUT/dxil_emit/atomics_cs.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
+        for shader in operations shared ballot doubles; do
+            [ ! -f "$OUT/dxil_compute/${shader}_cs.dxil" ] ||
+                "$OUT/dxil_validate" "$DXIL_VALIDATOR" "$OUT/dxil_compute/${shader}_cs.dxil"
+        done
     fi
     # The driver's kept pipeline cache: whose it is, read from its header
     name=pipeline_cache_blob_test-$(echo $san | tr , -)

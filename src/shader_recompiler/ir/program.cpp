@@ -322,6 +322,10 @@ void FlattenProgram(const Program& program, const Info& info, FlatProgram& flat,
                                       ? runtime_info->hw.cs.workgroup_size[i]
                                       : 0;
     }
+    flat.view.shared_memory_size =
+        runtime_info && info.hw_stage == HwStage::Compute
+            ? runtime_info->hw.cs.shared_memory_size + info.shared_memory_scratch_size
+            : 0;
     flat.view.nodes = flat.nodes.data();
     flat.view.node_count = static_cast<u32>(flat.nodes.size());
     flat.view.blocks = flat.blocks.data();

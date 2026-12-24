@@ -69,6 +69,8 @@ dxil_type_t dxil_type_void(dxil_module_t* module);
 dxil_type_t dxil_type_int(dxil_module_t* module, unsigned bits);   /* 1, 8, 16, 32, 64 */
 dxil_type_t dxil_type_float(dxil_module_t* module, unsigned bits); /* 16, 32, 64 */
 dxil_type_t dxil_type_pointer(dxil_module_t* module, dxil_type_t to);
+/* A pointer into the memory a compute shader's group shares */
+dxil_type_t dxil_type_group_pointer(dxil_module_t* module, dxil_type_t to);
 dxil_type_t dxil_type_array(dxil_module_t* module, dxil_type_t of, uint32_t count);
 /* DXIL computes with no vectors; one is only what a resource's type says it holds */
 dxil_type_t dxil_type_vector(dxil_module_t* module, dxil_type_t of, uint32_t count);
@@ -84,12 +86,17 @@ dxil_type_t dxil_type_function(dxil_module_t* module, dxil_type_t result,
 dxil_value_t dxil_function(dxil_module_t* module, const char* name, dxil_type_t type,
                            int defined);
 
+/* Memory the threads of a compute shader's group share, of type @type (an array): its value
+ * is a pointer to it. A module has one at most. */
+dxil_value_t dxil_group_shared(dxil_module_t* module, const char* name, dxil_type_t type);
+
 /* What a function promises, any of these together: a reader may then drop or merge calls to
  * it. The dx.op functions have theirs given by the operation. */
 enum dxil_function_attribute {
     DXIL_FUNCTION_NOUNWIND = 1,
     DXIL_FUNCTION_READNONE = 2, /* reads no memory: its result is its arguments' alone */
-    DXIL_FUNCTION_READONLY = 4  /* writes no memory */
+    DXIL_FUNCTION_READONLY = 4, /* writes no memory */
+    DXIL_FUNCTION_NODUPLICATE = 8 /* a call of it must stay the one call it is */
 };
 void dxil_function_attributes(dxil_module_t* module, dxil_value_t function, unsigned attributes);
 
@@ -207,11 +214,32 @@ void dxil_phi_set(dxil_module_t* module, dxil_value_t phi, unsigned index, dxil_
                   dxil_label_t from);
 /* The entry block as a phi's source: the one block that has no label */
 #define DXIL_LABEL_ENTRY 0xfffffffeu
+/* Element @index of the group's shared memory: a pointer, to load from, store to or change in
+ * one step. The atomic ones give what was there; @op's numbers are LLVM's. */
+enum dxil_atomic_rmw {
+    DXIL_RMW_EXCHANGE = 0,
+    DXIL_RMW_ADD = 1,
+    DXIL_RMW_SUB = 2,
+    DXIL_RMW_AND = 3,
+    DXIL_RMW_OR = 5,
+    DXIL_RMW_XOR = 6,
+    DXIL_RMW_SIGNED_MAX = 7,
+    DXIL_RMW_SIGNED_MIN = 8,
+    DXIL_RMW_UNSIGNED_MAX = 9,
+    DXIL_RMW_UNSIGNED_MIN = 10
+};
+dxil_value_t dxil_inst_element(dxil_module_t* module, dxil_value_t shared, dxil_value_t index);
+dxil_value_t dxil_inst_load(dxil_module_t* module, dxil_value_t pointer);
+void dxil_inst_store(dxil_module_t* module, dxil_value_t pointer, dxil_value_t value);
+dxil_value_t dxil_inst_atomic(dxil_module_t* module, enum dxil_atomic_rmw op,
+                              dxil_value_t pointer, dxil_value_t value);
+/* @value put there only if @compare was */
+dxil_value_t dxil_inst_atomic_compare(dxil_module_t* module, dxil_value_t pointer,
+                                      dxil_value_t compare, dxil_value_t value);
 void dxil_inst_ret(dxil_module_t* module, dxil_value_t value); /* DXIL_NONE: returns nothing */
 void dxil_inst_branch(dxil_module_t* module, dxil_label_t to);
 void dxil_inst_branch_if(dxil_module_t* module, dxil_value_t condition, dxil_label_t if_true,
                          dxil_label_t if_false);
-void dxil_inst_unreachable(dxil_module_t* module);
 
 /* Writes the module as bitcode into @out. Returns its size (a multiple of 4), or 0 when the
  * module is not ok, a body is open, a label was branched to and never placed, or it does not

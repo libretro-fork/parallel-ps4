@@ -10,6 +10,7 @@
 #define VALUE_FUNCTION 0x20000000u
 #define VALUE_CONSTANT 0x40000000u
 #define VALUE_INSTRUCTION 0x60000000u
+#define VALUE_GLOBAL 0x80000000u
 #define VALUE_KIND 0xe0000000u
 #define VALUE_INDEX 0x1fffffffu
 
@@ -36,16 +37,21 @@ enum inst_kind {
     INST_SELECT,
     INST_EXTRACT,
     INST_PHI,
+    INST_ELEMENT,
+    INST_LOAD,
+    INST_STORE,
+    INST_ATOMIC,
+    INST_ATOMIC_COMPARE,
     INST_RET,
     INST_BRANCH,
-    INST_BRANCH_IF,
-    INST_UNREACHABLE
+    INST_BRANCH_IF
 };
 
 typedef struct module_type {
     uint32_t kind;
     uint32_t a;        /* bits; what is pointed to; the element; a function's result */
-    uint32_t b;        /* an array's count; a named struct's name, as a place in the text */
+    uint32_t b;        /* an array's count; a named struct's name, as a place in the text; a
+                        * pointer's address space */
     uint32_t name_len; /* nonzero: a named struct */
     uint32_t first;    /* members or parameters, in type_members */
     uint32_t count;
@@ -121,8 +127,14 @@ struct dxil_module {
     uint32_t body;       /* the function whose body is being given, DXIL_NONE: none */
     uint32_t block_open; /* the block being written has not been ended */
     uint32_t bodies;     /* functions whose body is done: the next has to be at or after it */
+    /* The memory a group shares, if there is any: its type, DXIL_NONE for none */
+    uint32_t shared_type;
+    uint32_t shared_name;
+    uint32_t shared_name_len;
+    uint32_t shared_count; /* 1 when there is, which is how many globals come before the
+                            * functions among the values' numbers */
     /* For the writer: the attribute list (from 1) of each combination of attributes in use */
-    uint8_t attribute_lists[8];
+    uint8_t attribute_lists[16];
     int failed;
 };
 
@@ -205,6 +217,10 @@ void dxil_module_reset(dxil_module_t* module) {
     module->body = DXIL_NONE;
     module->block_open = 0;
     module->bodies = 0;
+    module->shared_type = DXIL_NONE;
+    module->shared_name = 0;
+    module->shared_name_len = 0;
+    module->shared_count = 0;
     module->failed = 0;
     memset(module->constant_slots, 0, (size_t)module->constant_slot_count * sizeof(uint32_t));
 }
@@ -314,6 +330,16 @@ dxil_type_t dxil_type_pointer(dxil_module_t* module, dxil_type_t to) {
     return type_make(module, TYPE_POINTER, to, 0, NULL, 0, 1);
 }
 
+/* The address space of the memory a group shares */
+#define GROUP_ADDRESS_SPACE 3u
+
+dxil_type_t dxil_type_group_pointer(dxil_module_t* module, dxil_type_t to) {
+    if (module->failed || !type_valid(module, to)) {
+        return fail(module);
+    }
+    return type_make(module, TYPE_POINTER, to, GROUP_ADDRESS_SPACE, NULL, 0, 1);
+}
+
 dxil_type_t dxil_type_array(dxil_module_t* module, dxil_type_t of, uint32_t count) {
     if (module->failed || !type_valid(module, of)) {
         return fail(module);
@@ -390,12 +416,31 @@ dxil_value_t dxil_function(dxil_module_t* module, const char* name, dxil_type_t 
     return VALUE_FUNCTION | module->function_count++;
 }
 
+dxil_value_t dxil_group_shared(dxil_module_t* module, const char* name, dxil_type_t type) {
+    const size_t length = name ? strlen(name) : 0;
+    if (module->failed) {
+        return DXIL_NONE;
+    }
+    if (length == 0 || !type_valid(module, type) || module->types[type].kind != TYPE_ARRAY ||
+        module->shared_count != 0 || dxil_type_group_pointer(module, type) == DXIL_NONE) {
+        return fail(module);
+    }
+    module->shared_name = keep_text(module, name, length);
+    if (module->shared_name == DXIL_NONE) {
+        return DXIL_NONE;
+    }
+    module->shared_name_len = (uint32_t)length;
+    module->shared_type = type;
+    module->shared_count = 1;
+    return VALUE_GLOBAL;
+}
+
 void dxil_function_attributes(dxil_module_t* module, dxil_value_t function, unsigned attributes) {
     if (module->failed) {
         return;
     }
     if ((function & VALUE_KIND) != VALUE_FUNCTION ||
-        (function & VALUE_INDEX) >= module->function_count || attributes > 7 ||
+        (function & VALUE_INDEX) >= module->function_count || attributes > 15 ||
         (attributes & (DXIL_FUNCTION_READNONE | DXIL_FUNCTION_READONLY)) ==
             (DXIL_FUNCTION_READNONE | DXIL_FUNCTION_READONLY)) {
         fail(module);
@@ -489,6 +534,8 @@ static int value_valid(const dxil_module_t* module, dxil_value_t value) {
         return index < module->function_count;
     case VALUE_CONSTANT:
         return index < module->constant_count;
+    case VALUE_GLOBAL:
+        return index < module->shared_count;
     case VALUE_INSTRUCTION:
         /* Only of the body being written: another function's results are not this one's */
         return module->body != DXIL_NONE && index >= module->functions[module->body].first &&
@@ -511,6 +558,8 @@ dxil_type_t dxil_value_type(dxil_module_t* module, dxil_value_t value) {
         return dxil_type_pointer(module, module->functions[index].type);
     case VALUE_CONSTANT:
         return module->constants[index].type;
+    case VALUE_GLOBAL:
+        return dxil_type_group_pointer(module, module->shared_type);
     default:
         return module->insts[index].type;
     }
@@ -553,7 +602,6 @@ unsigned dxil_module_computes(const dxil_module_t* module) {
             count = 1;
             break;
         case INST_BRANCH:
-        case INST_UNREACHABLE:
             count = 0;
             break;
         default:
@@ -569,7 +617,7 @@ unsigned dxil_module_computes(const dxil_module_t* module) {
                 if (index < module->constant_count) {
                     wide |= type_wide(module, module->constants[index].type);
                 }
-            } else if ((value & VALUE_KIND) != VALUE_FUNCTION && index < module->inst_count) {
+            } else if ((value & VALUE_KIND) == VALUE_INSTRUCTION && index < module->inst_count) {
                 wide |= type_wide(module, module->insts[index].type);
             }
         }
@@ -981,6 +1029,119 @@ void dxil_phi_set(dxil_module_t* module, dxil_value_t phi, unsigned index, dxil_
     module->operands[inst->first + index * 2 + 1] = from;
 }
 
+dxil_value_t dxil_inst_element(dxil_module_t* module, dxil_value_t shared, dxil_value_t index) {
+    module_inst_t* inst;
+    dxil_type_t pointer;
+    dxil_type_t word;
+    dxil_value_t zero;
+    if (module->failed) {
+        return DXIL_NONE;
+    }
+    if ((shared & VALUE_KIND) != VALUE_GLOBAL || !value_valid(module, shared) ||
+        !value_valid(module, index)) {
+        return fail(module);
+    }
+    word = dxil_type_int(module, 32);
+    pointer = dxil_type_group_pointer(module, module->types[module->shared_type].a);
+    zero = dxil_const_int(module, word, 0);
+    if (module->failed || dxil_value_type(module, index) != word) {
+        return fail(module);
+    }
+    inst = inst_make(module, INST_ELEMENT, 0, pointer, 3);
+    if (!inst) {
+        return DXIL_NONE;
+    }
+    module->operands[inst->first] = shared;
+    module->operands[inst->first + 1] = zero;
+    module->operands[inst->first + 2] = index;
+    return inst_value(module, inst);
+}
+
+/* What @pointer points to, if it is a pointer into the group's memory; DXIL_NONE if not */
+static dxil_type_t group_pointed(dxil_module_t* module, dxil_value_t pointer) {
+    dxil_type_t type;
+    if (module->failed || !value_valid(module, pointer)) {
+        return DXIL_NONE;
+    }
+    type = dxil_value_type(module, pointer);
+    if (type == DXIL_NONE || module->types[type].kind != TYPE_POINTER ||
+        module->types[type].b != GROUP_ADDRESS_SPACE) {
+        return DXIL_NONE;
+    }
+    return module->types[type].a;
+}
+
+static dxil_value_t inst_of_pointer(dxil_module_t* module, uint32_t kind, uint32_t sub,
+                                    dxil_type_t type, const dxil_value_t* operands,
+                                    unsigned count) {
+    module_inst_t* const inst = inst_make(module, kind, sub, type, count);
+    if (!inst) {
+        return DXIL_NONE;
+    }
+    memcpy(module->operands + inst->first, operands, count * sizeof(uint32_t));
+    return inst_value(module, inst);
+}
+
+/* Whether @value can be put where @pointer points */
+static int group_takes(dxil_module_t* module, dxil_value_t pointer, dxil_value_t value) {
+    const dxil_type_t of = group_pointed(module, pointer);
+    return of != DXIL_NONE && value_valid(module, value) &&
+           dxil_value_type(module, value) == of;
+}
+
+dxil_value_t dxil_inst_load(dxil_module_t* module, dxil_value_t pointer) {
+    const dxil_type_t of = group_pointed(module, pointer);
+    if (of == DXIL_NONE) {
+        return fail(module);
+    }
+    return inst_of_pointer(module, INST_LOAD, 0, of, &pointer, 1);
+}
+
+void dxil_inst_store(dxil_module_t* module, dxil_value_t pointer, dxil_value_t value) {
+    dxil_value_t operands[2];
+    if (!group_takes(module, pointer, value)) {
+        fail(module);
+        return;
+    }
+    operands[0] = pointer;
+    operands[1] = value;
+    inst_of_pointer(module, INST_STORE, 0, DXIL_NONE, operands, 2);
+}
+
+dxil_value_t dxil_inst_atomic(dxil_module_t* module, enum dxil_atomic_rmw op,
+                              dxil_value_t pointer, dxil_value_t value) {
+    dxil_value_t operands[2];
+    if (!group_takes(module, pointer, value) || (unsigned)op > DXIL_RMW_UNSIGNED_MIN) {
+        return fail(module);
+    }
+    operands[0] = pointer;
+    operands[1] = value;
+    return inst_of_pointer(module, INST_ATOMIC, (uint32_t)op, dxil_value_type(module, value),
+                           operands, 2);
+}
+
+dxil_value_t dxil_inst_atomic_compare(dxil_module_t* module, dxil_value_t pointer,
+                                      dxil_value_t compare, dxil_value_t value) {
+    dxil_type_t members[2];
+    dxil_value_t operands[3];
+    dxil_type_t both;
+    if (!group_takes(module, pointer, value) || !group_takes(module, pointer, compare)) {
+        return fail(module);
+    }
+    /* What was there, and whether it was what was looked for */
+    members[0] = dxil_value_type(module, value);
+    members[1] = dxil_type_int(module, 1);
+    both = dxil_type_struct(module, NULL, members, 2);
+    operands[0] = pointer;
+    operands[1] = compare;
+    operands[2] = value;
+    if (both == DXIL_NONE) {
+        return DXIL_NONE;
+    }
+    return dxil_inst_extract(
+        module, inst_of_pointer(module, INST_ATOMIC_COMPARE, 0, both, operands, 3), 0);
+}
+
 void dxil_inst_ret(dxil_module_t* module, dxil_value_t value) {
     const module_type_t* type;
     module_inst_t* inst;
@@ -1047,15 +1208,6 @@ void dxil_inst_branch_if(dxil_module_t* module, dxil_value_t condition, dxil_lab
     module->block_open = 0;
 }
 
-void dxil_inst_unreachable(dxil_module_t* module) {
-    if (module->failed) {
-        return;
-    }
-    if (inst_make(module, INST_UNREACHABLE, 0, DXIL_NONE, 0)) {
-        module->block_open = 0;
-    }
-}
-
 /* Writing. The numbers are LLVM 3.7's (llvm/Bitcode/LLVMBitCodes.h). */
 
 #define BLOCK_MODULE 8u
@@ -1070,10 +1222,12 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 #define MODULE_VERSION 1u
 #define MODULE_TRIPLE 2u
 #define MODULE_DATALAYOUT 3u
+#define MODULE_GLOBALVAR 7u
 #define MODULE_FUNCTION 8u
 
 #define PARAMATTR_CODE_ENTRY 2u
 #define PARAMATTR_GRP_CODE_ENTRY 3u
+#define ATTR_KIND_NO_DUPLICATE 12u
 #define ATTR_KIND_NO_UNWIND 18u
 #define ATTR_KIND_READ_NONE 20u
 #define ATTR_KIND_READ_ONLY 21u
@@ -1112,12 +1266,20 @@ void dxil_inst_unreachable(dxil_module_t* module) {
 #define FUNC_CODE_CAST 3u
 #define FUNC_CODE_RET 10u
 #define FUNC_CODE_BR 11u
-#define FUNC_CODE_UNREACHABLE 15u
 #define FUNC_CODE_PHI 16u
+#define FUNC_CODE_LOAD 20u
 #define FUNC_CODE_EXTRACTVAL 26u
 #define FUNC_CODE_CMP2 28u
 #define FUNC_CODE_VSELECT 29u
 #define FUNC_CODE_CALL 34u
+#define FUNC_CODE_ATOMICRMW 38u
+#define FUNC_CODE_GEP 43u
+#define FUNC_CODE_STORE 44u
+#define FUNC_CODE_CMPXCHG 46u
+
+#define ALIGN_FOUR 3u        /* the log of the alignment, and one */
+#define ORDERING_SEQCST 6u   /* as DXC has its atomics: one order for all of them */
+#define SCOPE_CROSS_THREAD 1u
 
 #define CALL_EXPLICIT_TYPE 0x8000u /* the callee's function type is in the record */
 
@@ -1163,7 +1325,7 @@ static void write_types(const dxil_module_t* module, dxil_bits_t* bits) {
             break;
         case TYPE_POINTER:
             ops[0] = type->a;
-            ops[1] = 0; /* the address space */
+            ops[1] = type->b; /* the address space */
             dxil_bits_record(bits, TYPE_CODE_POINTER, ops, 2);
             break;
         case TYPE_ARRAY:
@@ -1206,7 +1368,7 @@ static void write_types(const dxil_module_t* module, dxil_bits_t* bits) {
  * of that one group, which is what a function names. Numbered from 1 in the order the
  * functions first use them. */
 static void write_attributes(dxil_module_t* module, dxil_bits_t* bits) {
-    uint8_t order[8];
+    uint8_t order[16];
     uint32_t count = 0;
     uint32_t i;
     memset(module->attribute_lists, 0, sizeof(module->attribute_lists));
@@ -1224,10 +1386,14 @@ static void write_attributes(dxil_module_t* module, dxil_bits_t* bits) {
     for (i = 0; i < count; i++) {
         /* The group, what it is on (the function itself), then each attribute as a kind (0:
          * one that is only a name) and which */
-        uint64_t ops[8];
+        uint64_t ops[10];
         unsigned n = 0;
         ops[n++] = i + 1;
         ops[n++] = 0xffffffffu;
+        if (order[i] & DXIL_FUNCTION_NODUPLICATE) {
+            ops[n++] = 0;
+            ops[n++] = ATTR_KIND_NO_DUPLICATE;
+        }
         if (order[i] & DXIL_FUNCTION_NOUNWIND) {
             ops[n++] = 0;
             ops[n++] = ATTR_KIND_NO_UNWIND;
@@ -1249,6 +1415,21 @@ static void write_attributes(dxil_module_t* module, dxil_bits_t* bits) {
         dxil_bits_record(bits, PARAMATTR_CODE_ENTRY, &group, 1);
     }
     dxil_bits_exit(bits);
+}
+
+/* The memory a group shares: a global that is declared, not given anything to begin with */
+static void write_shared(const dxil_module_t* module, dxil_bits_t* bits) {
+    uint64_t ops[6];
+    if (module->shared_count == 0) {
+        return;
+    }
+    ops[0] = module->shared_type;
+    ops[1] = GROUP_ADDRESS_SPACE << 2 | 2; /* the type is what it holds; not a constant */
+    ops[2] = 0;                            /* no initial value */
+    ops[3] = 0;                            /* external */
+    ops[4] = ALIGN_FOUR;
+    ops[5] = 0; /* no section */
+    dxil_bits_record(bits, MODULE_GLOBALVAR, ops, 6);
 }
 
 static void write_functions(const dxil_module_t* module, dxil_bits_t* bits) {
@@ -1340,12 +1521,15 @@ static void write_constants(const dxil_module_t* module, dxil_bits_t* bits) {
     dxil_bits_exit(bits);
 }
 
-/* A function's or a constant's number: the functions first, then the constants */
+/* A module's value's number: the shared memory first, the functions, then the constants */
 static uint32_t global_number(const dxil_module_t* module, dxil_value_t value) {
-    if ((value & VALUE_KIND) == VALUE_FUNCTION) {
+    if ((value & VALUE_KIND) == VALUE_GLOBAL) {
         return value & VALUE_INDEX;
     }
-    return module->function_count + (value & VALUE_INDEX);
+    if ((value & VALUE_KIND) == VALUE_FUNCTION) {
+        return module->shared_count + (value & VALUE_INDEX);
+    }
+    return module->shared_count + module->function_count + (value & VALUE_INDEX);
 }
 
 /* The type of a function or a constant, with nothing made: dxil_md_value made the pointer */
@@ -1405,10 +1589,17 @@ static void write_symbols(const dxil_module_t* module, dxil_bits_t* bits) {
         return;
     }
     dxil_bits_enter(bits, BLOCK_VALUE_SYMTAB, 4);
+    if (module->shared_count != 0) {
+        record_begin(bits, VST_CODE_ENTRY, module->shared_name_len + 1);
+        record_operand(bits, 0);
+        for (j = 0; j < module->shared_name_len; j++) {
+            record_operand(bits, (unsigned char)module->text[module->shared_name + j]);
+        }
+    }
     for (i = 0; i < module->function_count; i++) {
         const module_function_t* const function = &module->functions[i];
         record_begin(bits, VST_CODE_ENTRY, function->name_len + 1);
-        record_operand(bits, i);
+        record_operand(bits, module->shared_count + i);
         for (j = 0; j < function->name_len; j++) {
             record_operand(bits, (unsigned char)module->text[function->name + j]);
         }
@@ -1428,8 +1619,10 @@ static uint32_t value_number(const dxil_module_t* module, dxil_value_t value) {
  * the instruction that makes it by anything but a phi. */
 static int write_body(dxil_module_t* module, dxil_bits_t* bits,
                       const module_function_t* function) {
-    uint64_t ops[4];
-    uint32_t next = module->function_count + module->constant_count;
+    uint64_t ops[8];
+    const uint32_t globals =
+        module->shared_count + module->function_count + module->constant_count;
+    uint32_t next = globals;
     uint32_t i;
     uint32_t j;
     /* The numbers first: a phi may name a value made after it */
@@ -1438,7 +1631,7 @@ static int write_body(dxil_module_t* module, dxil_bits_t* bits,
             module->numbers[i] = next++;
         }
     }
-    next = module->function_count + module->constant_count;
+    next = globals;
     dxil_bits_enter(bits, BLOCK_FUNCTION, 4);
     ops[0] = function->blocks;
     dxil_bits_record(bits, FUNC_CODE_DECLAREBLOCKS, ops, 1);
@@ -1516,6 +1709,48 @@ static int write_body(dxil_module_t* module, dxil_bits_t* bits,
                 record_operand(bits, block);
             }
             break;
+        case INST_ELEMENT:
+            ops[0] = 0; /* nothing promised of the place being within bounds */
+            ops[1] = module->shared_type;
+            ops[2] = BACK(operand[0]);
+            ops[3] = BACK(operand[1]);
+            ops[4] = BACK(operand[2]);
+            dxil_bits_record(bits, FUNC_CODE_GEP, ops, 5);
+            break;
+        case INST_LOAD:
+            ops[0] = BACK(operand[0]);
+            ops[1] = inst->type;
+            ops[2] = ALIGN_FOUR;
+            ops[3] = 0; /* not volatile, here and below */
+            dxil_bits_record(bits, FUNC_CODE_LOAD, ops, 4);
+            break;
+        case INST_STORE:
+            ops[0] = BACK(operand[0]);
+            ops[1] = BACK(operand[1]);
+            ops[2] = ALIGN_FOUR;
+            ops[3] = 0;
+            dxil_bits_record(bits, FUNC_CODE_STORE, ops, 4);
+            break;
+        case INST_ATOMIC:
+            ops[0] = BACK(operand[0]);
+            ops[1] = BACK(operand[1]);
+            ops[2] = inst->sub;
+            ops[3] = 0;
+            ops[4] = ORDERING_SEQCST;
+            ops[5] = SCOPE_CROSS_THREAD;
+            dxil_bits_record(bits, FUNC_CODE_ATOMICRMW, ops, 6);
+            break;
+        case INST_ATOMIC_COMPARE:
+            ops[0] = BACK(operand[0]);
+            ops[1] = BACK(operand[1]);
+            ops[2] = BACK(operand[2]);
+            ops[3] = 0;
+            ops[4] = ORDERING_SEQCST;
+            ops[5] = SCOPE_CROSS_THREAD;
+            ops[6] = ORDERING_SEQCST; /* also when it is not what was looked for */
+            ops[7] = 0;               /* it does not fail for nothing */
+            dxil_bits_record(bits, FUNC_CODE_CMPXCHG, ops, 8);
+            break;
         case INST_RET:
             if (inst->count != 0) {
                 ops[0] = BACK(operand[0]);
@@ -1539,8 +1774,7 @@ static int write_body(dxil_module_t* module, dxil_bits_t* bits,
             dxil_bits_record(bits, FUNC_CODE_BR, ops, 3);
             break;
         default:
-            dxil_bits_record(bits, FUNC_CODE_UNREACHABLE, NULL, 0);
-            break;
+            return 0;
         }
 #undef BACK
         if (inst->type != DXIL_NONE) {
@@ -1573,6 +1807,7 @@ size_t dxil_module_write(dxil_module_t* module, void* out, size_t capacity) {
     dxil_bits_record_text(&bits, MODULE_TRIPLE, module_triple, sizeof(module_triple) - 1);
     dxil_bits_record_text(&bits, MODULE_DATALAYOUT, module_datalayout,
                           sizeof(module_datalayout) - 1);
+    write_shared(module, &bits);
     write_functions(module, &bits);
     write_constants(module, &bits);
     write_metadata(module, &bits);

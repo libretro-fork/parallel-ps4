@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12 renderer: many more shaders can be translated. A shader with any one of these was left out whole, and what it draws or computes with it:
+  - memory a compute shader's threads share, with its atomic operations, and barriers;
+  - values packed into and out of a word (half floats, 8, 10 and 16-bit normalized and whole numbers, 11-11-10 floats);
+  - bit fields put in, bits counted, searched for and reversed, the upper half of a signed product;
+  - floats clamped between two values, raised to a power, scaled by a power of two, split into fraction and exponent;
+  - bytes and 16-bit values written to buffers;
+  - lanes gathered into a mask and tested against one, a single lane written;
+  - part of the arithmetic on doubles.
+  Of 1,500 made-up compute shaders, nearly all of which share memory, 29 were translated before, and all are now; Microsoft's validator accepts them. The results were checked on vkd3d-proton with a software Vulkan driver; not run with a game yet.
+- Direct3D 12 renderer: a shader with a loop nothing leaves was translated into DXIL that Direct3D does not accept.
 - The shader recompiler's instructions are C89 now (`ir_inst.c`), and laid out anew. An operand is itself a link in the list of its producer's uses, so replacing one no longer searches that list, and no use is a node of its own; an instruction takes room for the operands it has, not for six. Translating made-up shaders takes 20% to 30% fewer CPU instructions, and 3% to 16% less time. What each register holds at the end of a block is no longer cleared for all of them, 6 KiB a block, twice a shader.
 - The recompiler's folding of constants is C89 too (`fold_constants.c`). It works out more of what is known (64-bit shifts and arithmetic, minima and maxima, operations with 0 or all ones, a choice between two of the same), and no longer ends the emulator for:
   - a bit field that runs past the end of the register, or of no width, taken of constants: the hardware leaves out what is not there. A field of all 32 bits came out as 0.

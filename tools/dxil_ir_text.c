@@ -727,6 +727,8 @@ int main(int argc, char** argv) {
         text_program.group_size[0] = 1;
         text_program.group_size[1] = 1;
         text_program.group_size[2] = 1;
+        /* Nor how much memory it shares: all Direct3D has */
+        text_program.shared_memory_size = 32768;
     }
     /* The text does not say what an image is: every one is taken for a 2D texture of floats,
      * which is the commonest and enough to see what else stops a shader */

@@ -155,6 +155,8 @@ typedef struct dxil_ir_program {
     uint32_t image_count;
     /* A compute shader's: how many threads a group is, each way */
     uint32_t group_size[3];
+    /* And the bytes of memory the group shares, 0 if none */
+    uint32_t shared_memory_size;
     /* Which of the program's buffers holds the console's user data registers and the
      * constants read through them, a word each (the recompiler's flat buffer);
      * DXIL_IR_NO_BUFFER if it has none */

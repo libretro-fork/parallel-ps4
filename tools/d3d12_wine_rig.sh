@@ -58,7 +58,7 @@ translator="$D/dxil_emit.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_rect.c $D/dx
 tests="liverpool_to_d3d12_test d3d12_pipeline_cache_test d3d12_device_test d3d12_resources_test
     d3d12_image_test d3d12_pipeline_test d3d12_presenter_test d3d12_draw_state_test
     d3d12_draw_test d3d12_vertex_draw_test d3d12_draws_test d3d12_still_test
-    gpu_frames_d3d12_test"
+    gpu_frames_d3d12_test dxil_compute_test"
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)

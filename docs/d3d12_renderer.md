@@ -282,8 +282,8 @@ the held/busy protocol do not change.
    the registers of what is written (`u` of its number, space 0), and its reads go there
    too; which buffers those are is read off the program. Words and floats are stored with
    `rawBufferStore`, a vector in one store, a 64-bit value as its two words. Stores of
-   bytes and 16-bit values are refused: a raw buffer is written a 32-bit word at a time,
-   so one would be a read and a write that another pixel's could fall between.
+   bytes and 16-bit values were refused at first: a raw buffer is written a 32-bit word at
+   a time, so one would be a read and a write that another pixel's could fall between.
    **Then:** the translator meets a game's own programs. With Dump Shaders on, each
    finished vertex and pixel program is also put through the translator there and then, on
    whatever renderer is drawing, and the dump gains `<stage>_<hash>.dxil` (the shader) or
@@ -329,7 +329,25 @@ the held/busy protocol do not change.
    validator and read by dxil-spirv. The three left are compute shaders: two read a
    constant whose place the text dump does not say, one writes the memory compute threads
    share.
-   **To do** for buffers: those narrow stores, the memory compute shaders share.
+   **Then:** what was left of the arithmetic, and compute shaders whose threads work
+   together.
+   *Shared memory* is a global of the module (an array of 32-bit words in address space 3),
+   read, written and changed in one step with LLVM's own instructions, which the module
+   writer has for it; its size is in the flat view (in the file form, where a vertex shader
+   has its position's changes). 16 bits in it are written by an AND and an OR of the word,
+   64 bits as two words. 64-bit atomics are refused.
+   *Barriers*: `Barrier` is the threads' and the shared memory's, the two memory barriers
+   the resources' as well (alone, outside compute shaders).
+   *Narrow stores* to a buffer are an AND and an OR of the word, each in one step, so that
+   nothing another thread writes beside it is lost.
+   *Lanes*: ballots as 64-bit values, whether any lane, and one lane's value written.
+   *Arithmetic*: the packed formats both ways (halves, normalized and whole numbers, 10-11-11
+   floats), bit fields put in, bits counted, found and turned round, clamps, powers, floats
+   taken apart and put together, a few of doubles (Direct3D has no roundings of them).
+   `libretro/tests/dxil_compute_test.c` runs these on vkd3d-proton and holds the results to
+   its own. A place the program never gets to ends the function: DXIL has no `unreachable`.
+   Of 4,500 made-up compute shaders (every operation of the console's the generator knows)
+   all translate and the validator takes them.
    **To do** for images: textures of integers sampled, a compared
    sample with a bias or at a level past the first, writes at other levels.
 
