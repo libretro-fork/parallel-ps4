@@ -133,7 +133,7 @@ void ReadLaneEliminationPass(IR::Program& program) {
                     worklist.push_back(user);
                 }
             }
-            inst.ReplaceUsesWith(replacement);
+            inst.ReplaceUsesWithAndRemove(replacement);
         }
     }
     // Attempt to resolve phis that have become trivial

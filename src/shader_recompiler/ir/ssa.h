@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstring>
+
 #include "common/assert.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/ir/value.h"
@@ -23,14 +25,31 @@ enum class RegType {
     None,
 };
 
+/// What each register holds at the end of a block, as far as is known. Few of them are ever
+/// set in one, so it is noted which are, and the rest of the values are left as they lie.
 struct SsaState {
     static constexpr size_t NumValues = static_cast<size_t>(RegType::IntrusiveEnd);
 
-    std::array<Value, NumValues> values;
-
-    void Reset() {
-        std::memset(this, 0, sizeof(SsaState));
+    SsaState() noexcept {
+        Reset();
     }
+
+    [[nodiscard]] Value Get(size_t index) const noexcept {
+        return (defined[index / 64] >> (index % 64)) & 1 ? values[index] : Value{};
+    }
+    void Set(size_t index, const Value& value) noexcept {
+        defined[index / 64] |= 1ull << (index % 64);
+        values[index] = value;
+    }
+    void Reset() noexcept {
+        std::memset(defined, 0, sizeof(defined));
+    }
+
+private:
+    u64 defined[(NumValues + 63) / 64];
+    union {
+        Value values[NumValues];
+    };
 };
 
 struct RegTag {

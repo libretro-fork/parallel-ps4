@@ -780,11 +780,12 @@ for san in address,undefined thread; do
         src/shader_recompiler/frontend/gcn_decode.c src/shader_recompiler/frontend/gcn_format.c \
         src/common/enum_names.c -o "$OUT/$name"
     "$OUT/$name"
-    # The uses of the recompiler's instructions, and the pool they come from
-    name=ir_use_list_test-$(echo $san | tr , -)
+    # The recompiler's instructions with their uses, and the folding of constants
+    name=ir_inst_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
-        libretro/tests/ir_use_list_test.c src/shader_recompiler/ir/use_list.c -o "$OUT/$name"
+        libretro/tests/ir_inst_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/passes/fold_constants.c -o "$OUT/$name"
     "$OUT/$name"
     # The pipeline cache's pack: records found again, the last of a name, data 8-aligned, a
     # record cut short or changed ending the pack there

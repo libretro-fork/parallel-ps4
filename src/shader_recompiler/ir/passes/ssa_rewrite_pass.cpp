@@ -43,7 +43,7 @@ public:
 
     IR::Value Def(IR::Block* block, IR::RegTag tag) {
         if (tag.IsIntrusive()) {
-            return block->ssa_state.values[tag.Index()];
+            return block->ssa_state.Get(tag.Index());
         }
         const auto* const value =
             static_cast<const IR::Value*>(u64_map_find(&defs, Key(block, tag)));
@@ -51,7 +51,7 @@ public:
     }
     void SetDef(IR::Block* block, IR::RegTag tag, const IR::Value& value) {
         if (tag.IsIntrusive()) {
-            block->ssa_state.values[tag.Index()] = value;
+            block->ssa_state.Set(tag.Index(), value);
             return;
         }
         void* const def = u64_map_insert(&defs, Key(block, tag), nullptr);
@@ -224,7 +224,9 @@ public:
     void EvaluatePendingPhis() {
         for (size_t i = 0; i < m_pending_phis.size(); i++) {
             IR::Inst* phi = m_pending_phis[i];
-            for (IR::Block* pred : phi->GetParent()->ImmPredecessors()) {
+            const std::span<IR::Block* const> preds = phi->GetParent()->ImmPredecessors();
+            phi->ReservePhiOperands(preds.size());
+            for (IR::Block* pred : preds) {
                 phi->AddPhiOperand(pred, ReadVariable(phi->GetRegTag(), pred));
             }
         }

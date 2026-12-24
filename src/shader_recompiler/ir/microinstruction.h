@@ -8,13 +8,12 @@
 #include <type_traits>
 
 #include "common/intrusive_list_cpp.h"
-#include "common/object_pool.h"
 #include "common/small_vector.h"
 
 #include "common/assert.h"
+#include "shader_recompiler/ir/ir_inst.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/ssa.h"
-#include "shader_recompiler/ir/use_list.h"
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
@@ -30,7 +29,7 @@ struct Use {
 };
 
 /// An instruction's uses, the latest first. Those that change them as they go through them
-/// take a copy first (UseCopy).
+/// go on to the next before they do, or take a copy first (UseCopy).
 class UseRange {
 public:
     class iterator {
@@ -39,93 +38,82 @@ public:
         using difference_type = ptrdiff_t;
 
         iterator() = default;
-        explicit iterator(const ir_use_node_t* node_) : node{node_} {}
+        explicit iterator(const ir_arg_t* use_) : use{use_} {}
 
-        Use operator*() const noexcept {
-            return Use{static_cast<Inst*>(node->user), node->operand};
-        }
+        inline Use operator*() const noexcept;
         iterator& operator++() noexcept {
-            node = node->next;
+            use = use->next_use;
             return *this;
         }
         iterator operator++(int) noexcept {
-            const iterator old{node};
-            node = node->next;
+            const iterator old{use};
+            use = use->next_use;
             return old;
         }
         bool operator==(const iterator&) const noexcept = default;
 
     private:
-        const ir_use_node_t* node{};
+        const ir_arg_t* use{};
     };
 
-    explicit UseRange(const ir_use_list_t& list_) : list{list_} {}
+    explicit UseRange(const ir_inst_t& inst_) : inst{inst_} {}
 
     [[nodiscard]] iterator begin() const noexcept {
-        return iterator{list.head};
+        return iterator{inst.uses};
     }
     [[nodiscard]] iterator end() const noexcept {
         return iterator{};
     }
     [[nodiscard]] size_t size() const noexcept {
-        return list.count;
+        return inst.num_uses;
     }
 
 private:
-    const ir_use_list_t& list;
+    const ir_inst_t& inst;
 };
 
 using UseCopy = Common::SmallVector<Use, 16>;
 
-class Inst : public Common::ListHook {
+/// The C instruction (ir_inst.h) as the C++ uses it: it adds nothing to it. Only a pool makes
+/// one (InstPool).
+class Inst : public ir_inst_t {
 public:
-    explicit Inst(ir_use_pool_t* use_pool, IR::Opcode op_, u32 flags_) noexcept;
-    explicit Inst(ir_use_pool_t* use_pool, const Inst& base);
-    ~Inst();
-
+    Inst() = delete;
+    Inst(const Inst&) = delete;
     Inst& operator=(const Inst&) = delete;
-
-    Inst& operator=(Inst&&) = delete;
-    Inst(Inst&&) = delete;
 
     IR::Block* GetParent() const {
         ASSERT(parent);
-        return parent;
+        return static_cast<IR::Block*>(parent);
     }
     void SetParent(IR::Block* block) {
         parent = block;
     }
 
     int UseCount() const noexcept {
-        return static_cast<int>(uses.count);
+        return static_cast<int>(num_uses);
     }
 
     bool HasUses() const noexcept {
-        return uses.count != 0;
+        return uses != nullptr;
     }
 
     IR::Opcode GetOpcode() const noexcept {
-        return op;
+        return static_cast<IR::Opcode>(op);
     }
 
-    size_t NumArgs() const {
-        return op == IR::Opcode::Phi ? phi_args.size() : NumArgsOf(op);
+    size_t NumArgs() const noexcept {
+        return num_args;
     }
 
     Value Arg(size_t index) const noexcept {
-        if (op == IR::Opcode::Phi) {
-            return phi_args[index].second;
-        } else {
-            return args[index];
-        }
+        DEBUG_ASSERT(index < num_args);
+        return Value{static_cast<IR::Type>(args[index].value_type), args[index].value_bits};
     }
 
     void ReplaceUsesWithAndRemove(Value replacement) {
-        ReplaceUsesWith(replacement, false);
-    }
-
-    void ReplaceUsesWith(Value replacement) {
-        ReplaceUsesWith(replacement, true);
+        ir_inst_replace_uses(this, static_cast<u32>(replacement.Kind()), replacement.Bits());
+        Invalidate();
     }
 
     template <typename FlagsType>
@@ -153,12 +141,12 @@ public:
     }
 
     UseRange Uses() const {
-        return UseRange{uses};
+        return UseRange{*this};
     }
 
     UseCopy CopyUses() const {
         UseCopy copy;
-        copy.reserve(uses.count);
+        copy.reserve(num_uses);
         for (const IR::Use& use : Uses()) {
             copy.push_back(use);
         }
@@ -180,84 +168,84 @@ public:
     }
 
     void SetRegTag(RegTag new_tag) {
-        reg_tag = new_tag;
+        std::memcpy(reg_tag, &new_tag, sizeof(reg_tag));
     }
 
     RegTag GetRegTag() const {
-        return reg_tag;
+        return std::bit_cast<RegTag>(reg_tag);
     }
 
-    bool MayHaveSideEffects() const noexcept;
+    bool MayHaveSideEffects() const noexcept {
+        return ir_op_has_side_effects(op) != 0;
+    }
     bool AreAllArgsImmediates() const;
 
     IR::Type Type() const;
+
+    /// Operands the new opcode does not have are dropped
     void ReplaceOpcode(IR::Opcode opcode);
-    void SetArg(size_t index, Value value);
+
+    void SetArg(size_t index, Value value) {
+        if (index >= num_args) [[unlikely]] {
+            ArgOutOfBounds(index);
+        }
+        ir_inst_set_arg(this, static_cast<u32>(index), static_cast<u32>(value.Kind()),
+                        value.Bits());
+    }
 
     Block* PhiBlock(size_t index) const;
     void AddPhiOperand(Block* predecessor, const Value& value);
+    /// Room for the operands about to be added
+    void ReservePhiOperands(size_t count) {
+        ir_inst_reserve_args(this, static_cast<u32>(count));
+    }
 
-    void Invalidate();
-    void ClearArgs();
-
-    /// What a pass numbers an instruction with: good within the pass
-    u32 scc_index{};
+    void Invalidate() {
+        ir_inst_replace_op(this, static_cast<u32>(Opcode::Void), 0);
+    }
+    void ClearArgs() {
+        ir_inst_clear_args(this);
+    }
 
 private:
-    struct NonTriviallyDummy {
-        NonTriviallyDummy() noexcept {}
-    };
-
-    void Use(Inst* used, u32 operand);
-    void UndoUse(Inst* used, u32 operand);
-    void ReplaceUsesWith(Value replacement, bool preserve);
-
-    IR::Opcode op{};
-    u32 definition{};
-    u32 mark{};
-    u64 flags{};
-    IR::Block* parent{};
-    RegTag reg_tag{};
-    union {
-        NonTriviallyDummy dummy{};
-        Common::SmallVector<std::pair<Block*, Value>, 2> phi_args;
-        std::array<Value, 6> args;
-    };
-
-    ir_use_list_t uses{};
+    [[noreturn]] void ArgOutOfBounds(size_t index) const;
 };
-static_assert(sizeof(Inst) <= 184, "Inst size unintentionally increased");
+static_assert(sizeof(Inst) == sizeof(ir_inst_t) && std::is_standard_layout_v<Inst> &&
+              std::is_trivially_destructible_v<Inst>);
+static_assert(sizeof(RegTag) == sizeof(ir_inst_t::reg_tag));
 
-/// What a translation makes its instructions in, and their uses
+inline Use UseRange::iterator::operator*() const noexcept {
+    return Use{static_cast<Inst*>(ir_arg_user(use)), use->operand};
+}
+
+/// What a translation makes its instructions in
 class InstPool {
 public:
-    explicit InstPool(size_t chunk_size) : insts{chunk_size} {}
+    InstPool() = default;
     ~InstPool() {
-        ir_use_pool_free(&uses);
+        ir_inst_pool_free(&pool);
     }
     InstPool(const InstPool&) = delete;
     InstPool& operator=(const InstPool&) = delete;
 
-    [[nodiscard]] Inst* Create(IR::Opcode op, u32 flags) {
-        return insts.Create(&uses, op, flags);
-    }
-    [[nodiscard]] Inst* Create(const Inst& base) {
-        return insts.Create(&uses, base);
+    [[nodiscard]] Inst* Create(IR::Opcode op, u64 flags) {
+        Inst* const inst = static_cast<Inst*>(
+            ir_inst_new(&pool, static_cast<u32>(op), static_cast<u32>(NumArgsOf(op)), flags));
+        inst->SetRegTag(EMPTY_REG_TAG);
+        return inst;
     }
 
     /// For Inst::Mark
     [[nodiscard]] u32 NewMark() {
-        return ir_use_pool_new_mark(&uses);
+        return ir_inst_pool_new_mark(&pool);
     }
 
     void ReleaseContents() {
-        insts.ReleaseContents();
-        ir_use_pool_reset(&uses);
+        ir_inst_pool_reset(&pool);
     }
 
 private:
-    Common::ObjectPool<Inst> insts;
-    ir_use_pool_t uses{};
+    ir_inst_pool_t pool{};
 };
 
 [[nodiscard]] inline bool IsPhi(const Inst& inst) {

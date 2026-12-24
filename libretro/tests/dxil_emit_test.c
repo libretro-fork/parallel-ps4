@@ -208,6 +208,9 @@ static void build_buffers(void) {
         ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1), INST(value), U32(0));
     hi = add(DXIL_IR_OP_UMulHi, DXIL_IR_TYPE_U32, 2, U32(0xcccccccdu), INST(word));
     bits = add(DXIL_IR_OP_BitFieldUExtract, DXIL_IR_TYPE_U32, 3, INST(hi), U32(2), U32(5));
+    /* A width that may be all 32 bits */
+    hi = add(DXIL_IR_OP_UMin32, DXIL_IR_TYPE_U32, 2, INST(word), U32(32));
+    bits = add(DXIL_IR_OP_BitFieldSExtract, DXIL_IR_TYPE_U32, 3, INST(bits), U32(0), INST(hi));
     add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
         ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0 + 1),
         INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, INST(bits))), U32(1));

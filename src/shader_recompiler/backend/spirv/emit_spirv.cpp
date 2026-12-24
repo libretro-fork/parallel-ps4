@@ -107,8 +107,8 @@ void Invoke(EmitContext& ctx, IR::Inst* inst, Common::IndexSequence<I...>) {
     }
 }
 
-template <typename F, F func>
-void Invoke(EmitContext& ctx, IR::Inst* inst) {
+template <typename F, F func, size_t num_operands>
+void InvokeOpcode(EmitContext& ctx, IR::Inst* inst) {
     using Traits = Common::FuncTraits<F>;
     static_assert(Traits::NUM_ARGS >= 1, "Insufficient arguments");
     if constexpr (Traits::NUM_ARGS == 1) {
@@ -117,6 +117,9 @@ void Invoke(EmitContext& ctx, IR::Inst* inst) {
         using FirstArgType = typename Traits::template ArgType<1>;
         static constexpr bool is_first_arg_inst = Common::IsSame<FirstArgType, IR::Inst*>;
         using Indices = Common::MakeIndexSequence<Traits::NUM_ARGS - (is_first_arg_inst ? 2 : 1)>;
+        // An instruction has the operands its opcode has, and nothing behind them
+        static_assert(Traits::NUM_ARGS - (is_first_arg_inst ? 2 : 1) <= num_operands,
+                      "The function takes more operands than the opcode has");
         Invoke<F, func, is_first_arg_inst>(ctx, inst, Indices{});
     }
 }
@@ -125,7 +128,8 @@ void EmitInst(EmitContext& ctx, IR::Inst* inst) {
     switch (inst->GetOpcode()) {
 #define OPCODE(name, result_type, ...)                                                             \
     case IR::Opcode::name:                                                                         \
-        return Invoke<decltype(&Emit##name), &Emit##name>(ctx, inst);
+        return InvokeOpcode<decltype(&Emit##name), &Emit##name, IR::NumArgsOf(IR::Opcode::name)>(  \
+            ctx, inst);
 #include "shader_recompiler/ir/opcodes.inc"
 #undef OPCODE
     }

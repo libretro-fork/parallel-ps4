@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <vector>
 #include "shader_recompiler/ir/basic_block.h"
+#include "shader_recompiler/ir/passes/fold_constants.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
@@ -34,7 +35,12 @@ void LowerWave64BallotPass(IR::Program& program, const RuntimeInfo& runtime_info
 void LowerHardwareIntrinsics(IR::Program& program);
 void LowerPhisToRegsPass(IR::Program& program);
 void DeadCodeEliminationPass(IR::Program& program);
-void ConstantPropagationPass(IR::BlockList& program);
+/// fold_constants.h, for every block, those that lead to others first
+inline void ConstantPropagationPass(IR::BlockList& post_order_blocks) {
+    for (auto it = post_order_blocks.rbegin(); it != post_order_blocks.rend(); ++it) {
+        ir_fold_constants((*it)->Instructions().Root());
+    }
+}
 void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt);
 void ReadLaneEliminationPass(IR::Program& program);
 ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile);

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The shader recompiler's instructions are C89 now (`ir_inst.c`), and laid out anew. An operand is itself a link in the list of its producer's uses, so replacing one no longer searches that list, and no use is a node of its own; an instruction takes room for the operands it has, not for six. Translating made-up shaders takes 20% to 30% fewer CPU instructions, and 3% to 16% less time. What each register holds at the end of a block is no longer cleared for all of them, 6 KiB a block, twice a shader.
+- The recompiler's folding of constants is C89 too (`fold_constants.c`). It works out more of what is known (64-bit shifts and arithmetic, minima and maxima, operations with 0 or all ones, a choice between two of the same), and no longer ends the emulator for:
+  - a bit field that runs past the end of the register, or of no width, taken of constants: the hardware leaves out what is not there. A field of all 32 bits came out as 0.
+  - a division by a constant 0: it is left to the GPU.
+- A value wider than its field, put into a constant, no longer spills over the bits beside it.
+- A scalar bit field extract whose width is only known when the shader runs is cut at the end of the register, where a GPU could give anything; for Direct3D 12 a width of all 32 bits gave 0. Shaders kept from earlier versions are made again once. None of this has been run with a game yet.
 - Shaders that read an image at coordinates a buffer load gave them, all four registers in order, read it somewhere else, or ended the emulator ("Mismatching types") where the image has three coordinates. The four coordinates are put back into the one vector they came from by then, and the operands of the load were taken for them. Found on made-up shaders: of 3,000, ten came out wrong with nothing said. Shaders kept from earlier versions are made again once, for this and the two below. Not run with a game yet.
 - The tables a shader's user data points to are read ahead of each draw by code made for that shader (the walker). It is C89 now (`srt_program.c`), and three faults in it are gone. Not run with a game yet.
   - A pointer at an offset that could not be worked out left the stack out of step, and the walker returned to a wrong address.

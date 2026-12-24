@@ -310,17 +310,22 @@ void DiscoverBufferSharp(IR::Block& block, IR::Inst& inst, ResourceDiscoveryList
         }
     }
 
+    // What is no V# at all may have fewer operands
+    const auto handle_arg = [handle](size_t i) {
+        return i < handle->NumArgs() ? handle->Arg(i) : IR::Value{};
+    };
+
     // Attempt to "see through" various V# access patterns and have binding reproduce them
     if (auto [dword0, found] = CheckInlineCbufPattern(vsharp.dwords[0]); found) {
         vsharp.post_op = SharpFetchPostOp::OffsetByProgramBase;
         vsharp.dwords[0] = dword0;
         vsharp.dwords[1] = IR::Value{0U};
-    } else if (auto [dword1, mask, found] = CheckStridePatchPattern(handle->Arg(1)); found) {
+    } else if (auto [dword1, mask, found] = CheckStridePatchPattern(handle_arg(1)); found) {
         vsharp.post_op = SharpFetchPostOp::BitwiseOrDw1WithImm;
         vsharp.post_op_data.dw1_mask = mask;
         vsharp.dwords[1] = dword1;
     } else if (auto [dword1, dword2, shift, found] =
-                   CheckClearStrideAndPatchRecordsPattern(handle->Arg(1), handle->Arg(2));
+                   CheckClearStrideAndPatchRecordsPattern(handle_arg(1), handle_arg(2));
                found) {
         vsharp.post_op = SharpFetchPostOp::ClearStrideAndBitshiftDw2WithImm;
         vsharp.post_op_data.dw2_shift = shift;

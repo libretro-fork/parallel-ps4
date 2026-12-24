@@ -2658,11 +2658,19 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         case DXIL_IR_OP_BitFieldUExtract:
         case DXIL_IR_OP_BitFieldSExtract:
             /* (value, first bit, how many): the operation takes how many, the first bit,
-             * the value */
+             * the value. It looks at the low five bits of how many, so that all 32 are none:
+             * a width that is not known to be less is compared. */
             if (inst->arg_count == 3) {
                 out[0] = emit_op3(ctx, EMIT_FN_TERTIARY_I32,
                                   opcode == DXIL_IR_OP_BitFieldUExtract ? OP_UBFE : OP_IBFE, c,
                                   b, a);
+                if (args[2].type == DXIL_IR_TYPE_OPAQUE &&
+                    args[2].payload < ctx->program->inst_count &&
+                    ctx->program->insts[args[2].payload].opcode != DXIL_IR_OP_BitwiseAnd32) {
+                    const dxil_value_t all = dxil_inst_compare(
+                        m, DXIL_ICMP_EQ, c, dxil_const_int(m, ctx->ops.type_i32, 32));
+                    out[0] = dxil_inst_select(m, all, a, out[0]);
+                }
             }
             break;
         case DXIL_IR_OP_FPMax32:

@@ -38,8 +38,26 @@ struct ListHook : list_hook_t {
     }
 };
 
+/// @T is a ListHook, or a C struct (or a class that adds nothing to one) whose first member is
+/// a list_hook_t named hook
 template <typename T>
 class IntrusiveList {
+    static T* FromHook(list_hook_t* h) noexcept {
+        if constexpr (std::is_base_of_v<ListHook, T>) {
+            return static_cast<T*>(static_cast<ListHook*>(h));
+        } else {
+            static_assert(std::is_standard_layout_v<T>);
+            return reinterpret_cast<T*>(h);
+        }
+    }
+    static list_hook_t* ToHook(T& v) noexcept {
+        if constexpr (std::is_base_of_v<ListHook, T>) {
+            return static_cast<ListHook*>(&v);
+        } else {
+            return &v.hook;
+        }
+    }
+
     template <bool Const>
     class Iter {
     public:
@@ -59,8 +77,7 @@ class IntrusiveList {
             return *operator->();
         }
         pointer operator->() const noexcept {
-            return static_cast<pointer>(
-                static_cast<std::conditional_t<Const, const ListHook*, ListHook*>>(hook));
+            return FromHook(hook);
         }
         Iter& operator++() noexcept {
             hook = hook->next;
@@ -179,7 +196,7 @@ public:
     }
 
     iterator insert(const_iterator pos, T& v) noexcept {
-        list_hook_t* h = static_cast<ListHook*>(&v);
+        list_hook_t* h = ToHook(v);
         list_hook_link_before(h, pos.Hook());
         return iterator{h};
     }
@@ -211,6 +228,11 @@ public:
     void clear() noexcept {
         list_clear(&root);
     }
+    // Empties the list without going to the elements, whose memory is about to be given back
+    // whole or already was. None may be asked whether it is in a list.
+    void forget() noexcept {
+        list_hook_init(&root);
+    }
 
     // Moves [first, last) of @other (or of this list) in front of @pos
     void splice(const_iterator pos, IntrusiveList&, const_iterator first,
@@ -221,11 +243,16 @@ public:
         list_splice_before(pos.Hook(), other.root.next, &other.root);
     }
 
+    // For the C code that goes through the list
+    list_hook_t* Root() noexcept {
+        return &root;
+    }
+
     static iterator s_iterator_to(T& v) noexcept {
-        return iterator{static_cast<ListHook*>(&v)};
+        return iterator{ToHook(v)};
     }
     static const_iterator s_iterator_to(const T& v) noexcept {
-        return const_iterator{static_cast<const ListHook*>(&v)};
+        return const_iterator{ToHook(const_cast<T&>(v))};
     }
     iterator iterator_to(T& v) noexcept {
         return s_iterator_to(v);

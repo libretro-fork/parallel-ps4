@@ -19,7 +19,6 @@ struct Profile;
 struct RuntimeInfo;
 
 struct Pools {
-    static constexpr u32 InstPoolSize = 8192;
     static constexpr u32 BlockPoolSize = 32;
 
     IR::InstPool inst_pool;
@@ -35,7 +34,7 @@ struct Pools {
     // storage, so a shader like those before it allocates nothing to be written
     spv_module_t spv;
 
-    explicit Pools() : inst_pool{InstPoolSize}, block_pool{BlockPoolSize} {
+    explicit Pools() : block_pool{BlockPoolSize} {
         spv_module_init(&spv, spv_module_heap_grow, nullptr);
     }
     ~Pools() {

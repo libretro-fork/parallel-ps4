@@ -3,11 +3,13 @@
 
 #pragma once
 
-#include <array>
+#include <bit>
+#include <type_traits>
 #include <utility>
 
 #include "common/assert.h"
 #include "shader_recompiler/ir/attribute.h"
+#include "shader_recompiler/ir/ir_inst.h"
 #include "shader_recompiler/ir/patch.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/ir/type.h"
@@ -22,20 +24,25 @@ struct AssociatedInsts;
 class Value {
 public:
     Value() noexcept = default;
-    explicit Value(IR::Inst* value) noexcept : type{Type::Opaque}, inst{value} {}
-    explicit Value(IR::ScalarReg reg) noexcept : type{Type::ScalarReg}, sreg{reg} {}
-    explicit Value(IR::VectorReg reg) noexcept : type{Type::VectorReg}, vreg{reg} {}
-    explicit Value(IR::VirtualReg reg_) noexcept : type{Type::VirtualReg}, reg{reg_} {}
-    explicit Value(IR::Attribute value) noexcept : type{Type::Attribute}, attribute{value} {}
-    explicit Value(IR::Patch patch) noexcept : type{Type::Patch}, patch{patch} {}
-    explicit Value(bool value) noexcept : type{Type::U1}, imm_u1{value} {}
-    explicit Value(u8 value) noexcept : type{Type::U8}, imm_u8{value} {}
-    explicit Value(u16 value) noexcept : type{Type::U16}, imm_u16{value} {}
-    explicit Value(u32 value) noexcept : type{Type::U32}, imm_u32{value} {}
-    explicit Value(f32 value) noexcept : type{Type::F32}, imm_f32{value} {}
-    explicit Value(u64 value) noexcept : type{Type::U64}, imm_u64{value} {}
-    explicit Value(f64 value) noexcept : type{Type::F64}, imm_f64{value} {}
-    explicit Value(const char* value) noexcept : type{Type::StringLiteral}, string_literal{value} {}
+    explicit Value(IR::Inst* value) noexcept : Value{Type::Opaque, reinterpret_cast<u64>(value)} {}
+    explicit Value(IR::ScalarReg reg) noexcept : Value{Type::ScalarReg, static_cast<u64>(reg)} {}
+    explicit Value(IR::VectorReg reg) noexcept : Value{Type::VectorReg, static_cast<u64>(reg)} {}
+    explicit Value(IR::VirtualReg reg_) noexcept
+        : Value{Type::VirtualReg, std::bit_cast<u64>(reg_)} {}
+    explicit Value(IR::Attribute value) noexcept
+        : Value{Type::Attribute, static_cast<u64>(value)} {}
+    explicit Value(IR::Patch patch) noexcept : Value{Type::Patch, static_cast<u64>(patch)} {}
+    explicit Value(bool value) noexcept : Value{Type::U1, static_cast<u64>(value)} {}
+    explicit Value(u8 value) noexcept : Value{Type::U8, value} {}
+    explicit Value(u16 value) noexcept : Value{Type::U16, value} {}
+    explicit Value(u32 value) noexcept : Value{Type::U32, value} {}
+    explicit Value(f32 value) noexcept : Value{Type::F32, std::bit_cast<u32>(value)} {}
+    explicit Value(u64 value) noexcept : Value{Type::U64, value} {}
+    explicit Value(f64 value) noexcept : Value{Type::F64, std::bit_cast<u64>(value)} {}
+    explicit Value(const char* value) noexcept
+        : Value{Type::StringLiteral, reinterpret_cast<u64>(value)} {}
+    /// @bits_: an instruction's address, or a constant with zeroes above it (ir_inst.h)
+    explicit Value(IR::Type type_, u64 bits_) noexcept : type{type_}, bits{bits_} {}
 
     bool IsPhi() const noexcept;
     IR::Type Type() const noexcept;
@@ -51,103 +58,103 @@ public:
 
     inline IR::Inst* Inst() const {
         DEBUG_ASSERT(type == Type::Opaque);
-        return inst;
+        return reinterpret_cast<IR::Inst*>(bits);
     }
 
     inline IR::Inst* TryInst() const {
-        return type == Type::Opaque ? inst : nullptr;
+        return type == Type::Opaque ? reinterpret_cast<IR::Inst*>(bits) : nullptr;
     }
 
     inline IR::ScalarReg ScalarReg() const {
         DEBUG_ASSERT(type == Type::ScalarReg);
-        return sreg;
+        return static_cast<IR::ScalarReg>(bits);
     }
 
     inline IR::VectorReg VectorReg() const {
         DEBUG_ASSERT(type == Type::VectorReg);
-        return vreg;
+        return static_cast<IR::VectorReg>(bits);
     }
 
     inline IR::VirtualReg VirtualReg() const {
         DEBUG_ASSERT(type == Type::VirtualReg);
-        return reg;
+        return std::bit_cast<IR::VirtualReg>(bits);
     }
 
     inline IR::Attribute Attribute() const {
         DEBUG_ASSERT(type == Type::Attribute);
-        return attribute;
+        return static_cast<IR::Attribute>(bits);
     }
 
     inline IR::Patch Patch() const {
         DEBUG_ASSERT(type == Type::Patch);
-        return patch;
+        return static_cast<IR::Patch>(bits);
     }
 
     inline bool U1() const {
         DEBUG_ASSERT(type == Type::U1);
-        return imm_u1;
+        return bits != 0;
     }
 
     inline u8 U8() const {
         DEBUG_ASSERT(type == Type::U8);
-        return imm_u8;
+        return static_cast<u8>(bits);
     }
 
     inline u16 U16() const {
         DEBUG_ASSERT(type == Type::U16);
-        return imm_u16;
+        return static_cast<u16>(bits);
     }
 
     inline u32 U32() const {
         DEBUG_ASSERT(type == Type::U32);
-        return imm_u32;
+        return static_cast<u32>(bits);
     }
 
     inline f32 F32() const {
         DEBUG_ASSERT(type == Type::F32);
-        return imm_f32;
+        return std::bit_cast<f32>(static_cast<u32>(bits));
     }
 
     inline u64 U64() const {
         DEBUG_ASSERT(type == Type::U64);
-        return imm_u64;
+        return bits;
     }
 
     inline f64 F64() const {
         DEBUG_ASSERT(type == Type::F64);
-        return imm_f64;
+        return std::bit_cast<f64>(bits);
     }
 
     inline const char* StringLiteral() const {
         DEBUG_ASSERT(type == Type::StringLiteral);
-        return string_literal;
+        return reinterpret_cast<const char*>(bits);
     }
 
-    [[nodiscard]] bool operator==(const Value& other) const;
-    [[nodiscard]] bool operator!=(const Value& other) const;
+    /// The kind of value alone: an instruction's result is Opaque, whatever its type
+    inline IR::Type Kind() const noexcept {
+        return type;
+    }
+
+    inline u64 Bits() const noexcept {
+        return bits;
+    }
+
+    [[nodiscard]] bool operator==(const Value& other) const noexcept {
+        return type == other.type && bits == other.bits;
+    }
 
 private:
     IR::Type type{};
-    union {
-        IR::Inst* inst{};
-        IR::ScalarReg sreg;
-        IR::VectorReg vreg;
-        IR::VirtualReg reg;
-        IR::Attribute attribute;
-        IR::Patch patch;
-        bool imm_u1;
-        u8 imm_u8;
-        u16 imm_u16;
-        u32 imm_u32;
-        f32 imm_f32;
-        u64 imm_u64;
-        f64 imm_f64;
-        const char* string_literal;
-    };
-
-    friend class std::hash<Value>;
+    u64 bits{};
 };
-static_assert(static_cast<u32>(IR::Type::Void) == 0, "memset relies on IR::Type being zero");
+static_assert(sizeof(VirtualReg) == sizeof(u64) && sizeof(void*) == sizeof(u64));
+static_assert(static_cast<u32>(IR::Type::Void) == IR_VALUE_NONE &&
+              static_cast<u32>(IR::Type::Opaque) == IR_VALUE_INST &&
+              static_cast<u32>(IR::Type::U1) == IR_VALUE_U1 &&
+              static_cast<u32>(IR::Type::U32) == IR_VALUE_U32 &&
+              static_cast<u32>(IR::Type::U64) == IR_VALUE_U64 &&
+              static_cast<u32>(IR::Type::F32) == IR_VALUE_F32 &&
+              static_cast<u32>(IR::Type::F64) == IR_VALUE_F64);
 static_assert(std::is_trivially_copyable_v<Value>);
 
 template <IR::Type type_>

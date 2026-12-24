@@ -12,15 +12,22 @@ namespace Shader::IR {
 
 Block::Block(InstPool& inst_pool_) : inst_pool{&inst_pool_} {}
 
-Block::~Block() = default;
+Block::~Block() {
+    // The instructions' memory is given back whole
+    instructions.forget();
+}
 
 void Block::AppendNewInst(Opcode op, std::initializer_list<Value> args) {
     PrependNewInst(end(), op, args);
 }
 
 Block::iterator Block::PrependNewInst(iterator insertion_point, const Inst& base_inst) {
-    Inst* const inst{inst_pool->Create(base_inst)};
+    ASSERT_MSG(base_inst.GetOpcode() != Opcode::Phi, "Copying phi node");
+    Inst* const inst{inst_pool->Create(base_inst.GetOpcode(), base_inst.flags)};
     inst->SetParent(this);
+    for (size_t index = 0; index < base_inst.NumArgs(); ++index) {
+        inst->SetArg(index, base_inst.Arg(index));
+    }
     return instructions.insert(insertion_point, *inst);
 }
 
@@ -35,10 +42,10 @@ Block::iterator Block::PrependNewInst(iterator insertion_point, Opcode op,
                         static_cast<int>(Shader::IR::NameOf(op).size()),
                         Shader::IR::NameOf(op).data());
     }
-    std::ranges::for_each(args, [inst, index = size_t{0}](const Value& arg) mutable {
-        inst->SetArg(index, arg);
-        ++index;
-    });
+    u32 index = 0;
+    for (const Value& arg : args) {
+        ir_arg_init(&inst->args[index++], static_cast<u32>(arg.Kind()), arg.Bits());
+    }
     return result_it;
 }
 

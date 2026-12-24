@@ -113,7 +113,7 @@ void LowerDrawStart(IR::Program& program, const Profile& profile) {
                 });
             }
             IR::IREmitter ir{*block, inst};
-            inst->ReplaceUsesWith(
+            inst->ReplaceUsesWithAndRemove(
                 ir.LoadBufferU32(1, ir.Imm32(binding),
                                  ir.Imm32(attribute == IR::Attribute::BaseVertex ? 0u : 1u), {}));
         }

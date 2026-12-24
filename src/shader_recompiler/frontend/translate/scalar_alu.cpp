@@ -449,7 +449,10 @@ void Translator::S_BFE(const GcnInst& inst, bool is_signed) {
     const IR::U32 src0{GetSrc(inst.src[0])};
     const IR::U32 src1{GetSrc(inst.src[1])};
     const IR::U32 offset{ir.BitwiseAnd(src1, ir.Imm32(0x1F))};
-    const IR::U32 count{ir.BitFieldExtract(src1, ir.Imm32(16), ir.Imm32(7))};
+    // Seven bits of width: what lies past the end of the register is left out, where a GPU may
+    // give anything for it. For a constant, as it nearly always is, this comes to a constant.
+    const IR::U32 count{ir.UMin(ir.BitFieldExtract(src1, ir.Imm32(16), ir.Imm32(7)),
+                                ir.ISub(ir.Imm32(32), offset))};
     const IR::U32 result{ir.BitFieldExtract(src0, offset, count, is_signed)};
     SetDst(inst.dst[0], result);
     ir.SetScc(ir.INotEqual(result, ir.Imm32(0)));

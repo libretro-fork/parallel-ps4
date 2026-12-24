@@ -1450,15 +1450,16 @@ void Translator::V_CUBEMA_F32(const GcnInst& inst) {
 
 void Translator::V_BFE_U32(bool is_signed, const GcnInst& inst) {
     const IR::U32 src0{GetSrc(inst.src[0])};
-    IR::U32 src1{GetSrc(inst.src[1])};
-    IR::U32 src2{GetSrc(inst.src[2])};
-    if (!src1.IsImmediate()) {
-        src1 = ir.BitwiseAnd(src1, ir.Imm32(0x1F));
-    }
-    if (!src2.IsImmediate()) {
-        src2 = ir.BitwiseAnd(src2, ir.Imm32(0x1F));
-    }
-    SetDst(inst.dst[0], ir.BitFieldExtract(src0, src1, src2, is_signed));
+    // Only the low five bits of the place and of the width count
+    const auto low_bits = [this](const IR::U32& value) -> IR::U32 {
+        if (value.IsImmediate()) {
+            return ir.Imm32(value.U32() & 0x1F);
+        }
+        return ir.BitwiseAnd(value, ir.Imm32(0x1F));
+    };
+    const IR::U32 offset{low_bits(GetSrc(inst.src[1]))};
+    const IR::U32 count{low_bits(GetSrc(inst.src[2]))};
+    SetDst(inst.dst[0], ir.BitFieldExtract(src0, offset, count, is_signed));
 }
 
 void Translator::V_BFI_B32(const GcnInst& inst) {
