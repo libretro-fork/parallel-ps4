@@ -164,7 +164,7 @@ void InverseBallotEliminationPass(IR::Program& program) {
             }
         }
 
-        std::list<Shader::IR::Use> uses = prod->Uses();
+        const IR::UseCopy uses = prod->CopyUses();
         for (auto [user, operand] : uses) {
             if (user->GetOpcode() == IR::Opcode::InverseBallot) {
                 user->ReplaceUsesWithAndRemove(it->second);

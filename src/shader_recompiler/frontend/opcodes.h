@@ -5,6 +5,7 @@
 
 #include "common/enum.h"
 #include "common/types.h"
+#include "shader_recompiler/frontend/gcn_encoding.h"
 
 namespace Shader::Gcn {
 
@@ -1392,13 +1393,6 @@ enum class OpcodeEXP : u32 {
     OP_RANGE_EXP = EXP + 1,
 };
 
-// Use to map VOP3 opcodes into VOP1, VOP2, VOPC
-enum class OpMapVOP3VOPX : u32 {
-    VOP3_TO_VOPC = 0,
-    VOP3_TO_VOP2 = 256,
-    VOP3_TO_VOP1 = 384,
-};
-
 // Use to map all opcodes into a single enum
 enum class OpcodeMap : u32 {
     OP_MAP_SOP2 = 0,
@@ -1420,7 +1414,7 @@ enum class OpcodeMap : u32 {
     OP_MAP_VOP3P = OP_MAP_EXP + (u32)OpcodeEXP::OP_RANGE_EXP,
 };
 
-enum class Opcode : u32 {
+enum class Opcode : u16 {
     // SOP2
     S_ADD_U32 = 0 + (u32)OpcodeMap::OP_MAP_SOP2,
     S_SUB_U32 = 1 + (u32)OpcodeMap::OP_MAP_SOP2,
@@ -2369,195 +2363,51 @@ enum class Opcode : u32 {
     V_MAD_MIXHI_F16 = 34 + (u32)OpcodeMap::OP_MAP_VOP3P,
 };
 
-enum class EncodingMask : u32 {
-    MASK_9bit = 0x000001FFULL << 23,
-    MASK_7bit = 0x0000007FULL << 25,
-    MASK_6bit = 0x0000003FULL << 26,
-    MASK_5bit = 0x0000001FULL << 27,
-    MASK_4bit = 0x0000000FULL << 28,
-    MASK_2bit = 0x00000003ULL << 30,
-    MASK_1bit = 0x00000001ULL << 31
+/// How an instruction is laid out
+enum class InstEncoding : u8 {
+    SOP1 = GCN_ENC_SOP1,
+    SOPC = GCN_ENC_SOPC,
+    SOPP = GCN_ENC_SOPP,
+    SOPK = GCN_ENC_SOPK,
+    SOP2 = GCN_ENC_SOP2,
+    VOP1 = GCN_ENC_VOP1,
+    VOPC = GCN_ENC_VOPC,
+    VOP2 = GCN_ENC_VOP2,
+    SMRD = GCN_ENC_SMRD,
+    VINTRP = GCN_ENC_VINTRP,
+    VOP3 = GCN_ENC_VOP3,
+    VOP3P = GCN_ENC_VOP3P,
+    MUBUF = GCN_ENC_MUBUF,
+    MTBUF = GCN_ENC_MTBUF,
+    MIMG = GCN_ENC_MIMG,
+    DS = GCN_ENC_DS,
+    EXP = GCN_ENC_EXP,
+    ILLEGAL = GCN_ENC_ILLEGAL
 };
 
-enum class InstEncoding : u32 {
-    /// InstructionEncodingMask_9bit
-    /// bits [31:23] - (1 0 1 1 1 1 1 0 1)
-    SOP1 = 0x0000017Du << 23,
-    /// bits [31:23] - (1 0 1 1 1 1 1 1 1)
-    SOPP = 0x0000017Fu << 23,
-    /// bits [31:23] - (1 0 1 1 1 1 1 1 0)
-    SOPC = 0x0000017Eu << 23,
-    /// InstructionEncodingMask_7bit
-    /// bits [31:25] - (0 1 1 1 1 1 1)
-    VOP1 = 0x0000003Fu << 25,
-    /// bits [31:25] - (0 1 1 1 1 1 0)
-    VOPC = 0x0000003Eu << 25,
-    /// InstructionEncodingMask_6bit
-    /// bits [31:26] - (1 1 0 1 0 0)
-    VOP3 = 0x00000034u << 26,
-    /// bits [31:26] - (1 1 1 1 1 0)
-    EXP = 0x0000003Eu << 26,
-    /// bits [31:26] - (1 1 0 0 1 1)
-    VOP3P = 0x00000033u << 26,
-    /// bits [31:26] - (1 1 0 0 1 0)
-    VINTRP = 0x00000032u << 26,
-    /// bits [31:26] - (1 1 0 1 1 0)
-    DS = 0x00000036u << 26,
-    /// bits [31:26] - (1 1 1 0 0 0)
-    MUBUF = 0x00000038u << 26,
-    /// bits [31:26] - (1 1 1 0 1 0)
-    MTBUF = 0x0000003Au << 26,
-    /// bits [31:26] - (1 1 1 1 0 0)
-    MIMG = 0x0000003Cu << 26,
-    /// InstructionEncodingMask_5bit
-    /// bits [31:27] - (1 1 0 0 0)
-    SMRD = 0x00000018u << 27,
-    /// InstructionEncodingMask_4bit
-    /// bits [31:28] - (1 0 1 1)
-    SOPK = 0x0000000Bu << 28,
-    /// InstructionEncodingMask_2bit
-    /// bits [31:30] - (1 0)
-    SOP2 = 0x00000002u << 30,
-    /// InstructionEncodingMask_1bit
-    /// bits [31:31] - (0)
-    VOP2 = 0x00000000u << 31,
-
-    ILLEGAL
-};
-
-enum class InstClass : u32 {
-    Undefined,
-
-    ScalarArith,
-    ScalarAbs,
-    ScalarMov,
-    ScalarMovRel,
-    ScalarCmp,
-    ScalarSelect,
-    ScalarBitLogic,
-    ScalarBitManip,
-    ScalarBitField,
-    ScalarConv,
-    ScalarExecMask,
-    ScalarQuadMask,
-
-    VectorRegMov,
-    VectorMovRel,
-    VectorLane,
-    VectorBitLogic,
-    VectorBitField32,
-    VectorThreadMask,
-    VectorBitField64,
-    VectorFpArith16,
-    VectorFpArith32,
-    VectorFpRound32,
-    VectorFpField32,
-    VectorFpTran16,
-    VectorFpTran32,
-    VectorFpCmp16,
-    VectorFpCmp32,
-    VectorFpArith64,
-    VectorFpRound64,
-    VectorFpField64,
-    VectorFpTran64,
-    VectorFpCmp64,
-    VectorIntArith16,
-    VectorIntArith32,
-    VectorIntArith64,
-    VectorIntCmp16,
-    VectorIntCmp32,
-    VectorIntCmp64,
-    VectorConv,
-    VectorFpGraph32,
-    VectorIntGraph,
-    VectorMisc,
-
-    ScalarProgFlow,
-    ScalarSync,
-    ScalarWait,
-    ScalarCache,
-    ScalarPrior,
-    ScalarRegAccess,
-    ScalarMsg,
-
-    ScalarMemRd,
-    ScalarMemUt,
-
-    VectorMemBufNoFmt,
-    VectorMemBufFmt,
-    VectorMemBufAtomic,
-    VectorMemImgNoSmp,
-    VectorMemImgSmp,
-    VectorMemImgUt,
-    VectorMemL1Cache,
-
-    DsIdxRd,
-    DsIdxWr,
-    DsIdxWrXchg,
-    DsIdxCondXchg,
-    DsIdxWrap,
-    DsAtomicArith32,
-    DsAtomicArith64,
-    DsAtomicMinMax32,
-    DsAtomicMinMax64,
-    DsAtomicCmpSt32,
-    DsAtomicCmpSt64,
-    DsAtomicLogic32,
-    DsAtomicLogic64,
-    DsAppendCon,
-    DsDataShareUt,
-    DsDataShareMisc,
-    GdsSync,
-    GdsOrdCnt,
-
-    VectorInterpFpCache,
-
-    Exp,
-
-    DbgProf
-};
-
-enum class InstCategory : u32 {
-    Undefined,
+enum class InstCategory : u8 {
+    Undefined = GCN_CATEGORY_UNDEFINED,
     /// Scalar ALU Operation
-    ScalarALU,
+    ScalarALU = GCN_CATEGORY_SCALAR_ALU,
     /// Scalar Instruction Memory
-    ScalarMemory,
+    ScalarMemory = GCN_CATEGORY_SCALAR_MEMORY,
     /// Vector ALU Operation
-    VectorALU,
+    VectorALU = GCN_CATEGORY_VECTOR_ALU,
     /// Vector Instruction Memory Read
-    VectorMemory,
+    VectorMemory = GCN_CATEGORY_VECTOR_MEMORY,
     /// Scalar Program Flow Control and Special Operations
-    FlowControl,
+    FlowControl = GCN_CATEGORY_FLOW_CONTROL,
     /// LDS and GDS
-    DataShare,
+    DataShare = GCN_CATEGORY_DATA_SHARE,
     /// Vector Interpolation Operations
-    VectorInterpolation,
+    VectorInterpolation = GCN_CATEGORY_VECTOR_INTERPOLATION,
     /// Export
-    Export,
+    Export = GCN_CATEGORY_EXPORT,
     /// Debug and Profiling Operations
-    DebugProfile,
+    DebugProfile = GCN_CATEGORY_DEBUG_PROFILE,
 };
 
-enum class ScalarType : u32 {
-    Undefined,
-    Any,
-    Uint16,
-    Uint32,
-    Uint64,
-    Sint16,
-    Sint32,
-    Sint64,
-    Float16,
-    Float32,
-    Float64,
-    Bool,
-};
-
-/// Instruction's action when GPU thread is not active.
-enum class DivergentAction : u32 { Nop, ZeroScalar, Execute };
-
-enum class OperandField : u32 {
+enum class OperandField : u16 {
     ScalarGPR = 0,
     VccLo = 106,
     VccHi,
@@ -2585,62 +2435,7 @@ enum class OperandField : u32 {
     LiteralConst = 255,
     VectorGPR,
 
-    Undefined = 0xFFFFFFFF,
-};
-
-enum class SystemValue : u32 {
-    None = 0,
-    Position = 1,
-    ClipDistance = 2,
-    CullDistance = 3,
-    RenderTargetId = 4,
-    ViewportId = 5,
-    VertexId = 6,
-    PrimitiveId = 7,
-    InstanceId = 8,
-    IsFrontFace = 9,
-    SampleIndex = 10,
-    FinalQuadUeq0EdgeTessFactor = 11,
-    FinalQuadVeq0EdgeTessFactor = 12,
-    FinalQuadUeq1EdgeTessFactor = 13,
-    FinalQuadVeq1EdgeTessFactor = 14,
-    FinalQuadUInsideTessFactor = 15,
-    FinalQuadVInsideTessFactor = 16,
-    FinalTriUeq0EdgeTessFactor = 17,
-    FinalTriVeq0EdgeTessFactor = 18,
-    FinalTriWeq0EdgeTessFactor = 19,
-    FinalTriInsideTessFactor = 20,
-    FinalLineDetailTessFactor = 21,
-    FinalLineDensityTessFactor = 22,
-    GlobalInvocationId = 23,
-    WorkgroupId = 24,
-    LocalInvocationId = 25,
-    LocalInvocationIndex = 26,
-    Target = 64,
-    Depth = 65,
-    Coverage = 66,
-    DepthGe = 67,
-    DepthLe = 68,
-    NumSubgroups = 70,
-    SubgroupID = 71,
-    SubgroupSize = 72,
-    SubgroupInvocationID = 73,
-    SubgroupEqMask = 74,
-    SubgroupGeMask = 75,
-    SubgroupGtMask = 76,
-    SubgroupLeMask = 77,
-    SubgroupLtMask = 78,
-};
-
-enum class InterpolationMode : u32 {
-    Undefined = 0,
-    Constant = 1,
-    Linear = 2,
-    LinearCentroid = 3,
-    LinearNoPerspective = 4,
-    LinearNoPerspectiveCentroid = 5,
-    LinearSample = 6,
-    LinearNoPerspectiveSample = 7,
+    Undefined = GCN_FIELD_NONE,
 };
 
 enum class MimgModifier : u32 {
@@ -2657,26 +2452,6 @@ using MimgModifierFlags = Common::Flags<MimgModifier>;
 
 enum class ImageResComponent : u32 { Width, Height, Depth, MipCount };
 using ImageResFlags = Common::Flags<ImageResComponent>;
-
-enum class ImageAddrComponent : u32 {
-    Offsets,
-    Bias,
-    Zpcf,
-    DxDh,
-    DyDh,
-    DzDh,
-    DxDv,
-    DyDv,
-    DzDv,
-    X,
-    Y,
-    Z,
-    Slice,
-    FaceId,
-    FragId,
-    Lod,
-    Clamp,
-};
 
 struct SendMsgSimm {
     enum class Message : u32 {
@@ -2696,5 +2471,27 @@ struct SendMsgSimm {
     Message msg : 4;
     GsOp op : 2;
 };
+
+// The C side's numbers (gcn_encoding.h) are these
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SOP2) == GCN_OP_MAP_SOP2);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SOPK) == GCN_OP_MAP_SOPK);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SOP1) == GCN_OP_MAP_SOP1);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SOPC) == GCN_OP_MAP_SOPC);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SOPP) == GCN_OP_MAP_SOPP);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VOPC) == GCN_OP_MAP_VOPC);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VOP2) == GCN_OP_MAP_VOP2);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VOP1) == GCN_OP_MAP_VOP1);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VOP3) == GCN_OP_MAP_VOP3);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VINTRP) == GCN_OP_MAP_VINTRP);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_SMRD) == GCN_OP_MAP_SMRD);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_DS) == GCN_OP_MAP_DS);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_MUBUF) == GCN_OP_MAP_MUBUF);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_MTBUF) == GCN_OP_MAP_MTBUF);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_MIMG) == GCN_OP_MAP_MIMG);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_EXP) == GCN_OP_MAP_EXP);
+static_assert(static_cast<u32>(OpcodeMap::OP_MAP_VOP3P) == GCN_OP_MAP_VOP3P);
+#define GCN_NAMED_OPCODE(name, value) static_assert(static_cast<u32>(Opcode::name) == GCN_##name);
+GCN_NAMED_OPCODES(GCN_NAMED_OPCODE)
+#undef GCN_NAMED_OPCODE
 
 } // namespace Shader::Gcn

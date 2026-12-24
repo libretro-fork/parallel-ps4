@@ -16,10 +16,6 @@
 #include "shader_recompiler/ir/ssa.h"
 #include "shader_recompiler/ir/value.h"
 
-namespace Shader::Gcn {
-struct Block;
-}
-
 namespace Shader::IR {
 
 class Block {
@@ -31,7 +27,7 @@ public:
     using reverse_iterator = InstructionList::reverse_iterator;
     using const_reverse_iterator = InstructionList::const_reverse_iterator;
 
-    explicit Block(Common::ObjectPool<Inst>& inst_pool_);
+    explicit Block(InstPool& inst_pool_);
     ~Block();
 
     Block(const Block&) = delete;
@@ -134,18 +130,17 @@ public:
     }
 
     SsaState ssa_state;
-    const Shader::Gcn::Block* cfg_block{};
     U1 branch_cond{};
 
-    Common::ObjectPool<Inst>* inst_pool;
+    InstPool* inst_pool;
     InstructionList instructions;
 
     Block* immediate_dominator{};
     std::vector<Block*> dominance_frontiers;
     u32 po_index{};
 
-    std::vector<Block*> imm_predecessors;
-    std::vector<Block*> imm_successors;
+    Common::SmallVector<Block*, 4> imm_predecessors;
+    Common::SmallVector<Block*, 2> imm_successors;
 
     u32 definition{};
 };

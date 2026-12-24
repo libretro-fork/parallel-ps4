@@ -8,7 +8,7 @@
 #include <vector>
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
-#include "shader_recompiler/frontend/instruction.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/abstract_syntax_list.h"
 #include "shader_recompiler/ir/basic_block.h"

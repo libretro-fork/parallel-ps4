@@ -159,6 +159,8 @@ static Common::Log::Class ToClass(c_log_class log_class) {
         return Common::Log::Class::NpHandler;
     case C_LOG_RENDER_VULKAN:
         return Common::Log::Class::Render_Vulkan;
+    case C_LOG_RENDER_RECOMPILER:
+        return Common::Log::Class::Render_Recompiler;
     }
     return Common::Log::Class::Common;
 }

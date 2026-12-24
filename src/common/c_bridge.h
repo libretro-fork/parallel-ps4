@@ -85,7 +85,8 @@ enum c_log_class {
     C_LOG_LIB_KERNEL,
     C_LOG_LOADER,
     C_LOG_NP_HANDLER,
-    C_LOG_RENDER_VULKAN
+    C_LOG_RENDER_VULKAN,
+    C_LOG_RENDER_RECOMPILER
 };
 
 /* Same order as Common::Log::Level. */

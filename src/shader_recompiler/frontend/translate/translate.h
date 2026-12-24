@@ -6,7 +6,7 @@
 #include <span>
 #include <unordered_map>
 #include "shader_recompiler/frontend/fetch_shader.h"
-#include "shader_recompiler/frontend/instruction.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/condition.h"

@@ -94,7 +94,6 @@ extern const enum_names_t enum_names_OrbisSaveDataParamType;
 extern const enum_names_t enum_names_SaveDataBackupStatus;
 extern const enum_names_t enum_names_SaveDataDialogMode;
 extern const enum_names_t enum_names_SaveDataSystemMessageType;
-extern const enum_names_t enum_names_Shader_Gcn_DppCtrl;
 extern const enum_names_t enum_names_Shader_Gcn_InstCategory;
 extern const enum_names_t enum_names_Shader_Gcn_Opcode;
 extern const enum_names_t enum_names_Shader_IR_RegType;

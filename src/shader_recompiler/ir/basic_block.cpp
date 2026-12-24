@@ -10,7 +10,7 @@
 
 namespace Shader::IR {
 
-Block::Block(Common::ObjectPool<Inst>& inst_pool_) : inst_pool{&inst_pool_} {}
+Block::Block(InstPool& inst_pool_) : inst_pool{&inst_pool_} {}
 
 Block::~Block() = default;
 

@@ -172,8 +172,7 @@ CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/backend/spirv/,emit_spirv.
 	emit_spirv_integer.cpp emit_spirv_logical.cpp emit_spirv_quad_rect.cpp emit_spirv_select.cpp \
 	emit_spirv_shared_memory.cpp emit_spirv_special.cpp emit_spirv_undefined.cpp emit_spirv_warp.cpp \
 	spirv_emit_context.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/,control_flow_graph.cpp \
-	copy_shader.cpp decode.cpp fetch_shader.cpp format.cpp instruction.cpp \
+CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/,copy_shader.cpp fetch_shader.cpp \
 	structured_control_flow.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/translate/,data_share.cpp \
 	export.cpp scalar_alu.cpp scalar_flow.cpp scalar_memory.cpp translate.cpp vector_alu.cpp \
@@ -262,6 +261,8 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	web_browser_dialog/webbrowserdialog.c zlib/zlib.c music/music_player_service.c \
 	hmd/hmd.c hmd/hmd_distortion.c hmd/hmd_reprojection.c hmd/hmd_setup_dialog.c \
 	videodec/vdecsw.c videodec/video_utils.c videodec/videodec.c videodec/videodec2.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,use_list.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/,gcn_cfg.c gcn_decode.c gcn_format.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c spv_positions.c)
 # The Direct3D 12 renderer: Windows' (the test suite runs these files elsewhere, on vkd3d)
 ifeq ($(OS_WIN),1)

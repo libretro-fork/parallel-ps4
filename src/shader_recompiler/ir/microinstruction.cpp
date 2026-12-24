@@ -10,7 +10,8 @@
 
 namespace Shader::IR {
 
-Inst::Inst(IR::Opcode op_, u32 flags_) noexcept : op{op_}, flags{flags_} {
+Inst::Inst(ir_use_pool_t* use_pool, IR::Opcode op_, u32 flags_) noexcept : op{op_}, flags{flags_} {
+    uses.pool = use_pool;
     if (op == Opcode::Phi) {
         std::construct_at(&phi_args);
     } else {
@@ -18,7 +19,8 @@ Inst::Inst(IR::Opcode op_, u32 flags_) noexcept : op{op_}, flags{flags_} {
     }
 }
 
-Inst::Inst(const Inst& base) : op{base.op}, flags{base.flags} {
+Inst::Inst(ir_use_pool_t* use_pool, const Inst& base) : op{base.op}, flags{base.flags} {
+    uses.pool = use_pool;
     ASSERT_MSG(base.op != Opcode::Phi, "Copying phi node");
     std::construct_at(&args);
     const size_t num_args{base.NumArgs()};
@@ -221,9 +223,10 @@ void Inst::ClearArgs() {
 }
 
 void Inst::ReplaceUsesWith(Value replacement, bool preserve) {
-    for (auto it = uses.begin(); it != uses.end();) {
-        auto [user, operand] = *it;
-        it = std::next(it);
+    for (const ir_use_node_t* node = uses.head; node;) {
+        IR::Inst* const user = static_cast<IR::Inst*>(node->user);
+        const u32 operand = node->operand;
+        node = node->next;
         DEBUG_ASSERT(user->Arg(operand).Inst() == this);
         user->SetArg(operand, replacement);
     }
@@ -243,14 +246,11 @@ void Inst::ReplaceOpcode(IR::Opcode opcode) {
 }
 
 void Inst::Use(Inst* used, u32 operand) {
-    DEBUG_ASSERT(0 == std::count(used->uses.begin(), used->uses.end(), IR::Use(this, operand)));
-    used->uses.emplace_front(this, operand);
+    ir_use_list_push(&used->uses, this, operand);
 }
 
 void Inst::UndoUse(Inst* used, u32 operand) {
-    IR::Use use(this, operand);
-    DEBUG_ASSERT(1 == std::count(used->uses.begin(), used->uses.end(), use));
-    used->uses.remove(use);
+    ir_use_list_remove(&used->uses, this, operand);
 }
 
 } // namespace Shader::IR

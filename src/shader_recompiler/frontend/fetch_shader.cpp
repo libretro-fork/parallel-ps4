@@ -3,8 +3,8 @@
 
 #include <utility>
 #include "common/assert.h"
-#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/opcodes.h"
 
 namespace Shader::Gcn {
@@ -66,7 +66,7 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
     const u32* ptr = code;
     while (true) {
         const u32 word0 = *(ptr++);
-        const Shader::Gcn::InstEncoding encoding = GetInstructionEncoding(word0);
+        const Shader::Gcn::InstEncoding encoding = gcn_encoding_of(word0);
 
         if (encoding == InstEncoding::SOP1) {
             const Shader::Gcn::OpcodeSOP1 opcode = OpcodeSOP1((word0 >> 8) & 0xff);

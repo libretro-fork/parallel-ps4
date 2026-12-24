@@ -13,10 +13,10 @@
 //      https://link.springer.com/chapter/10.1007/978-3-642-37051-9_6
 //
 
-#include <unordered_map>
 #include <vector>
 
 #include "common/enum_names.h"
+#include "common/u64_map.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/opcodes.h"
 #include "shader_recompiler/ir/program.h"
@@ -27,42 +27,69 @@ namespace Shader::Optimization {
 namespace {
 
 using RegType = IR::RegType;
-using ValueMap = std::unordered_map<IR::Block*, IR::Value>;
 
-struct DefTable {
-    const IR::Value& Def(IR::Block* block, IR::RegTag tag) {
+class DefTable {
+public:
+    DefTable() {
+        ASSERT(u64_map_init(&variables, sizeof(u32), 32) &&
+               u64_map_init(&defs, sizeof(IR::Value), 128));
+    }
+    ~DefTable() {
+        u64_map_free(&variables);
+        u64_map_free(&defs);
+    }
+    DefTable(const DefTable&) = delete;
+    DefTable& operator=(const DefTable&) = delete;
+
+    IR::Value Def(IR::Block* block, IR::RegTag tag) {
         if (tag.IsIntrusive()) {
             return block->ssa_state.values[tag.Index()];
         }
-        switch (tag.type) {
-        case RegType::GotoVariable:
-            return goto_vars[tag.index][block];
-        case RegType::VirtualReg:
-            return reg_vars[tag.reg.Key()][block];
-        default:
-            UNREACHABLE();
-        }
+        const auto* const value =
+            static_cast<const IR::Value*>(u64_map_find(&defs, Key(block, tag)));
+        return value ? *value : IR::Value{};
     }
     void SetDef(IR::Block* block, IR::RegTag tag, const IR::Value& value) {
         if (tag.IsIntrusive()) {
             block->ssa_state.values[tag.Index()] = value;
             return;
         }
+        void* const def = u64_map_insert(&defs, Key(block, tag), nullptr);
+        ASSERT_MSG(def, "Out of memory for a shader's variables");
+        *static_cast<IR::Value*>(def) = value;
+    }
+
+private:
+    /// The variable, by a number of its own, in the block
+    u64 Key(const IR::Block* block, IR::RegTag tag) {
+        static constexpr u32 AddressBits = 48;
+        u64 variable;
         switch (tag.type) {
         case RegType::GotoVariable:
-            goto_vars[tag.index].insert_or_assign(block, value);
-            return;
+            variable = tag.index | 1ull << 63;
+            break;
         case RegType::VirtualReg:
-            reg_vars[tag.reg.Key()].insert_or_assign(block, value);
-            return;
+            variable = tag.reg.Key();
+            break;
         default:
             UNREACHABLE();
         }
+        bool inserted;
+        u32* const number = static_cast<u32*>(u64_map_insert(&variables, variable, &inserted));
+        ASSERT_MSG(number, "Out of memory for a shader's variables");
+        if (inserted) {
+            *number = static_cast<u32>(variables.count - 1);
+        }
+        const u64 address = reinterpret_cast<uintptr_t>(block);
+        ASSERT_MSG(*number < 1u << (64 - AddressBits) && address < 1ull << AddressBits,
+                   "Too many variables in a shader");
+        return static_cast<u64>(*number) << AddressBits | address;
     }
 
-    std::unordered_map<u32, ValueMap> goto_vars;
-    std::unordered_map<u64, ValueMap> reg_vars;
+    u64_map_t variables;
+    u64_map_t defs;
 };
+static_assert(alignof(IR::Value) <= 8 && std::is_trivially_copyable_v<IR::Value>);
 
 constexpr IR::Type TypeOf(IR::RegTag tag) noexcept {
     switch (tag.type) {
@@ -132,7 +159,7 @@ public:
         IR::Value result{};
 
         while (block) {
-            if (const IR::Value& def = current_def.Def(block, tag); !def.IsEmpty()) {
+            if (const IR::Value def = current_def.Def(block, tag); !def.IsEmpty()) {
                 result = def;
                 break;
             }

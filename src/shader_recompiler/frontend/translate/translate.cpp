@@ -6,8 +6,8 @@
 #include "common/string_util.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
-#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -460,17 +460,17 @@ T Translator::GetSrc(const InstOperand& operand) {
     }
 
     if constexpr (is_float) {
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             value = ir.FPAbs(value);
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value = ir.FPNeg(value);
         }
     } else {
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             value = ir.BitwiseAnd(value, ir.Imm32(0x7FFFFFFFu));
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value = ir.BitwiseXor(value, ir.Imm32(0x80000000u));
         }
     }
@@ -517,7 +517,7 @@ T Translator::GetSrc16(const InstOperand& operand) {
         }
     };
 
-    const bool op_sel = operand.op_sel.op_sel;
+    const bool op_sel = operand.flags & GCN_OPERAND_OP_SEL;
 
     T value{};
     switch (operand.field) {
@@ -594,17 +594,17 @@ T Translator::GetSrc16(const InstOperand& operand) {
     }
 
     if constexpr (is_float) {
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             value = ir.FPAbs(value);
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value = ir.FPNeg(value);
         }
     } else {
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             value = ir.BitwiseAnd(value, ir.Imm32(0x7FFFFFFFu));
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value = ir.BitwiseXor(value, ir.Imm32(0x80000000u));
         }
     }
@@ -628,13 +628,13 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
                 return ir.GetVectorReg<IR::U32>(value);
             }
         }();
-        if (!operand.op_sel.op_sel_hi) {
+        if (!(operand.flags & GCN_OPERAND_OP_SEL_HI)) {
             if constexpr (std::same_as<decltype(value), IR::ScalarReg>) {
                 return ir.GetScalarReg<IR::F32>(value);
             } else {
                 return ir.GetVectorReg<IR::F32>(value);
             }
-        } else if (operand.op_sel.op_sel) {
+        } else if (operand.flags & GCN_OPERAND_OP_SEL) {
             return IR::F32{
                 ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, getter_u), 1)};
         } else {
@@ -688,9 +688,9 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
         value = get_imm(-4.0f);
         break;
     case OperandField::VccLo: {
-        if (!operand.op_sel.op_sel_hi) {
+        if (!(operand.flags & GCN_OPERAND_OP_SEL_HI)) {
             value = ir.BitCast<IR::F32>(ir.GetVccLo());
-        } else if (operand.op_sel.op_sel) {
+        } else if (operand.flags & GCN_OPERAND_OP_SEL) {
             value = IR::F32{
                 ir.CompositeExtract(ir.Unpack2x16(AmdGpu::NumberFormat::Float, ir.GetVccLo()), 1)};
         } else {
@@ -715,10 +715,10 @@ IR::F32 Translator::GetSrcMix(const InstOperand& operand) {
         UNREACHABLE_MSG("Unexpected operand: %u", std::to_underlying(operand.field));
     }
 
-    if (operand.input_modifier.neg_hi) {
+    if (operand.flags & GCN_OPERAND_NEG_HI) {
         value = ir.FPAbs(value);
     }
-    if (operand.input_modifier.neg) {
+    if (operand.flags & GCN_OPERAND_NEG) {
         value = ir.FPNeg(value);
     }
     return value;
@@ -817,23 +817,23 @@ T Translator::GetSrc64(const InstOperand& operand) {
     }
 
     if constexpr (is_float) {
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             value = ir.FPAbs(value);
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value = ir.FPNeg(value);
         }
     } else {
         // GCN VOP3 abs/neg modifier bits operate on the sign bit (bit 63 for
         // 64-bit values). Unpack, modify the high dword's bit 31, repack.
-        if (operand.input_modifier.abs) {
+        if (operand.flags & GCN_OPERAND_ABS) {
             const auto unpacked = ir.UnpackUint2x32(value);
             const IR::U32 lo = IR::U32{ir.CompositeExtract(unpacked, 0)};
             const IR::U32 hi = IR::U32{ir.CompositeExtract(unpacked, 1)};
             const IR::U32U64 hi_abs = ir.BitwiseAnd(hi, ir.Imm32(0x7FFFFFFFu));
             value = ir.PackUint2x32(ir.CompositeConstruct(lo, hi_abs));
         }
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             const auto unpacked = ir.UnpackUint2x32(value);
             const IR::U32 lo = IR::U32{ir.CompositeExtract(unpacked, 0)};
             const IR::U32 hi = IR::U32{ir.CompositeExtract(unpacked, 1)};
@@ -854,12 +854,12 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
     const auto get_imm = [&](auto value) -> pk_type<T> {
         if constexpr (is_float) {
             auto imm = ir.Imm32(std::bit_cast<float>(value));
-            return {operand.op_sel.op_sel ? ir.Imm32(0.f) : imm,
-                    operand.op_sel.op_sel_hi ? ir.Imm32(0.f) : imm};
+            return {(operand.flags & GCN_OPERAND_OP_SEL) ? ir.Imm32(0.f) : imm,
+                    (operand.flags & GCN_OPERAND_OP_SEL_HI) ? ir.Imm32(0.f) : imm};
         } else {
             auto imm = ir.Imm32(std::bit_cast<u32>(value));
-            return {operand.op_sel.op_sel ? ir.Imm32(0U) : imm,
-                    operand.op_sel.op_sel_hi ? ir.Imm32(0U) : imm};
+            return {(operand.flags & GCN_OPERAND_OP_SEL) ? ir.Imm32(0U) : imm,
+                    (operand.flags & GCN_OPERAND_OP_SEL_HI) ? ir.Imm32(0U) : imm};
         }
     };
 
@@ -882,8 +882,10 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
 
     const auto extract = [&](auto value) -> pk_type<T> {
         auto v_unpacked = ir.Unpack2x16(number_format, value);
-        return {cast(IR::F32{ir.CompositeExtract(v_unpacked, operand.op_sel.op_sel)}),
-                cast(IR::F32{ir.CompositeExtract(v_unpacked, operand.op_sel.op_sel_hi)})};
+        const u32 op_sel_lo = operand.flags & GCN_OPERAND_OP_SEL ? 1 : 0;
+        const u32 op_sel_hi = operand.flags & GCN_OPERAND_OP_SEL_HI ? 1 : 0;
+        return {cast(IR::F32{ir.CompositeExtract(v_unpacked, op_sel_lo)}),
+                cast(IR::F32{ir.CompositeExtract(v_unpacked, op_sel_hi)})};
     };
 
     pk_type<T> value{};
@@ -956,17 +958,17 @@ pk_type<T> Translator::GetSrcPk(const InstOperand& operand) {
     }
 
     if constexpr (is_float) {
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value.first = ir.FPNeg(value.first);
         }
-        if (operand.input_modifier.neg_hi) {
+        if (operand.flags & GCN_OPERAND_NEG_HI) {
             value.second = ir.FPNeg(value.second);
         }
     } else {
-        if (operand.input_modifier.neg) {
+        if (operand.flags & GCN_OPERAND_NEG) {
             value.first = ir.INeg(value.first);
         }
-        if (operand.input_modifier.neg_hi) {
+        if (operand.flags & GCN_OPERAND_NEG_HI) {
             value.second = ir.INeg(value.second);
         }
     }
@@ -980,10 +982,10 @@ template pk_type<IR::F32> Translator::GetSrcPk<IR::F32, false>(const InstOperand
 void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
     IR::U32F32 result = value;
     if (value.Type() == IR::Type::F32) {
-        if (operand.output_modifier.multiplier != 0.f) {
-            result = ir.FPMul(result, ir.Imm32(operand.output_modifier.multiplier));
+        if (operand.omod != 0) {
+            result = ir.FPMul(result, ir.Imm32(gcn_omod_scale[operand.omod]));
         }
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if (runtime_info.props.dx10_clamp) {
                 result = ir.FPSaturate(result);
             } else {
@@ -1012,10 +1014,10 @@ template <bool is_signed>
 void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
     IR::U32F32 result = value;
     if (value.Type() == IR::Type::F32) {
-        if (operand.output_modifier.multiplier != 0.f) {
-            result = ir.FPMul(result, ir.Imm32(operand.output_modifier.multiplier));
+        if (operand.omod != 0) {
+            result = ir.FPMul(result, ir.Imm32(gcn_omod_scale[operand.omod]));
         }
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if (runtime_info.props.dx10_clamp) {
                 result = ir.FPSaturate(result);
             } else {
@@ -1023,7 +1025,7 @@ void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
             }
         }
     } else {
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if constexpr (is_signed) {
                 result = ir.SClamp(result, ir.Imm32(-32768), ir.Imm32(32767));
             } else {
@@ -1042,7 +1044,7 @@ void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
         }
     };
 
-    const bool op_sel = operand.op_sel.op_sel;
+    const bool op_sel = operand.flags & GCN_OPERAND_OP_SEL;
 
     switch (operand.field) {
     case OperandField::ScalarGPR: {
@@ -1072,11 +1074,10 @@ void Translator::SetDst64(const InstOperand& operand, const IR::U64F64& value_ra
 
     const bool is_float = value_raw.Type() == IR::Type::F64 || value_raw.Type() == IR::Type::F32;
     if (is_float) {
-        if (operand.output_modifier.multiplier != 0.f) {
-            value_untyped =
-                ir.FPMul(value_untyped, ir.Imm64(f64(operand.output_modifier.multiplier)));
+        if (operand.omod != 0) {
+            value_untyped = ir.FPMul(value_untyped, ir.Imm64(f64(gcn_omod_scale[operand.omod])));
         }
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if (runtime_info.props.dx10_clamp) {
                 value_untyped = ir.FPSaturate(value_untyped);
             } else {
@@ -1124,7 +1125,7 @@ void Translator::SetDstPk(const InstOperand& operand, const pk_type<T>& value) {
     pk_type<T> v = value;
 
     if constexpr (std::is_same_v<T, IR::F32>) {
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if (runtime_info.props.dx10_clamp) {
                 v = {ir.FPSaturate(v.first), ir.FPSaturate(v.second)};
             } else {
@@ -1133,7 +1134,7 @@ void Translator::SetDstPk(const InstOperand& operand, const pk_type<T>& value) {
             }
         }
     } else {
-        if (operand.output_modifier.clamp) {
+        if (operand.flags & GCN_OPERAND_CLAMP) {
             if constexpr (is_signed) {
                 IR::U32 lower = ir.Imm32(-32768);
                 IR::U32 upper = ir.Imm32(32767);
@@ -1184,12 +1185,11 @@ void Translator::EmitFetch(const GcnInst& inst) {
         // Translate fetch shader inline using regular buffer bindings; useful for debugging.
         u32 code[MaxFetchShaderDwords];
         ReadFetchShaderCode(info, code_sgpr_base, code, MaxFetchShaderDwords);
-        GcnCodeSlice slice(code, code + MaxFetchShaderDwords);
-        GcnDecodeContext decoder;
+        const u32* const end = code + MaxFetchShaderDwords;
+        GcnInst sub_inst;
 
-        // Decode and save instructions
-        while (!slice.atEnd()) {
-            const Shader::Gcn::GcnInst sub_inst = decoder.decodeInstruction(slice);
+        for (const u32* next = code; next != end;) {
+            next = gcn_decode(next, end, &sub_inst);
             if (sub_inst.opcode == Opcode::S_SETPC_B64) {
                 // Assume we're swapping back to the main shader.
                 break;

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/logging/classes.h"
-#include "shader_recompiler/frontend/control_flow_graph.h"
-#include "shader_recompiler/frontend/decode.h"
+#include "shader_recompiler/frontend/gcn_cfg.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/structured_control_flow.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -13,6 +13,15 @@
 #include "shader_recompiler/recompiler.h"
 
 namespace Shader {
+
+static_assert(static_cast<u32>(IR::Condition::False) == GCN_COND_FALSE &&
+              static_cast<u32>(IR::Condition::True) == GCN_COND_TRUE &&
+              static_cast<u32>(IR::Condition::Scc0) == GCN_COND_SCC0 &&
+              static_cast<u32>(IR::Condition::Scc1) == GCN_COND_SCC1 &&
+              static_cast<u32>(IR::Condition::Vccz) == GCN_COND_VCCZ &&
+              static_cast<u32>(IR::Condition::Vccnz) == GCN_COND_VCCNZ &&
+              static_cast<u32>(IR::Condition::Execz) == GCN_COND_EXECZ &&
+              static_cast<u32>(IR::Condition::Execnz) == GCN_COND_EXECNZ);
 
 IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
     size_t num_syntax_blocks{};
@@ -31,29 +40,28 @@ IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
     return blocks;
 }
 
-void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
-                          RuntimeInfo& runtime_info, const Profile& profile) {
+void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runtime_info,
+                          const Profile& profile) {
     Gcn::Translator translator{program.info, runtime_info, profile};
-    for (Shader::Gcn::Block& block : cfg) {
-        const u32 start = block.begin_index;
-        const u32 size = block.end_index - start + 1;
+    for (gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
+        const u32 start = block->begin_index;
+        const u32 size = block->end_index - start + 1;
         Shader::IR::Block* ir_block = pools.block_pool.Create(pools.inst_pool);
-        ir_block->cfg_block = &block;
-        block.ir_block = ir_block;
-        translator.Translate(ir_block, block.begin, block.cond,
-                             std::span{pools.gcn_insts}.subspan(start, size));
+        block->ir_block = ir_block;
+        translator.Translate(ir_block, block->begin, static_cast<IR::Condition>(block->cond),
+                             {pools.gcn_insts.insts + start, size});
         program.blocks.push_back(ir_block);
     }
     translator.EmitPrologue(program.blocks.front());
     ASSERT_MSG(!program.info.translation_failed, "Shader translation has failed");
-    for (Shader::Gcn::Block& block : cfg) {
-        IR::Block* ir_block = block.ir_block;
-        if (block.branch_true) {
-            IR::Block* true_block = block.branch_true->ir_block;
+    for (const gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
+        IR::Block* ir_block = block->ir_block;
+        if (block->branch_true) {
+            IR::Block* true_block = block->branch_true->ir_block;
             ir_block->AddBranch(true_block);
         }
-        if (block.branch_false) {
-            IR::Block* false_block = block.branch_false->ir_block;
+        if (block->branch_false) {
+            IR::Block* false_block = block->branch_false->ir_block;
             ir_block->AddBranch(false_block);
         }
     }
@@ -68,24 +76,17 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         LOG_WARNING(Render_Recompiler, "First instruction is not s_mov_b32 vcc_hi, #imm");
     }
 
-    Gcn::GcnCodeSlice slice(code.data(), code.data() + code.size());
-    Gcn::GcnDecodeContext decoder;
-
     // Clear any previous pooled data.
     pools.ReleaseContents();
 
-    // Decode and save instructions, into the storage the last translation left
+    // Decode the instructions and make their control flow graph, in the storage the last
+    // translation left
     IR::Program program{info};
-    std::vector<Shader::Gcn::GcnInst>& ins_list = pools.gcn_insts;
-    ins_list.clear();
-    ins_list.reserve(code.size());
-    while (!slice.atEnd()) {
-        ins_list.emplace_back(decoder.decodeInstruction(slice));
-    }
-
-    // Create control flow graph
-    Gcn::CFG cfg{pools.gcn_block_pool, ins_list};
-    EmitControlFlowGraph(program, pools, cfg, runtime_info, profile);
+    ASSERT_MSG(gcn_inst_list_decode(&pools.gcn_insts, code.data(), code.size()) &&
+                   gcn_cfg_build(&pools.gcn_cfg, pools.gcn_insts.insts, pools.gcn_insts.count,
+                                 code.size()),
+               "No memory for a shader of %zu words", code.size());
+    EmitControlFlowGraph(program, pools, runtime_info, profile);
 
     // On NVIDIA GPUs HW interpolation of clip distance values seems broken, and we need to emulate
     // it with expensive discard in PS.
@@ -148,7 +149,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerPhisToRegsPass(program);
 
     // Structurize control flow graph and create program.
-    program.syntax_list = Shader::Gcn::BuildASL(pools, cfg, info);
+    program.syntax_list = Shader::Gcn::BuildASL(pools);
     program.blocks = GenerateBlocks(program.syntax_list);
     program.post_order_blocks = Shader::IR::PostOrder(program.syntax_list.front().data.block);
 

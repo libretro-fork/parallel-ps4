@@ -15,8 +15,8 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
-#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
@@ -1223,44 +1223,6 @@ void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     job.snapshot.reads = {job.snap_reads.data(), job.snap_reads.size()};
 }
 
-// Whether the code stores to memory: a buffer or an image it writes (MUBUF, MTBUF and MIMG
-// stores and atomics). Read from the code, so known before it is translated
-static bool CodeWritesMemory(std::span<const u32> code) {
-    using namespace Shader::Gcn;
-    GcnCodeSlice slice(code.data(), code.data() + code.size());
-    GcnDecodeContext decoder;
-    while (!slice.atEnd()) {
-        const GcnInst inst = decoder.decodeInstruction(slice);
-        const u32 op = static_cast<u32>(inst.opcode);
-        switch (inst.encoding) {
-        case InstEncoding::MUBUF: {
-            const u32 mubuf = op - static_cast<u32>(OpcodeMap::OP_MAP_MUBUF);
-            if ((mubuf >= 4 && mubuf <= 7) || (mubuf >= 24 && mubuf <= 96)) {
-                return true;
-            }
-            break;
-        }
-        case InstEncoding::MTBUF: {
-            const u32 mtbuf = op - static_cast<u32>(OpcodeMap::OP_MAP_MTBUF);
-            if (mtbuf >= 4 && mtbuf <= 7) {
-                return true;
-            }
-            break;
-        }
-        case InstEncoding::MIMG: {
-            const u32 mimg = op - static_cast<u32>(OpcodeMap::OP_MAP_MIMG);
-            if ((mimg >= 8 && mimg <= 11) || (mimg >= 15 && mimg <= 31)) {
-                return true;
-            }
-            break;
-        }
-        default:
-            break;
-        }
-    }
-    return false;
-}
-
 PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
@@ -1276,7 +1238,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         ptr_table_insert(&program_cache, params.hash, program);
     }
     if (program->writes_memory < 0) {
-        program->writes_memory = CodeWritesMemory(params.code) ? 1 : 0;
+        // Read from the code, so known before it is translated
+        program->writes_memory = gcn_code_writes_memory(params.code.data(), params.code.size());
     }
     if (program->pending && !program->discovery_submitted) {
         CompileJob* job = MakeJob(hw_stage, sw_stage, params, runtime_info, binding,
@@ -1816,7 +1779,7 @@ bool PipelineCache::StagesWriteMemory() {
         if (program && program->writes_memory >= 0) {
             writes = program->writes_memory != 0;
         } else {
-            writes = CodeWritesMemory(params.code);
+            writes = gcn_code_writes_memory(params.code.data(), params.code.size());
             if (program) {
                 program->writes_memory = writes ? 1 : 0;
             }

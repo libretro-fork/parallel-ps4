@@ -128,7 +128,7 @@ void ReadLaneEliminationPass(IR::Program& program) {
                 continue;
             }
 
-            for (auto& [user, operand] : inst.Uses()) {
+            for (const auto& [user, operand] : inst.Uses()) {
                 if (user->GetOpcode() == IR::Opcode::Phi) {
                     worklist.push_back(user);
                 }

@@ -427,7 +427,7 @@ static void RemoveAppendBufferLaneOffset(IR::Inst& vx) {
     // v_sub_i32       idx, vcc, vK, vZ
 
     IR::U1 exec{vx.Arg(1)};
-    const std::list<Shader::IR::Use> uses = vx.Uses();
+    const IR::UseCopy uses = vx.CopyUses();
     for (Shader::IR::Use use : uses) {
         const auto& [user, operand] = use;
         if (user->GetOpcode() == IR::Opcode::MaskedBitCount32) {

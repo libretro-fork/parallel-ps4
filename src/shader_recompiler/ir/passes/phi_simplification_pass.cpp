@@ -116,9 +116,10 @@ struct PhiScc {
             phi->SetFlags(new_type);
 
             IR::Inst* replacement{};
-            const std::list<Shader::IR::Use>& uses = phi->Uses();
+            const IR::UseRange uses = phi->Uses();
             for (auto it = uses.begin(); it != uses.end();) {
-                auto [user, operand] = *it;
+                // On to the next one first: this one may go
+                const auto [user, operand] = *it;
                 ++it;
                 if (user->GetOpcode() == IR::Opcode::Phi && user->scc_index == phi->scc_index) {
                     continue;
@@ -381,7 +382,7 @@ static void DeduplicateSccs(std::vector<PhiScc>& sccs) {
                 for (size_t k = 0; k < remove.phis.size(); k++) {
                     IR::Inst* old_phi = remove.phis[k];
                     IR::Inst* new_phi = scc.phis[k];
-                    const std::list<Shader::IR::Use> uses = old_phi->Uses();
+                    const IR::UseCopy uses = old_phi->CopyUses();
                     for (const auto& [user, operand] : uses) {
                         if (user->GetOpcode() == IR::Opcode::Phi) {
                             if (user->scc_index == old_phi->scc_index) {

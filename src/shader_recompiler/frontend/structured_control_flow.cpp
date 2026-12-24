@@ -5,7 +5,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "common/intrusive_list_cpp.h"
@@ -72,7 +71,7 @@ struct SetVariable {};
 struct Variable {};
 
 struct Statement : ListBaseHook {
-    Statement(const Block* block_, Statement* up_)
+    Statement(IR::Block* block_, Statement* up_)
         : block{block_}, up{up_}, type{StatementType::Code} {}
     Statement(Goto, Statement* cond_, Node label_, Statement* up_)
         : label{label_}, cond{cond_}, up{up_}, type{StatementType::Goto} {}
@@ -103,7 +102,7 @@ struct Statement : ListBaseHook {
     }
 
     union {
-        const Block* block;
+        IR::Block* block;
         Node label;
         Tree children;
         IR::U1 cond_ref;
@@ -146,8 +145,7 @@ std::string DumpExpr(const Statement* stmt) {
     for (const Statement& stmt : tree) {
         switch (stmt.type) {
         case StatementType::Code:
-            ret += Common::StringFromFormat("%s    Block %04x -> %04x (0x%016" PRIxPTR ");\n",
-                                            (indent).c_str(), stmt.block->begin, stmt.block->end,
+            ret += Common::StringFromFormat("%s    Block (0x%016" PRIxPTR ");\n", (indent).c_str(),
                                             reinterpret_cast<uintptr_t>(stmt.block));
             break;
         case StatementType::Goto:
@@ -288,7 +286,8 @@ bool NeedsLift(Node goto_stmt, Node label_stmt) noexcept {
  */
 class GotoPass {
 public:
-    explicit GotoPass(CFG& cfg, Common::ObjectPool<Statement>& stmt_pool) : pool{stmt_pool} {
+    explicit GotoPass(const gcn_cfg_t& cfg, Common::ObjectPool<Statement>& stmt_pool)
+        : pool{stmt_pool} {
         std::vector gotos{BuildTree(cfg)};
         const auto end{gotos.rend()};
         for (auto goto_stmt = gotos.rbegin(); goto_stmt != end; ++goto_stmt) {
@@ -351,29 +350,30 @@ private:
         }
     }
 
-    std::vector<Node> BuildTree(CFG& cfg) {
+    std::vector<Node> BuildTree(const gcn_cfg_t& cfg) {
         u32 label_id{0};
         std::vector<Node> gotos;
         BuildTree(cfg, label_id, gotos, root_stmt.children.end(), std::nullopt);
         return gotos;
     }
 
-    void BuildTree(CFG& cfg, u32& label_id, std::vector<Node>& gotos, Node function_insert_point,
-                   std::optional<Node> return_label) {
+    void BuildTree(const gcn_cfg_t& cfg, u32& label_id, std::vector<Node>& gotos,
+                   Node function_insert_point, std::optional<Node> return_label) {
         Statement* const false_stmt{
             pool.Create(Identity{}, IR::Value{false}, IR::Condition::False, &root_stmt)};
         Tree& root{root_stmt.children};
-        std::unordered_map<Block*, Node> local_labels;
-        local_labels.reserve(cfg.blocks.size());
+        const auto label_of{[](const gcn_block_t* block) {
+            return Tree::s_iterator_to(*static_cast<Statement*>(block->label));
+        }};
 
-        for (Block& block : cfg.blocks) {
+        for (gcn_block_t* block = cfg.first; block; block = block->next) {
             Statement* const label{pool.Create(Label{}, label_id, &root_stmt)};
-            const Node label_it{root.insert(function_insert_point, *label)};
-            local_labels.emplace(&block, label_it);
+            root.insert(function_insert_point, *label);
+            block->label = label;
             ++label_id;
         }
-        for (Block& block : cfg.blocks) {
-            const Node label{local_labels.at(&block)};
+        for (const gcn_block_t* block = cfg.first; block; block = block->next) {
+            const Node label{label_of(block)};
             // Insertion point
             const Node ip{std::next(label)};
 
@@ -383,40 +383,31 @@ private:
             }};
             root.push_front(make_reset_variable());
             root.insert(ip, make_reset_variable());
-            root.insert(ip, *pool.Create(&block, &root_stmt));
+            root.insert(ip, *pool.Create(block->ir_block, &root_stmt));
 
-            switch (block.end_class) {
-            case EndClass::Branch: {
-                Statement* const always_cond{
-                    pool.Create(Identity{}, IR::Value{true}, IR::Condition::True, &root_stmt)};
-                if (block.cond == IR::Condition::True) {
-                    const Node true_label{local_labels.at(block.branch_true)};
-                    gotos.push_back(
-                        root.insert(ip, *pool.Create(Goto{}, always_cond, true_label, &root_stmt)));
-                } else if (block.cond == IR::Condition::False) {
-                    const Node false_label{local_labels.at(block.branch_false)};
-                    gotos.push_back(root.insert(
-                        ip, *pool.Create(Goto{}, always_cond, false_label, &root_stmt)));
-                } else {
-                    const IR::Value value = block.ir_block->branch_cond;
-                    ASSERT(!value.IsEmpty());
-                    IR::Inst* cond_ref = value.Inst();
-                    const Node true_label{local_labels.at(block.branch_true)};
-                    const Node false_label{local_labels.at(block.branch_false)};
-                    Statement* const true_cond{
-                        pool.Create(Identity{}, cond_ref->Arg(0), block.cond, &root_stmt)};
-                    cond_ref->Invalidate();
-                    gotos.push_back(
-                        root.insert(ip, *pool.Create(Goto{}, true_cond, true_label, &root_stmt)));
-                    gotos.push_back(root.insert(
-                        ip, *pool.Create(Goto{}, always_cond, false_label, &root_stmt)));
-                }
-                break;
-            }
-            case EndClass::Exit:
+            if (block->exits) {
                 root.insert(ip, *pool.Create(Return{}, &root_stmt));
-                break;
+                continue;
             }
+            Statement* const always_cond{
+                pool.Create(Identity{}, IR::Value{true}, IR::Condition::True, &root_stmt)};
+            const Node true_label{label_of(block->branch_true)};
+            if (block->cond == GCN_COND_TRUE) {
+                gotos.push_back(
+                    root.insert(ip, *pool.Create(Goto{}, always_cond, true_label, &root_stmt)));
+                continue;
+            }
+            const IR::Value value = block->ir_block->branch_cond;
+            ASSERT(!value.IsEmpty());
+            IR::Inst* cond_ref = value.Inst();
+            const Node false_label{label_of(block->branch_false)};
+            Statement* const true_cond{pool.Create(
+                Identity{}, cond_ref->Arg(0), static_cast<IR::Condition>(block->cond), &root_stmt)};
+            cond_ref->Invalidate();
+            gotos.push_back(
+                root.insert(ip, *pool.Create(Goto{}, true_cond, true_label, &root_stmt)));
+            gotos.push_back(
+                root.insert(ip, *pool.Create(Goto{}, always_cond, false_label, &root_stmt)));
         }
     }
 
@@ -603,8 +594,7 @@ private:
 
 class TranslatePass {
 public:
-    TranslatePass(Common::ObjectPool<IR::Inst>& inst_pool_,
-                  Common::ObjectPool<IR::Block>& block_pool_,
+    TranslatePass(IR::InstPool& inst_pool_, Common::ObjectPool<IR::Block>& block_pool_,
                   Common::ObjectPool<Statement>& stmt_pool_, Statement& root_stmt,
                   IR::AbstractSyntaxList& syntax_list_)
         : stmt_pool{stmt_pool_}, inst_pool{inst_pool_}, block_pool{block_pool_},
@@ -626,7 +616,7 @@ private:
             node.type = IR::AbstractSyntaxNode::Type::Block;
             node.data.block = current_block;
         } else {
-            current_block = code_stmt->block->ir_block;
+            current_block = code_stmt->block;
             insert_point = current_block->begin();
         }
         for (Statement& child : tree) {
@@ -636,10 +626,10 @@ private:
                 // Labels can be ignored
                 break;
             case StatementType::Code: {
-                if (current_block && current_block != stmt.block->ir_block) {
-                    current_block->AddBranch(stmt.block->ir_block);
+                if (current_block && current_block != stmt.block) {
+                    current_block->AddBranch(stmt.block);
                 }
-                current_block = stmt.block->ir_block;
+                current_block = stmt.block;
                 insert_point = current_block->end();
                 for (Shader::IR::AbstractSyntaxNode& node : syntax_list) {
                     if (node.type == IR::AbstractSyntaxNode::Type::Block) {
@@ -793,27 +783,23 @@ private:
         Statement* merge_stmt{TryFindForwardBlock(forward_node, end)};
         if (!merge_stmt) {
             // Create a merge block we can visit later
-            Block* dummy_flow_block = new Block{.is_dummy = true};
-            Shader::IR::Block* ir_block = block_pool.Create(inst_pool);
-            dummy_flow_block->ir_block = ir_block;
-            ir_block->cfg_block = dummy_flow_block;
-            merge_stmt = stmt_pool.Create(dummy_flow_block, &parent);
+            merge_stmt = stmt_pool.Create(block_pool.Create(inst_pool), &parent);
             parent.children.insert(std::next(Tree::s_iterator_to(stmt)), *merge_stmt);
         }
-        return merge_stmt->block->ir_block;
+        return merge_stmt->block;
     }
 
     Common::ObjectPool<Statement>& stmt_pool;
-    Common::ObjectPool<IR::Inst>& inst_pool;
+    IR::InstPool& inst_pool;
     Common::ObjectPool<IR::Block>& block_pool;
     IR::AbstractSyntaxList& syntax_list;
 };
 
 } // Anonymous namespace
 
-IR::AbstractSyntaxList BuildASL(Pools& pools, CFG& cfg, Info& info) {
+IR::AbstractSyntaxList BuildASL(Pools& pools) {
     Common::ObjectPool<Statement> stmt_pool{64};
-    GotoPass goto_pass{cfg, stmt_pool};
+    GotoPass goto_pass{pools.gcn_cfg, stmt_pool};
     Statement& root{goto_pass.RootStatement()};
     IR::AbstractSyntaxList syntax_list;
     TranslatePass{pools.inst_pool, pools.block_pool, stmt_pool, root, syntax_list};

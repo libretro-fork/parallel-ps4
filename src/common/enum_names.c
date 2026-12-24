@@ -849,17 +849,6 @@ static const enum_name_entry_t enum_names_SaveDataSystemMessageType_entries[] = 
 const enum_names_t enum_names_SaveDataSystemMessageType = {enum_names_SaveDataSystemMessageType_entries,
     sizeof(enum_names_SaveDataSystemMessageType_entries) / sizeof(enum_names_SaveDataSystemMessageType_entries[0])};
 
-static const enum_name_entry_t enum_names_Shader_Gcn_DppCtrl_entries[] = {
-    {(int64_t)0, "DppQuadPerm"},
-    {(int64_t)257, "DppRowShl"},
-    {(int64_t)273, "DppRowShr"},
-    {(int64_t)289, "DppRowRor"},
-    {(int64_t)320, "DppRowMirror"},
-    {(int64_t)321, "DppRowHalfMirror"},
-};
-const enum_names_t enum_names_Shader_Gcn_DppCtrl = {enum_names_Shader_Gcn_DppCtrl_entries,
-    sizeof(enum_names_Shader_Gcn_DppCtrl_entries) / sizeof(enum_names_Shader_Gcn_DppCtrl_entries[0])};
-
 static const enum_name_entry_t enum_names_Shader_Gcn_InstCategory_entries[] = {
     {(int64_t)0, "Undefined"},
     {(int64_t)1, "ScalarALU"},

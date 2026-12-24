@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/copy_shader.h"
-#include "shader_recompiler/frontend/decode.h"
+#include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/ir/attribute.h"
 
 namespace Shader {
 
 CopyShaderData ParseCopyShader(std::span<const u32> code) {
-    Gcn::GcnCodeSlice code_slice{code.data(), code.data() + code.size()};
-    Gcn::GcnDecodeContext decoder;
-
     constexpr u32 token_mov_vcchi = 0xBEEB03FF;
     ASSERT_MSG(code[0] == token_mov_vcchi, "First instruction is not s_mov_b32 vcc_hi, #imm");
 
@@ -22,8 +19,10 @@ CopyShaderData ParseCopyShader(std::span<const u32> code) {
 
     CopyShaderData data{};
     Shader::IR::Attribute last_attr{IR::Attribute::Position0};
-    while (!code_slice.atEnd()) {
-        Shader::Gcn::GcnInst inst = decoder.decodeInstruction(code_slice);
+    const u32* const end = code.data() + code.size();
+    Gcn::GcnInst inst;
+    for (const u32* next = code.data(); next != end;) {
+        next = gcn_decode(next, end, &inst);
         switch (inst.opcode) {
         case Gcn::Opcode::S_LSHL_B32: {
             ASSERT(inst.src[0].field == Gcn::OperandField::SignedConstIntPos &&
