@@ -7,13 +7,15 @@
 /* A program of the recompiler's written as SPIR-V, on spv_module.h: the types and constants all
  * of it uses (spirv_types.c), the way through its blocks (spirv_code.c), and the instructions
  * that need nothing but their operands (spirv_inst.c), that go to memory (spirv_memory.c) and to
- * images (spirv_image.c). The shader's attributes, and which buffers and images there are, is
- * EmitContext's (spirv_emit_context.h), which has one of these as its base. An id is a plain word,
- * 0 for none, and an instruction's is its definition. */
+ * images (spirv_image.c), what a shader is given and gives (spirv_interface.c, spirv_attribute.c),
+ * its buffers and images (spirv_resource.c) and the functions it calls (spirv_function.c). An id
+ * is a plain word, 0 for none, and an instruction's is its definition. */
 
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
+#include "shader_recompiler/backend/spirv/spirv_shader.h"
 #include "shader_recompiler/backend/spirv/spv_ops.h"
 #include "shader_recompiler/ir/ir_block.h"
+#include "shader_recompiler/ir/passes/stages.h"
 
 RETRO_BEGIN_DECLS
 
@@ -39,6 +41,9 @@ enum spirv_type {
 /* Shared memory is there as words of 16, 32 and 64 bits */
 #define SPIRV_SHARED_WIDTHS 3
 
+/* What a component of an attribute is to the host */
+enum spirv_number_kind { SPIRV_NUMBER_F32, SPIRV_NUMBER_U32, SPIRV_NUMBER_S32, SPIRV_NUMBER_KINDS };
+
 /* What the words of a buffer are taken for */
 enum spirv_word_kind {
     SPIRV_WORD_U8,
@@ -52,7 +57,7 @@ enum spirv_word_kind {
 /* A buffer: one variable for each kind it is used as, all at the same place */
 typedef struct spirv_buffer {
     uint32_t binding;
-    uint32_t buffer_kind; /* Shader::BufferType */
+    uint32_t buffer_kind; /* SPIRV_BUFFER_* */
     uint32_t variables[SPIRV_WORD_KINDS];
     uint32_t pointer_types[SPIRV_WORD_KINDS]; /* of pointers to one word */
     uint32_t offsets[SPIRV_WORD_KINDS];       /* the words before where it starts, or 0 for none */
@@ -71,12 +76,13 @@ typedef struct spirv_image {
 
 typedef struct spirv_writer spirv_writer_t;
 
-/* Writes an instruction this has nothing for */
-typedef void (*spirv_other_fn)(spirv_writer_t* writer, ir_inst_t* inst);
+/* The most variables a shader can have, all kinds of buffers and stages together */
+#define SPIRV_INTERFACES_MAX 640
 
 struct spirv_writer {
     spv_module_t* spv; /* what is written into, the caller's */
-    spirv_other_fn write_other;
+    const shader_profile_t* host;
+    const spirv_shader_t* shader;
     uint32_t last_label; /* the block the code is in. Whoever starts one says so here. */
 
     uint32_t type_ids[SPIRV_TYPE_COUNT]; /* 0 for doubles and halves the shader does not use */
@@ -107,7 +113,7 @@ struct spirv_writer {
     int has_image_float_extremes;
     int has_storage_levels; /* storage images are read and written at any level */
     int has_cube_faces;     /* AMD's instruction */
-    const spirv_buffer_t* buffers;
+    spirv_buffer_t* buffers;
     const spirv_image_t* images;
     const uint32_t* samplers;
     uint32_t sampler_type;
@@ -120,11 +126,37 @@ struct spirv_writer {
     uint32_t unpack_uf11_function;
     uint32_t unpack_uf10_function;
 
+    /* What the shader is given and gives. By attribute, its variable. */
+    uint32_t inputs[IR_ATTRIBUTE_COUNT];
+    uint32_t outputs[IR_ATTRIBUTE_COUNT];
+    uint8_t input_places[SPIRV_INPUTS];          /* SPIRV_TYPE_F32, U32 or S32, by parameter */
+    uint32_t vertex_values[SPIRV_INPUTS][3];     /* a pixel's inputs at each vertex, on AMD */
+    uint32_t input_pointers[SPIRV_NUMBER_KINDS]; /* the types of pointers to one component */
+    uint32_t output_pointers[SPIRV_NUMBER_KINDS];
+    uint32_t input_array; /* all parameters in one, where the shader says which by a number */
+    uint32_t output_array;
+    uint32_t patches[SPIRV_PATCHES];
+    uint32_t outer_levels;
+    uint32_t inner_levels;
+    uint32_t smooth_weights; /* of the vertices at a pixel, with perspective and without */
+    uint32_t linear_weights;
+    uint32_t push_data;
+    uint32_t positions_member; /* the first of those of spv_positions_push_t in it */
+    uint32_t group_index;      /* the group's number among them all, a value */
+    uint32_t page_table;       /* which buffers these are */
+    uint32_t faults;
+    uint32_t address_function; /* where the host has an address of the game's */
+    uint32_t memory_pointer;   /* the type of pointers into that */
+    uint32_t interface_count;
+
     /* spirv_write_code's */
     uint32_t loop_counter;  /* the variable that counts passes of loops, or 0. It is one more of
                                the shader's interface. */
     ir_scratch_list_t phis; /* in the order they are written */
     uint32_t phi_index;
+
+    /* Every variable: the entry point names them. The last, as it is not cleared. */
+    uint32_t interfaces[SPIRV_INTERFACES_MAX];
 };
 
 /* The types and constants, in a module just reset */
@@ -141,10 +173,10 @@ uint32_t spirv_shared_pointer(spirv_writer_t* writer, uint32_t width, uint32_t o
 /* Places @label: what follows is its block's */
 void spirv_begin_block(spirv_writer_t* writer, uint32_t label);
 
-/* Writes the instruction and sets its definition. 0 if it is not one of those here. */
+/* Writes the instruction and sets its definition. 0 for one there is no translation of. */
 int spirv_write_inst(spirv_writer_t* writer, ir_inst_t* inst);
 
-/* The same for those that go to memory, and to images */
+/* The same for those that go to memory, and to images. 0 if it is none of them. */
 int spirv_write_memory(spirv_writer_t* writer, ir_inst_t* inst);
 int spirv_write_image(spirv_writer_t* writer, ir_inst_t* inst);
 
@@ -154,8 +186,34 @@ uint32_t spirv_texel_pointer(spirv_writer_t* writer, const ir_inst_t* inst, int 
 /* Whether the host has atomics on the image's floats as such */
 int spirv_is_float_image(const spirv_writer_t* writer, const ir_inst_t* inst);
 
+/* An attribute read or written (spirv_attribute.c), and what a shader begins and ends with */
+int spirv_write_attribute(spirv_writer_t* writer, ir_inst_t* inst);
+
+/* What the shader is given and gives as variables (spirv_interface.c), and its buffers, images
+ * and shared memory, of which it fills in @buffers, @images and @samplers (spirv_resource.c) */
+void spirv_define_interface(spirv_writer_t* writer);
+void spirv_define_shared_memory(spirv_writer_t* writer);
+void spirv_define_buffers(spirv_writer_t* writer, spirv_buffer_t* buffers);
+void spirv_define_images(spirv_writer_t* writer, spirv_image_t* images, uint32_t* samplers);
+/* The buffers' offsets, worked out in the shader's first block */
+void spirv_write_buffer_offsets(spirv_writer_t* writer);
+
+/* The functions the shader calls (spirv_function.c) */
+void spirv_define_functions(spirv_writer_t* writer);
+
+/* A variable of all of the shader, one more of its interface. @initializer: 0 for none */
+uint32_t spirv_define_variable(spirv_writer_t* writer, uint32_t type, uint32_t storage,
+                               uint32_t initializer);
+
+/* The name of an id for a dump, with a number behind it. Gives the id. */
+uint32_t spirv_name_number(spirv_writer_t* writer, uint32_t id, const char* name, uint32_t number);
+
+/* SPIRV_TYPE_F32, U32 or S32: what the shader has numbers of a format as (IR_NUMBER_*) */
+uint32_t spirv_number_place(uint32_t number_format);
+
 /* The code of the program with these nodes and blocks, from its first label to the last
- * return: the caller's function is around it */
+ * return: the caller's function is around it. What it notes is in the scratch memory of the
+ * blocks' pool, which is the caller's to reset. */
 void spirv_write_code(spirv_writer_t* writer, const ir_syntax_node_t* nodes, uint32_t node_count,
                       ir_block_t* const* blocks, uint32_t block_count);
 
@@ -166,6 +224,14 @@ static INLINE uint32_t spirv_vector_type(const spirv_writer_t* writer, uint32_t 
                             : place == SPIRV_TYPE_F32 ? SPIRV_TYPE_F32X2 + count - 2
                             : place == SPIRV_TYPE_S32 ? SPIRV_TYPE_S32X2 + count - 2
                                                       : SPIRV_TYPE_U32X2 + count - 2];
+}
+
+/* Loads a variable's component @index, a constant's id, of numbers of @kind */
+static INLINE uint32_t spirv_load_input(spirv_writer_t* writer, uint32_t kind, uint32_t type,
+                                        uint32_t variable, uint32_t index) {
+    return spv_OpLoad(
+        writer->spv, type,
+        spv_OpAccessChain1(writer->spv, writer->input_pointers[kind], variable, index));
 }
 
 static INLINE uint32_t spirv_operand(spirv_writer_t* writer, const ir_inst_t* inst,

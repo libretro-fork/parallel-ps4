@@ -85,7 +85,6 @@ public:
         // The SPIR-V the shader recompiler emits for the stages it adds, as it hands them over
         Common::HeapArray<u32> tcs{};
         Common::HeapArray<u32> tes{};
-        Common::HeapArray<u32> fragment{};
 
         void Serialize(Serialization::Archive& ar) const;
         bool Deserialize(Serialization::Archive& ar);

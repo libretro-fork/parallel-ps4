@@ -13,10 +13,7 @@
 #include "shader_recompiler/ir/passes/stages.h"
 #include "shader_recompiler/ir/passes/user_data.h"
 #include "shader_recompiler/ir/program.h"
-
-namespace Shader {
-struct Profile;
-} // namespace Shader
+#include "shader_recompiler/profile.h"
 
 namespace Shader::Optimization {
 

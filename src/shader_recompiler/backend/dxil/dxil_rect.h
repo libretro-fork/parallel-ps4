@@ -7,7 +7,7 @@
  *   a rectangle list    three vertices a rectangle, its fourth worked out from them (the
  *                       corner's opposite, wherever the corner is among the three), as the
  *                       Vulkan renderer's tessellation stage works it out
- *                       (emit_spirv_quad_rect.cpp)
+ *                       (spirv_stand_ins.c)
  *   parameters missing  a pixel shader reads one the vertex shader does not write: Direct3D
  *                       makes no pipeline of the two. Nought is given.
  *

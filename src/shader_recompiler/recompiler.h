@@ -11,10 +11,10 @@
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/passes/srt_program.h"
 #include "shader_recompiler/ir/program.h"
+#include "shader_recompiler/profile.h"
 
 namespace Shader {
 
-struct Profile;
 struct RuntimeInfo;
 
 struct Pools {

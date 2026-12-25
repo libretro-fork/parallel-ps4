@@ -149,20 +149,22 @@ for san in address,undefined thread; do
         -o "$OUT/$name"
     "$OUT/$name" "$OUT"
     # The recompiler's instructions as SPIR-V, run by an interpreter, and whole programs of them
-    # for spirv-val
-    name=spirv_code_test-$(echo $san | tr , -)
-    build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -fno-omit-frame-pointer \
-        -fsanitize=$san -Isrc -isystem $L/include -isystem externals/spirv-headers/include \
-        libretro/tests/spirv_code_test.c src/shader_recompiler/backend/spirv/spirv_code.c \
-        src/shader_recompiler/backend/spirv/spirv_image.c \
-        src/shader_recompiler/backend/spirv/spirv_inst.c \
-        src/shader_recompiler/backend/spirv/spirv_memory.c \
-        src/shader_recompiler/backend/spirv/spirv_types.c \
-        src/shader_recompiler/backend/spirv/spv_module.c src/shader_recompiler/ir/ir_inst.c \
+    # for spirv-val; and whole shaders of each stage, with those that stand in for rectangles,
+    # quads and clip distances
+    spirv_sources="$(echo src/shader_recompiler/backend/spirv/spirv_*.c) \
+        src/shader_recompiler/backend/spirv/spv_module.c \
+        src/shader_recompiler/backend/spirv/spv_positions.c src/shader_recompiler/ir/ir_inst.c \
         src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \
-        src/shader_recompiler/ir/ir_names.c src/common/enum_names.c $L/compat/compat_strl.c \
-        -o "$OUT/$name" -lm
-    "$OUT/$name" "$OUT"
+        src/shader_recompiler/ir/ir_names.c src/shader_recompiler/ir/passes/usage.c \
+        src/common/enum_names.c $L/compat/compat_strl.c"
+    for test in spirv_code_test spirv_shader_test; do
+        name=$test-$(echo $san | tr , -)
+        build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem $L/include \
+            -isystem externals/spirv-headers/include libretro/tests/$test.c $spirv_sources \
+            -o "$OUT/$name" -lm
+        "$OUT/$name" "$OUT"
+    done
     # DXIL: the bitstream writer and the container, its layout and its digest
     name=dxil_container_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

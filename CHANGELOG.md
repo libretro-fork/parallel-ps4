@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The SPIR-V backend is C89 to the end: what a shader is given and gives (`spirv_interface.c`, `spirv_attribute.c`), its buffers and images (`spirv_resource.c`), its functions (`spirv_function.c`), what it asks of the host (`spirv_shader.c`), and the shaders that stand in for rectangles, quads and clip distances (`spirv_stand_ins.c`). Nine C++ files are gone; what describes a shader to it is in `emit_spirv.cpp`. 1,500 made-up shaders in 18 setups, half of them with the driver and the draw made up as well, do the same as before but for what is below. New tests have `spirv-val` look at a shader of each stage, and run the small floats and the stand-ins. Not run with a game yet.
+  - Vulkan: `R11G11B10` floats written to a buffer were wrong: 1.0 was stored as 0.5, and the digits behind were lost.
+  - Vulkan: a pixel shader that takes its weights without perspective at the centroid ended the emulator, and at the samples it got those of the pixel's middle, from SPIR-V that Vulkan does not allow.
+  - Vulkan: `V_INTERP_MOV_F32` on an input that has a default made SPIR-V that Vulkan does not allow. It gives the default now.
+  - Vulkan: a geometry shader that gives points named the wrong mode for them.
+  - Vulkan: where a shader writes to an image at a level it picks by a number, the stages after it counted their bindings from the wrong place.
+  - Vulkan: two shaders that miss a page of the game's memory at once both note it. One could undo the other's note.
+  - NVIDIA: clip distances the vertex shader does not write are 0, where they were whatever was there. They no longer take the place of one of its parameters if it leaves a number out. Rectangles and quads hand them on, and a draw without a pixel shader looks for them where they are, from the cache as well.
+  - What a shader uses is one word where it was 21 flags, and the descriptions, tables and variables of the backend are in memory it has already instead of 4 KiB of stack.
+  Shaders kept from earlier versions are made again once.
 - The second half of the SPIR-V backend is C89: buffers and every atomic (`spirv_memory.c`), images (`spirv_image.c`). `emit_spirv_atomic.cpp` and `emit_spirv_image.cpp` are gone; still C++ are attributes, what a shader begins and ends with, and the declarations. 1,500 made-up shaders in 22 setups come out byte for byte as before but for what is below, and the test runs the memory instructions in its interpreter and has `spirv-val` look at each image instruction. Not run with a game yet.
   - Vulkan: atomics on an image whose format is not one unsigned integer were SPIR-V that Vulkan does not allow. An image of 32 bits a texel is now bound as its bits for them.
   - Vulkan: the least and greatest of floats on images and buffers was asked of drivers that do not have it. It is done on the bits there.

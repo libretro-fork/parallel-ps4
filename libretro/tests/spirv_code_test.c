@@ -38,7 +38,6 @@ static uint32_t counts[IDS_MAX]; /* how many elements each value has, or 0 for o
 static uint32_t types[IDS_MAX];  /* where in the types' words each is made */
 static uint32_t random_state = 99;
 static int failures;
-static uint32_t written_elsewhere;
 
 /* Buffers' memory and shared memory */
 #define MEMORY_BYTES 128
@@ -279,6 +278,12 @@ static uint64_t run_element(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uin
         return a == b;
     case SpvOpINotEqual:
         return a != b;
+    case SpvOpULessThan:
+        return (uint32_t)a < (uint32_t)b;
+    case SpvOpUGreaterThan:
+        return (uint32_t)a > (uint32_t)b;
+    case SpvOpSLessThan:
+        return (int32_t)(uint32_t)a < (int32_t)(uint32_t)b;
     case SpvOpIsNan:
         return float_of(a) != float_of(a);
     case SpvOpSelect:
@@ -303,8 +308,8 @@ static uint64_t run_element(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uin
         return bits_of(float_of(a) * float_of(b));
     case SpvOpFDiv:
         return bits_of(float_of(a) / float_of(b));
-    case SpvOpConvertFToU:
-        return (uint32_t)float_of(a);
+    case SpvOpConvertFToU: /* (what is none of them gives anything) */
+        return float_of(a) > -1 && float_of(a) < 4294967296.0f ? (uint32_t)float_of(a) : 0xBADu;
     case SpvOpConvertFToS:
         return (uint32_t)(int32_t)float_of(a);
     case SpvOpConvertUToF:
@@ -396,6 +401,11 @@ static uint32_t place_of_label(uint32_t label) {
     return at;
 }
 
+/* What functions are given, and what each of them gives, in their order */
+static uint32_t function_input;
+static uint32_t function_results[8];
+static uint32_t function_count;
+
 /* Runs the code there is to its end */
 static void run(void) {
     const uint32_t* const words = module.sec[SPV_SEC_CODE].v;
@@ -421,6 +431,17 @@ static void run(void) {
             in_block = inst[1];
             continue;
         case SpvOpSelectionMerge:
+        case SpvOpFunction:
+        case SpvOpFunctionEnd:
+            continue;
+        case SpvOpFunctionParameter:
+            memset(&values[inst[2]], 0, sizeof(value_t));
+            values[inst[2]].v[0] = function_input;
+            type_of[inst[2]] = inst[1];
+            counts[inst[2]] = 1;
+            continue;
+        case SpvOpReturnValue:
+            function_results[function_count++] = (uint32_t)values[inst[1]].v[0];
             continue;
         case SpvOpBranch:
             next = place_of_label(inst[1]);
@@ -546,12 +567,6 @@ static void run(void) {
     }
 }
 
-static void other(spirv_writer_t* by, ir_inst_t* inst) {
-    (void)by;
-    (void)inst;
-    written_elsewhere++;
-}
-
 static void start(void) {
     if (!spv_module_reset(&module, 256)) {
         exit(1);
@@ -563,7 +578,6 @@ static void start(void) {
     memset(&writer, 0, sizeof(writer));
     memset(counts, 0, sizeof(counts));
     writer.spv = &module;
-    writer.write_other = other;
     spirv_define_types(&writer, 1, 1);
     writer.lane_variable = spv_AddGlobalVariable(
         &module, spv_TypePointer(&module, SpvStorageClassInput, writer.type_ids[SPIRV_TYPE_U32]),
@@ -1070,6 +1084,94 @@ static void test_cubes(void) {
     }
 }
 
+/* --- Small floats --- */
+
+static float unpacked(uint32_t code, uint32_t bits) {
+    const uint32_t mantissa = code & ((1u << bits) - 1);
+    const uint32_t exponent = code >> bits & 31;
+
+    return exponent == 31 ? float_of(0x7F800000u | mantissa << (23 - bits))
+           : exponent     ? (float)ldexp(1.0 + (double)mantissa / (1 << bits), (int)exponent - 15)
+                          : (float)ldexp((double)mantissa, -14 - (int)bits);
+}
+
+/* The nearest of all there are, and of two as near the even one */
+static uint32_t packed(float number, uint32_t bits) {
+    uint32_t low = 0;
+    uint32_t high = (31u << bits) - 1; /* the most there is */
+
+    if (number != number) {
+        return 31u << bits | 1;
+    }
+    if (number <= 0 || number >= unpacked(high, bits)) {
+        return number <= 0 ? 0 : bits_of(number) == 0x7F800000u ? 31u << bits : high;
+    }
+    while (high - low > 1) {
+        const uint32_t middle = (low + high) / 2;
+
+        *(unpacked(middle, bits) <= number ? &low : &high) = middle;
+    }
+    {
+        const double below = (double)number - unpacked(low, bits);
+        const double above = (double)unpacked(high, bits) - number;
+
+        return below < above || (below == above && !(low & 1)) ? low : high;
+    }
+}
+
+/* Every one of them read, and every place between two of them written, exactly half way and a bit
+ * to each side */
+static void test_small_floats(void) {
+    static const uint32_t others[] = {0x80000000u, 0xBF800000u, 0x7F800000u, 0xFF800000u,
+                                      0x7FC00000u, 0xFFC00000u, 0x7F800001u, 0x7F7FFFFFu,
+                                      0x47800000u, 0x477FFFFFu, 0x00000001u, 0x3F800000u};
+    static spirv_shader_t shader;
+    const uint32_t count = 6 * (1u << 11) + sizeof(others) / sizeof(others[0]);
+    uint32_t i;
+    uint32_t k;
+
+    start();
+    shader.usage_bits = IR_USES_PACK_10_11_11 | IR_USES_UNPACK_10_11_11;
+    writer.shader = &shader;
+    spirv_define_functions(&writer);
+    for (i = 0; i < count; i++) {
+        const uint32_t code = i / 6;
+        uint32_t want[4];
+
+        if (code < 1u << 11) {
+            const uint32_t bits = i % 6 < 3 ? 6 : 5;
+            const float middle = (unpacked(code, bits) + unpacked(code + 1, bits)) / 2;
+
+            function_input = i % 6 == 5 ? code | 0xFFFFF800u : bits_of(middle) + i % 3 - 1;
+            if (i % 6 == 2) {
+                function_input = code;
+            }
+        } else {
+            function_input = others[i - 6 * (1u << 11)];
+        }
+        for (k = 0; k < 4; k++) {
+            const uint32_t bits = k & 1 ? 5 : 6;
+
+            want[k] = k < 2 ? packed(float_of(function_input), bits)
+                            : bits_of(unpacked(function_input & ((32u << bits) - 1), bits));
+        }
+        function_count = 0;
+        run();
+        for (k = 0; k < 4; k++) {
+            if (function_count != 4 || function_results[k] != want[k]) {
+                if (k >= 2 && float_of(want[k]) != float_of(want[k]) &&
+                    float_of(function_results[k]) != float_of(function_results[k])) {
+                    continue; /* any no number */
+                }
+                printf("spirv_code_test: small floats %u of %08x: %08x, not %08x\n", k,
+                       (unsigned)function_input, (unsigned)function_results[k], (unsigned)want[k]);
+                failures++;
+                return;
+            }
+        }
+    }
+}
+
 /* --- Whole modules --- */
 
 static void save(const char* folder, const char* name, const uint32_t* interfaces, uint32_t count,
@@ -1167,7 +1269,7 @@ static ir_value_t operand_of(uint32_t type, uint32_t number) {
     }
 }
 
-/* Those that go to what the caller has, or that a pass before leaves none of */
+/* Those that need a stage (test_shaders has them), or that a pass before leaves none of */
 static int is_elsewhere(uint32_t op) {
     switch (op) {
     case DXIL_IR_OP_Phi:
@@ -1210,7 +1312,6 @@ static void test_all(const char* folder) {
 #undef COUNT
     const uint32_t main_function = begin_module();
     static ir_syntax_node_t nodes[2];
-    uint32_t elsewhere = 0;
     uint32_t op;
     uint32_t i;
 
@@ -1218,15 +1319,7 @@ static void test_all(const char* folder) {
         const uint32_t arg_count = ir_op_operand_count(op);
         ir_value_t args[6];
 
-        if (op == DXIL_IR_OP_Phi) {
-            continue;
-        }
-        if (is_elsewhere(op)) {
-            ir_block_insert(block, &block->inst_list, op, 0);
-            elsewhere++;
-            continue;
-        }
-        if (is_left_out(op)) {
+        if (is_elsewhere(op) || is_left_out(op)) {
             continue;
         }
         for (i = 0; i < arg_count; i++) {
@@ -1237,14 +1330,8 @@ static void test_all(const char* folder) {
     nodes[0].type = DXIL_IR_NODE_BLOCK;
     nodes[0].data.block = block;
     nodes[1].type = DXIL_IR_NODE_RETURN;
-    written_elsewhere = 0;
     spirv_write_code(&writer, nodes, 2, &block, 1);
     spv_OpFunctionEnd(&module);
-    if (written_elsewhere != elsewhere) {
-        printf("spirv_code_test: %u instructions are the caller's, not %u\n", written_elsewhere,
-               elsewhere);
-        failures++;
-    }
     save(folder, "all_instructions", &writer.lane_variable, 1, main_function);
 }
 
@@ -1523,7 +1610,6 @@ static void test_images(const char* folder, int is_pixel) {
     nodes[0].type = DXIL_IR_NODE_BLOCK;
     nodes[0].data.block = block;
     nodes[1].type = DXIL_IR_NODE_RETURN;
-    written_elsewhere = 0;
     spirv_write_code(&writer, nodes, 2, &block, 1);
     spv_OpFunctionEnd(&module);
     for (i = module.gap; i < module.sec[SPV_SEC_CODE].n; i += module.sec[SPV_SEC_CODE].v[i] >> 16) {
@@ -1537,8 +1623,8 @@ static void test_images(const char* folder, int is_pixel) {
         printf("spirv_code_test: %u alphas of raw images, %u gathers of blue\n", alphas, gathers);
         failures++;
     }
-    if (written_elsewhere || count != 18) {
-        printf("spirv_code_test: %u accesses of images were not written\n", written_elsewhere);
+    if (count != 18) {
+        printf("spirv_code_test: %u images were tried\n", count);
         failures++;
     }
     save(folder, is_pixel ? "images_of_pixels" : "images", &writer.lane_variable, 1, main_function);
@@ -1551,6 +1637,7 @@ int main(int argc, char** argv) {
     test_values();
     test_memory();
     test_cubes();
+    test_small_floats();
     test_all(folder);
     test_loop(folder, 0);
     test_loop(folder, 1);

@@ -794,10 +794,12 @@ static uint32_t write_others(spirv_writer_t* writer, const ir_inst_t* inst, uint
     }
 }
 
-/* Of attributes, whose operands may be no values. (They are asked for one after another, so those
- * of the hardware's registers are among them too: none is left.) */
-static int is_callers(uint32_t op) {
-    return IN(op, GetScalarRegister, ReadTcsGenericOuputAttribute) || IN(op, GetScc, SetM0);
+/* Attributes, whose operands may be no values, and what a shader begins and ends with. (They are
+ * asked for one after another, so those of the hardware's registers are among them too: none is
+ * left by now.) */
+static int is_attribute(uint32_t op) {
+    return IN(op, GetScalarRegister, ReadTcsGenericOuputAttribute) || IN(op, GetScc, SetM0) ||
+           op == DXIL_IR_OP_Prologue || op == DXIL_IR_OP_Epilogue;
 }
 
 int spirv_write_inst(spirv_writer_t* writer, ir_inst_t* inst) {
@@ -845,8 +847,8 @@ int spirv_write_inst(spirv_writer_t* writer, ir_inst_t* inst) {
         return IN(op, ImageAtomicIAdd32, ImageAtomicCmpSwap32) ? spirv_write_memory(writer, inst)
                                                                : spirv_write_image(writer, inst);
     }
-    if (is_callers(op)) {
-        return 0;
+    if (is_attribute(op)) {
+        return spirv_write_attribute(writer, inst);
     }
     for (i = 0; i < inst->num_args && i < 5; i++) {
         x[i] = spirv_operand(writer, inst, i);

@@ -14,8 +14,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 34u; // 34: atomics on images of floats
-static constexpr u32 ShaderMetaVersion = 11u;   // 11: is_atomic_on_bits
+static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
+static constexpr u32 ShaderMetaVersion = 12u;   // 12: usage_bits
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -433,7 +433,9 @@ bool PipelineCache::OpenKept() {
 
     Shader::Profile cached_profile{};
     memcpy(&cached_profile, profile_data.data(), sizeof(cached_profile));
-    if (cached_profile != profile) {
+    // Its fields follow each other without gaps; behind the last there may be one
+    if (memcmp(&cached_profile, &profile,
+               offsetof(Shader::Profile, numbers_from_draw_start) + sizeof(bool)) != 0) {
         LOG_WARNING(Render,
                     "Pipeline cache isn't compatible with current system. Ignoring the cache");
         Storage::DataBase::Instance().Close();
@@ -522,29 +524,10 @@ template <typename Io, typename InfoT>
 static void InfoExtras(Io&& io, InfoT& info) {
     io(info.loads);
     io(info.stores);
-    io(info.readconst_types);
+    io(info.usage_bits);
     io(info.uses_patches);
-    io(info.has_storage_images);
-    io(info.has_discard);
-    io(info.has_image_gather);
-    io(info.has_image_query);
-    io(info.has_flatbuf);
-    io(info.uses_buffer_atomic_float_min_max);
-    io(info.uses_image_atomic_float_min_max);
-    io(info.uses_lane_id);
-    io(info.uses_shader_clock);
-    io(info.uses_group_quad);
-    io(info.uses_group_shuffle);
-    io(info.uses_group_ballot);
     io(info.shared_types);
-    io(info.uses_fp16);
-    io(info.uses_fp64);
-    io(info.uses_pack_10_11_11);
-    io(info.uses_unpack_10_11_11);
-    io(info.uses_buffer_int64_atomics);
-    io(info.uses_shared_int64_atomics);
-    io(info.stores_tess_level_outer);
-    io(info.stores_tess_level_inner);
+    io(info.has_flatbuf);
     io(info.translation_failed);
     io(info.fs_interpolation);
     io(info.gs_num_params);

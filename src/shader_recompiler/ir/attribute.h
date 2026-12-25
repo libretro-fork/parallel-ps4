@@ -102,28 +102,6 @@ constexpr size_t NumAttributes = static_cast<size_t>(Attribute::Max);
 constexpr size_t NumRenderTargets = 8;
 constexpr size_t NumParams = 32;
 
-constexpr bool IsPosition(Attribute attribute) noexcept {
-    return attribute >= Attribute::Position0 && attribute <= Attribute::Position3;
-}
-
-constexpr bool IsTessCoord(Attribute attribute) noexcept {
-    return attribute >= Attribute::TessellationEvaluationPointU &&
-           attribute <= Attribute::TessellationEvaluationPointV;
-}
-
-constexpr bool IsParam(Attribute attribute) noexcept {
-    return attribute >= Attribute::Param0 && attribute <= Attribute::Param31;
-}
-
-constexpr bool IsMrt(Attribute attribute) noexcept {
-    return attribute >= Attribute::RenderTarget0 && attribute <= Attribute::RenderTarget7;
-}
-
-constexpr bool IsBarycentricCoord(Attribute attribute) noexcept {
-    return attribute >= Attribute::BaryCoordNoPersp &&
-           attribute <= Attribute::BaryCoordSmoothSample;
-}
-
 [[nodiscard]] inline NameText NameOf(Attribute attribute) {
     return NameText{ir_attribute_name, static_cast<u32>(attribute)};
 }

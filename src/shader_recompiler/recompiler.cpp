@@ -531,28 +531,10 @@ static void CollectShaderInfo(IR::Program& program) {
     ir_collect_usage(IR::CBlocks(program.post_order_blocks),
                      static_cast<u32>(program.post_order_blocks.size()), &usage);
     const auto uses = [&usage](u32 bits) { return (usage.bits & bits) != 0; };
+    info.usage_bits |= usage.bits;
     info.uses_patches |= usage.patches;
     info.shared_types |= static_cast<IR::Type>(usage.shared_types);
-    info.stores_tess_level_outer |= uses(IR_USES_TESS_LEVEL_OUTER);
-    info.stores_tess_level_inner |= uses(IR_USES_TESS_LEVEL_INNER);
-    info.uses_shared_int64_atomics |= uses(IR_USES_SHARED_INT64_ATOMICS);
-    info.uses_fp16 |= uses(IR_USES_FP16);
-    info.uses_fp64 |= uses(IR_USES_FP64);
-    info.has_storage_images |= uses(IR_USES_STORAGE_IMAGES);
-    info.uses_group_quad |= uses(IR_USES_QUAD);
-    info.uses_group_shuffle |= uses(IR_USES_SHUFFLE);
-    info.uses_group_ballot |= uses(IR_USES_BALLOT);
-    info.has_discard |= uses(IR_USES_DISCARD);
     info.has_bitwise_xor |= uses(IR_USES_XOR);
-    info.has_image_gather |= uses(IR_USES_GATHER);
-    info.has_image_query |= uses(IR_USES_IMAGE_QUERY);
-    info.uses_image_atomic_float_min_max |= uses(IR_USES_IMAGE_FLOAT_MIN_MAX);
-    info.uses_buffer_atomic_float_min_max |= uses(IR_USES_BUFFER_FLOAT_MIN_MAX);
-    info.uses_buffer_int64_atomics |= uses(IR_USES_BUFFER_INT64_ATOMICS);
-    info.uses_lane_id |= uses(IR_USES_LANE_ID);
-    info.uses_shader_clock |= uses(IR_USES_CLOCK);
-    info.uses_pack_10_11_11 |= uses(IR_USES_PACK_10_11_11);
-    info.uses_unpack_10_11_11 |= uses(IR_USES_UNPACK_10_11_11);
 
     if (uses(IR_USES_FLAT_BUFFER) && !info.has_flatbuf) {
         info.buffers.push_back({
@@ -562,9 +544,7 @@ static void CollectShaderInfo(IR::Program& program) {
         info.has_flatbuf = true;
     }
     info.uses_dma = uses(IR_USES_GAME_MEMORY) && emu_settings_get_direct_memory_access_enabled();
-    info.readconst_types = Info::ReadConstType::None;
     if (info.uses_dma) {
-        info.readconst_types = Info::ReadConstType::Immediate | Info::ReadConstType::Dynamic;
         info.buffers.push_back({
             .used_types = IR::Type::U64,
             .buffer_type = BufferType::BdaPagetable,

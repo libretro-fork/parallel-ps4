@@ -1142,7 +1142,7 @@ static void test_inputs(void) {
         pixel.is_by_hand = (int)(next_random() & 1);
         pixel.reads_vertices = (int)(next_random() & 1);
         if ((number == 1 && is_flat) ||
-            (number == 2 && !is_flat && from != 2 && !pixel.reads_vertices)) {
+            (number == 2 && !is_flat && !is_default && from != 2 && !pixel.reads_vertices)) {
             continue; /* the emulator stops at these */
         }
         inputs[input] = (uint16_t)bits;
@@ -1176,6 +1176,8 @@ static void test_inputs(void) {
             want_input(input, component, 0);
             want_input(input, component, number + 1);
             primary = number ? GCN_QUALIFIER_PER_VERTEX : 0;
+        } else if (is_default && !is_flat) {
+            wanted.vector[to] = from == 2 ? bits_of(defaults[bits >> 7][component]) : 0;
         } else if (!pixel.reads_vertices) {
             want_input(input, component, 0);
             wanted.vector[to] = given(0, 0);

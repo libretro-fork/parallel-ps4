@@ -4,8 +4,7 @@
 #include "common/small_vector.h"
 
 #include "common/assert.h"
-#include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
-#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/backend/spirv/spirv_shader.h"
 #include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -14,8 +13,6 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
 namespace Vulkan {
-
-using Shader::Backend::SPIRV::AuxShaderType;
 
 static constexpr VkShaderStageFlagBits LogicalStageToStageBit[] = {
     VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -38,8 +35,28 @@ static VkPipelineShaderStageCreateInfo ShaderStage(VkShaderStageFlagBits stage_b
 }
 
 /// A module of the SPIR-V the shader recompiler made for a stage it adds
-static VkShaderModule AuxModule(const Common::HeapArray<u32>& code, const Instance& instance) {
+static VkShaderModule AuxModule(Common::Span<const u32> code, const Instance& instance) {
     return static_cast<VkShaderModule>(CompileSPV(code.data(), code.size(), instance.GetDevice()));
+}
+
+/// The shaders that stand in for the console's rectangles and quads (spirv_shader.h), kept for
+/// the pipeline cache: the hull shader if @hull is set, and the domain shader if @domain is
+static void MakePatchShaders(spv_module_t& spv, spirv_patch_shader hull_kind,
+                             const Shader::HwFragmentRuntimeInfo& fs, bool has_clip_distances,
+                             Common::HeapArray<u32>* hull, Common::HeapArray<u32>* domain) {
+    const auto make = [&](spirv_patch_shader which, Common::HeapArray<u32>& out) {
+        size_t count = 0;
+        const u32* const words = spirv_write_patch_shader(
+            &spv, which, reinterpret_cast<const uint16_t*>(fs.inputs.data()), fs.num_inputs,
+            has_clip_distances, &count);
+        out = Common::HeapArray<u32>(words, count);
+    };
+    if (hull) {
+        make(hull_kind, *hull);
+    }
+    if (domain) {
+        make(SPIRV_PATCH_DOMAIN, *domain);
+    }
 }
 
 /// Whether a blend factor reads the source alpha
@@ -226,51 +243,50 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     };
 
     Common::StaticVector<VkPipelineShaderStageCreateInfo, MaxShaderStages> shader_stages;
-    u32 stage = u32(Shader::SwStage::Vertex);
-    if (infos[stage]) {
-        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_VERTEX_BIT, modules[stage]));
+    const Shader::Info* const vs = infos[vs_stage];
+    const Shader::Info* const hs = infos[u32(Shader::SwStage::TessellationControl)];
+    const Shader::Info* const ds = infos[u32(Shader::SwStage::TessellationEval)];
+    const bool has_clip_distances =
+        vs &&
+        spirv_hands_on_clip_distances(&profile, static_cast<u32>(vs->sw_stage),
+                                      static_cast<u32>(vs->hw_stage), vs->stores.flags.data());
+    spv_module_t stand_ins;
+    spv_module_init(&stand_ins, spv_module_heap_grow, nullptr);
+    if ((is_rect_list || is_quad_list) && !preloading) {
+        MakePatchShaders(stand_ins,
+                         is_quad_list ? SPIRV_PATCH_QUAD_HULL : SPIRV_PATCH_RECTANGLE_HULL, fs_info,
+                         has_clip_distances, hs ? nullptr : &sdata.tcs, ds ? nullptr : &sdata.tes);
     }
-    stage = u32(Shader::SwStage::Geometry);
+    if (vs) {
+        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_VERTEX_BIT, modules[vs_stage]));
+    }
+    u32 stage = u32(Shader::SwStage::Geometry);
     if (infos[stage]) {
         shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_GEOMETRY_BIT, modules[stage]));
     }
-    stage = u32(Shader::SwStage::TessellationControl);
-    if (infos[stage]) {
+    if (hs || is_rect_list || is_quad_list) {
         shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, modules[stage]));
-    } else if (is_rect_list || is_quad_list) {
-        const AuxShaderType type =
-            is_quad_list ? AuxShaderType::QuadListTCS : AuxShaderType::RectListTCS;
-        if (!preloading) {
-            sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info);
-        }
-        shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, AuxModule(sdata.tcs, instance)));
+            ShaderStage(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
+                        hs ? modules[u32(Shader::SwStage::TessellationControl)]
+                           : AuxModule({sdata.tcs.data(), sdata.tcs.size()}, instance)));
     }
-    stage = u32(Shader::SwStage::TessellationEval);
-    if (infos[stage]) {
+    if (ds || is_rect_list || is_quad_list) {
         shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, modules[stage]));
-    } else if (is_rect_list || is_quad_list) {
-        if (!preloading) {
-            sdata.tes = Shader::Backend::SPIRV::EmitAuxilaryTessShader(
-                AuxShaderType::PassthroughTES, fs_info);
-        }
-        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-                                            AuxModule(sdata.tes, instance)));
+            ShaderStage(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
+                        ds ? modules[u32(Shader::SwStage::TessellationEval)]
+                           : AuxModule({sdata.tes.data(), sdata.tes.size()}, instance)));
     }
     stage = u32(Shader::SwStage::Fragment);
     if (infos[stage]) {
         shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_FRAGMENT_BIT, modules[stage]));
-    } else if (fs_info.clip_distance_emulation) {
-        if (!preloading) {
-            const Shader::HwVertexRuntimeInfo& vs =
-                runtime_infos[static_cast<u32>(Shader::SwStage::Vertex)].hw.vs;
-            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs.data());
-        }
+    } else if (has_clip_distances) {
+        // Made again rather than kept: the vertex shader says all there is to know
+        size_t count = 0;
+        const u32* const words = spirv_write_clip_shader(&stand_ins, &count);
         shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_FRAGMENT_BIT, AuxModule(sdata.fragment, instance)));
+            ShaderStage(VK_SHADER_STAGE_FRAGMENT_BIT, AuxModule({words, count}, instance)));
     }
+    spv_module_free(&stand_ins);
 
     const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,

@@ -233,6 +233,18 @@ static void set_qualifiers(const gcn_pixel_stage_t* pixel, uint32_t input, uint3
     pixel->input_qualifiers[input][0] = (uint8_t)primary;
 }
 
+/* No vertex shader gives an input that has a default, unless it is flat as well: it is 0, 0, 0, 0,
+ * or 0, 0, 0, 1, or 1, 1, 1, 0, or 1, 1, 1, 1 */
+static int is_by_default(uint32_t described) {
+    return (described & (GCN_INPUT_IS_DEFAULT | GCN_INPUT_IS_FLAT)) == GCN_INPUT_IS_DEFAULT;
+}
+
+static ir_value_t default_value(uint32_t described, uint32_t component) {
+    const uint32_t value = GCN_INPUT_DEFAULT_VALUE(described);
+
+    return float_value((component == 3 ? value & 1 : value >> 1) ? 0x3F800000u : 0);
+}
+
 /* The way of an input from the first vertex to another, times the operand, added to @start */
 static void add_way(const gcn_translator_t* translator, const gcn_inst_t* inst, uint32_t input,
                     uint32_t component, uint32_t vertex, ir_value_t* start) {
@@ -255,13 +267,9 @@ static void interpolate(const gcn_translator_t* translator, const gcn_inst_t* in
     const uint32_t described = pixel->inputs[input];
     const int is_second = inst->opcode == GCN_V_INTERP_P2_F32;
 
-    if ((described & GCN_INPUT_IS_DEFAULT) && !(described & GCN_INPUT_IS_FLAT)) {
-        /* No vertex shader gives it: 0, 0, 0, 0, or 0, 0, 0, 1, or 1, 1, 1, 0, or 1, 1, 1, 1 */
-        const uint32_t value = GCN_INPUT_DEFAULT_VALUE(described);
-        const uint32_t is_one = component == 3 ? value & 1 : value >> 1;
-
+    if (is_by_default(described)) {
         if (is_second) {
-            gcn_store(translator, &inst->dst[0], float_value(is_one ? 0x3F800000u : 0));
+            gcn_store(translator, &inst->dst[0], default_value(described, component));
         }
         return;
     }
@@ -301,6 +309,11 @@ static void read_vertex(const gcn_translator_t* translator, const gcn_inst_t* in
     const uint32_t described = pixel->inputs[input];
     ir_value_t value;
 
+    if (which <= 2 && is_by_default(described)) {
+        gcn_store(translator, &inst->dst[0],
+                  which == 2 ? default_value(described, component) : float_value(0));
+        return;
+    }
     if (which > 2 || (!(described & GCN_INPUT_IS_FLAT) && which != 2 && !pixel->reads_vertices)) {
         char message[48];
 

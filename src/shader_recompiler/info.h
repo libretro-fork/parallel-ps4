@@ -145,21 +145,11 @@ struct Info : InfoPersistent {
             flags[Index(attrib)] |= (1 << comp);
         }
 
-        u32 NumComponents(IR::Attribute attrib) const {
-            return 4;
-        }
-
         static size_t Index(IR::Attribute attrib) {
             return static_cast<size_t>(attrib);
         }
 
         std::array<u8, IR::NumAttributes> flags;
-    };
-
-    enum class ReadConstType {
-        None = 0,
-        Immediate = 1 << 0,
-        Dynamic = 1 << 1,
     };
 
     struct Interpolation {
@@ -177,32 +167,13 @@ struct Info : InfoPersistent {
     AttributeFlags loads{};
     AttributeFlags stores{};
 
-    ReadConstType readconst_types{};
     u32 gs_num_params{}; ///< A geometry shader's, by its copy shader
     u32 uses_patches{};
 
     VAddr pgm_base;
-    bool has_storage_images{};
-    bool has_discard{};
-    bool has_image_gather{};
-    bool has_image_query{};
-    bool has_flatbuf{};
-    bool uses_buffer_atomic_float_min_max{};
-    bool uses_image_atomic_float_min_max{};
-    bool uses_lane_id{};
-    bool uses_shader_clock{};
-    bool uses_group_quad{};
-    bool uses_group_shuffle{};
-    bool uses_group_ballot{};
+    u32 usage_bits{}; ///< IR_USES_* (passes/resources.h)
     IR::Type shared_types{};
-    bool uses_fp16{};
-    bool uses_fp64{};
-    bool uses_pack_10_11_11{};
-    bool uses_unpack_10_11_11{};
-    bool uses_buffer_int64_atomics{};
-    bool uses_shared_int64_atomics{};
-    bool stores_tess_level_outer{};
-    bool stores_tess_level_inner{};
+    bool has_flatbuf{};
     bool translation_failed{};
 
     std::array<Interpolation, IR::NumParams> fs_interpolation{};
@@ -294,7 +265,11 @@ struct Info : InfoPersistent {
 
     void AddBindings(Backend::Bindings& bnd) const {
         bnd.buffer += buffers.size();
-        bnd.unified += buffers.size() + images.size() + samplers.size();
+        bnd.unified += buffers.size() + samplers.size();
+        for (const ImageResource& image : images) {
+            // One for each level where a shader that writes them picks one by a number
+            bnd.unified += image.NumBindings(*this);
+        }
     }
 
     void RefreshFlatBuf() {
@@ -346,6 +321,5 @@ struct Info : InfoPersistent {
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
-DECLARE_ENUM_FLAG_OPERATORS(Info::ReadConstType);
 
 } // namespace Shader

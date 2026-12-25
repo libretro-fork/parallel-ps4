@@ -6,6 +6,7 @@
 #include <compat/intrinsics.h>
 
 #include "common/c_bridge.h"
+#include "shader_recompiler/ir/ir_names.h"
 
 /* The most passes one run of a shader may make, over all the loops it is counted in. A game's
  * loop often ends on a value read from memory; fed stale data it can go round billions of times,
@@ -163,7 +164,7 @@ static void write_block(spirv_writer_t* writer, ir_block_t* block) {
         if (inst->op == DXIL_IR_OP_Phi) {
             write_phi(writer, inst);
         } else if (!spirv_write_inst(writer, inst)) {
-            writer->write_other(writer, inst);
+            c_unreachable(__FILE__, __LINE__, "write_block", ir_op_name(inst->op));
         }
     }
     block->block_last_label = writer->last_label;
@@ -259,5 +260,4 @@ void spirv_write_code(spirv_writer_t* writer, const ir_syntax_node_t* nodes, uin
         is_in_block = node->type == DXIL_IR_NODE_BLOCK;
     }
     spv_module_patch_phis(spv, finish_phi, writer);
-    ir_scratch_reset(pool);
 }
