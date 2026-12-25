@@ -1,19 +1,23 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <bit>
 #include <ranges>
 
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
 
+#include "common/arch.h"
 #include "common/backing_lend.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
+#include "common/signal_context.h"
 #include "common/string_util.h"
 #include "common/thread_name.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "core/signals.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
@@ -30,12 +34,16 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
+#if defined(__aarch64__) && defined(__linux__)
+#include <ucontext.h>
+#endif
+
 namespace Vulkan {
 
 // What the compiler thread is handed, and gives back. Made when a draw finds something
 // missing, which is when a compile would have allocated anyway.
 enum class PipelineCache::JobKind : u8 {
-    Discover,    // a shader not seen before: its walker (Shader::GuestSnapshot)
+    Discover,    // a shader not seen before: its walker (gcn_snapshot_t)
     Program,     // its translation, permutation 0
     Permutation, // another permutation of a translated shader
     Check,       // a permutation the cache gave, translated again to be compared
@@ -73,32 +81,33 @@ struct PipelineCache::CompileJob {
     bool code_changed{};
 
     // What the translation reads of the game's memory, taken at the draw (CaptureSnapshot)
-    Shader::GuestSnapshot snapshot{};
+    gcn_snapshot_t snapshot{};
     std::vector<u32> snap_flat;
     Shader::Gcn::FetchShaderData snap_fetch{};
-    Common::SmallVector<Shader::SnapshotRead, 40> snap_reads; // attributes and the tess V#
-    Shader::TessellationDataConstantBuffer snap_tess{};
+    Common::SmallVector<gcn_snapshot_read_t, 40> snap_reads; // attributes and the tess V#
+    gcn_tess_constants_t snap_tess{};
     /// The walker the snapshot was taken with (shared, so lent): a translation that makes another
     /// (it should not) was made from a flat buffer of another layout, and is not used
     const srt_walker_t* snap_walker{};
     bool stale{};
-    /// Discover: the translation went on to the end (GuestSnapshot::finished), and the job has
+    /// Discover: the translation went on to the end (gcn_snapshot_t::finished), and the job has
     /// made the program as a Program job does
     bool finished{};
     /// Discover: it found where the tessellation constants are, and stopped for their values
-    /// (GuestSnapshot::tess_wanted)
+    /// (gcn_snapshot_t::tess_wanted)
     bool tess_wanted{};
     u64 hash{};
     size_t perm_idx{};
     Shader::RuntimeInfo runtime{};
-    Shader::Backend::Bindings start{};
+    gcn_bindings_t start{};
 
     // Program: the translated program. Permutation: the module.
     /// Owned by the job until filed
     Program* program{};
     ShaderModuleHandle module{};
 
-    // Check: what the cache kept, and what the translation made
+    // Check: what the cache kept, and what the translation made (in fresh, where Permutation has
+    // its description, too large for the stack)
     const srt_walker_t* kept_walker{};
     u32 kept_flatbuf_dw{};
     u32 kept_resources[4]{};
@@ -108,7 +117,7 @@ struct PipelineCache::CompileJob {
 
     // Graphics: the key, and copies of the stages as the draw had them, with the vertex
     // buffers' V#s
-    Shader::GuestSnapshot stage_snapshots[MaxShaderStages]{};
+    gcn_snapshot_t stage_snapshots[MaxShaderStages]{};
     GraphicsPipelineKey key{};
     u64 key_hash{};
     Shader::Info stage_infos[MaxShaderStages]{};
@@ -134,7 +143,6 @@ struct PipelineCache::CompileJob {
 };
 
 using Shader::HwStage;
-using Shader::Output;
 using Shader::SwStage;
 
 constexpr static u32 SpirvVersion1_6 = 0x00010600U;
@@ -145,63 +153,87 @@ constexpr static VkDescriptorPoolSize DescriptorHeapSizes[] = {
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
 };
 
-static u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsOutputControl& ctl) {
+static u32 MapOutputs(u8 (*outputs)[4], const AmdGpu::VsOutputControl& ctl) {
     u32 num_outputs = 0;
 
     if (ctl.vs_out_misc_enable) {
-        Shader::OutputMap& misc_vec = outputs[num_outputs++];
-        misc_vec[0] = ctl.use_vtx_point_size ? Output::PointSize : Output::None;
+        u8* const misc_vec = outputs[num_outputs++];
+        misc_vec[0] = ctl.use_vtx_point_size ? IR_OUTPUT_POINT_SIZE : IR_OUTPUT_NONE;
         misc_vec[1] = ctl.use_vtx_edge_flag
-                          ? Output::EdgeFlag
-                          : (ctl.use_vtx_gs_cut_flag ? Output::GsCutFlag : Output::None);
+                          ? IR_OUTPUT_EDGE_FLAG
+                          : (ctl.use_vtx_gs_cut_flag ? IR_OUTPUT_GS_CUT_FLAG : IR_OUTPUT_NONE);
         misc_vec[2] =
             ctl.use_vtx_kill_flag
-                ? Output::KillFlag
-                : (ctl.use_vtx_render_target_idx ? Output::RenderTargetIndex : Output::None);
-        misc_vec[3] = ctl.use_vtx_viewport_idx ? Output::ViewportIndex : Output::None;
+                ? IR_OUTPUT_KILL_FLAG
+                : (ctl.use_vtx_render_target_idx ? IR_OUTPUT_RENDER_TARGET_INDEX : IR_OUTPUT_NONE);
+        misc_vec[3] = ctl.use_vtx_viewport_idx ? IR_OUTPUT_VIEWPORT_INDEX : IR_OUTPUT_NONE;
     }
 
-    if (ctl.vs_out_ccdist0_enable) {
-        Shader::OutputMap& ccdist0 = outputs[num_outputs++];
-        ccdist0[0] = ctl.IsClipDistEnabled(0)
-                         ? Output::ClipDist0
-                         : (ctl.IsCullDistEnabled(0) ? Output::CullDist0 : Output::None);
-        ccdist0[1] = ctl.IsClipDistEnabled(1)
-                         ? Output::ClipDist1
-                         : (ctl.IsCullDistEnabled(1) ? Output::CullDist1 : Output::None);
-        ccdist0[2] = ctl.IsClipDistEnabled(2)
-                         ? Output::ClipDist2
-                         : (ctl.IsCullDistEnabled(2) ? Output::CullDist2 : Output::None);
-        ccdist0[3] = ctl.IsClipDistEnabled(3)
-                         ? Output::ClipDist3
-                         : (ctl.IsCullDistEnabled(3) ? Output::CullDist3 : Output::None);
-    }
-
-    if (ctl.vs_out_ccdist1_enable) {
-        Shader::OutputMap& ccdist1 = outputs[num_outputs++];
-        ccdist1[0] = ctl.IsClipDistEnabled(4)
-                         ? Output::ClipDist4
-                         : (ctl.IsCullDistEnabled(4) ? Output::CullDist4 : Output::None);
-        ccdist1[1] = ctl.IsClipDistEnabled(5)
-                         ? Output::ClipDist5
-                         : (ctl.IsCullDistEnabled(5) ? Output::CullDist5 : Output::None);
-        ccdist1[2] = ctl.IsClipDistEnabled(6)
-                         ? Output::ClipDist6
-                         : (ctl.IsCullDistEnabled(6) ? Output::CullDist6 : Output::None);
-        ccdist1[3] = ctl.IsClipDistEnabled(7)
-                         ? Output::ClipDist7
-                         : (ctl.IsCullDistEnabled(7) ? Output::CullDist7 : Output::None);
+    // Then two of clip and cull distances
+    const bool has_distances[] = {ctl.vs_out_ccdist0_enable != 0, ctl.vs_out_ccdist1_enable != 0};
+    for (u32 i = 0; i < 8; ++i) {
+        if (!has_distances[i / 4]) {
+            continue;
+        }
+        outputs[num_outputs][i % 4] = ctl.IsClipDistEnabled(i)   ? IR_OUTPUT_CLIP_DISTANCE_0 + i
+                                      : ctl.IsCullDistEnabled(i) ? IR_OUTPUT_CULL_DISTANCE_0 + i
+                                                                 : IR_OUTPUT_NONE;
+        num_outputs += i % 4 == 3;
     }
 
     return num_outputs;
 }
 
+#if defined(ARCH_X86_64) || defined(__linux__)
+/// A read of an SRT walker's that faulted (srt_walker.h)
+static bool WalkerFault(void* context, void* fault_address) {
+    void* const code = Common::GetRip(context);
+    srt_fault_t fault;
+    const srt_fault_action action = srt_shared_walkers_fault(code, &fault);
+    if (action == SRT_FAULT_REFUSED) {
+        return false;
+    }
+#ifdef ARCH_X86_64
+    if (action == SRT_FAULT_SKIP) {
+        Common::SkipRead(context,
+                         fault.target == SRT_FAULT_RDI   ? Common::WalkerRegister::Rdi
+                         : fault.target == SRT_FAULT_R10 ? Common::WalkerRegister::R10
+                                                         : Common::WalkerRegister::Xmm0,
+                         fault.length);
+    }
+    if (fault.is_first || action == SRT_FAULT_CHANGED) {
+        LOG_WARNING(Render_Recompiler, "SRT walker at %p: a bad pointer (%p) reads as 0%s", code,
+                    fault_address, action == SRT_FAULT_CHANGED ? " from now on" : "");
+    }
+#else
+    auto& machine = static_cast<ucontext_t*>(context)->uc_mcontext;
+    machine.regs[0] = 0;
+    machine.pc = machine.regs[30];
+#endif
+    return true;
+}
+#endif
+
+static void HandleWalkerFaults() {
+    srt_shared_walkers_setup([] {
+#if defined(ARCH_X86_64) || defined(__linux__)
+        // Called after the memory invalidation handler
+        Core::Signals::Instance()->RegisterAccessViolationHandler(WalkerFault, 1);
+#endif
+    });
+}
+
+/// gcn_pools_t::read_game
+static void ReadGame(uint64_t address, void* out, size_t size) {
+    Core::Memory::Instance()->CopySparseMemory(address, static_cast<u8*>(out), size);
+}
+
 /// What every stage's runtime info takes from its program's registers
 static void BuildCommon(Shader::RuntimeInfo& info, const AmdGpu::ShaderProgram& program) {
-    info.props.fp_denorm_mode32 = program.settings.fp_denorm_mode32;
-    info.props.fp_denorm_mode16_64 = program.settings.fp_denorm_mode64;
-    info.props.fp_round_mode32 = program.settings.fp_round_mode32;
-    info.props.fp_round_mode16_64 = program.settings.fp_round_mode64;
+    info.props.fp_denorm_mode32 = u8(program.settings.fp_denorm_mode32);
+    info.props.fp_denorm_mode16_64 = u8(program.settings.fp_denorm_mode64);
+    info.props.fp_round_mode32 = u8(program.settings.fp_round_mode32);
+    info.props.fp_round_mode16_64 = u8(program.settings.fp_round_mode64);
     info.props.num_allocated_vgprs = program.NumVgprs();
     info.props.num_user_data = program.settings.num_user_regs;
     info.props.num_input_vgprs = program.settings.vgpr_comp_cnt;
@@ -230,9 +262,9 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     switch (stage) {
     case HwStage::Local: {
         BuildCommon(info, regs.ls_program);
-        Shader::TessellationDataConstantBuffer tess_constants{};
+        gcn_tess_constants_t tess_constants{};
         const Shader::Info* hull_info = infos[u32(SwStage::TessellationControl)];
-        hull_info->ReadTessConstantBuffer(tess_constants);
+        hull_info->ReadTessConstants(tess_constants);
         info.hw.ls.ls_stride = tess_constants.ls_stride;
         break;
     }
@@ -250,22 +282,22 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.hw.gs.num_invocations =
             regs.vgt_gs_instance_cnt.IsEnabled() ? regs.vgt_gs_instance_cnt.count : 1;
         if (regs.stage_enable.raw == AmdGpu::ShaderStageEnable::LsHsEsGs) {
-            info.hw.gs.in_primitive = TessellatedPrimitive(regs.tess_config.topology);
+            info.hw.gs.in_primitive = u32(TessellatedPrimitive(regs.tess_config.topology));
         } else {
-            info.hw.gs.in_primitive = regs.primitive_type;
+            info.hw.gs.in_primitive = u32(regs.primitive_type);
         }
-        for (u32 stream_id = 0; stream_id < Shader::GsMaxOutputStreams; ++stream_id) {
+        for (u32 stream_id = 0; stream_id < GCN_GEOMETRY_STREAMS; ++stream_id) {
             info.hw.gs.out_primitive[stream_id] =
-                regs.vgt_gs_out_prim_type.GetPrimitiveType(stream_id);
+                u32(regs.vgt_gs_out_prim_type.GetPrimitiveType(stream_id));
         }
         info.hw.gs.in_vertex_data_size = regs.vgt_esgs_ring_itemsize;
         info.hw.gs.out_vertex_data_size = regs.vgt_gs_vert_itemsize[0];
-        info.hw.gs.mode = regs.vgt_gs_mode.mode;
+        info.hw.gs.gs_scenario = u32(regs.vgt_gs_mode.mode);
         const Shader::ShaderParams params_vc = AmdGpu::GetParams(regs.vs_program);
-        info.hw.gs.vs_copy = params_vc.code;
-        info.hw.gs.vs_copy_hash = params_vc.hash;
-        DumpShader(info.hw.gs.vs_copy, info.hw.gs.vs_copy_hash, Shader::HwStage::Vertex, 0,
-                   "copy.bin");
+        info.hw.gs.copy_code = params_vc.code.data();
+        info.hw.gs.copy_word_count = params_vc.code.size();
+        info.hw.gs.copy_hash = params_vc.hash;
+        DumpShader(params_vc.code, params_vc.hash, Shader::HwStage::Vertex, 0, "copy.bin");
         break;
     }
     case HwStage::Vertex: {
@@ -286,8 +318,8 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     }
     case HwStage::Fragment: {
         BuildCommon(info, regs.ps_program);
-        info.hw.fs.en_flags = regs.ps_input_ena;
-        info.hw.fs.addr_flags = regs.ps_input_addr;
+        info.hw.fs.enabled_registers = std::bit_cast<u32>(regs.ps_input_ena);
+        info.hw.fs.addressed_registers = std::bit_cast<u32>(regs.ps_input_addr);
         info.hw.fs.num_inputs = regs.num_interp;
         info.hw.fs.front_face_all_bits = regs.barycentric_control.front_face_all_bits;
         info.hw.fs.depth_before_shader = regs.depth_shader_control.depth_before_shader;
@@ -295,7 +327,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             regs.ps_input_addr.sample_coverage_ena && regs.ps_input_ena.sample_coverage_ena
                 ? regs.aa_config.NumSamples()
                 : 1;
-        info.hw.fs.z_export_format = regs.z_export_format;
+        info.hw.fs.z_export_format = u8(regs.z_export_format);
         u8 stencil_ref_export_enable = regs.depth_shader_control.stencil_op_val_export_enable |
                                        regs.depth_shader_control.stencil_test_val_export_enable;
         info.hw.fs.mrtz_mask = regs.depth_shader_control.z_export_enable |
@@ -330,15 +362,13 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             info.hw.fs.dual_source_blending = false;
         }
         for (u32 i = 0; i < regs.num_interp; i++) {
-            info.hw.fs.inputs[i] = {
-                .param_index = u16(regs.ps_inputs[i].input_offset),
-                .is_default = u16(regs.ps_inputs[i].use_default),
-                .is_flat = u16(regs.ps_inputs[i].flat_shade),
-                .default_value = u16(regs.ps_inputs[i].default_value),
-            };
+            const AmdGpu::PsInputControl& input = regs.ps_inputs[i];
+            info.hw.fs.inputs[i] = GCN_MAKE_INPUT(input.input_offset, input.use_default,
+                                                  input.flat_shade, input.default_value);
         }
         for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {
-            info.hw.fs.color_buffers[i] = graphics_key.color_buffers[i];
+            info.hw.fs.color_buffers[i] =
+                std::bit_cast<gcn_target_info_t>(graphics_key.color_buffers[i]);
         }
         // Lowered user clip planes ride the same emulation path as guest-exported distances, so
         // the fragment side arms whenever the hardware vertex stage lowers them, keeping its input
@@ -357,15 +387,17 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
         info.props.num_user_data = cs_pgm.settings.num_user_regs;
         info.props.num_allocated_vgprs = cs_pgm.settings.num_vgprs * 4;
-        info.props.fp_denorm_mode32 = cs_pgm.settings.fp_denorm_mode32;
-        info.props.fp_denorm_mode16_64 = cs_pgm.settings.fp_denorm_mode64;
-        info.props.fp_round_mode32 = cs_pgm.settings.fp_round_mode32;
-        info.props.fp_round_mode16_64 = cs_pgm.settings.fp_round_mode64;
+        info.props.fp_denorm_mode32 = u8(cs_pgm.settings.fp_denorm_mode32);
+        info.props.fp_denorm_mode16_64 = u8(cs_pgm.settings.fp_denorm_mode64);
+        info.props.fp_round_mode32 = u8(cs_pgm.settings.fp_round_mode32);
+        info.props.fp_round_mode16_64 = u8(cs_pgm.settings.fp_round_mode64);
         info.props.dx10_clamp = cs_pgm.settings.dx10_clamp;
-        info.hw.cs.workgroup_size = {cs_pgm.num_thread_x.full, cs_pgm.num_thread_y.full,
-                                     cs_pgm.num_thread_z.full};
-        info.hw.cs.tgid_enable = {cs_pgm.IsTgidEnabled(0), cs_pgm.IsTgidEnabled(1),
-                                  cs_pgm.IsTgidEnabled(2)};
+        info.hw.cs.workgroup_size[0] = cs_pgm.num_thread_x.full;
+        info.hw.cs.workgroup_size[1] = cs_pgm.num_thread_y.full;
+        info.hw.cs.workgroup_size[2] = cs_pgm.num_thread_z.full;
+        for (u32 i = 0; i < 3; ++i) {
+            info.hw.cs.tgid_enable[i] = cs_pgm.IsTgidEnabled(i);
+        }
         info.hw.cs.shared_memory_size = cs_pgm.SharedMemSize();
         break;
     }
@@ -386,14 +418,14 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     case SwStage::TessellationControl: {
         info.sw.tcs.num_input_control_points = regs.ls_hs_config.hs_input_control_points;
         info.sw.tcs.num_threads = regs.ls_hs_config.hs_output_control_points;
-        info.sw.tcs.tess_type = regs.tess_config.type;
+        info.sw.tcs.tess_type = u32(regs.tess_config.type);
         info.sw.tcs.offchip_lds_enable = regs.hs_program.settings.oc_lds_en;
         break;
     }
     case SwStage::TessellationEval: {
-        info.sw.tes.tess_type = regs.tess_config.type;
-        info.sw.tes.tess_topology = regs.tess_config.topology;
-        info.sw.tes.tess_partitioning = regs.tess_config.partitioning;
+        info.sw.tes.tess_type = u32(regs.tess_config.type);
+        info.sw.tes.tess_topology = u32(regs.tess_config.topology);
+        info.sw.tes.tess_partitioning = u32(regs.tess_config.partitioning);
         break;
     }
     default:
@@ -498,7 +530,8 @@ PipelineCache::PipelineCache(const ShaderFrontDevice& device, const Shader::Prof
 }
 
 void PipelineCache::StartFront() {
-    Shader::HandleWalkerFaults();
+    HandleWalkerFaults();
+    gcn_pools_init(&pools, ReadGame);
     // Sized for a large game's shaders and pipelines, so they seldom grow mid-game
     ptr_table_init(&program_cache, 4096);
     ptr_table_init(&compute_pipelines, 1024);
@@ -548,6 +581,7 @@ PipelineCache::~PipelineCache() {
     stop_thread_request(&compiler);
     retro_eventcount_notify(&compile_jobs_ec);
     stop_thread_join(&compiler);
+    gcn_pools_free(&pools);
     for (mpsc_stack_node_t* node = mpsc_stack_drain(&compile_results); node;) {
         CompileJob* job = reinterpret_cast<CompileJob*>(node);
         node = node->next;
@@ -797,13 +831,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 }
                 job->has_stage[stage] = true;
                 job->stage_infos[stage] = *infos[stage];
-                const std::span<const u32> ud = infos[stage]->user_data;
-                const size_t ud_count = ud.size() < Shader::ShaderParams::NumShaderUserData
-                                            ? ud.size()
-                                            : Shader::ShaderParams::NumShaderUserData;
-                memcpy(job->stage_user_data[stage], ud.data(), ud_count * sizeof(u32));
-                job->stage_infos[stage].user_data =
-                    std::span<const u32>{job->stage_user_data[stage], ud.size()};
+                memcpy(job->stage_user_data[stage], infos[stage]->user_data,
+                       infos[stage]->user_data_count * sizeof(u32));
+                job->stage_infos[stage].user_data = job->stage_user_data[stage];
                 job->runtimes[stage] = runtime_infos[stage];
                 job->modules[stage] = modules[stage];
             }
@@ -817,17 +847,18 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 if (!infos[stage]) {
                     continue;
                 }
-                Shader::GuestSnapshot& snap = job->stage_snapshots[stage];
+                gcn_snapshot_t& snap = job->stage_snapshots[stage];
                 if (infos[stage]->sw_stage == Shader::SwStage::Vertex && job->has_fetch) {
                     for (const Shader::Gcn::VertexAttribute& attrib : job->fetch.Attributes()) {
-                        job->snap_reads.push_back({attrib.sgpr_base, attrib.dword_offset,
-                                                   infos[stage]->ReadUdReg<std::array<u32, 4>>(
-                                                       attrib.sgpr_base, attrib.dword_offset)});
+                        job->snap_reads.push_back(
+                            infos[stage]->ReadSharp(attrib.sgpr_base, attrib.dword_offset));
                     }
                     snap.fetch = &job->fetch;
-                    snap.reads = {job->snap_reads.data(), job->snap_reads.size()};
+                    snap.reads = job->snap_reads.data();
+                    snap.read_count = job->snap_reads.size();
                 }
-                snap.flat = job->stage_infos[stage].flattened_ud_buf;
+                snap.flat = job->stage_infos[stage].flat;
+                snap.flat_count = job->stage_infos[stage].flat_count;
                 job->stage_infos[stage].snapshot = &snap;
             }
             pending_pipelines[num_pending_pipelines++] = pipeline_hash;
@@ -974,9 +1005,9 @@ bool PipelineCache::RefreshGraphicsKey() {
         const Shader::Info* fs_info = infos[static_cast<u32>(Shader::SwStage::Fragment)];
         const bool per_sample =
             regs.ps_input_addr.persp_sample_ena || regs.ps_input_addr.linear_sample_ena ||
-            (fs_info && (fs_info->loads.Get(Shader::IR::Attribute::SampleIndex) ||
-                         fs_info->loads.Get(Shader::IR::Attribute::BaryCoordNoPerspSample) ||
-                         fs_info->loads.Get(Shader::IR::Attribute::BaryCoordSmoothSample)));
+            (fs_info && (fs_info->loads[IR_ATTRIBUTE_SAMPLE_INDEX] ||
+                         fs_info->loads[IR_ATTRIBUTE_BARYCENTRIC_NO_PERSPECTIVE + 2] ||
+                         fs_info->loads[IR_ATTRIBUTE_BARYCENTRIC_SMOOTH + 2]));
         if (!all_color_samples_same && !front.mixed_any_samples ||
             all_color_samples_same && depth_mismatch &&
                 (!front.mixed_depth_samples || (per_sample && color_samples < key.depth_samples))) {
@@ -1002,7 +1033,7 @@ bool PipelineCache::RefreshGraphicsStages() {
     GraphicsPipelineKey& key = graphics_key;
     fetch_shader = nullptr;
 
-    Shader::Backend::Bindings binding{};
+    gcn_bindings_t binding{};
 
     for (u32 i = 0; i < MaxShaderStages; ++i) {
         infos[i] = nullptr;
@@ -1109,7 +1140,7 @@ bool PipelineCache::RefreshGraphicsStages() {
 }
 
 bool PipelineCache::RefreshComputeKey() {
-    Shader::Backend::Bindings binding{};
+    gcn_bindings_t binding{};
     const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
     const Shader::ShaderParams cs_params = AmdGpu::GetParams(cs_pgm);
     const Result result = GetProgram(HwStage::Compute, SwStage::Compute, cs_params, binding);
@@ -1122,21 +1153,21 @@ bool PipelineCache::RefreshComputeKey() {
 ShaderModuleHandle PipelineCache::CompileModule(Shader::Info& info,
                                                 Shader::RuntimeInfo& runtime_info,
                                                 const std::span<const u32>& code, size_t perm_idx,
-                                                Shader::Backend::Bindings& binding) {
+                                                gcn_bindings_t& binding) {
     LOG_INFO(Render_Vulkan, "Compiling %s shader 0x%" PRIx64 " %s", Shader::NameOf(info.hw_stage),
              info.pgm_hash, perm_idx != 0 ? "(permutation)" : "");
     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
 
-    const Shader::IR::Program ir_program =
-        Shader::TranslateProgram(code, pools, info, runtime_info, profile);
+    gcn_program_t ir_program;
+    gcn_translate_program(&ir_program, &pools, code.data(), code.size(), &info, &runtime_info,
+                          &profile);
     return ModuleFromProgram(info, runtime_info, ir_program, perm_idx, binding);
 }
 
 ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
                                                     Shader::RuntimeInfo& runtime_info,
-                                                    const Shader::IR::Program& ir_program,
-                                                    size_t perm_idx,
-                                                    Shader::Backend::Bindings& binding) {
+                                                    const gcn_program_t& ir_program,
+                                                    size_t perm_idx, gcn_bindings_t& binding) {
     if (front.module_from_program) {
         // Another renderer's binary: all its own
         const ShaderModuleHandle made =
@@ -1150,8 +1181,10 @@ ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
         }
         return made;
     }
-    const Common::Span<const u32> spv =
-        Shader::Backend::SPIRV::EmitSPIRV(pools.spv, profile, runtime_info, ir_program, binding);
+    size_t spv_count = 0;
+    const u32* const spv_words =
+        gcn_emit_spirv(&pools.spv, &profile, &runtime_info, &ir_program, &binding, &spv_count);
+    const Common::Span<const u32> spv{spv_words, spv_count};
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
 
     ShaderModuleHandle module;
@@ -1180,8 +1213,8 @@ ShaderModuleHandle PipelineCache::ModuleFromProgram(Shader::Info& info,
 }
 
 /// The drawing thread's half of a translation: what it will read of the game's memory, read
-/// now, at the draw (Shader::GuestSnapshot). @info is the shader's description with this
-/// draw's user data, its flat buffer refreshed (RefreshFlatBuf).
+/// now, at the draw (gcn_snapshot_t). @info is the shader's description with this
+/// draw's user data, its flat buffer refreshed (gcn_info_refresh).
 bool PipelineCache::CodeUnchanged(const CompileJob& job) {
     if (job.code_static) {
         return true;
@@ -1193,35 +1226,34 @@ bool PipelineCache::CodeUnchanged(const CompileJob& job) {
 }
 
 void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
-    job.snap_flat = info.flattened_ud_buf;
+    job.snap_flat.assign(info.flat, info.flat + info.flat_count);
     job.snap_walker = info.walker;
     // Parsed into the job, which has to keep it
     DEBUG_ASSERT(!info.snapshot);
     const auto* const fetch = Shader::Gcn::FindFetchShader(info, job.snap_fetch);
     if (fetch) {
         for (const Shader::Gcn::VertexAttribute& attrib : fetch->Attributes()) {
-            job.snap_reads.push_back(
-                {attrib.sgpr_base, attrib.dword_offset,
-                 info.ReadUdReg<std::array<u32, 4>>(attrib.sgpr_base, attrib.dword_offset)});
+            job.snap_reads.push_back(info.ReadSharp(attrib.sgpr_base, attrib.dword_offset));
         }
     }
     job.snapshot.fetch = fetch;
     if (info.tess_consts_dword_offset >= 0) {
-        const u32 ptr = static_cast<u32>(info.tess_consts_ptr_base);
-        const u32 offset = static_cast<u32>(info.tess_consts_dword_offset);
-        job.snap_reads.push_back({ptr, offset, info.ReadUdReg<std::array<u32, 4>>(ptr, offset)});
-        info.ReadTessConstantBuffer(job.snap_tess);
+        job.snap_reads.push_back(info.ReadSharp(info.tess_consts_ptr_base,
+                                                static_cast<u32>(info.tess_consts_dword_offset)));
+        info.ReadTessConstants(job.snap_tess);
         job.snapshot.tess = &job.snap_tess;
     }
-    job.snapshot.flat = job.snap_flat;
-    job.snapshot.reads = {job.snap_reads.data(), job.snap_reads.size()};
+    job.snapshot.flat = job.snap_flat.data();
+    job.snapshot.flat_count = job.snap_flat.size();
+    job.snapshot.reads = job.snap_reads.data();
+    job.snapshot.read_count = job.snap_reads.size();
 }
 
 const Shader::Gcn::FetchShaderData* Program::FindFetchShader() {
     if (!info.has_fetch_shader) {
         return nullptr;
     }
-    const u32* const code = Shader::Gcn::GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
+    const u32* const code = Shader::Gcn::GetFetchShaderCode(info);
     for (const FetchShader& kept : fetch_shaders) {
         if (gcn_fetch_is_code(kept.code.data(), kept.code.size(), code)) {
             return &kept.data;
@@ -1240,7 +1272,7 @@ const Shader::Gcn::FetchShaderData* Program::FindFetchShader() {
 
 PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
-                                                Shader::Backend::Bindings& binding) {
+                                                gcn_bindings_t& binding) {
     const Shader::RuntimeInfo& runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
 
     Program* program = FindProgram(params.hash);
@@ -1265,9 +1297,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         if (program->tess_located) {
             // Read here, at the draw, where they are valid: the discovery goes on with them
             Shader::Info& info = program->info;
-            info.user_data = params.user_data;
-            info.ReadTessConstantBuffer(job->snap_tess);
-            info.user_data = {};
+            info.SetUserData(params.user_data);
+            info.ReadTessConstants(job->snap_tess);
+            info.SetUserData({});
             job->snapshot.tess = &job->snap_tess;
         }
         program->discovery_submitted = true;
@@ -1278,8 +1310,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         if (program->discovered && !program->submitted) {
             Shader::Info& info = program->info;
             info.pgm_base = params.Base();
-            info.user_data = params.user_data;
-            info.RefreshFlatBuf();
+            info.SetUserData(params.user_data);
+            gcn_info_refresh(&info);
             CompileJob* job = MakeJob(hw_stage, sw_stage, params, runtime_info, binding,
                                       CompileJob::Kind::Program, 0, program);
             CaptureSnapshot(*job, info);
@@ -1291,8 +1323,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
 
     Shader::Info& info = program->info;
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
-    info.user_data = params.user_data;
-    info.RefreshFlatBuf();
+    info.SetUserData(params.user_data);
+    gcn_info_refresh(&info);
     const Shader::Gcn::FetchShaderData* const fetch =
         sw_stage == SwStage::Vertex ? program->FindFetchShader() : nullptr;
     Shader::MakeStageKey(stage_key, info, fetch, runtime_info, binding);
@@ -1328,8 +1360,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         return PendingResult();
     }
 
-    const Shader::Backend::Bindings start = binding;
-    info.AddBindings(binding);
+    const gcn_bindings_t start = binding;
+    gcn_info_add_bindings(&info, info.FlatBuf(), &binding);
     const size_t perm_idx = found;
     const u64 perm_hash = HashCombine(params.hash, perm_idx);
     if (module.from_cache) {
@@ -1341,10 +1373,10 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         job->start = start;
         job->kept_walker = info.walker;
         job->kept_flatbuf_dw = info.flat_words;
-        job->kept_resources[0] = static_cast<u32>(info.buffers.size());
-        job->kept_resources[1] = static_cast<u32>(info.images.size());
-        job->kept_resources[2] = static_cast<u32>(info.samplers.size());
-        job->kept_resources[3] = static_cast<u32>(info.fmasks.size());
+        job->kept_resources[0] = info.buffer_count;
+        job->kept_resources[1] = info.image_count;
+        job->kept_resources[2] = info.sampler_count;
+        job->kept_resources[3] = info.fmask_count;
         job->kept_dma = info.uses_dma;
         Submit(job);
     }
@@ -1442,8 +1474,9 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Info& info = job.program->info;
         info.snapshot = &job.snapshot;
         Shader::RuntimeInfo runtime = job.runtime;
-        const Shader::IR::Program ir_program =
-            Shader::TranslateProgram(code, pools, info, runtime, profile);
+        gcn_program_t ir_program;
+        gcn_translate_program(&ir_program, &pools, code.data(), code.size(), &info, &runtime,
+                              &profile);
         if (!job.finished) {
             info.snapshot = nullptr;
             break;
@@ -1453,7 +1486,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         LOG_INFO(Render_Vulkan, "Compiling %s shader 0x%" PRIx64 " (from its discovery)",
                  Shader::NameOf(info.hw_stage), info.pgm_hash);
         DumpShader(code, info.pgm_hash, info.hw_stage, 0, "bin");
-        Shader::Backend::Bindings binding = job.start;
+        gcn_bindings_t binding = job.start;
         const ShaderModuleHandle module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
         Shader::StageSpecialization spec = Shader::SpecializationOf(info, runtime, job.start);
         info.snapshot = nullptr;
@@ -1468,7 +1501,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         job.program = new Program(job.hw_stage, job.sw_stage, params);
         Shader::Info& info = job.program->info;
         info.snapshot = &job.snapshot;
-        Shader::Backend::Bindings binding = job.start;
+        gcn_bindings_t binding = job.start;
         const ShaderModuleHandle module = CompileModule(info, job.runtime, code, 0, binding);
         Shader::StageSpecialization spec = Shader::SpecializationOf(info, job.runtime, job.start);
         info.snapshot = nullptr;
@@ -1485,9 +1518,10 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         break;
     }
     case CompileJob::Kind::Permutation: {
-        Shader::Info new_info(job.hw_stage, job.sw_stage, params);
+        Shader::Info& new_info = job.fresh;
+        new_info.Begin(job.hw_stage, job.sw_stage, params);
         new_info.snapshot = &job.snapshot;
-        Shader::Backend::Bindings binding = job.start;
+        gcn_bindings_t binding = job.start;
         job.module = CompileModule(new_info, job.runtime, code, job.perm_idx, binding);
         new_info.snapshot = nullptr;
         if (!srt_walker_is_same(new_info.walker, job.snap_walker)) {
@@ -1498,21 +1532,24 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         break;
     }
     case CompileJob::Kind::Check: {
-        job.fresh = Shader::Info(job.hw_stage, job.sw_stage, params);
+        job.fresh.Begin(job.hw_stage, job.sw_stage, params);
         job.fresh.snapshot = &job.snapshot;
         Shader::RuntimeInfo runtime = job.runtime;
-        Shader::Backend::Bindings binding = job.start;
-        const Shader::IR::Program ir_program =
-            Shader::TranslateProgram(code, pools, job.fresh, runtime, profile);
+        gcn_bindings_t binding = job.start;
+        gcn_program_t ir_program;
+        gcn_translate_program(&ir_program, &pools, code.data(), code.size(), &job.fresh, &runtime,
+                              &profile);
         // Another renderer's binary is a module at once; SPIR-V is made one only if it differs
         const ShaderModuleHandle fresh_module =
             front.module_from_program
                 ? front.module_from_program(front.ctx, job.fresh, runtime, ir_program, job.perm_idx)
                 : ShaderModuleHandle{};
-        const Common::Span<const u32> spv =
-            front.module_from_program ? Common::Span<const u32>{}
-                                      : Shader::Backend::SPIRV::EmitSPIRV(
-                                            pools.spv, profile, runtime, ir_program, binding);
+        size_t spv_count = 0;
+        const u32* const spv_words =
+            front.module_from_program
+                ? nullptr
+                : gcn_emit_spirv(&pools.spv, &profile, &runtime, &ir_program, &binding, &spv_count);
+        const Common::Span<const u32> spv{spv_words, spv_count};
         job.fresh.snapshot = nullptr;
         // A shader the cache gave is never compiled: dumped here, from this translation, so a
         // dump has every shader the game draws with, the cached ones too
@@ -1534,10 +1571,10 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
                       memcmp(kept_spv.data(), spv.data(), kept_spv.size()) == 0;
         job.same_walker = srt_walker_is_same(job.fresh.walker, job.kept_walker) &&
                           job.fresh.flat_words == job.kept_flatbuf_dw;
-        job.same_resources = job.kept_resources[0] == static_cast<u32>(job.fresh.buffers.size()) &&
-                             job.kept_resources[1] == static_cast<u32>(job.fresh.images.size()) &&
-                             job.kept_resources[2] == static_cast<u32>(job.fresh.samplers.size()) &&
-                             job.kept_resources[3] == static_cast<u32>(job.fresh.fmasks.size()) &&
+        job.same_resources = job.kept_resources[0] == job.fresh.buffer_count &&
+                             job.kept_resources[1] == job.fresh.image_count &&
+                             job.kept_resources[2] == job.fresh.sampler_count &&
+                             job.kept_resources[3] == job.fresh.fmask_count &&
                              job.kept_dma == job.fresh.uses_dma;
         if (!job.same_spv || !job.same_walker || !job.same_resources) {
             job.module = front.module_from_program
@@ -1613,7 +1650,7 @@ void PipelineCache::FileJob(CompileJob& job) {
             // Where its tessellation constants are: the next draw reads them, and submits the
             // discovery again with them
             placeholder->info = static_cast<Shader::Info&&>(job.program->info);
-            placeholder->info.user_data = {};
+            placeholder->info.SetUserData({});
             placeholder->tess_located = true;
             placeholder->discovery_submitted = false;
             break;
@@ -1621,12 +1658,12 @@ void PipelineCache::FileJob(CompileJob& job) {
         if (job.finished) {
             // Made whole: filed as a Program job's is
             *placeholder = static_cast<Program&&>(*job.program);
-            placeholder->info.user_data = {};
+            placeholder->info.SetUserData({});
             placeholder->pending = false;
             break;
         }
         placeholder->info = static_cast<Shader::Info&&>(job.program->info);
-        placeholder->info.user_data = {};
+        placeholder->info.SetUserData({});
         placeholder->discovered = true;
         break;
     }
@@ -1640,12 +1677,12 @@ void PipelineCache::FileJob(CompileJob& job) {
         if (job.stale) {
             // Taken again at the next draw, with the walker this translation made
             placeholder->info = static_cast<Shader::Info&&>(job.program->info);
-            placeholder->info.user_data = {};
+            placeholder->info.SetUserData({});
             placeholder->submitted = false;
             break;
         }
         *placeholder = static_cast<Program&&>(*job.program);
-        placeholder->info.user_data = {};
+        placeholder->info.SetUserData({});
         placeholder->pending = false;
         break;
     }
@@ -1767,7 +1804,7 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     Defer(front.free_module, front.ctx, old_module);
     // The permutations share the program's description: the translation's from now on
     program->info = static_cast<Shader::Info&&>(job.fresh);
-    program->info.user_data = {};
+    program->info.SetUserData({});
 }
 
 // Every stage the draw runs, not only those bound so far (a stage being translated stops the
@@ -1810,8 +1847,7 @@ bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) {
     return skip != 0;
 }
 
-bool PipelineCache::BindStage(Shader::Backend::Bindings& binding, HwStage stage_in,
-                              SwStage stage_out) {
+bool PipelineCache::BindStage(gcn_bindings_t& binding, HwStage stage_in, SwStage stage_out) {
     const AmdGpu::Regs& regs = liverpool->regs;
     GraphicsPipelineKey& key = graphics_key;
     const u32 stage_in_idx = static_cast<u32>(stage_in);
@@ -1846,8 +1882,8 @@ static u64 CodeRun(void* ctx, u64 addr, u64 size, u64* backing_offset) {
 PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_stage,
                                                   const Shader::ShaderParams& params,
                                                   const Shader::RuntimeInfo& runtime_info,
-                                                  const Shader::Backend::Bindings& binding,
-                                                  JobKind kind, size_t perm_idx, Program* program) {
+                                                  const gcn_bindings_t& binding, JobKind kind,
+                                                  size_t perm_idx, Program* program) {
     CompileJob* job = new CompileJob;
     job->kind = kind;
     job->hw_stage = hw_stage;
@@ -1873,9 +1909,9 @@ PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_s
     job->runtime = runtime_info;
     if (hw_stage == HwStage::Geometry) {
         // The game may have put something else there by the time the compiler thread reads it
-        std::span<const u32>& copy = job->runtime.hw.gs.vs_copy;
-        job->copy_shader.assign(copy.begin(), copy.end());
-        copy = job->copy_shader;
+        gcn_geometry_info_t& gs = job->runtime.hw.gs;
+        job->copy_shader.assign(gs.copy_code, gs.copy_code + gs.copy_word_count);
+        gs.copy_code = job->copy_shader.data();
     }
     job->start = binding;
     return job;

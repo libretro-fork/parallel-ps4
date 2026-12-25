@@ -59,7 +59,7 @@
 #define BARRIER_WRITTEN 2u /* what is written through resources, for the whole device */
 #define BARRIER_SHARED 8u  /* the group's shared memory */
 
-#define EMIT_ATTRIBUTES 104u /* IR::Attribute::Max and a little */
+#define EMIT_ATTRIBUTES 104u /* IR_ATTRIBUTE_COUNT and a little */
 #define EMIT_NO_ELEMENT 0xffu
 #define EMIT_BUFFERS DXIL_EMIT_BUFFERS_MAX
 #define EMIT_IMAGES DXIL_EMIT_IMAGES_MAX

@@ -1,13 +1,13 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* A shader's IR laid flat for C: the program the recompiler has made (IR::Program, after its
+/* A shader's IR laid flat for C: the program the recompiler has made (gcn_program_t, after its
  * passes), as arrays a C89 backend walks without knowing the C++ it came from. The recompiler
  * fills one in a single pass over the program; nothing here owns memory.
  *
- * Numbers are the IR's own: an opcode is IR::Opcode (dxil_ir_opcodes.h, made from the IR's
- * list), a type is IR::Type's bits, a syntax node's kind is IR::AbstractSyntaxNode::Type, an
- * attribute is IR::Attribute. */
+ * Numbers are the IR's own: an opcode is DXIL_IR_OP_* (dxil_ir_opcodes.h, made from the IR's
+ * list), a type is IR_VALUE_*'s bits, a syntax node's kind is ir_block.h's, an
+ * attribute is IR_ATTRIBUTE_* (passes/stages.h). */
 
 #ifndef SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_H
 #define SHADPS4_SHADER_RECOMPILER_BACKEND_DXIL_IR_H
@@ -23,7 +23,7 @@
 
 RETRO_BEGIN_DECLS
 
-/* IR::Type */
+/* A value's type: IR_VALUE_* */
 #define DXIL_IR_TYPE_VOID 0u
 #define DXIL_IR_TYPE_OPAQUE (1u << 0) /* an instruction's result */
 #define DXIL_IR_TYPE_SCALAR_REG (1u << 1) /* a register of the console's, by its number */
@@ -49,7 +49,7 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_TYPE_F64X3 (1u << 24)
 #define DXIL_IR_TYPE_F64X4 (1u << 25)
 
-/* IR::Attribute, the ones named here */
+/* IR_ATTRIBUTE_*, the ones named here */
 #define DXIL_IR_ATTRIBUTE_RENDER_TARGET0 0u /* to 7 */
 #define DXIL_IR_ATTRIBUTE_POSITION0 12u
 #define DXIL_IR_ATTRIBUTE_PARAM0 32u /* to 63 */
@@ -93,7 +93,7 @@ typedef struct dxil_ir_block {
     uint32_t inst_count;
 } dxil_ir_block_t;
 
-/* IR::AbstractSyntaxNode::Type */
+/* A syntax node's kind */
 enum dxil_ir_node_type {
     DXIL_IR_NODE_BLOCK = 0,
     DXIL_IR_NODE_IF = 1,

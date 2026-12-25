@@ -20,9 +20,9 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
     VideoCore::BufferCache& buffer_cache = rasterizer.GetBufferCache();
 
     // Copy shader defines three formatted buffers as inputs: control, source, and destination.
-    const AmdGpu::Buffer ctl_buf_sharp = info.buffers[0].GetSharp(info);
-    const AmdGpu::Buffer src_buf_sharp = info.buffers[1].GetSharp(info);
-    const AmdGpu::Buffer dst_buf_sharp = info.buffers[2].GetSharp(info);
+    const AmdGpu::Buffer ctl_buf_sharp = info.Buffers()[0].GetSharp(info);
+    const AmdGpu::Buffer src_buf_sharp = info.Buffers()[1].GetSharp(info);
+    const AmdGpu::Buffer dst_buf_sharp = info.Buffers()[2].GetSharp(info);
     const u32 buf_stride = src_buf_sharp.GetStride();
     ASSERT(buf_stride == dst_buf_sharp.GetStride());
 

@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
-static constexpr u32 ShaderMetaVersion = 14u;   // 14: walkers
+static constexpr u32 ShaderMetaVersion = 15u;   // 15: only the resources there are
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -511,64 +511,58 @@ void PipelineCache::Sync() {
 
 namespace Shader {
 
-// What the translation found besides InfoPersistent, kept so that a pipeline from the cache is
-// described as the one compiled was: field by field, as some hold padding
-/// InfoExtras' writer and reader of a field
-struct InfoFieldWriter {
-    Serialization::Writer& writer;
-    template <typename T>
-    void operator()(const T& field) const {
-        writer.Write(&field, sizeof(field));
-    }
-};
-struct InfoFieldReader {
-    Serialization::Reader& reader;
-    template <typename T>
-    void operator()(T& field) const {
-        reader.Read(&field, sizeof(field));
-    }
-};
-
-template <typename Io, typename InfoT>
-static void InfoExtras(Io&& io, InfoT& info) {
-    io(info.loads);
-    io(info.stores);
-    io(info.usage_bits);
-    io(info.uses_patches);
-    io(info.shared_types);
-    io(info.has_flatbuf);
-    io(info.translation_failed);
-    io(info.fs_interpolation);
-    io(info.gs_num_params);
+/// Calls @io with each list of a shader's resources, of which only those there are are kept, and
+/// the bytes of them; false if there are more than the list has room for
+template <typename InfoT, typename Io>
+static bool EachList(InfoT& info, Io&& io) {
+    const auto list = [&](auto& resources, u32 count) {
+        if (count > sizeof(resources) / sizeof(resources[0])) {
+            return false;
+        }
+        io(&resources[0], count * sizeof(resources[0]));
+        return true;
+    };
+    return list(info.buffers, info.buffer_count) && list(info.images, info.image_count) &&
+           list(info.samplers, info.sampler_count) && list(info.fmasks, info.fmask_count);
 }
 
+// What the translation found, so that a pipeline from the cache is described as the one compiled
+// was
 void Info::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer info{ar};
 
-    info.Write(this, sizeof(InfoPersistent));
-    info.Write(flattened_ud_buf);
+    info.Write(static_cast<const gcn_info_t*>(this), GCN_INFO_HEAD_SIZE);
+    EachList(*this, [&](const auto* list, size_t size) { info.Write(list, size); });
+    info.Write(flat_count);
+    info.Write(flat, flat_count * sizeof(u32));
     // The walker as it was made, not as a fault may have changed it since
     const size_t walker_size = walker ? walker->walker_size : 0;
-    info.Write(flat_words);
     info.Write(walker_size);
     if (walker) {
         info.Write(walker->walker_made, walker_size);
     }
-    InfoExtras(InfoFieldWriter{info}, *this);
 }
+
+/// More words than any shader reads through its user data: a count that is none of ours
+static constexpr u32 FlatWordsKept = 1u << 20;
 
 bool Info::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader info{ar};
 
-    info.Read(this, sizeof(Shader::InfoPersistent));
-    info.Read(flattened_ud_buf);
-    size_t walker_size{};
-    info.Read(flat_words);
-    info.Read(walker_size);
-    walker = nullptr;
-    if (flat_words < NUM_USER_DATA_REGS || flat_words > flattened_ud_buf.size()) {
+    info.Read(static_cast<gcn_info_t*>(this), GCN_INFO_HEAD_SIZE);
+    if (!EachList(*this, [&](auto* list, size_t size) { info.Read(list, size); })) {
         return false;
     }
+    u32 count{};
+    info.Read(count);
+    if (flat_words < NUM_USER_DATA_REGS || flat_words > count || count > FlatWordsKept) {
+        return false;
+    }
+    gcn_info_size_flat(this, count);
+    info.Read(flat, count * sizeof(u32));
+    size_t walker_size{};
+    info.Read(walker_size);
+    walker = nullptr;
     if (walker_size) {
         // Looked up where it lies in the file
         const u8* const made = ar.ReadPtr();
@@ -578,7 +572,6 @@ bool Info::Deserialize(Serialization::Archive& ar) {
             return false;
         }
     }
-    InfoExtras(InfoFieldReader{info}, *this);
     return true;
 }
 

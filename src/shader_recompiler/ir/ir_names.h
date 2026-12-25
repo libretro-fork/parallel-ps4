@@ -18,8 +18,8 @@ RETRO_BEGIN_DECLS
 
 const char* ir_op_name(uint32_t op);
 
-/* The names of a type (of several, all of them), of an attribute (IR::Attribute) and of a
- * tessellation patch's number (IR::Patch). They are put into the @room bytes at @name where they
+/* The names of a type (of several, all of them), of an attribute (IR_ATTRIBUTE_*) and of a
+ * tessellation patch's number (IR_PATCH_*). They are put into the @room bytes at @name where they
  * are not there already; gives the name. */
 const char* ir_type_name(uint32_t type, char* name, size_t room);
 const char* ir_attribute_name(uint32_t attribute, char* name, size_t room);

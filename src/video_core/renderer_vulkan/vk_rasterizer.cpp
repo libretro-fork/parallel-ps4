@@ -1178,7 +1178,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     bool uses_dma = false;
 
     // Bind resource buffers and textures.
-    Shader::Backend::Bindings binding{};
+    gcn_bindings_t binding{};
     push_data = MakeUserData(Regs());
     const Shader::Info* const* stages = nullptr;
     const u32 num_stages = pipeline->GetStages(&stages);
@@ -1187,8 +1187,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         if (!stage) {
             continue;
         }
-        set_writes.resize(set_writes.size() + stage->buffers.size() + stage->images.size() +
-                              stage->samplers.size(),
+        set_writes.resize(set_writes.size() + stage->buffer_count + stage->image_count +
+                              stage->sampler_count,
                           VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET});
         BindBuffers(*stage, binding, push_data);
         BindTextures(*stage, binding);
@@ -1522,7 +1522,7 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
 
     // Assume if a shader reads metadata, it is a copy shader.
-    for (const Shader::BufferResource& desc : info.buffers) {
+    for (const Shader::BufferResource& desc : info.Buffers()) {
         const VAddr address = desc.GetSharp(info).base_address;
         if (!desc.IsSpecial() && !desc.is_written && texture_cache.IsMeta(address)) {
             return false;
@@ -1535,7 +1535,7 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     // operation so use it as a heuristic for metadata writes that are probably not clears.
     if (!info.has_bitwise_xor) {
         // Assume if a shader writes metadata without address calculation, it is a clear shader.
-        for (const Shader::BufferResource& desc : info.buffers) {
+        for (const Shader::BufferResource& desc : info.Buffers()) {
             const VAddr address = desc.GetSharp(info).base_address;
             if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
                 // Assume all slices were updates
@@ -1555,18 +1555,18 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     // Ensure shader only has 2 bound buffers
     const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() < 2 || info.buffers.size() > 3 ||
-        !info.images.empty()) {
+    if (cs_pgm.num_thread_x.full != 64 || info.buffer_count < 2 || info.buffer_count > 3 ||
+        info.image_count != 0) {
         return false;
     }
 
     // Those 2 buffers must both be formatted. One must be source and another destination.
-    const Shader::BufferResource& desc0 = info.buffers[0];
-    const Shader::BufferResource& desc1 = info.buffers[1];
+    const Shader::BufferResource& desc0 = info.Buffers()[0];
+    const Shader::BufferResource& desc1 = info.Buffers()[1];
     if (!desc0.is_formatted || !desc1.is_formatted || desc0.is_written == desc1.is_written) {
         return false;
     }
-    if (info.buffers.size() == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
+    if (info.buffer_count == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
         return false;
     }
 
@@ -1614,7 +1614,7 @@ bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
     // (stencil_fill.h)
     const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (!info.images.empty() || info.has_bitwise_xor) {
+    if (info.image_count != 0 || info.has_bitwise_xor) {
         return false;
     }
     // Two buffers of the game's: the one read, then the one written. The shader's own
@@ -1622,7 +1622,7 @@ bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
     // the game's and do not count
     const Shader::BufferResource* descs[2]{};
     u32 num_descs = 0;
-    for (const Shader::BufferResource& desc : info.buffers) {
+    for (const Shader::BufferResource& desc : info.Buffers()) {
         if (desc.IsSpecial()) {
             continue;
         }
@@ -1690,18 +1690,18 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     // Ensure shader only has 2 bound buffers
     const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
     const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffers.size() < 2 || info.buffers.size() > 3 ||
-        !info.images.empty()) {
+    if (cs_pgm.num_thread_x.full != 64 || info.buffer_count < 2 || info.buffer_count > 3 ||
+        info.image_count != 0) {
         return false;
     }
 
     // From those 2 buffers, first must hold the clear vector and second the image being cleared
-    const Shader::BufferResource& desc0 = info.buffers[0];
-    const Shader::BufferResource& desc1 = info.buffers[1];
+    const Shader::BufferResource& desc0 = info.Buffers()[0];
+    const Shader::BufferResource& desc1 = info.Buffers()[1];
     if (desc0.is_formatted || !desc1.is_formatted || desc0.is_written || !desc1.is_written) {
         return false;
     }
-    if (info.buffers.size() == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
+    if (info.buffer_count == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
         return false;
     }
 
@@ -1796,13 +1796,13 @@ void Rasterizer::NoteBufferWords(const Shader::Info& stage, u32 index, VAddr add
     }
 }
 
-void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
+void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                              Shader::PushData& push_data) {
     const u64 alignment = instance.StorageMinAlignment();
     // Where the draw pipe's first thread put the stage's small read-only buffers, if it did
     const u32* const const_offsets = stage.ConstOffsets();
     u32 buffer_index = 0;
-    for (const Shader::BufferResource& desc : stage.buffers) {
+    for (const Shader::BufferResource& desc : stage.Buffers()) {
         const u32 const_offset = const_offsets ? const_offsets[buffer_index] : ~0u;
         ++buffer_index;
         const VkAccessFlags2 src_access =
@@ -2023,7 +2023,7 @@ bool Rasterizer::BindTexturesFromMemo(TextureSetMemo& m, const Shader::Info& sta
     return true;
 }
 
-void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding) {
+void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding) {
     const u32 first_image_idx = image_infos.size();
     // To emulate storing to explicit mip levels, build a descriptor array with each mip level.
     Common::SmallVector<u32, 8> image_descriptor_array_sizes;
@@ -2032,7 +2032,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
 
     // The stage's T#s, read once; with them the textures of the last draw of this stage may
     // be taken as they were (texture_set_memo)
-    const u32 num_resources = static_cast<u32>(stage.images.size());
+    const u32 num_resources = stage.image_count;
     TextureSetMemo* const memo =
         num_resources <= TextureSetMemo::MaxResources && !vk_device_fault_sinking()
             ? &texture_set_memo[TextureSetSlot(&stage)]
@@ -2041,7 +2041,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     bool memo_hit = false;
     if (memo) {
         for (u32 r = 0; r < num_resources; ++r) {
-            sharps[r] = stage.images[r].GetSharp(stage);
+            sharps[r] = stage.Images()[r].GetSharp(stage);
             if (sharps[r].lod_hw_cnt_en) {
                 // Counted for the game's texture streaming (IT_GET_LOD_STATS)
                 lod_stats_mark(static_cast<unsigned>(sharps[r].counter_bank_id));
@@ -2058,7 +2058,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
     const void* backings[Shader::NUM_IMAGES];
 
     u32 resource_index = 0;
-    for (const Shader::ImageResource& image_desc : stage.images) {
+    for (const Shader::ImageResource& image_desc : stage.Images()) {
         if (memo_hit) {
             break;
         }
@@ -2265,7 +2265,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         binding.unified += array_size;
     }
 
-    for (const Shader::SamplerResource& sampler : stage.samplers) {
+    for (const Shader::SamplerResource& sampler : stage.Samplers()) {
         AmdGpu::Sampler ssharp = sampler.GetSharp(stage);
         if (!ssharp.Valid() || (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
                                 Regs().ta_bc_base.Address() == 0)) {
@@ -3223,8 +3223,7 @@ struct PipeView {
 static_assert(sizeof(PipeView) % 8 == 0);
 
 u32 PipeViewWords(const Shader::Info& info, bool consts) {
-    const u32 words = static_cast<u32>(info.user_data.size() + info.flattened_ud_buf.size() +
-                                       (consts ? info.buffers.size() : 0));
+    const u32 words = info.user_data_count + info.flat_count + (consts ? info.buffer_count : 0);
     return static_cast<u32>(sizeof(PipeView) / sizeof(u32)) + ((words + 1) & ~1u);
 }
 
@@ -3723,7 +3722,7 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
         if (!stages[i]) {
             continue;
         }
-        for (const Shader::BufferResource& desc : stages[i]->buffers) {
+        for (const Shader::BufferResource& desc : stages[i]->Buffers()) {
             if (!desc.is_written || desc.IsSpecial()) {
                 continue;
             }
@@ -3748,7 +3747,7 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
     if (consts) {
         for (u32 i = 0; i < num_stages; ++i) {
             if (stages[i]) {
-                num_consts += static_cast<u32>(stages[i]->buffers.size());
+                num_consts += stages[i]->buffer_count;
             }
         }
         consts = num_consts <= PipeMaxConsts;
@@ -3758,7 +3757,7 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
         for (u32 i = 0; i < num_stages; ++i) {
             if (stages[i]) {
                 PipeCopyConstants(*stages[i], const_offsets + at, written, num_written);
-                at += static_cast<u32>(stages[i]->buffers.size());
+                at += stages[i]->buffer_count;
             }
         }
     }
@@ -3808,18 +3807,17 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
         PipeView v;
         v.info = info;
         v.pgm_base = info->pgm_base;
-        v.user_data_size = static_cast<u32>(info->user_data.size());
-        v.flat_size = static_cast<u32>(info->flattened_ud_buf.size());
-        v.num_consts = consts ? static_cast<u32>(info->buffers.size()) : 0;
+        v.user_data_size = info->user_data_count;
+        v.flat_size = info->flat_count;
+        v.num_consts = consts ? info->buffer_count : 0;
         v.pad = 0;
         memcpy(q, &v, sizeof(v));
         u32* const data = q + sizeof(PipeView) / sizeof(u32);
         if (v.user_data_size) {
-            memcpy(data, info->user_data.data(), v.user_data_size * sizeof(u32));
+            memcpy(data, info->user_data, v.user_data_size * sizeof(u32));
         }
         if (v.flat_size) {
-            memcpy(data + v.user_data_size, info->flattened_ud_buf.data(),
-                   v.flat_size * sizeof(u32));
+            memcpy(data + v.user_data_size, info->flat, v.flat_size * sizeof(u32));
         }
         if (v.num_consts) {
             memcpy(data + v.user_data_size + v.flat_size, const_offsets + const_at,
@@ -3846,7 +3844,7 @@ void Rasterizer::PipeCopyConstants(const Shader::Info& info, u32* offsets, const
     const u64 alignment = storage_align > uniform_align ? storage_align : uniform_align;
     const u32 done = static_cast<u32>(retro_atomic_load_acquire_int(&pipe_done));
     u32 index = 0;
-    for (const Shader::BufferResource& desc : info.buffers) {
+    for (const Shader::BufferResource& desc : info.Buffers()) {
         u32& out = offsets[index++];
         out = ~0u;
         if (desc.is_written || desc.IsSpecial()) {

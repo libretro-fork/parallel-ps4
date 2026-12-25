@@ -4,8 +4,7 @@
 #ifndef SHADPS4_SHADER_RECOMPILER_IR_IR_BLOCK_H
 #define SHADPS4_SHADER_RECOMPILER_IR_IR_BLOCK_H
 
-/* The recompiler's blocks: a list of instructions, and the blocks before and after it. The C++
- * sees them as IR::Block (basic_block.h). */
+/* The recompiler's blocks: a list of instructions, and the blocks before and after it. */
 
 #include "shader_recompiler/ir/ir_inst.h"
 
@@ -63,8 +62,7 @@ void ir_dominators(ir_block_t* const* blocks, uint32_t count);
 /* Whether every way to @block goes through @other. After ir_dominators. */
 int ir_block_dominates(const ir_block_t* other, const ir_block_t* block);
 
-/* A node of the program's structure: IR::AbstractSyntaxNode as the C code sees it, whose type is
- * one of DXIL_IR_NODE_* */
+/* A node of the program's structure: its type is one of DXIL_IR_NODE_* */
 typedef struct ir_syntax_node {
     union {
         ir_block_t* block;
@@ -110,7 +108,7 @@ ir_value_t ir_make_2(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b);
 ir_value_t ir_make_3(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c);
 ir_value_t ir_make_4(ir_place_t place, uint32_t op, ir_value_t a, ir_value_t b, ir_value_t c,
                      ir_value_t d);
-/* Component @component of an attribute of whole numbers (IR::Attribute's number) */
+/* Component @component of an attribute of whole numbers (IR_ATTRIBUTE_*) */
 ir_value_t ir_make_attribute_u32(ir_place_t place, uint32_t attribute, uint32_t component);
 
 static INLINE ir_value_t ir_value(uint32_t value_type, uint64_t value_bits) {

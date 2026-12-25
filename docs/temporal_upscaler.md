@@ -147,7 +147,7 @@ Three ways of getting motion vectors were weighed, each read against the code.
    nothing matched until a whole frame is in. Made once at full size, nothing allocated as
    draws are made, a draw matched in a step or two of a table.
 6. The motion vectors.
-   - **In the tree: the vertex shader variant** (`HwVertexRuntimeInfo::store_positions`, a
+   - **In the tree: the vertex shader variant** (`gcn_hw_vertex_info_t::store_positions`, a
      permutation of the shader as any other: compiled beside the game and kept in the
      cache; `backend/spirv/spv_positions.c`, C89). The buffer is reached by its address, in
      push constants behind the game's, so no descriptor moves. A vertex past the run's count

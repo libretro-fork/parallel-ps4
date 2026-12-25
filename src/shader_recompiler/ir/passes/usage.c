@@ -7,7 +7,7 @@
 #include "shader_recompiler/backend/dxil/dxil_ir_opcodes.h"
 #include "shader_recompiler/ir/passes/resources.h"
 
-/* IR::Patch's numbers: the levels of the outer edges, of the inside, and the generic ones */
+/* IR_PATCH_*'s numbers: the levels of the outer edges, of the inside, and the generic ones */
 #define PATCH_LAST_OUTER 3u
 #define PATCH_LAST_INNER 5u
 #define PATCH_COMPONENT_0 6u

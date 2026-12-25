@@ -1,0 +1,270 @@
+/* SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include <stdio.h>
+#include <string.h>
+
+#include <file/file_path.h>
+#include <streams/file_stream.h>
+
+#include "common/c_bridge.h"
+#include "core/emulator_settings.h"
+#include "shader_recompiler/backend/dxil/dxil_flatten.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_file.h"
+#include "shader_recompiler/ir/ir_text.h"
+#include "shader_recompiler/recompiler.h"
+
+/* --- Laid flat --- */
+
+/* The stage as Direct3D has it. The console's export and local stages are vertex shaders whose
+ * outputs go to the stage after them. */
+static enum dxil_shader_kind flat_stage(uint32_t hw_stage) {
+    switch (hw_stage) {
+    case GCN_HARDWARE_PIXEL:
+        return DXIL_SHADER_PIXEL;
+    case GCN_HARDWARE_GEOMETRY:
+        return DXIL_SHADER_GEOMETRY;
+    case GCN_HARDWARE_HULL:
+        return DXIL_SHADER_HULL;
+    case GCN_HARDWARE_COMPUTE:
+        return DXIL_SHADER_COMPUTE;
+    default:
+        return DXIL_SHADER_VERTEX;
+    }
+}
+
+static uint32_t flat_component(uint32_t number_format) {
+    return number_format == IR_NUMBER_UINT   ? DXIL_SIGNATURE_UINT32
+           : number_format == IR_NUMBER_SINT ? DXIL_SIGNATURE_SINT32
+                                             : DXIL_SIGNATURE_FLOAT32;
+}
+
+/* An image as the texture bound for it: the kinds the SPIR-V back end's image types have (a 1D
+ * image is a 2D one a texel high, a cube a 2D array of its faces), and what it was */
+static void flat_image(dxil_ir_image_t* flat, const gcn_image_resource_t* image,
+                       const uint32_t* words) {
+    memset(flat, 0, sizeof(*flat));
+    flat->component = flat_component(
+        gcn_map_number_format(GCN_IMAGE_NUMBER_FORMAT(words), GCN_IMAGE_DATA_FORMAT(words)));
+    flat->written = image->is_written ? 1 : 0;
+    flat->lowered = DXIL_IR_IMAGE_AS_IT_IS;
+    switch (gcn_image_view(words, image->is_array)) {
+    case IR_IMAGE_1D:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+        flat->lowered = DXIL_IR_IMAGE_FROM_1D;
+        break;
+    case IR_IMAGE_1D_ARRAY:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        flat->lowered = DXIL_IR_IMAGE_FROM_1D_ARRAY;
+        break;
+    case IR_IMAGE_CUBE:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        flat->lowered = DXIL_IR_IMAGE_FROM_CUBE;
+        break;
+    case IR_IMAGE_2D_ARRAY:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+        break;
+    case IR_IMAGE_2D_MSAA:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D_MS;
+        break;
+    case IR_IMAGE_2D_MSAA_ARRAY:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY;
+        break;
+    case IR_IMAGE_3D:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_3D;
+        break;
+    default:
+        flat->kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+        break;
+    }
+}
+
+/* The primitives, the same the SPIR-V back end's execution modes say. AmdGpu::PrimitiveType and
+ * GsOutputPrimitiveType's numbers. */
+static void flat_geometry(dxil_ir_program_t* flat, const gcn_geometry_info_t* gs) {
+    switch (gs->in_primitive) {
+    case 1: /* points */
+        flat->geometry_input = DXIL_IR_GEOMETRY_INPUT_POINT;
+        break;
+    case 2: /* lines, a list and a strip */
+    case 3:
+        flat->geometry_input = DXIL_IR_GEOMETRY_INPUT_LINE;
+        break;
+    case 4: /* triangles, a list and a strip, and rectangles */
+    case 6:
+    case 17:
+        flat->geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE;
+        break;
+    case 10: /* and lists with what is beside each */
+        flat->geometry_input = DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY;
+        break;
+    case 12:
+        flat->geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY;
+        break;
+    default:
+        break;
+    }
+    switch (gs->out_primitive[0]) {
+    case 0:
+        flat->geometry_output = DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST;
+        break;
+    case 1:
+        flat->geometry_output = DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP;
+        break;
+    case 2:
+        flat->geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+        break;
+    default:
+        break;
+    }
+    flat->geometry_max_vertices = gs->output_vertices;
+    flat->geometry_instances = gs->num_invocations;
+}
+
+void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
+                         const gcn_runtime_info_t* runtime) {
+    const gcn_info_t* const info = program->info;
+    dxil_ir_image_t* images;
+    uint32_t i;
+
+    memset(flat, 0, sizeof(*flat));
+    dxil_flatten(flat, program->blocks, program->block_count, program->syntax_nodes,
+                 program->node_count);
+    images = (dxil_ir_image_t*)ir_scratch_take(program->blocks[0]->pool,
+                                               info->image_count * sizeof(*images));
+    for (i = 0; i < info->image_count; i++) {
+        uint32_t words[8];
+
+        gcn_image_sharp(&info->images[i], info->flat, words);
+        flat_image(&images[i], &info->images[i], words);
+    }
+    flat->images = images;
+    flat->image_count = info->image_count;
+
+    /* The buffer the recompiler gathers the user data registers and constants in: the same place
+     * among the program's buffers as the SPIR-V back end's */
+    flat->user_data_buffer = DXIL_IR_NO_BUFFER;
+    for (i = 0; i < info->buffer_count; i++) {
+        if (info->buffers[i].buffer_kind == GCN_BUFFER_USER_DATA) {
+            flat->user_data_buffer = i;
+        }
+    }
+    flat->stage = flat_stage(info->hw_stage);
+    switch (info->hw_stage) {
+    case GCN_HARDWARE_GEOMETRY:
+        flat_geometry(flat, &runtime->hw.gs);
+        break;
+    case GCN_HARDWARE_VERTEX: {
+        /* What the SPIR-V back end does to the position as the shader ends; the window's scale is
+         * in a buffer after the program's own */
+        const gcn_hw_vertex_info_t* const vs = &runtime->hw.vs;
+
+        flat->position_changes =
+            (vs->emulate_depth_negative_one_to_one ? DXIL_IR_POSITION_DEPTH_FROM_MINUS_W : 0u) |
+            (vs->clip_disable ? DXIL_IR_POSITION_WINDOW : 0u) |
+            (vs->turn_y ? DXIL_IR_POSITION_TURN_Y : 0u);
+        if (vs->clip_disable) {
+            flat->position_buffer = info->buffer_count;
+        }
+        break;
+    }
+    case GCN_HARDWARE_PIXEL:
+        /* Whole numbers go to a target of them as they are (SPIR-V: the output's type) */
+        for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
+            const uint32_t number_format = runtime->hw.fs.color_buffers[i].number_format;
+
+            if (number_format == IR_NUMBER_UINT || number_format == IR_NUMBER_SINT) {
+                flat->target_types |= flat_component(number_format) << i * 2u;
+            }
+        }
+        break;
+    case GCN_HARDWARE_COMPUTE:
+        for (i = 0; i < 3; i++) {
+            flat->group_size[i] = runtime->hw.cs.workgroup_size[i];
+        }
+        flat->shared_memory_size =
+            runtime->hw.cs.shared_memory_size + info->shared_memory_scratch_size;
+        break;
+    default:
+        break;
+    }
+}
+
+/* --- Dumps --- */
+
+int gcn_dump_path(char* path, const gcn_info_t* info, const char* kind, const char* suffix) {
+    const size_t length = c_get_user_path(C_USER_PATH_SHADER, path, GCN_DUMP_PATH_ROOM);
+
+    if (length + 128 >= GCN_DUMP_PATH_ROOM) {
+        return 0;
+    }
+    strcpy(path + length, "/dumps");
+    path_mkdir(path);
+    sprintf(path + length, "/dumps/%s_0x%016llx.%.40s%.40s", gcn_stage_name(info->hw_stage),
+            (unsigned long long)info->pgm_hash, kind, suffix);
+    return 1;
+}
+
+void gcn_dump_file(const gcn_info_t* info, const char* kind, const char* suffix, const void* bytes,
+                   size_t size) {
+    char path[GCN_DUMP_PATH_ROOM];
+
+    if (gcn_dump_path(path, info, kind, suffix)) {
+        filestream_write_file(path, bytes, (int64_t)size);
+    }
+}
+
+/* A dump is where the DXIL translator meets a game's own programs on every renderer */
+static void dump_flat(const gcn_program_t* program, const gcn_runtime_info_t* runtime) {
+    ir_inst_pool_t* const pool = program->blocks[0]->pool;
+    char reason[DXIL_REASON_ROOM + 1] = "refused NotAProgram";
+    dxil_ir_program_t flat;
+    void* bytes;
+    size_t room;
+    size_t size;
+
+    gcn_flatten_program(&flat, program, runtime);
+    room = dxil_ir_file_size(&flat);
+    bytes = ir_scratch_take(pool, room);
+    size = dxil_ir_file_write(&flat, bytes, room);
+    if (size != 0) {
+        gcn_dump_file(program->info, "", "irflat.bin", bytes, size);
+    }
+    /* One whose lists do not hold a value or a block it names is not the translator's to take */
+    if (dxil_ir_file_check(&flat) != 0) {
+        dxil_translation_t translation;
+
+        if (dxil_translate(&translation, &flat, pool)) {
+            gcn_dump_file(program->info, "", "dxil", translation.container,
+                          translation.container_size);
+            return;
+        }
+        dxil_translation_refusal(&translation, &flat, reason);
+    }
+    strcat(reason, "\n");
+    gcn_dump_file(program->info, "", "dxil.refused.txt", reason, strlen(reason));
+}
+
+void gcn_dump_program(const gcn_program_t* program, const char* kind,
+                      const gcn_runtime_info_t* runtime) {
+    ir_inst_pool_t* pool;
+    ir_text_t text;
+    ir_text_t structure;
+
+    if (!emu_settings_get_dump_shaders()) {
+        return;
+    }
+    pool = program->blocks[0]->pool;
+    memset(&text, 0, sizeof(text));
+    text.pool = pool;
+    structure = text;
+    ir_write_program(&text, &structure, program->blocks, program->block_count,
+                     program->syntax_nodes, program->node_count);
+    gcn_dump_file(program->info, kind, "irprogram.txt", text.characters, text.text_size);
+    gcn_dump_file(program->info, kind, "asl.txt", structure.characters, structure.text_size);
+    /* (the earlier dumps are of a program whose scratch memory is still in use) */
+    if (runtime) {
+        dump_flat(program, runtime);
+        ir_scratch_reset(pool);
+    }
+}

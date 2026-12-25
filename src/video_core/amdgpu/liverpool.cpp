@@ -25,6 +25,7 @@
 #include "video_core/page_manager.h"
 #ifdef _WIN32
 #include "libretro/libretro_bridge.h"
+#include "shader_recompiler/backend/dxil/dxil_flatten.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -1869,10 +1870,10 @@ static Vulkan::ShaderModuleHandle D3D12ShaderHandle(d3d12_shader_t* shader) {
 
 static Vulkan::ShaderModuleHandle D3D12MakeShader(void*, const Shader::Info& info,
                                                   const Shader::RuntimeInfo& runtime_info,
-                                                  const Shader::IR::Program& ir_program, size_t) {
-    ir_inst_pool_t* const pool = ir_program.blocks.front()->pool;
+                                                  const gcn_program_t& program, size_t) {
+    ir_inst_pool_t* const pool = program.blocks[0]->pool;
     dxil_ir_program_t flat;
-    Shader::IR::FlattenProgram(ir_program, info, flat, &runtime_info);
+    gcn_flatten_program(&flat, &program, &runtime_info);
     dxil_translation_t translation;
     d3d12_shader_t* const shader =
         dxil_translate(&translation, &flat, pool)
@@ -2044,7 +2045,7 @@ static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* d
         desc->levels[mip].offset = from.offset;
     }
     // A line of texels is read as a picture one high, as the shaders have it
-    // (ir/program.cpp: FlattenProgram)
+    // (program_dump.c: flat_image)
     desc->image.format = static_cast<u16>(format.format);
     desc->image.dimensions = info.props.is_volume ? 3 : 2;
     desc->image.sample_count = 1;
@@ -2185,11 +2186,11 @@ static const d3d12_textures_host_t d3d12_textures_host = {
 static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& info,
                                 d3d12_draw_buffer_t* buffers, d3d12_draw_stage_t* stage) {
     Core::MemoryManager* const memory = Core::Memory::Instance();
-    if (info.buffers.size() > D3D12StageBuffers) {
+    if (info.buffer_count > D3D12StageBuffers) {
         return false;
     }
     u32 count = 0;
-    for (const Shader::BufferResource& desc : info.buffers) {
+    for (const Shader::BufferResource& desc : info.Buffers()) {
         d3d12_draw_buffer_t& out = buffers[count++];
         out = {};
         if (desc.buffer_kind == GCN_BUFFER_USER_DATA) {
@@ -2227,11 +2228,11 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
 static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& info,
                                d3d12_draw_image_t* images, d3d12_draw_sampler_t* samplers,
                                d3d12_draw_stage_t* stage) {
-    if (info.images.size() > D3D12StageImages || info.samplers.size() > D3D12StageSamplers) {
+    if (info.image_count > D3D12StageImages || info.sampler_count > D3D12StageSamplers) {
         return false;
     }
     u32 count = 0;
-    for (const Shader::ImageResource& desc : info.images) {
+    for (const Shader::ImageResource& desc : info.Images()) {
         d3d12_draw_image_t& out = images[count++];
         out = {};
         const AmdGpu::Image tsharp = desc.GetSharp(info);
@@ -2267,7 +2268,7 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
     stage->images = images;
     stage->image_count = count;
     count = 0;
-    for (const Shader::SamplerResource& desc : info.samplers) {
+    for (const Shader::SamplerResource& desc : info.Samplers()) {
         d3d12_draw_sampler_t& out = samplers[count++];
         out = {};
         const AmdGpu::Sampler ssharp = desc.GetSharp(info);
@@ -2507,7 +2508,7 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     if (!vs_info) {
         return D3D12_DRAW_NOTHING;
     }
-    const Shader::HwVertexRuntimeInfo& vs_runtime =
+    const gcn_hw_vertex_info_t& vs_runtime =
         front.StageRuntimeInfo(static_cast<u32>(Shader::SwStage::Vertex)).hw.vs;
     draw->turns_y = vs_runtime.turn_y;
     if (vs_runtime.clip_disable) {
@@ -2655,7 +2656,7 @@ static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
         return 0;
     }
     u32 count = 0;
-    for (const Shader::BufferResource& desc : info.buffers) {
+    for (const Shader::BufferResource& desc : info.Buffers()) {
         if (desc.IsSpecial()) {
             continue;
         }

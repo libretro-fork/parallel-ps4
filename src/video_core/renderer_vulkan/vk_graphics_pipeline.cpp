@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/small_vector.h"
+#include <bit>
 
 #include "common/assert.h"
+#include "common/small_vector.h"
 #include "shader_recompiler/backend/spirv/spirv_shader.h"
 #include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -42,13 +43,12 @@ static VkShaderModule AuxModule(Common::Span<const u32> code, const Instance& in
 /// The shaders that stand in for the console's rectangles and quads (spirv_shader.h), kept for
 /// the pipeline cache: the hull shader if @hull is set, and the domain shader if @domain is
 static void MakePatchShaders(spv_module_t& spv, spirv_patch_shader hull_kind,
-                             const Shader::HwFragmentRuntimeInfo& fs, bool has_clip_distances,
+                             const gcn_pixel_info_t& fs, bool has_clip_distances,
                              Common::HeapArray<u32>* hull, Common::HeapArray<u32>* domain) {
     const auto make = [&](spirv_patch_shader which, Common::HeapArray<u32>& out) {
         size_t count = 0;
-        const u32* const words = spirv_write_patch_shader(
-            &spv, which, reinterpret_cast<const uint16_t*>(fs.inputs.data()), fs.num_inputs,
-            has_clip_distances, &count);
+        const u32* const words = spirv_write_patch_shader(&spv, which, fs.inputs, fs.num_inputs,
+                                                          has_clip_distances, &count);
         out = Common::HeapArray<u32>(words, count);
     };
     if (hull) {
@@ -113,13 +113,12 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
                          stores_positions ? static_cast<u32>(sizeof(spv_positions_push_t)) : 0u);
     SetObjectName(vk_device, pipeline_layout, "Graphics PipelineLayout %s", debug_str);
 
-    const Shader::HwFragmentRuntimeInfo& fs_info =
-        runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
+    const gcn_pixel_info_t& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
+    const AmdGpu::PsInput addressed = std::bit_cast<AmdGpu::PsInput>(fs_info.addressed_registers);
     if (!preloading) {
         VertexInputs<AmdGpu::Buffer> guest_buffers;
         if (!instance.IsVertexInputDynamicState()) {
-            const Shader::SwVertexRuntimeInfo& vs_info =
-                runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
+            const gcn_vertex_info_t& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
             GetVertexInputs(sdata.vertex_attributes, sdata.vertex_bindings, sdata.divisors,
                             guest_buffers, vs_info.step_rate_0, vs_info.step_rate_1);
         }
@@ -187,8 +186,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
             .rasterizationSamples = static_cast<VkSampleCountFlagBits>(
                 LiverpoolToVK::NumSamples(key.num_samples, instance.GetColorSampleCounts() &
                                                                instance.GetDepthSampleCounts())),
-            .sampleShadingEnable =
-                fs_info.addr_flags.persp_sample_ena || fs_info.addr_flags.linear_sample_ena,
+            .sampleShadingEnable = addressed.persp_sample_ena || addressed.linear_sample_ena,
         };
     }
 
@@ -252,9 +250,8 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     const Shader::Info* const hs = infos[u32(Shader::SwStage::TessellationControl)];
     const Shader::Info* const ds = infos[u32(Shader::SwStage::TessellationEval)];
     const bool has_clip_distances =
-        vs &&
-        spirv_hands_on_clip_distances(&profile, static_cast<u32>(vs->sw_stage),
-                                      static_cast<u32>(vs->hw_stage), vs->stores.flags.data());
+        vs && spirv_hands_on_clip_distances(&profile, static_cast<u32>(vs->sw_stage),
+                                            static_cast<u32>(vs->hw_stage), vs->stores);
     spv_module_t stand_ins;
     spv_module_init(&stand_ins, spv_module_heap_grow, nullptr);
     if ((is_rect_list || is_quad_list) && !preloading) {
@@ -304,7 +301,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     const VkFormat depth_format = static_cast<VkFormat>(
         instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
                                     VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
-    VkFormat color_formats[Shader::IR::NumRenderTargets];
+    VkFormat color_formats[GCN_COLOR_TARGETS];
     for (u32 i = 0; i < key.num_color_attachments; ++i) {
         const Shader::PsColorBuffer& col_buf = key.color_buffers[i];
         const VkFormat format =
@@ -546,7 +543,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             continue;
         }
         const VkShaderStageFlags stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
-        for (size_t i = 0; i < stage->buffers.size(); ++i) {
+        for (size_t i = 0; i < stage->buffer_count; ++i) {
             bindings.push_back(VkDescriptorSetLayoutBinding{
                 .binding = binding++,
                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -554,7 +551,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
                 .stageFlags = stage_bit,
             });
         }
-        for (const Shader::ImageResource& image : stage->images) {
+        for (const Shader::ImageResource& image : stage->Images()) {
             const u32 num_bindings = image.NumBindings(*stage);
             bindings.push_back(VkDescriptorSetLayoutBinding{
                 .binding = binding,
@@ -565,7 +562,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
             binding += num_bindings;
         }
-        for (size_t i = 0; i < stage->samplers.size(); ++i) {
+        for (size_t i = 0; i < stage->sampler_count; ++i) {
             bindings.push_back(VkDescriptorSetLayoutBinding{
                 .binding = binding++,
                 .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,

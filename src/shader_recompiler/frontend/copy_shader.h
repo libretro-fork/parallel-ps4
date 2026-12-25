@@ -20,7 +20,7 @@ RETRO_BEGIN_DECLS
 
 typedef struct gcn_copy_word {
     uint32_t ring_offset; /* of the first vertex */
-    uint8_t attribute;    /* IR::Attribute's number */
+    uint8_t attribute;    /* IR_ATTRIBUTE_* */
     uint8_t component;
 } gcn_copy_word_t;
 

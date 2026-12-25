@@ -165,10 +165,6 @@ CORE_SOURCES_CXX += $(addprefix src/core/loader/,dwarf.cpp elf.cpp symbols_resol
 CORE_SOURCES_CXX += $(addprefix src/core/net/,guest_net.cpp host_net.cpp net_service.cpp \
 	p2p_codec.cpp p2p_crypto.cpp p2p_tcp.cpp p2p_transport.cpp)
 CORE_SOURCES_CXX += $(addprefix src/,emulator.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/backend/spirv/,emit_spirv.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/,fetch_shader.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/,program.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/,recompiler.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shadnet/,client.cpp server_probe.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/amdgpu/,liverpool.cpp pixel_format.cpp regs.cpp \
 	tiling.cpp)
@@ -248,7 +244,8 @@ CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,ir_block.c ir_inst.c ir_
 	passes/srt_program.c passes/srt_walkers.c passes/ssa_registers.c \
 	passes/ssa_rewrite.c passes/tessellation.c \
 	passes/usage.c passes/user_data.c)
-CORE_SOURCES_C += src/shader_recompiler/stage_key.c
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/,backend/spirv/emit_spirv.c gcn_info.c \
+	gcn_runtime_info.c program_dump.c recompiler.c stage_key.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/,copy_shader.c gcn_cfg.c gcn_decode.c \
 	gcn_fetch.c gcn_format.c gcn_structure.c gcn_syntax.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/translate/,gcn_data_share.c gcn_export.c \

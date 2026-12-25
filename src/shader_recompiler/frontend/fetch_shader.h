@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
 #include <span>
 #include "common/types.h"
 #include "shader_recompiler/frontend/gcn_fetch.h"
@@ -28,13 +30,9 @@ struct VertexAttribute : gcn_fetch_attribute_t {
     }
 
     AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept {
-        auto buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
-        buffer.base_address += inst_offset;
-        if (data_format) {
-            buffer.data_format = data_format;
-            buffer.num_format = num_format;
-        }
-        return buffer;
+        std::array<u32, 4> words;
+        gcn_info_attribute_sharp(&info, info.UserData(), this, words.data());
+        return std::bit_cast<AmdGpu::Buffer>(words);
     }
 };
 static_assert(sizeof(VertexAttribute) == sizeof(gcn_fetch_attribute_t));
@@ -64,10 +62,16 @@ struct FetchShaderData : gcn_fetch_t {
     bool Deserialize(Serialization::Archive& buffer);
 };
 
-const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base);
+/// Where the draw's fetch shader is
+inline const u32* GetFetchShaderCode(const Info& info) {
+    return reinterpret_cast<const u32*>(
+        gcn_user_address(info.UserData(), info.fetch_shader_sgpr_base));
+}
 
-/// What the shader's fetch shader does, or null if it has none. With a snapshot (GuestSnapshot)
-/// that is the snapshot's own, lent as long as that is there; else it is parsed into @storage.
-const FetchShaderData* FindFetchShader(const Info& info, FetchShaderData& storage);
+/// gcn_info_find_fetch
+inline const FetchShaderData* FindFetchShader(const Info& info, FetchShaderData& storage) {
+    return static_cast<const FetchShaderData*>(
+        gcn_info_find_fetch(&info, info.UserData(), &storage));
+}
 
 } // namespace Shader::Gcn

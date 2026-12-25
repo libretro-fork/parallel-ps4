@@ -13,7 +13,7 @@
 
 RETRO_BEGIN_DECLS
 
-/* A pixel shader's inputs, HwFragmentRuntimeInfo::PsInput's bits */
+/* A pixel shader's inputs, the bits of gcn_pixel_info_t's inputs */
 #define GCN_INPUT_IS_DEFAULT 0x20u
 #define GCN_INPUT_IS_FLAT 0x40u
 #define GCN_INPUT_DEFAULT_VALUE(input) ((uint32_t)(input) >> 7 & 3u)

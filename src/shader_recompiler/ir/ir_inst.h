@@ -4,8 +4,7 @@
 #ifndef SHADPS4_SHADER_RECOMPILER_IR_IR_INST_H
 #define SHADPS4_SHADER_RECOMPILER_IR_IR_INST_H
 
-/* The recompiler's instructions: what each does, its operands, and who uses its result. The C++
- * sees them as IR::Inst (microinstruction.h).
+/* The recompiler's instructions: what each does, its operands, and who uses its result.
  *
  * An operand that is another instruction's result is itself a link of that instruction's list
  * of uses. So taking a use out touches its two neighbours, however many there are, and no use
@@ -23,15 +22,15 @@
 
 RETRO_BEGIN_DECLS
 
-/* What a value is: IR::Type's numbers, those the C code asks for */
+/* What a value is, those the code asks for */
 enum ir_value_type {
     IR_VALUE_NONE = 0,            /* no value, or an operand not set yet */
     IR_VALUE_INST = 1 << 0,       /* an instruction's result: the bits are its address */
     IR_VALUE_SCALAR_REG = 1 << 1, /* a register: the bits are its number */
     IR_VALUE_VECTOR_REG = 1 << 2,
     IR_VALUE_VIRTUAL_REG = 1 << 3, /* its number, and above that its type */
-    IR_VALUE_ATTRIBUTE = 1 << 4,   /* an IR::Attribute's number */
-    IR_VALUE_PATCH = 1 << 5,       /* an IR::Patch's */
+    IR_VALUE_ATTRIBUTE = 1 << 4,   /* an IR_ATTRIBUTE_* */
+    IR_VALUE_PATCH = 1 << 5,       /* an IR_PATCH_* */
     IR_VALUE_U1 = 1 << 6,          /* constants, and below: the bits, zeroes above them */
     IR_VALUE_U8 = 1 << 7,
     IR_VALUE_U16 = 1 << 8,
@@ -49,7 +48,7 @@ enum ir_value_type {
     IR_VALUE_STRING = 1 << 26 /* its address */
 };
 
-/* Which register a phi stands for (ir_inst_t's reg_tag[0]): IR::RegType's numbers. Those before
+/* Which register a phi stands for (ir_inst_t's reg_tag[0]). Those before
  * IR_REG_FIXED_END, with a register's number added, count the hardware's registers through. */
 enum ir_reg_type {
     IR_REG_SCALAR = 0,
@@ -114,7 +113,7 @@ struct ir_inst {
     ir_inst_pool_t* pool;
     void* parent; /* the block */
     uint64_t flags;
-    uint32_t op; /* IR::Opcode's numbers: DXIL_IR_OP_* */
+    uint32_t op; /* DXIL_IR_OP_* */
     uint32_t num_args;
     uint32_t arg_capacity;
     uint32_t num_uses;

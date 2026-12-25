@@ -52,7 +52,7 @@ struct ShaderFrontDevice {
     bool mixed_depth_samples;
     bool depth_clip_control;
     /// Viewports have y running up and no other way: the vertex shader turns it over for one
-    /// that has not (HwVertexRuntimeInfo::turn_y)
+    /// that has not (gcn_hw_vertex_info_t::turn_y)
     bool viewport_y_up;
     /// The vertex input's formats are set with the draw, not made part of the pipeline
     bool vertex_input_dynamic;
@@ -74,8 +74,7 @@ struct ShaderFrontDevice {
     /// thread, and on the drawing thread when shaders are compiled as they are met.
     ShaderModuleHandle (*module_from_program)(void* ctx, const Shader::Info& info,
                                               const Shader::RuntimeInfo& runtime_info,
-                                              const Shader::IR::Program& ir_program,
-                                              size_t perm_idx);
+                                              const gcn_program_t& program, size_t perm_idx);
     /// With module_from_program, how a module is kept between runs; null where none are. The
     /// bytes at @out (null: only their number is asked), and the module of them again, or none
     /// of what is not one's. Equal modules have equal bytes: is_packed says whether @module's
@@ -113,13 +112,13 @@ struct Program {
     /// Being translated on the compiler thread: info and modules are not there yet
     bool pending = false;
     /// While pending: the discovery is submitted, then filed (info holds its walker), then the
-    /// translation, from a snapshot of the next draw's (Shader::GuestSnapshot), submitted. A
+    /// translation, from a snapshot of the next draw's (gcn_snapshot_t), submitted. A
     /// job that found the game's code changed under it is submitted again at the next draw.
     bool discovery_submitted = false;
     bool discovered = false;
     /// A hull or domain shader's discovery found where its tessellation constants are (info)
     /// and stopped: the next is made with their values, read at the draw
-    /// (Shader::GuestSnapshot::tess_wanted)
+    /// (gcn_snapshot_t::tess_wanted)
     bool tess_located = false;
     bool submitted = false;
     /// Its code stores to memory (a buffer or an image it writes, or an atomic): 1, or 0; -1
@@ -287,7 +286,7 @@ public:
         u64 hash;
     };
     Result GetProgram(Shader::HwStage hw_stage, Shader::SwStage sw_stage,
-                      const Shader::ShaderParams& params, Shader::Backend::Bindings& binding);
+                      const Shader::ShaderParams& params, gcn_bindings_t& binding);
 
     /// Room enough for GetShaderName
     static constexpr size_t ShaderNameSize = 48;
@@ -320,8 +319,7 @@ private:
     void NoteSkipped() const;
     /// Binds a stage's program for a graphics pipeline: false where the stage is off or its
     /// program is being compiled
-    bool BindStage(Shader::Backend::Bindings& binding, Shader::HwStage stage_in,
-                   Shader::SwStage stage_out);
+    bool BindStage(gcn_bindings_t& binding, Shader::HwStage stage_in, Shader::SwStage stage_out);
     /// A stage's program being compiled
     Result PendingResult();
     /// The shader patch folder had files in it when the game started
@@ -356,7 +354,7 @@ private:
     /// A job for a stage's program, with the game's code and user data as the draw has them
     CompileJob* MakeJob(Shader::HwStage hw_stage, Shader::SwStage sw_stage,
                         const Shader::ShaderParams& params, const Shader::RuntimeInfo& runtime_info,
-                        const Shader::Backend::Bindings& binding, JobKind kind, size_t perm_idx,
+                        const gcn_bindings_t& binding, JobKind kind, size_t perm_idx,
                         Program* program);
     bool IsPipelinePending(u64 hash) const;
 
@@ -379,12 +377,12 @@ private:
     u32 num_pending_pipelines = 0;
     ShaderModuleHandle CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                      const std::span<const u32>& code, size_t perm_idx,
-                                     Shader::Backend::Bindings& binding);
+                                     gcn_bindings_t& binding);
     /// The rest of CompileModule, from a program translated: its SPIR-V, dumped, kept and made
     /// into the renderer's module
     ShaderModuleHandle ModuleFromProgram(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
-                                         const Shader::IR::Program& ir_program, size_t perm_idx,
-                                         Shader::Backend::Bindings& binding);
+                                         const gcn_program_t& program, size_t perm_idx,
+                                         gcn_bindings_t& binding);
     const Shader::RuntimeInfo& BuildRuntimeInfo(Shader::HwStage stage, Shader::SwStage l_stage);
 
     [[nodiscard]] bool IsPipelineCacheDirty() const {
@@ -410,7 +408,7 @@ private:
     DescriptorHeap* desc_heap{};
     VkPipelineCache pipeline_cache{VK_NULL_HANDLE};
     Shader::Profile profile{};
-    Shader::Pools pools;
+    gcn_pools_t pools; ///< the compiler thread's
     DrawIndirectParams draw_indirect_params{};
     // C89 tables of the objects, filed by hash; the cache owns what they point at
     ptr_table_t program_cache{};      // Program*, by the shader's hash

@@ -43,16 +43,16 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     LayoutBindings bindings;
     // During deserialization the sharps are out of reach, and only the "is storage" flag (not
     // even effective yet) would come from them, so every buffer is a storage buffer
-    for (size_t i = 0; i < info->buffers.size(); ++i) {
+    for (size_t i = 0; i < info->buffer_count; ++i) {
         AddBinding(bindings, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);
     }
-    for (const Shader::ImageResource& image : info->images) {
+    for (const Shader::ImageResource& image : info->Images()) {
         AddBinding(bindings, binding,
                    image.is_written ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                                     : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                    image.NumBindings(*info));
     }
-    for (size_t i = 0; i < info->samplers.size(); ++i) {
+    for (size_t i = 0; i < info->sampler_count; ++i) {
         AddBinding(bindings, binding, VK_DESCRIPTOR_TYPE_SAMPLER, 1);
     }
 

@@ -14,7 +14,7 @@ struct ir_block;
 
 RETRO_BEGIN_DECLS
 
-/* When a block goes to branch_true and not to branch_false: Shader::IR::Condition */
+/* When a block goes to branch_true and not to branch_false */
 enum {
     GCN_COND_FALSE = 0,
     GCN_COND_TRUE,

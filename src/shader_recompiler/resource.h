@@ -6,12 +6,10 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include "common/assert.h"
 #include "common/types.h"
 #include "shader_recompiler/gcn_sharp.h"
-#include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
-
-#include "common/small_vector.h"
 
 namespace Shader {
 
@@ -19,14 +17,10 @@ static constexpr u32 NUM_USER_DATA_REGS = 16;
 static constexpr u32 NUM_IMAGES = GCN_IMAGES_MAX;
 static constexpr u32 NUM_BUFFERS = GCN_BUFFERS_MAX;
 static constexpr u32 NUM_SAMPLERS = GCN_SAMPLERS_MAX;
-static constexpr u32 NUM_FMASKS = GCN_FMASKS_MAX;
 
 // The resources of gcn_sharp.h, with their descriptors as the C++ has them
 
 struct BufferResource : gcn_buffer_resource_t {
-    BufferResource() = default;
-    BufferResource(const gcn_buffer_resource_t& buffer) : gcn_buffer_resource_t(buffer) {}
-
     bool IsSpecial() const noexcept {
         return buffer_kind != GCN_BUFFER_GUEST;
     }
@@ -38,7 +32,6 @@ struct BufferResource : gcn_buffer_resource_t {
         return std::bit_cast<AmdGpu::Buffer>(words);
     }
 };
-using BufferResourceList = Common::StaticVector<BufferResource, NUM_BUFFERS>;
 
 struct ImageResource : gcn_image_resource_t {
     /// The host has the bits of the texels of @image, this one's T#, as whole numbers, in the view
@@ -63,7 +56,6 @@ struct ImageResource : gcn_image_resource_t {
         return gcn_image_bindings(this, words.data());
     }
 };
-using ImageResourceList = Common::StaticVector<ImageResource, NUM_IMAGES>;
 
 struct SamplerResource : gcn_sampler_resource_t {
     AmdGpu::Sampler GetSharp(const auto& info) const noexcept {
@@ -74,16 +66,11 @@ struct SamplerResource : gcn_sampler_resource_t {
         return sampler;
     }
 };
-using SamplerResourceList = Common::StaticVector<SamplerResource, NUM_SAMPLERS>;
-
-struct FMaskResource : gcn_fmask_resource_t {};
-using FMaskResourceList = Common::StaticVector<FMaskResource, NUM_FMASKS>;
 
 // The C code has the lists of these as lists of what they are made of
 static_assert(sizeof(BufferResource) == sizeof(gcn_buffer_resource_t) &&
               sizeof(ImageResource) == sizeof(gcn_image_resource_t) &&
-              sizeof(SamplerResource) == sizeof(gcn_sampler_resource_t) &&
-              sizeof(FMaskResource) == sizeof(gcn_fmask_resource_t));
+              sizeof(SamplerResource) == sizeof(gcn_sampler_resource_t));
 static_assert(sizeof(AmdGpu::Buffer) == 16 && sizeof(AmdGpu::Image) == 32 &&
               sizeof(AmdGpu::Sampler) == 16);
 

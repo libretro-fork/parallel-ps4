@@ -4,7 +4,6 @@
 #pragma once
 
 #include "common/types.h"
-#include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/stage_key.h"
@@ -13,7 +12,7 @@ namespace Shader {
 
 /// @key for a draw with the shader of @info, whose fetch shader does @fetch (or null)
 inline void MakeStageKey(gcn_stage_key_t& key, const Info& info, const Gcn::FetchShaderData* fetch,
-                         const RuntimeInfo& runtime_info, const Backend::Bindings& start) {
+                         const RuntimeInfo& runtime_info, const gcn_bindings_t& start) {
     gcn_key_begin(&key, start.unified, start.buffer);
     if (fetch) {
         for (const Gcn::VertexAttribute& attribute : fetch->Attributes()) {
@@ -28,7 +27,7 @@ inline void MakeStageKey(gcn_stage_key_t& key, const Info& info, const Gcn::Fetc
                                                              : 1);
         }
     }
-    const gcn_resources_t resources = info.Resources();
+    const gcn_resources_t resources = gcn_info_resources(&info);
     gcn_key_add_resources(&key, &resources, info.FlatBuf(), info.PgmBase());
 }
 
@@ -40,10 +39,10 @@ inline const RuntimeInfo& WithTessConstants(const Info& info, const RuntimeInfo&
         info.sw_stage != SwStage::TessellationEval) {
         return runtime_info;
     }
-    TessellationDataConstantBuffer tess_constants{};
-    info.ReadTessConstantBuffer(tess_constants);
+    gcn_tess_constants_t constants;
+    info.ReadTessConstants(constants);
     storage = runtime_info;
-    storage.InitFromTessConstants(tess_constants);
+    gcn_runtime_add_tess(&storage, &constants);
     return storage;
 }
 
@@ -65,7 +64,8 @@ struct StageSpecialization {
         : runtime_info{runtime_info_} {
         if (runtime_info.hw_stage == HwStage::Geometry) {
             // Lent by the draw or the compile. Its hash stays
-            runtime_info.hw.gs.vs_copy = {};
+            runtime_info.hw.gs.copy_code = nullptr;
+            runtime_info.hw.gs.copy_word_count = 0;
         }
         if (fetch) {
             fetch_shader_data = *fetch;
@@ -100,7 +100,7 @@ struct StageSpecialization {
 /// the key it is made in is for this function's stack, not its callers'.
 [[gnu::noinline]] inline StageSpecialization SpecializationOf(const Info& info,
                                                               const RuntimeInfo& runtime_info,
-                                                              const Backend::Bindings& start) {
+                                                              const gcn_bindings_t& start) {
     Gcn::FetchShaderData fetch_storage;
     const Gcn::FetchShaderData* const fetch =
         info.sw_stage == SwStage::Vertex ? Gcn::FindFetchShader(info, fetch_storage) : nullptr;

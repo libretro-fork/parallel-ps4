@@ -263,7 +263,7 @@ void ir_inst_replace_with(ir_inst_t* inst, uint32_t value_type, uint64_t value_b
     inst->num_args = 0;
 }
 
-/* IR::Type's numbers by the names the list of opcodes has for them */
+/* The types' numbers by the names the list of opcodes has for them */
 enum ir_type_name {
     IR_TYPE_Void = 0,
     IR_TYPE_Opaque = 1 << 0,

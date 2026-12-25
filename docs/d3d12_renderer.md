@@ -161,7 +161,7 @@ the held/busy protocol do not change.
    the one that reads. Anything else is refused with the instruction named, so that a shader
    is never half translated. Float arithmetic carries no fast-math flags: it is exact, as
    the SPIR-V is where it is marked no-contraction. **To do**, in this order: filling the
-   flat view from a game's program (`recompiler.cpp`) and running real shaders through it;
+   flat view from a game's program (`recompiler.c`) and running real shaders through it;
    the loop budget; 8, 16 and 64-bit values; the rest of the float and integer operations
    with their NaN and range rules matched to the SPIR-V backend's; the pack and unpack
    operations; the other attributes and stages; then buffers and constants; images and
@@ -217,7 +217,7 @@ the held/busy protocol do not change.
    with the same caution as before about image kinds. What stops the last twelve: the
    render target index as an input (5), 16-bit buffer loads (3), the lane number (2),
    gather (2).
-   **Then:** the recompiler fills the flat view. `IR::FlattenProgram` (in `ir/program.cpp`)
+   **Then:** the recompiler fills the flat view. `gcn_flatten_program` (in `program_dump.c`)
    lays a finished program flat, with each image as the texture bound for it, which is what
    the SPIR-V backend's image types already are: a 1D image is a 2D texture one texel high, a
    1D array a 2D array, and a cube a 2D array of its six faces (the console's cube

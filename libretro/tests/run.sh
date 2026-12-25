@@ -824,6 +824,22 @@ for san in address,undefined thread; do
         $L/string/stdstring.c $L/string/rstrtod.c $L/time/rtime.c $L/compat/compat_strl.c \
         $L/compat/compat_strcasestr.c $L/compat/fopen_utf8.c -o "$OUT/$name" -lpthread -lm
     "$OUT/$name" "$OUT/walker.txt"
+    # All of it: shaders from their words to SPIR-V, what is said of them, and those the compiler
+    # thread makes from what a draw saw. In low memory, as a buffer's address has 40 bits
+    name=recompiler_test-$(echo $san | tr , -)
+    rm -rf "$OUT/recompiler" && mkdir -p "$OUT/recompiler"
+    build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -no-pie -Isrc \
+        -isystem libretro/libretro-common/include -isystem externals/spirv-headers/include \
+        libretro/tests/recompiler_test.c $(find src/shader_recompiler -name '*.c' | sort) \
+        src/common/enum_names.c src/common/run_once.c src/common/x64_emit.c \
+        src/common/x64_decode.c \
+        $L/encodings/encoding_xxh3.c $L/encodings/encoding_utf.c $L/rthreads/rthreads.c \
+        $L/rthreads/retro_eventcount.c $L/features/features_cpu.c $L/streams/file_stream.c \
+        $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+        $L/string/stdstring.c $L/string/rstrtod.c $L/time/rtime.c $L/compat/compat_strl.c \
+        $L/compat/compat_strcasestr.c $L/compat/fopen_utf8.c -o "$OUT/$name" -lpthread -lm
+    "$OUT/$name" "$OUT/recompiler"
     # The structurizer: shaders run as their graph and as the ifs and loops made of it
     name=gcn_structure_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

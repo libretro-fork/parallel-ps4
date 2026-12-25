@@ -14,7 +14,7 @@
 
 RETRO_BEGIN_DECLS
 
-/* IR::Attribute's numbers */
+/* What a shader takes in and gives out beside its buffers and images */
 enum ir_attribute {
     IR_ATTRIBUTE_RENDER_TARGET_0 = 0,
     IR_ATTRIBUTE_RENDER_TARGET_1 = 1,
@@ -59,7 +59,8 @@ enum ir_attribute {
     IR_ATTRIBUTE_COUNT
 };
 
-/* IR::Patch's: the levels of the outer edges, of the inside, and the generic components */
+/* The values of a whole patch: the levels of the outer edges, of the inside, and the generic
+ * components */
 #define IR_PATCH_LEVEL_INSIDE 4u
 #define IR_PATCH_COMPONENT_0 6u
 #define IR_PATCH_COMPONENTS 120u
@@ -106,7 +107,7 @@ const char* ir_lower_tessellation(ir_block_t* const* blocks, uint32_t count,
 
 /* --- rings.c --- */
 
-/* Shader::Output's numbers: what a component of the positions after the first is */
+/* What a component of the positions after the first is */
 enum ir_position_output {
     IR_OUTPUT_NONE,
     IR_OUTPUT_POINT_SIZE,

@@ -15,7 +15,7 @@ RETRO_BEGIN_DECLS
 /* No other opcode than the first */
 #define IR_OP_NONE 0xFFFFFFFFu
 
-/* IR::Type's number of a value, an instruction's result by what it is */
+/* The type (IR_VALUE_*) of a value, an instruction's result by what it is */
 static INLINE uint32_t ir_value_type_of(ir_value_t value) {
     return value.value_type == IR_VALUE_INST ? ir_inst_result_type(ir_value_inst(value))
                                              : value.value_type;
