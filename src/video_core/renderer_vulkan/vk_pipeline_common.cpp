@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 
+#include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -42,7 +43,9 @@ void Pipeline::CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* 
     VkPushConstantRange push_constants{};
     push_constants.stageFlags = stage_flags;
     push_constants.offset = 0;
-    push_constants.size = static_cast<u32>(sizeof(Shader::PushData)) + more_push;
+    push_constants.size =
+        knows_scale ? static_cast<u32>(SPIRV_SCALE_PUSH_OFFSET + sizeof(spirv_scale_push_t))
+                    : static_cast<u32>(sizeof(Shader::PushData)) + more_push;
     VkPipelineLayoutCreateInfo layout_info{};
     layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layout_info.setLayoutCount = 1U;
@@ -52,6 +55,16 @@ void Pipeline::CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* 
     const VkResult result = vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout);
     ASSERT_MSG(result == VK_SUCCESS, "Failed to create %s pipeline layout: %s", kind,
                ResultName(result));
+}
+
+static_assert(SPIRV_SCALE_PUSH_OFFSET >= sizeof(Shader::PushData) + sizeof(spv_positions_push_t) &&
+              SPIRV_SCALE_PUSH_OFFSET + sizeof(spirv_scale_push_t) <= 128);
+
+void Pipeline::PushScale(const spirv_scale_push_t& push) const {
+    vkCmdPushConstants(scheduler.CommandBuffer(), pipeline_layout,
+                       IsCompute() ? VkShaderStageFlags{VK_SHADER_STAGE_COMPUTE_BIT}
+                                   : AllGraphicsStageBits,
+                       SPIRV_SCALE_PUSH_OFFSET, sizeof(push), &push);
 }
 
 void Pipeline::BindResources(VkWriteDescriptorSet* writes, u32 num_writes,

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: the corrupted picture with the temporal upscaler (DLSS). Three things were wrong that can explain one; which of them it was, or whether there is more, only a game can show:
+  - The game's passes did not know that its frame was drawn smaller. Effects that go by pixels, and not by parts of the picture, worked with the numbers of the full size on images of the smaller one: compute shaders and passes that read a texel by its number got a corner of the picture, or read and wrote past its edge. Such shaders are now made to know, and turn the game's pixels into the smaller ones and back (`spirv_scale.c`, C89). Shaders that do not count in pixels are the same at any size, and so is everything at the game's own size.
+  - Images of the frame were smaller or not by who met them first. One a compute shader wrote, or of 1088 lines, stayed at the full size beside others that were smaller, and a pass into both drew into a corner of one. They are all made smaller now. What they hold is kept when the size changes, where it was let go of, and one just made starts empty instead of with whatever the GPU's memory held.
+  - The motion vectors pointed the wrong way. The interface's description had them from the frame before to this one; DLSS, FSR and XeSS take the way back, and RetroArch's header says so since 24 December. Whatever moved was looked for on its wrong side.
+
+  The Resolution option below the game's own goes the same way, and gains by the first two. A new test runs a compute and a pixel shader over pictures of seven smaller sizes on a software GPU, and every pixel is the one in its place. Not run with a game or an upscaler yet. Shaders kept from earlier versions are made again once, and those that count in pixels once more when an upscaler is first turned on.
 - Direct3D 12: a colour target has what the game's memory has under it, as with Vulkan. It started black, and never saw what was written there after:
   - what the game or a shader put there before the first draw, or after a later one, is in the target when it is drawn into, written by a shader, sampled or shown;
   - a picture a shader writes only part of keeps the rest;

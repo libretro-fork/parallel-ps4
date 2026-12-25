@@ -65,6 +65,7 @@ typedef struct spirv_buffer {
 
 typedef struct spirv_image {
     uint32_t variable;
+    uint32_t binding;
     uint32_t image_type;
     uint32_t sampled_type; /* with a sampler */
     uint32_t view_type;    /* IR_IMAGE_* */
@@ -142,6 +143,7 @@ struct spirv_writer {
     uint32_t linear_weights;
     uint32_t push_data;
     uint32_t positions_member; /* the first of those of spv_positions_push_t in it */
+    uint32_t scale_member;     /* and of spirv_scale_push_t; 0: the scale is not known */
     uint32_t group_index;      /* the group's number among them all, a value */
     uint32_t page_table;       /* which buffers these are */
     uint32_t faults;
@@ -183,6 +185,14 @@ int spirv_write_image(spirv_writer_t* writer, ir_inst_t* inst);
 /* A pointer to a texel of the instruction's image, for an atomic */
 uint32_t spirv_texel_pointer(spirv_writer_t* writer, const ir_inst_t* inst, int is_float,
                              uint32_t coords);
+/* Of a shader that knows its targets may be smaller than the game has them (spirv_scale.h), else
+ * what it is given: where the game's texel @coords is, nowhere if it is not the one to be
+ * @is_written; an image's size to the game; and component @component of where a pixel is */
+uint32_t spirv_scaled_texel(spirv_writer_t* writer, const spirv_image_t* image, uint32_t coords,
+                            int is_written);
+uint32_t spirv_unscaled_size(spirv_writer_t* writer, const spirv_image_t* image, uint32_t size);
+uint32_t spirv_unscaled_pixel(spirv_writer_t* writer, uint32_t number, uint32_t component);
+
 /* Whether the host has atomics on the image's floats as such */
 int spirv_is_float_image(const spirv_writer_t* writer, const ir_inst_t* inst);
 

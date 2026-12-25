@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
-static constexpr u32 ShaderMetaVersion = 17u;   // 17: hull and domain shaders' neighbours
+static constexpr u32 ShaderMetaVersion = 18u;   // 18: which shaders count in pixels
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -179,8 +179,8 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
     ptr_table_insert(&compute_pipelines, compute_key.value,
                      new ComputePipeline(*instance, *scheduler, *desc_heap, profile,
                                          static_cast<VkPipelineCache>(pipeline_cache), compute_key,
-                                         *infos[0], static_cast<VkShaderModule>(modules[0]), sdata,
-                                         true));
+                                         *infos[0], runtime_infos[0],
+                                         static_cast<VkShaderModule>(modules[0]), sdata, true));
 
     for (u32 i = 0; i < MaxShaderStages; ++i) {
         infos[i] = nullptr;

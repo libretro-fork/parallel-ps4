@@ -844,12 +844,13 @@ size_t host_spirv_motion_frag(uint32_t* out, size_t cap) {
     before_w = op2(m, SpvOpCompositeExtract, m->t_f32, before, 2);
     ok = op2(m, SpvOpFOrdGreaterThan, m->t_bool, before_w, k_f32(m, 0.0f));
     for (i = 0; i < 2; i++) {
-        /* In halves of the viewport: from -1 to 1 across it, so 2 is the whole screen */
-        moved =
-            op2(m, SpvOpFSub, m->t_f32,
-                op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, now, i), now_w),
-                op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, before, i),
-                    before_w));
+        /* The way back, from where it is to where it was, as the frontend's upscalers take it.
+         * In halves of the viewport: from -1 to 1 across it, so 2 is the whole screen */
+        moved = op2(
+            m, SpvOpFSub, m->t_f32,
+            op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, before, i),
+                before_w),
+            op2(m, SpvOpFDiv, m->t_f32, op2(m, SpvOpCompositeExtract, m->t_f32, now, i), now_w));
         axis = ext(m, m->t_f32, GLSLstd450FAbs, 1, &moved);
         ok = op2(m, SpvOpLogicalAnd, m->t_bool, ok,
                  op2(m, SpvOpFOrdLessThan, m->t_bool, axis, k_f32(m, 2.0f)));

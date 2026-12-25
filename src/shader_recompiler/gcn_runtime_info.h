@@ -173,6 +173,9 @@ typedef struct gcn_stage_props {
     uint8_t num_user_data;
     uint8_t num_input_vgprs;
     uint8_t dx10_clamp;
+    /* The targets of the game's frame may be made smaller than it has them, and the shader counts
+     * in its pixels (backend/spirv/spirv_scale.h) */
+    uint8_t knows_scale;
 } gcn_stage_props_t;
 
 typedef struct gcn_runtime_info {

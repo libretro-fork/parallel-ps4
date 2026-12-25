@@ -826,7 +826,77 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     return new_image_id;
 }
 
+bool TextureCache::IsMadeSmaller(const ImageInfo& info) const {
+    // As wide as the frame, and as high but for what the console rounds a height up by; of so
+    // many levels as there are at the smaller size too
+    const Extent3D size = info.size;
+    if (!DrawsSmaller() || size.width != frame_extent.width || size.height < frame_extent.height ||
+        size.height >= frame_extent.height + 64 || size.depth != 1 || info.resources.layers != 1 ||
+        info.props.is_volume || info.props.is_block || info.pixel_format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    const u32 longest = Common::Max<u32>(
+        render_width_applied, u32(u64(size.height) * render_width_applied / frame_extent.width));
+    return info.resources.levels <= Common::BitWidth(longest);
+}
+
+ImageId TextureCache::ScaleImage(ImageId image_id, u32 scale_num, u32 scale_den) {
+    // What it is to hold comes from the old one, with what the CPU wrote into its memory
+    if (!slot_images[image_id].IsScaled()) {
+        UpdateImage(image_id);
+    }
+    const ImageInfo info = slot_images[image_id].info;
+    const ImageId new_id =
+        slot_images.Insert(instance, runtime, slot_image_views, info, scale_num, scale_den);
+    RegisterImage(new_id);
+    Image& old_image = slot_images[image_id];
+    Image& new_image = slot_images[new_id];
+    if (old_image.binding.is_bound || old_image.binding.is_target) {
+        old_image.binding.needs_rebind = 1u;
+    }
+    new_image.usage = old_image.usage;
+    new_image.drawn_frames = old_image.drawn_frames;
+    new_image.tick_accessed_last = old_image.tick_accessed_last;
+    TrackImage(new_id);
+    if (!runtime.BlitScaled(&old_image, &new_image)) {
+        ClearNewImage(new_image);
+    }
+    // Not to be uploaded over what it was given
+    new_image.flags |= ImageFlagBits::GpuModified;
+    new_image.flags &= ~ImageFlagBits::Dirty;
+    FreeImage(image_id);
+    return new_id;
+}
+
+void TextureCache::ClearNewImage(Image& image) {
+    image.flags &= ~ImageFlagBits::Dirty;
+    if (image.info.props.is_depth) {
+        // The game clears its depth buffers itself
+        return;
+    }
+    SubresourceRange range{};
+    range.extent.levels = image.info.resources.levels;
+    range.extent.layers = image.info.resources.layers;
+    runtime.ClearImage(&image, range, VkClearValue{});
+}
+
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+    const ImageId image_id = FindImageAsItIs(desc, exact_fmt);
+    // What the game draws or writes its frame into is made smaller when the frame is, wherever
+    // it was first seen: all of a pass's targets are of one size then, and what a pass reads
+    // of the frame is what the pass before it wrote.
+    if (DrawsSmaller() &&
+        (desc.type == BindingType::RenderTarget || desc.type == BindingType::DepthTarget ||
+         desc.type == BindingType::Storage)) [[unlikely]] {
+        const Image& image = slot_images[image_id];
+        if (!image.IsScaled() && IsMadeSmaller(image.info)) {
+            return ScaleImage(image_id, render_width_applied, frame_extent.width);
+        }
+    }
+    return image_id;
+}
+
+ImageId TextureCache::FindImageAsItIs(ImageDesc& desc, bool exact_fmt) {
     const ImageInfo& info = desc.info;
 
     ASSERT(info.guest_address != 0);
@@ -917,19 +987,20 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         u32 scale_num = 1;
         u32 scale_den = 1;
         // Resolution below the game's: a target of the frame's size, which the game draws
-        // into and samples back, and its depth buffer; one mip and layer, as the frame has
-        const bool target = desc.type == BindingType::RenderTarget ||
-                            desc.type == BindingType::DepthTarget ||
-                            desc.type == BindingType::VideoOut;
-        const u32 width = static_cast<u32>(retro_atomic_load_seq_cst_int(&render_width));
-        if (target && width != 0 && width < frame_extent.width && info.size == frame_extent &&
-            info.resources.levels == 1 && info.resources.layers == 1) {
-            scale_num = width;
+        // into and samples back, and its depth buffer. One the game may have filled itself (a
+        // video out buffer, a storage image) is made as large as it is first: FindImage.
+        if ((desc.type == BindingType::RenderTarget || desc.type == BindingType::DepthTarget) &&
+            IsMadeSmaller(info)) {
+            scale_num = render_width_applied;
             scale_den = frame_extent.width;
         }
         image_id =
             slot_images.Insert(instance, runtime, slot_image_views, info, scale_num, scale_den);
         RegisterImage(image_id);
+        if (scale_num != scale_den) {
+            // It is not uploaded, and held whatever the GPU's memory did
+            ClearNewImage(slot_images[image_id]);
+        }
     }
 
     if (exact_id && image_id == exact_id) {
@@ -1609,33 +1680,39 @@ Image* TextureCache::DepthBufferAt(VAddr address, u32 width, u32 height) {
 
 void TextureCache::RescaleTargets() {
     const u32 width = static_cast<u32>(retro_atomic_load_seq_cst_int(&render_width));
-    if (width == render_width_applied) {
+    if (width != render_width_announced) {
+        // At the next frame: the shaders that count in pixels are ones that know by then, which
+        // do at the game's own size too
+        render_width_announced = width;
+        return;
+    }
+    if (width == render_width_applied && frame_extent.width == frame_width_applied) {
         return;
     }
     render_width_applied = width;
-    const Extent3D frame = frame_extent;
-    u32 freed = 0;
+    frame_width_applied = frame_extent.width;
+    // Those of the frame made at its own size are made smaller when the game next draws into
+    // them (FindImage); of another scale none may be left, as the shaders are told of one.
+    Common::SmallVector<ImageId, 32> stale;
     image_lru_cache.ForEachItemBelow(gc_tick, [&](Image& image) {
-        bool stale;
-        if (image.IsScaled()) {
-            // Made smaller for a frame as wide as its own: for another width now, or none
-            stale = width == 0 || width >= image.info.size.width || image.scale_num != width;
-        } else {
-            // Made at the frame's own size, which is to be smaller now
-            stale = width != 0 && width < frame.width && image.info.size == frame &&
-                    image.info.resources.levels == 1 && image.info.resources.layers == 1 &&
-                    (image.usage.render_target || image.usage.depth_target);
-        }
-        if (stale) {
-            FreeImage(slot_images.GetSlotId(image));
-            ++freed;
+        if (image.IsScaled() &&
+            (image.scale_num != width || image.scale_den != frame_extent.width ||
+             !IsMadeSmaller(image.info))) {
+            stale.push_back(slot_images.GetSlotId(image));
         }
     });
-    LOG_INFO(Render_Vulkan, "Render width %u: %u targets of another scale let go", width, freed);
+    for (const ImageId image_id : stale) {
+        if (IsMadeSmaller(slot_images[image_id].info)) {
+            ScaleImage(image_id, width, frame_extent.width);
+        } else {
+            ScaleImage(image_id, 1, 1);
+        }
+    }
+    LOG_INFO(Render_Vulkan, "Render width %u: %u targets made at another scale", width,
+             static_cast<u32>(stale.size()));
 }
 
 void TextureCache::RunGarbageCollector() {
-    RescaleTargets();
     ContinueEvictions();
     GarbageCollectImages();
     GarbageCollectSamplers();

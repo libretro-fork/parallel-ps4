@@ -445,6 +445,14 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
                     src->info.guest_address, dst->info.guest_address);
         return false;
     }
+    const VkFormat src_format = static_cast<VkFormat>(src->info.pixel_format);
+    const VkFormat dst_format = static_cast<VkFormat>(dst->info.pixel_format);
+    if (!instance.IsFormatSupported(src_format, VK_FORMAT_FEATURE_2_BLIT_SRC_BIT) ||
+        !instance.IsFormatSupported(dst_format, VK_FORMAT_FEATURE_2_BLIT_DST_BIT)) {
+        LOG_WARNING(Render_Vulkan, "Render Resolution: no copy from format %d to %d",
+                    static_cast<int>(src_format), static_cast<int>(dst_format));
+        return false;
+    }
     SetBackingSamples(dst, 1, false);
     SetBackingSamples(src, 1);
     const VideoCore::Extent3D src_size = src->HostSize();
@@ -485,7 +493,10 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
     vkCmdBlitImage(scheduler.CommandBuffer(), src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    static_cast<u32>(regions.size()), regions.data(),
-                   depth ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+                   depth || !instance.IsFormatSupported(
+                                src_format, VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+                       ? VK_FILTER_NEAREST
+                       : VK_FILTER_LINEAR);
 
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
@@ -493,7 +504,10 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
 }
 
 void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
-    if (src->IsScaled() || dst->IsScaled()) {
+    // Of one scale, bit for bit as at the game's size
+    if (src->IsScaled() != dst->IsScaled() ||
+        (src->IsScaled() &&
+         (src->scale_num != dst->scale_num || src->scale_den != dst->scale_den))) {
         BlitScaled(src, dst);
         return;
     }
@@ -508,8 +522,8 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
                   static_cast<int>(dst->info.pixel_format));
     }
 
-    const u32 base_width = src->info.size.width;
-    const u32 base_height = src->info.size.height;
+    const u32 base_width = src->HostSize().width;
+    const u32 base_height = src->HostSize().height;
     const u32 base_depth =
         dst->info.type == AmdGpu::ImageType::Color3D ? dst->info.size.depth : src->info.size.depth;
 

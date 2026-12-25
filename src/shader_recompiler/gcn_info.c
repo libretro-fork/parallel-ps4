@@ -6,6 +6,8 @@
 #include <stdlib.h>
 
 #include "common/c_bridge.h"
+#include "shader_recompiler/ir/passes/resources.h"
+#include "shader_recompiler/ir/passes/stages.h"
 
 void gcn_info_init(gcn_info_t* info, uint32_t hw_stage, uint32_t sw_stage, uint64_t hash) {
     memset(info, 0, GCN_INFO_HEAD_SIZE);
@@ -16,6 +18,11 @@ void gcn_info_init(gcn_info_t* info, uint32_t hw_stage, uint32_t sw_stage, uint6
     info->tess_consts_dword_offset = -1;
     info->tess_consts_ptr_base = GCN_NO_POINTER;
     info->flat_words = GCN_USER_DATA_WORDS;
+}
+
+int gcn_info_counts_pixels(const gcn_info_t* info) {
+    return (info->usage_bits & (IR_USES_TEXELS | IR_USES_IMAGE_QUERY)) != 0 ||
+           (info->hw_stage == GCN_HARDWARE_PIXEL && info->loads[IR_ATTRIBUTE_PIXEL_PLACE] != 0);
 }
 
 void gcn_info_free(gcn_info_t* info) {

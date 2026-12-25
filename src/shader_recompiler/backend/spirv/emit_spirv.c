@@ -186,6 +186,7 @@ const uint32_t* gcn_emit_spirv(spv_module_t* spv, const shader_profile_t* host,
     shader.denorm_modes[1] = runtime->props.fp_denorm_mode16_64;
     shader.round_modes[0] = runtime->props.fp_round_mode32;
     shader.round_modes[1] = runtime->props.fp_round_mode16_64;
+    shader.knows_scale = runtime->props.knows_scale && gcn_info_counts_pixels(info);
     describe_resources(&shader, info, program->blocks[0]->pool);
     describe_stage(&shader, info, runtime);
     gcn_info_add_bindings(info, info->flat, bindings);

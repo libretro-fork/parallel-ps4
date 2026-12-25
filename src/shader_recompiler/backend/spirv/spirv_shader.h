@@ -59,6 +59,7 @@ typedef struct spirv_shader {
     uint32_t shared_types;
     uint32_t patches_used;
     int reads_game_memory; /* through addresses only it knows */
+    int knows_scale;       /* the game's pixels are not the targets' (spirv_scale.h) */
     const uint8_t* loads;  /* by attribute, a bit for each component */
     const uint8_t* stores;
     const spirv_buffer_use_t* buffers;

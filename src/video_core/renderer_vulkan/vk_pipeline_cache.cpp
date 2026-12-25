@@ -282,6 +282,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     Shader::RuntimeInfo& info = runtime_infos[u32(l_stage)];
     const AmdGpu::Regs& regs = liverpool->regs;
     info.Initialize(stage, l_stage);
+    info.props.knows_scale = retro_atomic_load_acquire_int(&draws_smaller) != 0;
     switch (stage) {
     case HwStage::Local: {
         BuildCommon(info, regs.ls_program);
@@ -938,10 +939,10 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
                  static_cast<unsigned long long>(pipeline_hash));
 
         ComputePipeline::SerializationSupport sdata{};
-        pipeline =
-            new ComputePipeline(*instance, *scheduler, *desc_heap, profile,
-                                static_cast<VkPipelineCache>(pipeline_cache), compute_key,
-                                *infos[0], static_cast<VkShaderModule>(modules[0]), sdata, false);
+        pipeline = new ComputePipeline(*instance, *scheduler, *desc_heap, profile,
+                                       static_cast<VkPipelineCache>(pipeline_cache), compute_key,
+                                       *infos[0], StageRuntimeInfo(u32(SwStage::Compute)),
+                                       static_cast<VkShaderModule>(modules[0]), sdata, false);
         ptr_table_insert(&compute_pipelines, compute_key.value, pipeline);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;

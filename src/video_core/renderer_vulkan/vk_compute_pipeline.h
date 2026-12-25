@@ -46,7 +46,8 @@ public:
 
     ComputePipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
                     const Shader::Profile& profile, VkPipelineCache pipeline_cache,
-                    ComputePipelineKey compute_key, const Shader::Info& info, VkShaderModule module,
+                    ComputePipelineKey compute_key, const Shader::Info& info,
+                    const Shader::RuntimeInfo& runtime_info, VkShaderModule module,
                     SerializationSupport& sdata, bool preloading);
     ~ComputePipeline();
 

@@ -36,18 +36,28 @@ inline void MakeStageKey(gcn_stage_key_t& key, const Info& info, const Gcn::Fetc
 /// @storage
 inline const RuntimeInfo& WithItsOwn(const Info& info, const RuntimeInfo& runtime_info,
                                      RuntimeInfo& storage) {
+    const bool forgets_scale =
+        runtime_info.props.knows_scale != 0 && !gcn_info_counts_pixels(&info);
     if (runtime_info.hw_stage == HwStage::Geometry) {
         storage = runtime_info;
+        storage.props.knows_scale = runtime_info.props.knows_scale && !forgets_scale;
         gcn_runtime_meet(&storage, info.loads, info.stores, info.uses_patches);
         return storage;
     }
     if (info.sw_stage != SwStage::TessellationControl &&
         info.sw_stage != SwStage::TessellationEval) {
-        return runtime_info;
+        if (!forgets_scale) [[likely]] {
+            return runtime_info;
+        }
+        // The same code at any scale
+        storage = runtime_info;
+        storage.props.knows_scale = 0;
+        return storage;
     }
     gcn_tess_constants_t constants;
     info.ReadTessConstants(constants);
     storage = runtime_info;
+    storage.props.knows_scale = runtime_info.props.knows_scale && !forgets_scale;
     gcn_runtime_add_tess(&storage, &constants);
     gcn_runtime_meet(&storage, info.loads, info.stores, info.uses_patches);
     return storage;

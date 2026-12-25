@@ -98,6 +98,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     for (u32 stage = 0; stage < MaxShaderStages; ++stage) {
         ASSERT_MSG(!infos[stage] || runtime_infos[stage].sw_stage == infos[stage]->sw_stage,
                    "A pipeline's stage %u without what its shader was made with", stage);
+        knows_scale |= StageKnowsScale(infos[stage], runtime_infos[stage]);
     }
 
     const VkDevice vk_device{device};

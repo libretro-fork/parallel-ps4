@@ -278,7 +278,8 @@ static uint32_t read_texel(spirv_writer_t* writer, const ir_inst_t* inst, const 
     spv_module_t* const spv = writer->spv;
     const spirv_image_t* const image = image_of(writer, inst);
     const uint32_t texels = spirv_vector_type(writer, image->texel_place, 4);
-    const uint32_t coords = host_coords(writer, image, SPIRV_TYPE_U32, x[0]);
+    const uint32_t coords =
+        spirv_scaled_texel(writer, image, host_coords(writer, image, SPIRV_TYPE_U32, x[0]), 0);
     const int has_samples = image->view_type == IR_IMAGE_2D_MSAA;
     extras_t extras = {0, 0, {0, 0, 0, 0, 0}};
     uint32_t loaded;
@@ -307,7 +308,8 @@ static uint32_t read_texel(spirv_writer_t* writer, const ir_inst_t* inst, const 
 /* @x: where, the level, the sample, what */
 static void write_texel(spirv_writer_t* writer, const ir_inst_t* inst, const uint32_t* x) {
     const spirv_image_t* const image = image_of(writer, inst);
-    const uint32_t coords = host_coords(writer, image, SPIRV_TYPE_U32, x[0]);
+    const uint32_t coords =
+        spirv_scaled_texel(writer, image, host_coords(writer, image, SPIRV_TYPE_U32, x[0]), 1);
     extras_t extras = {0, 0, {0, 0, 0, 0, 0}};
     const uint32_t loaded = storage_image(writer, image, x[1], &extras);
     uint32_t texel = x[3];
@@ -329,6 +331,7 @@ uint32_t spirv_texel_pointer(spirv_writer_t* writer, const ir_inst_t* inst, int 
     const spirv_image_t* const image = image_of(writer, inst);
 
     coords = host_coords(writer, image, SPIRV_TYPE_U32, coords);
+    coords = spirv_scaled_texel(writer, image, coords, 0);
     return spv_OpImageTexelPointer(writer->spv,
                                    is_float ? writer->texel_f32_pointer : writer->texel_u32_pointer,
                                    image->variable, coords, writer->zero_u32_id);
@@ -346,9 +349,11 @@ static uint32_t dimensions(spirv_writer_t* writer, const ir_inst_t* inst) {
     const int is_plane = image->view_type == IR_IMAGE_1D || image->view_type == IR_IMAGE_2D ||
                          image->view_type == IR_IMAGE_2D_MSAA;
     const uint32_t size_type = spirv_vector_type(writer, SPIRV_TYPE_U32, is_plane ? 2 : 3);
-    const uint32_t size = image->view_type == IR_IMAGE_2D_MSAA || image->is_storage
-                              ? spv_OpImageQuerySize(spv, size_type, loaded)
-                              : spv_OpImageQuerySizeLod(spv, size_type, loaded, lod);
+    const uint32_t size =
+        spirv_unscaled_size(writer, image,
+                            image->view_type == IR_IMAGE_2D_MSAA || image->is_storage
+                                ? spv_OpImageQuerySize(spv, size_type, loaded)
+                                : spv_OpImageQuerySizeLod(spv, size_type, loaded, lod));
     uint32_t parts[4];
     uint32_t count = 0;
 

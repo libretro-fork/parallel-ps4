@@ -151,8 +151,10 @@ static uint32_t get_float(spirv_writer_t* writer, uint32_t attribute, uint32_t c
                                              component_id));
     }
     case IR_ATTRIBUTE_PIXEL_PLACE:
-        return load_float(writer, variable_of(writer->inputs, attribute, "Read attribute"),
-                          component);
+        return spirv_unscaled_pixel(
+            writer,
+            load_float(writer, variable_of(writer->inputs, attribute, "Read attribute"), component),
+            component);
     case IR_ATTRIBUTE_TESS_POINT_U:
     case IR_ATTRIBUTE_TESS_POINT_V:
         return load_float(writer,

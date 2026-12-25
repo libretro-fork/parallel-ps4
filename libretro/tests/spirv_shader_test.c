@@ -118,6 +118,7 @@ static void begin(uint32_t shader_stage, uint32_t hardware_stage) {
     shader.hardware_stage = hardware_stage;
     shader.first_binding = next_random(9);
     shader.first_buffer = next_random(48);
+    shader.knows_scale = (int)next_random(2);
     shader.denorm_modes[0] = (uint8_t)(next_random(2) * 3);
     shader.denorm_modes[1] = (uint8_t)(next_random(2) * 3);
     shader.round_modes[0] = (uint8_t)(next_random(2) * 3);

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "shader_recompiler/backend/spirv/spirv_scale.h"
+#include "shader_recompiler/gcn_info.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -88,6 +90,13 @@ public:
     void BindResources(VkWriteDescriptorSet* writes, u32 num_writes,
                        const Shader::PushData& push_data) const;
 
+    /// Its shaders were made to know that the game's frame is drawn smaller, and are to be told
+    /// how much at each draw (PushScale, before or after BindResources)
+    bool KnowsScale() const noexcept {
+        return knows_scale;
+    }
+    void PushScale(const spirv_scale_push_t& push) const;
+
 protected:
     /// The names of the pipeline's shaders, comma separated, into @out
     void GetDebugString(char* out, size_t size) const;
@@ -103,6 +112,11 @@ protected:
     /// behind them, visible to @stage_flags
     void CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind, u32 more_push = 0);
 
+    /// Whether a shader's code was made to know the scale
+    static bool StageKnowsScale(const Shader::Info* info, const Shader::RuntimeInfo& runtime) {
+        return info && runtime.props.knows_scale && gcn_info_counts_pixels(info);
+    }
+
     const Instance& instance;
     Scheduler& scheduler;
     DescriptorHeap& desc_heap;
@@ -114,6 +128,7 @@ protected:
     const Shader::Info* stages[Shader::MaxStageTypes]{};
     bool uses_push_descriptors{};
     bool is_compute;
+    bool knows_scale{};
 };
 
 } // namespace Vulkan

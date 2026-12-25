@@ -81,8 +81,15 @@ Three ways of getting motion vectors were weighed, each read against the code.
    (`gpu_upscaler_size`: the width the upscaler wants, no more than the game's own, within
    what it takes, at the game's shape). While frames are made for the upscaler the picture
    is that size and the game's frame-sized targets are scaled to it the way the Resolution
-   option scales them; targets made at another scale are freed at the next frame's end and
-   made again when the game draws into them, so the scale changes while the game runs.
+   option scales them; targets made at another scale are made again at the next frame's end
+   with what they held, and those still at the game's size when it next draws or writes into
+   them, so the scale changes while the game runs.
+   Shaders that count in the game's pixels (`gl_FragCoord`, texels by their numbers, an
+   image's size) are compiled to know of it (`gcn_stage_props_t::knows_scale`,
+   `backend/spirv/spirv_scale.c`): the game's pixel p is the smaller frame's
+   floor((p + 1/2) * scale), and of those that fall into one the one a pixel shader there
+   would stand for is written. How much, and which images are smaller, is told at each draw
+   in push constants. The suite runs both kinds of shader on the software driver.
    When the upscaler stops, both go back to what the options say.
    The images the picture is handed over in are made again for the new size (step 3).
    The core passes a request on only when the emulator says its renderer feeds an upscaler
@@ -153,8 +160,11 @@ Three ways of getting motion vectors were weighed, each read against the code.
      push constants behind the game's, so no descriptor moves. A vertex past the run's count
      goes into a spare place: no branch, and no store into another draw's run.
    - **In the tree: the motion pass's shaders** (`host_spirv_motion_vert`, `_frag`). Pixels,
-     right and down, from the frame before to this one; nought for a draw without a match,
-     for what was behind the eye, and for more than a screen.
+     right and down, the way back: from where a surface is to where it was the frame before,
+     which is what DLSS, FSR and XeSS take. (They went the other way until the interface's
+     description of it was put right on 24 December 2026: every surface that moved was looked
+     for on its wrong side in the frame before.) Nought for a draw without a match, for what
+     was behind the eye, and for more than a screen.
    - The two are run together by the suite on the software driver: two frames of a tilted
      quad, two instances, a base vertex, a part covered, a cut, an index past the count.
    - **In the tree: the renderer's side** (Vulkan). A draw straight from a vertex shader, of

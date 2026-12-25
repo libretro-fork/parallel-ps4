@@ -142,6 +142,10 @@ void gcn_info_read_tess(const gcn_info_t* info, const uint32_t* user_data,
 const gcn_fetch_t* gcn_info_find_fetch(const gcn_info_t* info, const uint32_t* user_data,
                                        gcn_fetch_t* storage);
 
+/* Whether the shader counts in pixels, not in parts of a size: where its pixel is, texels by their
+ * numbers, or how large an image is */
+int gcn_info_counts_pixels(const gcn_info_t* info);
+
 static INLINE void gcn_info_add_buffer(gcn_info_t* info, gcn_buffer_resource_t buffer) {
     info->buffers[info->buffer_count++] = buffer;
 }

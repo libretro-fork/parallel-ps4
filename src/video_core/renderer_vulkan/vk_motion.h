@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* The motion pass: how far every visible pixel of a frame moved since the frame before, for
- * the frontend's temporal upscaler (docs/temporal_upscaler.md).
+/* The motion pass: from every visible pixel of a frame, the way back to where it was the frame
+ * before, for the frontend's temporal upscaler (docs/temporal_upscaler.md).
  *
  * The game's draws into the frame's depth target store where their vertices landed
  * (spv_positions.h) and are noted here. When the frame is done they are drawn once more, by

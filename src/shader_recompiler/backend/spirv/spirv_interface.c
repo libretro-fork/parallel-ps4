@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "common/c_bridge.h"
+#include "shader_recompiler/backend/spirv/spirv_scale.h"
 #include "shader_recompiler/backend/spirv/spirv_writer.h"
 #include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
@@ -535,7 +536,8 @@ static void define_outputs(spirv_writer_t* writer) {
     }
 }
 
-/* --- Push constants: Shader::PushData, and spv_positions_push_t behind it --- */
+/* --- Push constants: Shader::PushData, spv_positions_push_t behind it and spirv_scale_push_t ---
+ */
 
 static void define_push_data(spirv_writer_t* writer) {
     static const char* const names[8] = {"xoffset",      "yoffset",      "xscale",
@@ -552,8 +554,9 @@ static void define_push_data(spirv_writer_t* writer) {
     const int has_all =
         shader->stores_positions ||
         (writer->host->needs_buffer_offsets && shader->first_buffer + shader->buffer_count > 40);
-    uint32_t members[8 + SPV_POSITIONS_PUSH_MEMBERS];
+    uint32_t members[8 + SPV_POSITIONS_PUSH_MEMBERS + SPIRV_SCALE_PUSH_MEMBERS];
     uint32_t count = 7;
+    uint32_t total;
     uint32_t block;
     uint32_t i;
 
@@ -569,11 +572,15 @@ static void define_push_data(spirv_writer_t* writer) {
     if (shader->stores_positions) {
         spv_positions_push_types(spv, &members[count]);
     }
-    block = spv_Name(
-        spv,
-        spv_TypeStruct(spv, members,
-                       count + (shader->stores_positions ? SPV_POSITIONS_PUSH_MEMBERS : 0)),
-        "AuxData");
+    total = count + (shader->stores_positions ? SPV_POSITIONS_PUSH_MEMBERS : 0);
+    if (shader->knows_scale) {
+        writer->scale_member = total;
+        for (i = 0; i < SPIRV_SCALE_PUSH_MEMBERS; i++) {
+            members[total++] =
+                i < SPIRV_SCALE_PUSH_MEMBERS - SPIRV_SCALE_IMAGE_WORDS ? TYPE(F32) : TYPE(U32);
+        }
+    }
+    block = spv_Name(spv, spv_TypeStruct(spv, members, total), "AuxData");
     spv_Decorate0(spv, block, SpvDecorationBlock);
     for (i = 0; i < count; i++) {
         spv_MemberName(spv, block, i, names[i]);
@@ -585,6 +592,10 @@ static void define_push_data(spirv_writer_t* writer) {
             spv_MemberDecorate1(spv, block, count + i, SpvDecorationOffset,
                                 SPV_POSITIONS_PUSH_OFFSET + places[i]);
         }
+    }
+    for (i = 0; i < (shader->knows_scale ? SPIRV_SCALE_PUSH_MEMBERS : 0); i++) {
+        spv_MemberDecorate1(spv, block, writer->scale_member + i, SpvDecorationOffset,
+                            SPIRV_SCALE_PUSH_OFFSET + i * 4);
     }
     writer->push_data = spv_Name(
         spv, spirv_define_variable(writer, block, SpvStorageClassPushConstant, 0), "push_data");

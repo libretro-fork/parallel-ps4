@@ -790,15 +790,15 @@ int main(void) {
 
     /* 8 pixels right, 4 up */
     run_frames(0.25f, -0.125f, QUAD_VERTICES, 1, 0, 0);
-    check_motion(8.0f, -4.0f, 0, "the quads' motion");
+    check_motion(-8.0f, 4.0f, 0, "the quads' motion");
     check_run(0, QUAD_VERTICES, INSTANCES, 0);
     check_run(1, QUAD_VERTICES, INSTANCES, 0);
     /* On a screen turned over, down is up */
     run_frames(0.25f, -0.125f, QUAD_VERTICES, 1, 0, 1);
-    check_motion(8.0f, 4.0f, 0, "the quads' motion on a turned screen");
+    check_motion(-8.0f, -4.0f, 0, "the quads' motion on a turned screen");
     /* The same behind another draw that covers part of them */
     run_frames(0.25f, -0.125f, QUAD_VERTICES, 1, 1, 0);
-    check_motion(8.0f, -4.0f, 1, "the quads' motion where they are seen");
+    check_motion(-8.0f, 4.0f, 1, "the quads' motion where they are seen");
     check_run(2, QUAD_VERTICES, 1, 0);
     /* No draw of the frame before to compare with */
     run_frames(0.25f, -0.125f, QUAD_VERTICES, 0, 0, 0);
@@ -822,7 +822,7 @@ int main(void) {
             const float x = got_motion[i * 2], y = got_motion[i * 2 + 1];
             if (x != 0.0f || y != 0.0f) {
                 ++moved;
-                wrong += !(x > 7.99f && x < 8.01f && y > -4.01f && y < -3.99f);
+                wrong += !(x < -7.99f && x > -8.01f && y < 4.01f && y > 3.99f);
             }
         }
         CHECK(moved > 200 && wrong == 0, "the triangles that are whole have their motion");

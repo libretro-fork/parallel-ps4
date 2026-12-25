@@ -232,6 +232,7 @@ void spirv_define_images(spirv_writer_t* writer, spirv_image_t* images, uint32_t
             writer, spirv_define_variable(writer, type, SpvStorageClassUniformConstant, 0),
             stage_names[shader->hardware_stage][0], i);
         bind(writer, image->variable, binding);
+        image->binding = binding;
         binding += use->binding_count;
         image->sampled_type =
             use->is_storage ? texel_type : spv_TypeSampledImage(spv, image->image_type);

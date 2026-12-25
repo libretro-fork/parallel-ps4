@@ -389,6 +389,9 @@ private:
     u32 set_write_index{};
     Common::SmallVector<VkWriteDescriptorSet, 64> set_writes;
     Shader::PushData push_data;
+    /// What a pipeline that KnowsScale is told: which images bound for it are made smaller
+    spirv_scale_push_t scale_push{};
+    void PushScale(const Pipeline* pipeline);
 
     bool attachment_feedback_loop{};
     const AmdGpu::Regs* regs_view{};

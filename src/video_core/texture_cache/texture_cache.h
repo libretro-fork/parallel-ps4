@@ -34,7 +34,7 @@ namespace VideoCore {
 // of its video out buffers), the render targets of that size are made that much smaller on
 // the GPU. 0 for the game's own, as elsewhere. While the frontend's temporal upscaler takes
 // the frames it is the width that is fed, and changes as the game runs: the targets made at
-// another scale are let go of once a frame (TextureCache::RescaleTargets).
+// another scale are made again at it once a frame (TextureCache::RescaleTargets).
 inline retro_atomic_int_t render_width{0};
 
 class BufferCache;
@@ -218,6 +218,18 @@ public:
     /// Creates a new image with provided image info and copies subresources from image_id
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 
+    /// FindImage, but for the frame's size
+    [[nodiscard]] ImageId FindImageAsItIs(ImageDesc& desc, bool exact_fmt);
+
+    /// Whether an image of the game's is one its frame is drawn in, and that is drawn smaller
+    bool IsMadeSmaller(const ImageInfo& info) const;
+
+    /// Makes the image again, scale_num / scale_den of the game's size, with what it held
+    ImageId ScaleImage(ImageId image_id, u32 scale_num, u32 scale_den);
+
+    /// What an image just made holds: nothing
+    void ClearNewImage(Image& image);
+
     /// Reuploads image contents.
     void RefreshImage(Image& image);
 
@@ -325,10 +337,25 @@ public:
 
     /// Runs the garbage collector.
     void RunGarbageCollector();
-    /// When render_width is other than it was: the targets made at another scale are freed,
-    /// to be made again at this one when the game next draws into them. What they held is
-    /// gone.
+    /// At the end of each frame. When render_width is other than it was, for a frame now, the
+    /// targets made at another scale are made again at this one, with what they held.
     void RescaleTargets();
+    /// Whether the game's frame is drawn at a smaller size than it takes it to be. Shaders
+    /// that count in its pixels have to know (spirv_scale.h).
+    bool DrawsSmaller() const {
+        return render_width_applied != 0 && render_width_applied < frame_extent.width;
+    }
+    /// Or will be from the next frame on
+    bool WillDrawSmaller() const {
+        return DrawsSmaller() ||
+               (render_width_announced != 0 && render_width_announced < frame_extent.width);
+    }
+    /// The size of what is made smaller for the game's
+    float RenderScale() const {
+        return DrawsSmaller() ? static_cast<float>(render_width_applied) /
+                                    static_cast<float>(frame_extent.width)
+                              : 1.0f;
+    }
     /// The depth buffer of @width by @height that the game has at @address, the one used
     /// last if there are more; null when there is none that holds anything
     Image* DepthBufferAt(VAddr address, u32 width, u32 height);
@@ -472,6 +499,8 @@ private:
     Extent3D frame_extent{};
     // render_width as RescaleTargets last saw it
     u32 render_width_applied{};
+    u32 render_width_announced{};
+    u32 frame_width_applied{};
     // The images FindImage found as an exact match, by what it was asked for: valid while no
     // image has been registered or unregistered since (the generation is the same), as the
     // images in a region and their order change only then.

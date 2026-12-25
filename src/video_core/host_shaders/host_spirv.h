@@ -58,10 +58,10 @@ size_t host_spirv_depth_to_color_frag(uint32_t* out, size_t cap, int msaa, int s
 /* The motion pass (docs/temporal_upscaler.md). The vertex shader takes each vertex from where
  * the game's own shader stored it this frame (spv_positions.h), to the bit, and hands on
  * where it is and where the frame before put it; the draw is the game's, its vertex offset
- * and first instance nought. The fragment shader writes how far the surface came since, in
- * pixels, right and down, into the two components at location 0; nought when there is no
- * frame before, for what was behind the eye in it, and for more than a screen, which is a
- * cut. No descriptors; the push constants are the vertex stage's. */
+ * and first instance nought. The fragment shader writes the way back from where the surface is
+ * to where it was, in pixels, right and down, into the two components at location 0; nought
+ * when there is no frame before, for what was behind the eye in it, and for more than a
+ * screen, which is a cut. No descriptors; the push constants are the vertex stage's. */
 typedef struct host_motion_push {
     uint64_t now;    /* the address of this frame's run */
     uint64_t before; /* of the frame before's, or @now again for a draw with none */

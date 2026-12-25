@@ -268,7 +268,8 @@ enum ir_usage_bits {
     IR_USES_CLOCK = 1 << 18,
     IR_USES_GAME_MEMORY = 1 << 19, /* read through an address only the shader knows */
     IR_USES_PACK_10_11_11 = 1 << 20,
-    IR_USES_UNPACK_10_11_11 = 1 << 21
+    IR_USES_UNPACK_10_11_11 = 1 << 21,
+    IR_USES_TEXELS = 1 << 22 /* read, written or counted on by their number */
 };
 
 typedef struct ir_usage {

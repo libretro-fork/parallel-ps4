@@ -131,7 +131,7 @@ static uint32_t inst_usage(const ir_inst_t* inst, ir_usage_t* usage) {
     case DXIL_IR_OP_ConvertF64U32:
         return IR_USES_FP64;
     case DXIL_IR_OP_ImageWrite:
-        return IR_USES_STORAGE_IMAGES;
+        return IR_USES_STORAGE_IMAGES | IR_USES_TEXELS;
     case DXIL_IR_OP_QuadBroadcast:
         return IR_USES_QUAD;
     case DXIL_IR_OP_Shuffle:
@@ -160,9 +160,23 @@ static uint32_t inst_usage(const ir_inst_t* inst, ir_usage_t* usage) {
     case DXIL_IR_OP_ImageQueryDimensions:
     case DXIL_IR_OP_ImageQueryLod:
         return IR_USES_IMAGE_QUERY;
+    case DXIL_IR_OP_ImageRead:
+    case DXIL_IR_OP_ImageAtomicIAdd32:
+    case DXIL_IR_OP_ImageAtomicSMin32:
+    case DXIL_IR_OP_ImageAtomicUMin32:
+    case DXIL_IR_OP_ImageAtomicSMax32:
+    case DXIL_IR_OP_ImageAtomicUMax32:
+    case DXIL_IR_OP_ImageAtomicInc32:
+    case DXIL_IR_OP_ImageAtomicDec32:
+    case DXIL_IR_OP_ImageAtomicAnd32:
+    case DXIL_IR_OP_ImageAtomicOr32:
+    case DXIL_IR_OP_ImageAtomicXor32:
+    case DXIL_IR_OP_ImageAtomicExchange32:
+    case DXIL_IR_OP_ImageAtomicCmpSwap32:
+        return IR_USES_TEXELS;
     case DXIL_IR_OP_ImageAtomicFMax32:
     case DXIL_IR_OP_ImageAtomicFMin32:
-        return IR_USES_IMAGE_FLOAT_MIN_MAX;
+        return IR_USES_IMAGE_FLOAT_MIN_MAX | IR_USES_TEXELS;
     case DXIL_IR_OP_BufferAtomicFMax32:
     case DXIL_IR_OP_BufferAtomicFMin32:
         return IR_USES_BUFFER_FLOAT_MIN_MAX;

@@ -1630,6 +1630,20 @@ build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address
     src/shader_recompiler/backend/spirv/spv_positions.c $L/vulkan/vulkan_symbol_wrapper.c \
     -o "$OUT/motion_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/motion_device_test"
+# A game's passes over a frame drawn smaller than it takes it to be (spirv_scale.c): compute and
+# pixel shaders that count in its pixels read and write the ones in their place
+build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+    -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -isystem externals/spirv-headers/include -Isrc -isystem $L/include \
+    libretro/tests/scale_device_test.c src/video_core/host_shaders/host_spirv.c \
+    $(echo src/shader_recompiler/backend/spirv/spirv_*.c) \
+    src/shader_recompiler/backend/spirv/spv_module.c \
+    src/shader_recompiler/backend/spirv/spv_positions.c src/shader_recompiler/ir/ir_inst.c \
+    src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \
+    src/shader_recompiler/ir/ir_names.c src/shader_recompiler/ir/passes/usage.c \
+    src/common/enum_names.c $L/compat/compat_strl.c $L/vulkan/vulkan_symbol_wrapper.c \
+    -o "$OUT/scale_device_test" -ldl -lm
+ASAN_OPTIONS=detect_leaks=0 "$OUT/scale_device_test"
 # The output pass on a device: SDR unchanged, PQ for an HDR frontend, a game's HDR passed through
 build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
     -isystem externals/spirv-headers/include -Isrc -I$L/include \

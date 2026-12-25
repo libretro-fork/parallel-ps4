@@ -30,11 +30,13 @@ void AddBinding(LayoutBindings& bindings, u32& binding, VkDescriptorType type, u
 ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
                                  DescriptorHeap& desc_heap, const Shader::Profile& profile,
                                  VkPipelineCache pipeline_cache, ComputePipelineKey compute_key_,
-                                 const Shader::Info& info_, VkShaderModule module,
-                                 SerializationSupport& sdata, bool preloading /*=false*/)
+                                 const Shader::Info& info_, const Shader::RuntimeInfo& runtime_info,
+                                 VkShaderModule module, SerializationSupport& sdata,
+                                 bool preloading /*=false*/)
     : Pipeline{instance, scheduler, desc_heap, profile, pipeline_cache, true},
       compute_key{compute_key_} {
     stages[int(Shader::SwStage::Compute)] = &info_;
+    knows_scale = StageKnowsScale(&info_, runtime_info);
     const Shader::Info* const info = &info_;
     char debug_str[DebugStringSize];
     GetDebugString(debug_str, sizeof(debug_str));

@@ -276,6 +276,8 @@ void Rasterizer::DescribeProgress(char* buf, size_t size) const {
 
 void Rasterizer::OnFlip() {
     texture_cache.NextDrawFrame();
+    texture_cache.RescaleTargets();
+    pipeline_cache.SetDrawsSmaller(texture_cache.WillDrawSmaller());
     lod_bias = Libretro::UpscalerLodBias();
     // The frontend's temporal upscaler: which depth target was the picture's this frame
     if (depth_counting) {
@@ -863,6 +865,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     pipeline->BindResources(set_writes.data(), static_cast<u32>(set_writes.size()), push_data);
+    if (pipeline->KnowsScale()) [[unlikely]] {
+        PushScale(pipeline);
+    }
     UpdateDynamicState(pipeline, is_indexed);
     scheduler.BeginRendering(state);
 
@@ -963,6 +968,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     }
 
     pipeline->BindResources(set_writes.data(), static_cast<u32>(set_writes.size()), push_data);
+    if (pipeline->KnowsScale()) [[unlikely]] {
+        PushScale(pipeline);
+    }
     UpdateDynamicState(pipeline, is_indexed);
     scheduler.BeginRendering(state);
 
@@ -1036,6 +1044,9 @@ void Rasterizer::DispatchDirect() {
 
     scheduler.EndRendering();
     pipeline->BindResources(set_writes.data(), static_cast<u32>(set_writes.size()), push_data);
+    if (pipeline->KnowsScale()) [[unlikely]] {
+        PushScale(pipeline);
+    }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->Handle());
@@ -1081,6 +1092,9 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
 
     scheduler.EndRendering();
     pipeline->BindResources(set_writes.data(), static_cast<u32>(set_writes.size()), push_data);
+    if (pipeline->KnowsScale()) [[unlikely]] {
+        PushScale(pipeline);
+    }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->Handle());
@@ -1180,6 +1194,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     // Bind resource buffers and textures.
     gcn_bindings_t binding{};
     push_data = MakeUserData(Regs());
+    const float render_scale = texture_cache.RenderScale();
+    scale_push = {};
+    scale_push.image_scale = render_scale;
+    scale_push.image_unscale = 1.0f / render_scale;
     const Shader::Info* const* stages = nullptr;
     const u32 num_stages = pipeline->GetStages(&stages);
     for (u32 i = 0; i < num_stages; ++i) {
@@ -1201,6 +1219,13 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     return true;
+}
+
+void Rasterizer::PushScale(const Pipeline* pipeline) {
+    scale_push.pixel_unscale = pipeline->IsCompute() ? 1.0f
+                                                     : static_cast<float>(target_scale_den) /
+                                                           static_cast<float>(target_scale_num);
+    pipeline->PushScale(scale_push);
 }
 
 void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_indexed,
@@ -2260,6 +2285,13 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             is_storage ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         set_write.pImageInfo = &image_infos[image_info_idx];
 
+        if (texture_cache.DrawsSmaller()) [[unlikely]] {
+            const VideoCore::ImageId image_id = image_bindings[image_binding_idx].image_id;
+            if (image_id && texture_cache.GetImage(image_id).IsScaled()) {
+                spirv_scale_note_image(&scale_push, binding.unified);
+            }
+        }
+
         image_info_idx += array_size;
         image_binding_idx += array_size;
         binding.unified += array_size;
@@ -2393,8 +2425,11 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             Common::Min<u32>(state.width, Common::Max(image->HostSize().width >> mip, 1u));
         state.height =
             Common::Min<u32>(state.height, Common::Max(image->HostSize().height >> mip, 1u));
-        target_scale_num = image->scale_num;
-        target_scale_den = image->scale_den;
+        if (image->IsScaled()) {
+            // (of targets that are not all the frame's: at the scale of those that are)
+            target_scale_num = image->scale_num;
+            target_scale_den = image->scale_den;
+        }
         state.num_layers = Common::Min<u32>(state.num_layers, image_view.info.range.extent.layers);
 
         const VkClearValue clear_value =
@@ -2464,8 +2499,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 
         state.width = Common::Min<u32>(state.width, image.HostSize().width);
         state.height = Common::Min<u32>(state.height, image.HostSize().height);
-        target_scale_num = image.scale_num;
-        target_scale_den = image.scale_den;
+        if (image.IsScaled()) {
+            target_scale_num = image.scale_num;
+            target_scale_den = image.scale_den;
+        }
         state.num_layers = Common::Min<u32>(state.num_layers, image_view.info.range.extent.layers);
 
         Vulkan::RenderAttachment& attachment = state.depth_stencil_attachment;
