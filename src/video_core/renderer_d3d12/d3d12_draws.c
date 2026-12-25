@@ -11,6 +11,7 @@
 #include "video_core/amdgpu/index_range.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
+#define D3D12_DRAWS_PAGE ((uint64_t)4096)
 #define D3D12_DRAWS_STREAM_BYTES ((uint64_t)128 * 1024 * 1024)
 /* For what stands still: a sixteenth of the memory there is, within these */
 #define D3D12_DRAWS_STILL_LEAST ((uint64_t)64 * 1024 * 1024)
@@ -37,6 +38,9 @@
 #define D3D12_DRAWS_APART_FRAMES 2u
 #define D3D12_DRAWS_REFUSALS 3u
 #define D3D12_DRAWS_TROUBLES 16u
+/* What the host was asked of a target's memory by: the draw's registers, an image's descriptor */
+#define D3D12_DRAWS_ASKED_SLOT 1u
+#define D3D12_DRAWS_ASKED_WORDS 2u
 
 /* A shader reads it, whichever stage's */
 #define D3D12_DRAWS_SAMPLED                                                                        \
@@ -174,9 +178,37 @@ void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
     d3d12_kept_load(&draws->pipelines, &draws->maker, host, &draws->passes, counts);
 }
 
+/* The same of the targets that have memory under them */
+static void d3d12_draws_targets_told(d3d12_draws_t* draws, uint64_t address, uint64_t size,
+                                     int is_gone) {
+    const uint64_t last = size > ~(uint64_t)0 - address ? ~(uint64_t)0 : address + size - 1u;
+    const uint64_t first_page = address / D3D12_DRAWS_PAGE;
+    const uint64_t last_page = last / D3D12_DRAWS_PAGE;
+    uint32_t i;
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_texture_t* const memory = &draws->targets[i].memory;
+        const uint64_t begin = memory->desc.address;
+        const uint64_t end = begin + memory->desc.bytes;
+        if (memory->desc.bytes == 0 || memory->is_dirty || begin / D3D12_DRAWS_PAGE > last_page ||
+            (end - 1u) / D3D12_DRAWS_PAGE < first_page) {
+            continue;
+        }
+        draws->targets_pending = 1;
+        if (begin > last || end <= address) {
+            memory->is_doubtful = 1; /* in a page it shares */
+        } else {
+            memory->is_dirty = 1;
+            if (!is_gone) {
+                d3d12_textures_unwatch(&draws->textures, begin, end);
+            }
+        }
+    }
+}
+
 /* The game wrote memory that is watched, or it is another's: textures and buffers both watch */
 static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, int is_gone) {
     d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
+    d3d12_draws_targets_told(draws, address, size, is_gone);
     if (is_gone) {
         d3d12_buffers_gone(&draws->buffers, address, size);
         d3d12_still_written(&draws->still, address, size);
@@ -186,25 +218,16 @@ static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, 
     }
 }
 
-/* d3d12_textures_t's fill: a texture whose memory shaders wrote as a buffer is untiled from that
- * buffer, by the GPU. The first of a draw's looks at it does it (d3d12_draws_gather), before
- * anything of the draw is set. */
-static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* needs_submit) {
-    d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
+/* A picture whose memory shaders wrote as a buffer is untiled from that buffer, by the GPU: 1.
+ * 0: they did not, or it is not one the GPU untiles; -1 with *@needs_submit. */
+static int d3d12_draws_untile_buffer(d3d12_draws_t* draws, d3d12_texture_t* texture,
+                                     int* needs_submit) {
     const d3d12_texture_desc_t* const desc = &texture->desc;
-    const uint32_t looked_at = texture->looked_at;
     const uint32_t layers = desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers;
     d3d12_untile_batch_t batch;
     d3d12_buffer_t* buffer;
     uint32_t part;
-    if (draws->buffers.count == 0 || !draws->may_untile || looked_at == draws->draw_count) {
-        return 0;
-    }
-    if (!texture->is_dirty &&
-        !d3d12_buffers_written_since(&draws->buffers, desc->address, desc->bytes, looked_at)) {
-        texture->looked_at = draws->draw_count;
-        return 0;
-    }
+    *needs_submit = 0;
     if (!d3d12_buffers_gpu_wrote(&draws->buffers, desc->address, desc->bytes)) {
         texture->looked_at = draws->draw_count;
         return 0;
@@ -243,12 +266,34 @@ static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* ne
     texture->is_untiling = 0;
     texture->looked_at = draws->draw_count;
     if (part == 0) {
-        /* Not one the GPU untiles: as the CPU has it */
-        texture->is_dirty = 1;
         return 0;
     }
     d3d12_textures_filled(&draws->textures, texture);
     return 1;
+}
+
+/* d3d12_textures_t's fill: the same for a texture. The first of a draw's looks at it does it
+ * (d3d12_draws_gather), before anything of the draw is set. */
+static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* needs_submit) {
+    d3d12_draws_t* const draws = (d3d12_draws_t*)ctx;
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    const uint32_t looked_at = texture->looked_at;
+    int filled;
+    if (draws->buffers.count == 0 || !draws->may_untile || looked_at == draws->draw_count) {
+        return 0;
+    }
+    if (!texture->is_dirty &&
+        !d3d12_buffers_written_since(&draws->buffers, desc->address, desc->bytes, looked_at)) {
+        texture->looked_at = draws->draw_count;
+        return 0;
+    }
+    filled = d3d12_draws_untile_buffer(draws, texture, needs_submit);
+    if (filled == 0 && texture->image.resource &&
+        d3d12_buffers_gpu_wrote(&draws->buffers, desc->address, desc->bytes)) {
+        /* Not one the GPU untiles: as the CPU has it */
+        texture->is_dirty = 1;
+    }
+    return filled;
 }
 
 /* --- Textures read before the batch --- */
@@ -645,11 +690,179 @@ static int d3d12_draws_target_written(d3d12_draws_t* draws, d3d12_drawn_target_t
     return 1;
 }
 
-/* The target the game has at @wanted, of @format: found, or made and cleared to nought. The
- * number of it, or D3D12_DRAWS_TARGETS when there can be none. */
+/* --- The memory under a target --- */
+
+/* All of the target is as it is to be: what memory has there is not wanted, until something is
+ * written there from here on */
+static void d3d12_draws_target_settle(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    target->is_new = 0;
+    target->memory_buffer = 0;
+    if (target->memory.desc.bytes != 0) {
+        target->memory.is_untiling = 0;
+        target->memory.looked_at = draws->draw_count;
+        d3d12_textures_filled(&draws->textures, &target->memory);
+    }
+}
+
+/* @desc is how memory has the target's picture, if it is that */
+static void d3d12_draws_target_lies(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                    const d3d12_texture_desc_t* desc) {
+    d3d12_texture_t* const memory = &target->memory;
+    d3d12_image_upload_t rows;
+    if (desc->bytes == 0 || desc->address != target->address || desc->image.dimensions != 2 ||
+        desc->is_block || desc->image.width != target->image.desc.width ||
+        desc->image.height != target->image.desc.height ||
+        d3d12_image_upload_layout(&target->image, &draws->device, 0, 0, &rows) == 0 ||
+        rows.row_bytes != desc->image.width * (desc->texel_bits / 8u)) {
+        return;
+    }
+    memset(memory, 0, sizeof(*memory));
+    memory->desc = *desc;
+    memory->desc.image.mip_count = 1;
+    memory->desc.image.depth_or_layers = 1;
+    memory->serial = ++draws->textures.next_serial;
+    memory->is_dirty = 1;
+}
+
+/* The host is asked how memory has the picture, once by each of the two ways there are */
+static void d3d12_draws_target_ask(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                   const d3d12_draw_target_t* wanted) {
+    const d3d12_textures_host_t* const host = draws->textures.host;
+    const unsigned way = wanted->memory_words  ? D3D12_DRAWS_ASKED_WORDS
+                         : wanted->memory_slot ? D3D12_DRAWS_ASKED_SLOT
+                                               : 0u;
+    d3d12_texture_desc_t desc;
+    if (!host || (target->memory_asked & way) == way || target->memory.desc.bytes != 0 ||
+        (target->image.desc.usage & D3D12_IMAGE_DEPTH) || target->image.desc.sample_count > 1) {
+        return;
+    }
+    target->memory_asked |= (uint8_t)way;
+    memset(&desc, 0, sizeof(desc));
+    if (wanted->memory_words
+            ? host->describe(wanted->memory_words, &desc)
+            : host->describe_target && host->describe_target(wanted->memory_slot, &desc)) {
+        d3d12_draws_target_lies(draws, target, &desc);
+        if (target->memory.desc.bytes != 0 && !target->is_new) {
+            d3d12_draws_target_settle(draws, target); /* it was drawn into before this is known */
+        }
+    }
+}
+
+/* A shader, or the emulated GPU, wrote a buffer that begins at @address. One that begins
+ * elsewhere and reaches over a target is not taken as writing it: games bind all they have. */
+static void d3d12_draws_buffer_written(d3d12_draws_t* draws, uint64_t address) {
+    uint32_t i;
+    for (i = 0; i < draws->target_count; i++) {
+        if (draws->targets[i].address == address) {
+            draws->targets[i].memory_buffer = 1;
+            draws->targets_pending = 1;
+        }
+    }
+}
+
+/* Whether what is in memory is to be looked at before the target is used */
+static int d3d12_draws_target_pending(const d3d12_drawn_target_t* target) {
+    return target->is_new || target->memory_buffer || target->memory.is_dirty ||
+           target->memory.is_doubtful;
+}
+
+/* What the levels' first of a texture that shaders wrote since has, into the target there.
+ * Returns whether there is such a one. */
+static int d3d12_draws_target_from_texture(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    d3d12_texture_t* const texture = d3d12_textures_written_at(&draws->textures, target->address);
+    D3D12_TEXTURE_COPY_LOCATION from;
+    D3D12_TEXTURE_COPY_LOCATION to;
+    if (!texture || texture->written_number <= target->last_draw ||
+        texture->written_number == draws->draw_count || texture->is_dirty ||
+        !texture->image.resource || texture->image.desc.dimensions != 2 ||
+        texture->image.desc.width != target->image.desc.width ||
+        texture->image.desc.height != target->image.desc.height ||
+        target->image.desc.sample_count > 1 || (target->image.desc.usage & D3D12_IMAGE_DEPTH) ||
+        liverpool_d3d12_typeless_format((DXGI_FORMAT)texture->image.desc.format) !=
+            liverpool_d3d12_typeless_format((DXGI_FORMAT)target->image.desc.format)) {
+        return 0;
+    }
+    memset(&from, 0, sizeof(from));
+    from.pResource = texture->image.resource;
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    to = from;
+    to.pResource = target->image.resource;
+    d3d12_image_transition(&texture->image, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &to, 0, 0, 0, &from, NULL);
+    texture->used_batch = draws->textures.batch;
+    texture->used_frame = draws->frame;
+    target->last_draw = texture->written_number;
+    return 1;
+}
+
+static void d3d12_draws_target_nought(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    static const float nought[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(
+        draws->list, d3d12_descriptor_pool_handle(&draws->colour_views, target->view), nought, 0,
+        NULL);
+}
+
+/* The target holds what memory has where that is newer, before it is used: nothing of the draw is
+ * set on the list yet. Returns 0 with *@needs_submit when the batch has to be given to the GPU
+ * first; it goes on from there when asked again. */
+static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                      int* needs_submit) {
+    d3d12_texture_t* const memory = &target->memory;
+    int filled = 0;
+    *needs_submit = 0;
+    if (target->cleared) {
+        return 1; /* whatever there is, it is cleared before it is used */
+    }
+    if (draws->textures.written_last > target->last_draw &&
+        d3d12_draws_target_from_texture(draws, target)) {
+        d3d12_draws_target_settle(draws, target);
+        return 1;
+    }
+    if (!d3d12_draws_target_pending(target)) {
+        return 1;
+    }
+    if (memory->desc.bytes != 0) {
+        int was_dirty;
+        memory->image = target->image;
+        /* One that was just made is in no list yet, and is filled before the batch */
+        memory->used_batch = target->is_new ? draws->textures.batch - 1u : draws->textures.batch;
+        d3d12_textures_look(&draws->textures, memory);
+        was_dirty = memory->is_dirty;
+        if (draws->buffers.count != 0 && (target->memory_buffer || memory->is_dirty)) {
+            filled = d3d12_draws_untile_buffer(draws, memory, needs_submit);
+        }
+        if (filled == 0 && memory->is_dirty) {
+            filled = d3d12_textures_refill(&draws->textures, &draws->device, draws->list,
+                                           &draws->stream, memory, needs_submit);
+        }
+        target->image = memory->image;
+        memset(&memory->image, 0, sizeof(memory->image));
+        if (*needs_submit) {
+            memory->is_dirty = (uint8_t)was_dirty; /* not through with it */
+            return 0;
+        }
+        /* Where there is nothing to be read it stays as it was */
+        memory->is_dirty = 0;
+        memory->is_refused = 0;
+        memory->is_untiling = 0;
+    }
+    if (filled <= 0 && target->is_new) {
+        d3d12_draws_target_nought(draws, target);
+    }
+    target->is_new = 0;
+    target->memory_buffer = 0;
+    memory->looked_at = draws->draw_count;
+    return 1;
+}
+
+/* The target the game has at @wanted, of @format: found, or made and cleared to nought. With
+ * @is_refreshed the caller goes on to d3d12_draws_target_refresh, which gives one that was made
+ * what memory has. The number of it, or D3D12_DRAWS_TARGETS when there can be none. */
 static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target_t* wanted,
                                    uint16_t format, uint32_t samples, int is_depth,
-                                   float clear_depth) {
+                                   float clear_depth, int is_refreshed) {
     const uint32_t usage =
         is_depth ? D3D12_IMAGE_DEPTH
                  : D3D12_IMAGE_TARGET | (d3d12_draws_is_mutable(format) ? D3D12_IMAGE_MUTABLE : 0u);
@@ -666,6 +879,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
             (have->usage & ~D3D12_IMAGE_WRITTEN) == usage && have->sample_count == samples) {
             draws->targets[i].used_frame = draws->frame;
             draws->targets[i].meta_address = wanted->meta_address;
+            d3d12_draws_target_ask(draws, &draws->targets[i], wanted);
             return i;
         }
     }
@@ -696,8 +910,8 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     view.view_kind = D3D12_IMAGE_VIEW_2D;
     view.mip_count = 1;
     view.layer_count = 1;
-    /* What the game's memory has there is not known here. One with its tiles described
-     * elsewhere starts cleared, as a game does before it draws into it; another as nought. */
+    /* One with its tiles described elsewhere starts cleared, as a game does before it draws into
+     * it; another as what memory has, or nought where that is not known. */
     list = d3d12_draws_begin(draws);
     if (target->view == D3D12_DESCRIPTOR_POOL_NONE || !list) {
         d3d12_image_destroy(&target->image);
@@ -718,12 +932,21 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
                 : D3D12_CLEAR_FLAG_DEPTH,
             wanted->meta_address ? clear_depth : 0.0f, 0, 0, NULL);
     } else {
-        static const float nought[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         handle = d3d12_descriptor_pool_handle(&draws->colour_views, target->view);
         d3d12_image_view_target(&target->image, &draws->device, &view, handle);
-        d3d12_image_transition(&target->image, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        ID3D12GraphicsCommandList_ClearRenderTargetView(
-            list, handle, wanted->meta_address ? wanted->clear_colour : nought, 0, NULL);
+        target->is_new = 1;
+        d3d12_draws_target_ask(draws, target, wanted);
+        if (wanted->meta_address) {
+            d3d12_image_transition(&target->image, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            ID3D12GraphicsCommandList_ClearRenderTargetView(list, handle, wanted->clear_colour, 0,
+                                                            NULL);
+            d3d12_draws_target_settle(draws, target);
+        } else if (!is_refreshed) {
+            d3d12_draws_target_nought(draws, target);
+            d3d12_draws_target_settle(draws, target);
+        } else {
+            draws->targets_pending = 1;
+        }
     }
     return draws->target_count++;
 }
@@ -750,6 +973,7 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
                               : D3D12_DRAWS_TARGET_FRAMES;
     uint32_t i = 0;
     draws->frame++;
+    draws->targets_pending = 0;
     if (draws->is_apart && (int32_t)(draws->frame - draws->apart_until) >= 0) {
         draws->is_apart = 0;
     }
@@ -763,6 +987,7 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
         if (draws->frame - target->used_frame > kept) {
             d3d12_draws_target_drop(draws, i);
         } else {
+            draws->targets_pending |= d3d12_draws_target_pending(target);
             i++;
         }
     }
@@ -959,14 +1184,13 @@ static d3d12_drawn_target_t* d3d12_draws_find_drawn(d3d12_draws_t* draws,
     return found;
 }
 
-/* Whether shaders wrote the image since the target there was drawn into: as a texture, or its
- * memory as a buffer */
+/* Whether the image was written since the target there was drawn into: by shaders, as a texture or
+ * its memory as a buffer, or by the game */
 static int d3d12_draws_written_after(const d3d12_draws_t* draws, const d3d12_draw_image_t* image,
                                      const d3d12_drawn_target_t* target) {
-    return d3d12_textures_last_written(&draws->textures, image->address) > target->last_draw ||
-           (draws->buffers.count != 0 && draws->textures.host &&
-            d3d12_buffers_written_since(&draws->buffers, image->address, 1u, target->last_draw) !=
-                0);
+    return (draws->textures.host && (target->memory_buffer || target->memory.is_dirty)) ||
+           (draws->textures.written_last > target->last_draw &&
+            d3d12_textures_last_written(&draws->textures, image->address) > target->last_draw);
 }
 
 /* Whether what a texture shows is what the game's memory holds, not what was drawn there */
@@ -978,6 +1202,7 @@ static int d3d12_draws_is_memory(d3d12_draws_t* draws, const d3d12_draw_image_t*
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->cleared = 0;
+    d3d12_draws_target_settle(draws, target);
     target->single_draw = target->written_draw - 1u;
     if (target->image.desc.usage & D3D12_IMAGE_DEPTH) {
         d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -1219,6 +1444,27 @@ static uint16_t d3d12_draws_format_there(const d3d12_draws_t* draws,
     return found ? found->image.desc.format : image->format;
 }
 
+/* Whether shaders can write the image: as it is stored, not through the sRGB curve, as the console
+ * does. A view of a format the device does not write would lose it. */
+static int d3d12_draws_is_writable(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
+                                   const d3d12_draw_image_t* image) {
+    return d3d12_device_writes(&draws->device, d3d12_draws_plain_format(image->format)) &&
+           d3d12_draws_number_class(image->number_format) == resource->component;
+}
+
+/* The target that an image of a single picture is; as d3d12_draws_target has it */
+static uint32_t d3d12_draws_picture(d3d12_draws_t* draws, const d3d12_draw_image_t* image,
+                                    int is_refreshed) {
+    d3d12_draw_target_t wanted;
+    memset(&wanted, 0, sizeof(wanted));
+    wanted.address = image->address;
+    wanted.width = image->width;
+    wanted.height = image->height;
+    wanted.memory_words = image->words;
+    return d3d12_draws_target(draws, &wanted, d3d12_draws_format_there(draws, image), 1, 0, 0.0f,
+                              is_refreshed);
+}
+
 /* A view of an image for a shader to write. One of a single picture is a target, as what is
  * drawn into is; one with levels, layers or depth is a texture. Returns 0 for none, or with
  * *@needs_submit. */
@@ -1228,11 +1474,8 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
     d3d12_image_view_desc_t view;
     d3d12_image_t* made;
     *needs_submit = 0;
-    /* No image is written through the sRGB curve: as it is stored, as the console does. A view of
-     * a format the device does not write would lose it. */
     if (draws->written_image_count == DXIL_EMIT_IMAGES_MAX ||
-        !d3d12_device_writes(&draws->device, d3d12_draws_plain_format(image->format)) ||
-        d3d12_draws_number_class(image->number_format) != resource->component) {
+        !d3d12_draws_is_writable(draws, resource, image)) {
         return 0;
     }
     memset(&view, 0, sizeof(view));
@@ -1242,15 +1485,8 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
     view.mip_count = 1;
     view.layer_count = 1;
     if (image->is_plain) {
-        d3d12_draw_target_t wanted;
         d3d12_drawn_target_t* target;
-        uint32_t number;
-        memset(&wanted, 0, sizeof(wanted));
-        wanted.address = image->address;
-        wanted.width = image->width;
-        wanted.height = image->height;
-        number =
-            d3d12_draws_target(draws, &wanted, d3d12_draws_format_there(draws, image), 1, 0, 0.0f);
+        const uint32_t number = d3d12_draws_picture(draws, image, 0);
         if (number == D3D12_DRAWS_TARGETS) {
             return 0;
         }
@@ -1376,6 +1612,7 @@ static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buf
     ID3D12Device_CreateUnorderedAccessView(draws->device.device, made->resource, NULL, &desc,
                                            descriptor);
     draws->gds_is_new |= buffer->is_gds != 0;
+    d3d12_draws_buffer_written(draws, address);
     d3d12_buffers_use(&draws->buffers, made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     draws->writes = 1;
     return 1;
@@ -1412,6 +1649,42 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
         d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
                           (uint64_t)(size_t)buffer->data, buffer->bytes, is_written, needs_submit);
         if (*needs_submit) {
+            return 0;
+        }
+    }
+    /* Pictures that are written or read where memory is newer than what was drawn there, the same
+     */
+    for (i = 0; draws->textures.host && (writes || draws->targets_pending) && stage->shader &&
+                i < stage->shader->resource_count;
+         i++) {
+        const dxil_resource_binding_t* const resource = &stage->shader->resources[i];
+        const int is_written = resource->type == DXIL_RESOURCE_UAV_TYPED;
+        const d3d12_draw_image_t* image;
+        d3d12_drawn_target_t* target = NULL;
+        if (resource->space != 1 || resource->lower >= stage->image_count ||
+            (!is_written && resource->type != DXIL_RESOURCE_SRV_TYPED) || is_written != writes) {
+            continue;
+        }
+        image = &stage->images[resource->lower];
+        if (image->address == 0 || !image->is_plain) {
+            continue;
+        }
+        if (is_written) {
+            const uint32_t number = d3d12_draws_is_writable(draws, resource, image)
+                                        ? d3d12_draws_picture(draws, image, 1)
+                                        : D3D12_DRAWS_TARGETS;
+            target = number != D3D12_DRAWS_TARGETS ? &draws->targets[number] : NULL;
+        } else {
+            target = d3d12_draws_find_drawn(draws, image);
+            if (target && (target->memory.desc.bytes == 0 || !d3d12_draws_target_pending(target) ||
+                           target->image.desc.width != image->width ||
+                           target->image.desc.height != image->height)) {
+                target = NULL;
+            }
+        }
+        /* (one the draw itself is drawn into was seen to before) */
+        if (target && target->last_draw != draws->draw_count &&
+            !d3d12_draws_target_refresh(draws, target, needs_submit)) {
             return 0;
         }
     }
@@ -1864,8 +2137,10 @@ static int d3d12_draws_depth_is_read(const d3d12_draw_t* draw) {
     return 0;
 }
 
-/* Its targets, found or made, in the state to be drawn into, and bound */
-static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* draw) {
+/* Its targets, found or made, in the state to be drawn into, and bound. Returns 0 when there is
+ * one there can not be, or with *@needs_submit. The draw is counted, and begun, here. */
+static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* draw,
+                                    int* needs_submit) {
     D3D12_CPU_DESCRIPTOR_HANDLE views[D3D12_PIPELINE_TARGETS + 1u];
     uint32_t numbers[D3D12_PIPELINE_TARGETS + 1u];
     const d3d12_pipeline_key_t* const key = &draw->key;
@@ -1883,16 +2158,16 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         if (draw->targets[i].address == 0 || key->target_formats[i] == DXGI_FORMAT_UNKNOWN) {
             continue;
         }
-        numbers[i] =
-            d3d12_draws_target(draws, &draw->targets[i], key->target_formats[i], samples, 0, 0.0f);
+        numbers[i] = d3d12_draws_target(draws, &draw->targets[i], key->target_formats[i], samples,
+                                        0, 0.0f, 1);
         if (numbers[i] == D3D12_DRAWS_TARGETS) {
             return 0;
         }
     }
     numbers[D3D12_PIPELINE_TARGETS] = D3D12_DRAWS_TARGETS;
     if (has_depth) {
-        numbers[D3D12_PIPELINE_TARGETS] = d3d12_draws_target(draws, &draw->depth, key->depth_format,
-                                                             samples, 1, draw->depth_clear_value);
+        numbers[D3D12_PIPELINE_TARGETS] = d3d12_draws_target(
+            draws, &draw->depth, key->depth_format, samples, 1, draw->depth_clear_value, 0);
         if (numbers[D3D12_PIPELINE_TARGETS] == D3D12_DRAWS_TARGETS) {
             return 0;
         }
@@ -1901,6 +2176,13 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         return 0;
     }
     draws->draw_count++;
+    d3d12_draws_begin_use(draws);
+    for (i = 0; i < key->target_count; i++) {
+        if (numbers[i] != D3D12_DRAWS_TARGETS &&
+            !d3d12_draws_target_refresh(draws, &draws->targets[numbers[i]], needs_submit)) {
+            return 0;
+        }
+    }
     if (has_depth) {
         depth_is_read = !draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared &&
                         d3d12_draws_depth_is_read(draw);
@@ -1943,6 +2225,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
             numbers[i] != D3D12_DRAWS_TARGETS ? &draws->targets[numbers[i]] : NULL;
         if (target && target->cleared) {
             target->cleared = 0;
+            d3d12_draws_target_settle(draws, target);
             ID3D12GraphicsCommandList_ClearRenderTargetView(draws->list, views[i],
                                                             draw->targets[i].clear_colour, 0, NULL);
         }
@@ -2078,10 +2361,9 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draws_place_t arguments;
     d3d12_draws_place_t count;
     unsigned i;
-    if (!d3d12_draws_bind_targets(draws, draw)) {
-        return D3D12_DRAW_NO_TARGET;
+    if (!d3d12_draws_bind_targets(draws, draw, needs_submit)) {
+        return *needs_submit ? D3D12_DRAW_TOO_LARGE : D3D12_DRAW_NO_TARGET;
     }
-    d3d12_draws_begin_use(draws);
     if (!d3d12_draws_gather_all(draws, draw, vertices, needs_submit)) {
         return D3D12_DRAW_TOO_LARGE;
     }
@@ -2319,6 +2601,7 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
 
 /* All of the target was written, by what has just been counted as a draw */
 static void d3d12_draws_passed(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+    d3d12_draws_target_settle(draws, target);
     target->cleared = 0;
     target->last_mark = 0;
     target->last_draw = draws->draw_count;
@@ -2424,7 +2707,7 @@ static int d3d12_draws_pass_clear(d3d12_draws_t* draws, const d3d12_draw_t* draw
         /* Cleared, and not drawn into yet: made so */
         d3d12_draws_target_room(draws);
         i = d3d12_draws_target(draws, wanted, draw->key.target_formats[0], draw->key.sample_count,
-                               0, 0.0f);
+                               0, 0.0f, 0);
         if (i == D3D12_DRAWS_TARGETS) {
             return D3D12_DRAW_NO_TARGET;
         }
@@ -2478,7 +2761,7 @@ static int d3d12_draws_pass_resolve(d3d12_draws_t* draws, const d3d12_draw_t* dr
         liverpool_d3d12_typeless_format((DXGI_FORMAT)format)) {
         return D3D12_DRAW_NOTHING;
     }
-    number = d3d12_draws_target(draws, &draw->targets[1], format, 1u, 0, 0.0f);
+    number = d3d12_draws_target(draws, &draw->targets[1], format, 1u, 0, 0.0f, 0);
     if (number == D3D12_DRAWS_TARGETS) {
         return D3D12_DRAW_NO_TARGET;
     }
@@ -2536,7 +2819,7 @@ static int d3d12_draws_pass_depth_copy(d3d12_draws_t* draws, const d3d12_draw_t*
     wanted.width = from->image.desc.width;
     wanted.height = from->image.desc.height;
     number = d3d12_draws_target(draws, &wanted, from->image.desc.format,
-                                from->image.desc.sample_count, 1, draw->depth_clear_value);
+                                from->image.desc.sample_count, 1, draw->depth_clear_value, 0);
     if (number == D3D12_DRAWS_TARGETS) {
         return D3D12_DRAW_NO_TARGET;
     }
@@ -2771,6 +3054,7 @@ static void d3d12_draws_fill_it(d3d12_draws_t* draws, uint64_t address, uint32_t
     if (bytes == 0 || !d3d12_buffers_has(&draws->buffers, address, bytes)) {
         return;
     }
+    d3d12_draws_buffer_written(draws, address);
     while (done < bytes) {
         const uint32_t piece =
             bytes - done < D3D12_DRAWS_PIECE_BYTES ? bytes - done : D3D12_DRAWS_PIECE_BYTES;
@@ -2803,6 +3087,7 @@ static int d3d12_draws_copy_it(d3d12_draws_t* draws, uint64_t to, uint64_t from,
     if (!from_gpu && !d3d12_buffers_has(&draws->buffers, to, bytes)) {
         return 1;
     }
+    d3d12_draws_buffer_written(draws, to);
     while (done < bytes) {
         const uint32_t piece =
             bytes - done < D3D12_DRAWS_PIECE_BYTES ? bytes - done : D3D12_DRAWS_PIECE_BYTES;
@@ -3024,8 +3309,48 @@ void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
     }
 }
 
+d3d12_drawn_target_t* d3d12_draws_picture_at(d3d12_draws_t* draws, uint64_t address,
+                                             const void* group) {
+    const d3d12_textures_host_t* const host = draws->textures.host;
+    d3d12_drawn_target_t* target;
+    int again;
+    d3d12_draws_look(draws);
+    target = d3d12_draws_target_at(draws, address);
+    if (!target && host && host->describe_shown) {
+        d3d12_draw_target_t wanted;
+        d3d12_texture_desc_t desc;
+        uint32_t number;
+        memset(&desc, 0, sizeof(desc));
+        if (!host->describe_shown(group, address, &desc) || desc.bytes == 0) {
+            return NULL;
+        }
+        memset(&wanted, 0, sizeof(wanted));
+        wanted.address = address;
+        wanted.width = desc.image.width;
+        wanted.height = desc.image.height;
+        d3d12_draws_target_room(draws);
+        number = d3d12_draws_target(draws, &wanted, desc.image.format, 1, 0, 0.0f, 1);
+        if (number == D3D12_DRAWS_TARGETS) {
+            return NULL;
+        }
+        target = &draws->targets[number];
+        d3d12_draws_target_lies(draws, target, &desc);
+    }
+    for (again = 0; target && again < D3D12_DRAWS_BATCHES; again++) {
+        int needs_submit = 0;
+        if (!d3d12_draws_begin(draws) || d3d12_draws_target_refresh(draws, target, &needs_submit)) {
+            break;
+        }
+        d3d12_draws_submit(draws);
+    }
+    return target;
+}
+
 int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
-                     D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height) {
+                     D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height,
+                     int is_blue_first) {
+    static const uint8_t blue_first[4] = {LIVERPOOL_SWIZZLE_BLUE, LIVERPOOL_SWIZZLE_GREEN,
+                                          LIVERPOOL_SWIZZLE_RED, LIVERPOOL_SWIZZLE_ALPHA};
     const d3d12_pipeline_t* const pipeline = &draws->show_pipeline;
     ID3D12GraphicsCommandList* list;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu;
@@ -3075,6 +3400,9 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
     view_desc.layer_count = 1;
     /* As it is stored: what is shown is not made linear on the way */
     view_desc.format = d3d12_draws_plain_format(from->image.desc.format);
+    if (is_blue_first) {
+        view_desc.component_mapping = liverpool_d3d12_component_mapping(blue_first, NULL);
+    }
     d3d12_image_view_sampled(image, &draws->device, &view_desc, cpu);
     from->last_mark = 0;
     d3d12_image_transition(image, list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

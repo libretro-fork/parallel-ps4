@@ -395,6 +395,7 @@ static void run_drawing(void) {
     }
     check(draws_started == 1, "the core is asked to describe draws");
     memset(&group, 0, sizeof(group));
+    group.attrib.pixel_format = VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB;
     group.attrib.width = 100;
     group.attrib.height = 40;
     gpu_presenter_register_surface(presenter, &group, DRAWN_ADDRESS);
@@ -509,6 +510,7 @@ int main(void) {
 
     /* The game registers a buffer: the picture takes its size */
     memset(&group, 0, sizeof(group));
+    group.attrib.pixel_format = VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB;
     group.attrib.width = 100;
     group.attrib.height = 40;
     gpu_presenter_register_surface(presenter, &group, 0x1000);
@@ -603,6 +605,7 @@ int main(void) {
     gpu_presenter_present(presenter, gpu_presenter_prepare_blank_frame(presenter, 0), 0, 0);
     check(shares == 0 && images_pushed == 0 && published == 1,
           "until the game's size is known no image is handed over");
+    group.attrib.pixel_format = VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB;
     group.attrib.width = 64;
     group.attrib.height = 32;
     gpu_presenter_register_surface(presenter, &group, 0x2000);
@@ -618,6 +621,7 @@ int main(void) {
               image_pushed[1] == 64 && image_pushed[2] == 32 && published == 1 && pushed == 0,
           "the frame is drawn into the image said and published there, nothing copied");
     /* Another size: the images the frontend has opened stay */
+    group.attrib.pixel_format = VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB;
     group.attrib.width = 80;
     group.attrib.height = 40;
     gpu_presenter_register_surface(presenter, &group, 0x3000);

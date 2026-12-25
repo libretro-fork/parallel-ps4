@@ -544,9 +544,9 @@ static const uint8_t* look(d3d12_image_t* image, ID3D12Resource* readback, uint3
 }
 
 /* The target at @address compared: each quarter's columns are of the red given, with the
- * constants' blue, or untouched where it is below nought */
-static void expect(uint64_t address, ID3D12Resource* readback, const float* reds, float blue,
-                   const char* what) {
+ * constants' blue, or untouched where it is below nought. The first row by @first_reds. */
+static void expect_rows(uint64_t address, ID3D12Resource* readback, const float* first_reds,
+                        const float* reds, float blue, const char* what) {
     d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
     const uint8_t* pixels;
     uint32_t row_pitch = 0;
@@ -561,7 +561,7 @@ static void expect(uint64_t address, ID3D12Resource* readback, const float* reds
     }
     for (y = 0; y < TARGET_SIZE; y++) {
         for (x = 0; x < TARGET_SIZE; x++) {
-            const float red = reds[x / (TARGET_SIZE / 4)];
+            const float red = (y ? reds : first_reds)[x / (TARGET_SIZE / 4)];
             const int drawn = red >= 0.0f;
             float pixel[4];
             memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
@@ -577,6 +577,11 @@ static void expect(uint64_t address, ID3D12Resource* readback, const float* reds
     }
     check(wrong == 0, what);
     ID3D12Resource_Unmap(readback, 0, NULL);
+}
+
+static void expect(uint64_t address, ID3D12Resource* readback, const float* reds, float blue,
+                   const char* what) {
+    expect_rows(address, readback, reds, reds, blue, what);
 }
 
 static void make_attributes(void) {
@@ -1042,7 +1047,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     list = d3d12_draws_list(&draws);
     d3d12_image_transition(&shown, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
     check(d3d12_draws_show(&draws, d3d12_draws_target_at(&draws, COLOUR_ADDRESS + 0x50000u), handle,
-                           TARGET_SIZE, TARGET_SIZE),
+                           TARGET_SIZE, TARGET_SIZE, 0),
           "the picture shown");
     pixels = look(&shown, readback, &row_pitch);
     check(pixels != NULL, "what was shown read back");
@@ -1338,8 +1343,23 @@ static void texture_watch(uint64_t address, uint64_t size, int on) {
     }
 }
 
-static const d3d12_textures_host_t texture_host = {texture_describe, texture_lend, texture_watch,
-                                                   texture_is_watchable};
+/* A colour target's memory is texture_descs[7], for the one that lies there; and what is shown */
+static int target_describe(uint32_t slot, d3d12_texture_desc_t* desc) {
+    if (slot != 1u) {
+        return 0;
+    }
+    *desc = texture_descs[7];
+    return desc->bytes != 0;
+}
+
+static int shown_describe(const void* group, uint64_t address, d3d12_texture_desc_t* desc) {
+    *desc = *(const d3d12_texture_desc_t*)group;
+    return desc->address == address;
+}
+
+static const d3d12_textures_host_t texture_host = {texture_describe, texture_lend,
+                                                   texture_watch,    texture_is_watchable,
+                                                   target_describe,  shown_describe};
 
 /* The game writes there: as the fault handler does it, if the page is watched */
 static void texture_write(uint8_t* at, const void* from, size_t size) {
@@ -1368,6 +1388,19 @@ static d3d12_texture_desc_t* texture_plain(unsigned number, const void* memory, 
     desc->levels[0].pitch = width;
     desc->levels[0].height = height;
     return desc;
+}
+
+/* The picture the draws make, as the game has it in its memory: a red for each quarter */
+static void picture_write(uint8_t* memory, const float* reds, uint32_t rows) {
+    uint32_t i;
+    for (i = 0; i < TARGET_SIZE * rows; i++) {
+        float texel[4];
+        texel[0] = reds[i % TARGET_SIZE / 4u];
+        texel[1] = 0.5f;
+        texel[2] = 0.75f;
+        texel[3] = 1.0f;
+        texture_write(memory + (size_t)i * 16u, texel, sizeof(texel));
+    }
 }
 
 static void texture_name(d3d12_draw_image_t* image, unsigned number) {
@@ -1622,9 +1655,150 @@ static void expect_words(const uint32_t* memory, const uint32_t* words, uint32_t
     ID3D12Resource_Unmap(readback, 0, NULL);
 }
 
-static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t* sampling,
-                            const d3d12_shader_t* adding, const d3d12_shader_t* writing,
-                            const d3d12_shader_t* halving, ID3D12Resource* readback) {
+/* Targets over the game's memory: they start as what it has, and take what is written there after,
+ * by the game or by a shader. And a picture the game wrote and nothing was drawn into, shown. */
+static void draw_over_memory(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                             const d3d12_shader_t* sampling, const d3d12_shader_t* adding,
+                             ID3D12Resource* readback, d3d12_device_t* device) {
+    static const float written[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+    static const float again[4] = {0.625f, 0.75f, 0.875f, 1.0f};
+    static const float shader_row[4] = {0.0625f, 0.1875f, 0.3125f, 0.4375f};
+    static const float sampled[4][2] = {
+        {0.625f, 0.5f}, {0.75f, 0.5f}, {0.875f, 0.5f}, {1.0f, 0.5f}};
+    uint8_t* const memory = texture_memory + 36u * PAGE;
+    uint8_t* const from = texture_memory + 38u * PAGE;
+    const uint64_t address = (uint64_t)(size_t)memory;
+    const uint64_t to = COLOUR_ADDRESS + 0x7800000u;
+    static uint8_t zeroes[TARGET_SIZE * 16u];
+    d3d12_texture_desc_t shown_desc;
+    d3d12_draw_buffer_t buffers[2];
+    d3d12_drawn_target_t* target;
+    d3d12_descriptor_pool_t pool;
+    d3d12_image_desc_t image_desc;
+    d3d12_image_view_desc_t view;
+    D3D12_CPU_DESCRIPTOR_HANDLE handle;
+    d3d12_draw_image_t image;
+    d3d12_draw_sampler_t sampler;
+    d3d12_image_t shown;
+    d3d12_draw_t draw;
+    const uint8_t* pixels;
+    uint32_t row_pitch = 0;
+    float reds[4];
+    unsigned i;
+    texture_is_there = 1;
+    picture_write(memory, written, TARGET_SIZE);
+    texture_plain(7, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, TARGET_SIZE, TARGET_SIZE);
+#define DRAW_OVER(quarter, red, what)                                                              \
+    put_quarter(6400, quarter, red);                                                               \
+    describe(&draw, vertex[0], pixel, address);                                                    \
+    draw.targets[0].memory_slot = 1;                                                               \
+    draw.vertex_offset = 6400;                                                                     \
+    draw_it(&draw, what)
+    DRAW_OVER(1, 2.0f, "a target over memory");
+    memcpy(reds, written, sizeof(reds));
+    reds[1] = 2.0f;
+    expect(address, readback, reds, 0.75f, "a target starts as what memory has");
+    check(texture_watched[36], "and its memory is watched");
+    DRAW_OVER(2, 3.0f, "the target again");
+    reds[2] = 3.0f;
+    expect(address, readback, reds, 0.75f, "it is not read again");
+    /* The game writes all of it */
+    picture_write(memory, again, TARGET_SIZE);
+    DRAW_OVER(0, 4.0f, "a target the game wrote");
+    memcpy(reds, again, sizeof(reds));
+    reds[0] = 4.0f;
+    expect(address, readback, reds, 0.75f, "a target takes what the game wrote");
+    /* A shader writes the first row, as a buffer: by adding to nought */
+    texture_write(memory, zeroes, sizeof(zeroes));
+    picture_write(from, shader_row, 1);
+    memset(buffers, 0, sizeof(buffers));
+    buffers[0].data = from;
+    buffers[1].data = memory;
+    buffers[0].bytes = buffers[1].bytes = sizeof(zeroes);
+    dispatch_it(adding, buffers, NULL, 0, 0, "a target's memory written by a shader");
+    DRAW_OVER(3, 5.0f, "a target a shader wrote");
+    memcpy(reds, again, sizeof(reds));
+    reds[3] = 5.0f;
+    {
+        float first[4];
+        memcpy(first, shader_row, sizeof(first));
+        first[3] = 5.0f;
+        expect_rows(address, readback, first, reds, 0.75f, "a target takes what a shader wrote");
+    }
+    /* A buffer that only reaches over it is not taken for that */
+    buffers[1].data = memory - 256;
+    buffers[1].bytes = 256 + TARGET_SIZE * TARGET_SIZE * 16u;
+    dispatch_it(adding, buffers, NULL, 0, 0, "a buffer that reaches over a target");
+    DRAW_OVER(3, 6.0f, "a target a buffer reaches over");
+    reds[3] = 6.0f;
+    {
+        float first[4];
+        memcpy(first, shader_row, sizeof(first));
+        first[3] = 6.0f;
+        expect_rows(address, readback, first, reds, 0.75f, "what was drawn stays");
+    }
+    /* The game writes it, and it is sampled with nothing drawn into it since */
+    picture_write(memory, again, TARGET_SIZE);
+    texture_name(&image, 7);
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    image.is_plain = 1;
+    memset(&sampler, 0, sizeof(sampler));
+    describe(&draw, vertex[0], sampling, to);
+    draw.vertex_offset = 7000;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &image;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+    draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+    draw_it(&draw, "a target the game wrote, sampled");
+    expect_pairs(to, readback, sampled, "a target the game wrote, sampled");
+#undef DRAW_OVER
+
+    /* The game's own picture, blue where its format has red */
+    for (i = 0; i < TARGET_SIZE * TARGET_SIZE; i++) {
+        const uint32_t texel = 0xff204060u;
+        texture_write(from + (size_t)i * 4u, &texel, 4);
+    }
+    shown_desc = *texture_plain(6, from, DXGI_FORMAT_R8G8B8A8_UNORM, 32, TARGET_SIZE, TARGET_SIZE);
+    target = d3d12_draws_picture_at(&draws, shown_desc.address, &shown_desc);
+    check(target != NULL &&
+              target == d3d12_draws_picture_at(&draws, shown_desc.address, &shown_desc),
+          "a picture made of what the game wrote");
+    memset(&image_desc, 0, sizeof(image_desc));
+    image_desc.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    image_desc.dimensions = 2;
+    image_desc.sample_count = 1;
+    image_desc.mip_count = 1;
+    image_desc.depth_or_layers = 1;
+    image_desc.width = image_desc.height = TARGET_SIZE;
+    image_desc.usage = D3D12_IMAGE_TARGET;
+    if (!target || !d3d12_image_create(&shown, device, &image_desc) ||
+        !d3d12_descriptor_pool_create(&pool, device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)) {
+        check(0, "a picture to show in");
+        return;
+    }
+    memset(&view, 0, sizeof(view));
+    view.view_kind = D3D12_IMAGE_VIEW_2D;
+    view.mip_count = view.layer_count = 1;
+    handle = d3d12_descriptor_pool_handle(&pool, d3d12_descriptor_pool_take(&pool));
+    d3d12_image_view_target(&shown, device, &view, handle);
+    d3d12_image_transition(&shown, d3d12_draws_list(&draws), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    check(d3d12_draws_show(&draws, target, handle, TARGET_SIZE, TARGET_SIZE, 1), "it is shown");
+    pixels = look(&shown, readback, &row_pitch);
+    check(pixels && pixels[0] == 0x20 && pixels[1] == 0x40 && pixels[2] == 0x60 &&
+              pixels[row_pitch + 4] == 0x20,
+          "with red and blue in their places");
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+    d3d12_descriptor_pool_destroy(&pool);
+    d3d12_image_destroy(&shown);
+    texture_descs[7].bytes = 0;
+}
+
+static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                            const d3d12_shader_t* sampling, const d3d12_shader_t* adding,
+                            const d3d12_shader_t* writing, const d3d12_shader_t* halving,
+                            ID3D12Resource* readback) {
     static const float pairs[4][2] = {{0.25f, 1.0f}, {0.5f, 0.0f}, {0.75f, 0.5f}, {1.0f, 0.25f}};
     static const float with_half[4][2] = {
         {0.375f, 1.125f}, {0.5f, 0.0f}, {1.0f, 0.75f}, {1.5f, 0.75f}};
@@ -1755,7 +1929,6 @@ static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t*
     draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
     draw_it(&draw, "that level sampled");
     expect_pairs(to, readback, with_half, "a level made from the one before");
-
     /* Vertices and indices the GPU wrote: the whole target's, in order */
     {
         test_vertex_t* const vertices =
@@ -1790,6 +1963,24 @@ static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t*
         draw_it(&draw, "drawn with vertices and indices the GPU wrote");
         expect_pairs(to + 0x10000u, readback, with_half,
                      "drawn with vertices and indices the GPU wrote");
+    }
+    /* The texture with levels drawn into, a quarter of its first: the rest is as it was */
+    put_quarter(6410, 0, 0.625f);
+    describe(&draw, vertex[0], pixel, desc->address);
+    draw.vertex_offset = 6410;
+    draw.targets[0].width = draw.targets[0].height = 8;
+    draw_it(&draw, "a texture with levels drawn into");
+    {
+        d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, desc->address);
+        uint32_t row_pitch = 0;
+        const uint8_t* const pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+        float texels[2] = {0.0f, 0.0f};
+        if (pixels) {
+            memcpy(&texels[0], pixels + (size_t)row_pitch * 7u + 3u * 16u, 4);
+            memcpy(&texels[1], pixels + (size_t)row_pitch * 7u + 5u * 16u, 4);
+            ID3D12Resource_Unmap(readback, 0, NULL);
+        }
+        check(texels[0] == 0.625f && texels[1] == 2.0f, "a target starts as the texture there");
     }
 #undef DRAW_WRITTEN
 }
@@ -2822,8 +3013,9 @@ int main(void) {
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_multisampled(vertex, pixel, whole, sampling, readback);
         draw_textures(vertex, sampling, readback);
-        draw_dispatched(vertex, sampling, adding, writing, halving, readback);
+        draw_dispatched(vertex, pixel, sampling, adding, writing, halving, readback);
         draw_untiled(vertex, sampling, adding, readback);
+        draw_over_memory(vertex, pixel, sampling, adding, readback, &device);
         draw_tiled();
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);

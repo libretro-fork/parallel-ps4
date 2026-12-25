@@ -2011,6 +2011,86 @@ static void D3D12ReadMemory(void* to, uint64_t address, uint64_t size) {
     Core::Memory::Instance()->CopySparseMemory(address, static_cast<u8*>(to), size);
 }
 
+/// How @info has its image in the game's memory, for the untiler; its format is the caller's
+static void D3D12LayTexture(const VideoCore::ImageInfo& info, u32 levels,
+                            d3d12_texture_desc_t* desc) {
+    desc->address = info.guest_address;
+    desc->bytes = info.guest_size;
+    desc->texel_bits = info.num_bits;
+    desc->is_tiled = info.props.is_tiled;
+    desc->is_macro_tiled = info.props.is_tiled && AmdGpu::IsMacroTiled(info.array_mode);
+    desc->is_block = info.props.is_block;
+    desc->bank_swizzle = info.bank_swizzle;
+    desc->micro_tiled_levels = info.micro_tiled_mips;
+    if (info.props.is_tiled) {
+        VideoCore::TilingParams(info, false, desc->tiling);
+    }
+    for (u32 mip = 0; mip < levels; ++mip) {
+        const VideoCore::MipInfo& from = info.mips_layout[mip];
+        const u32 dim = info.props.is_block ? 4 : 1;
+        desc->levels[mip].pitch = std::max<u32>((from.pitch + dim - 1) / dim, 1);
+        desc->levels[mip].height = std::max<u32>((from.height + dim - 1) / dim, 1);
+        desc->levels[mip].offset = from.offset;
+    }
+    desc->image.dimensions = info.props.is_volume ? 3 : 2;
+    desc->image.sample_count = 1;
+    desc->image.mip_count = static_cast<u8>(levels);
+    desc->image.width = info.size.width;
+    desc->image.height = info.size.height;
+    desc->image.depth_or_layers =
+        static_cast<u16>(info.props.is_volume ? info.size.depth : info.resources.layers);
+}
+
+/// How the game's memory has the draw's colour target @slot (from 1): its first slice, which is
+/// what is drawn into of one with several (D3D12DescribeColour has each as a target of its own)
+static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) {
+    const AmdGpu::ColorBuffer& col_buf = d3d12_front.gpu->regs.color_buffers[slot - 1];
+    liverpool_d3d12_format_t format;
+    if (!col_buf || col_buf.NumSamples() != 1 || col_buf.BaseSlice() != 0 ||
+        !liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
+                                        static_cast<u32>(col_buf.GetNumberFmt()), &format) ||
+        format.swizzled) {
+        // (one whose components Direct3D has elsewhere is not in memory as it is drawn)
+        return 0;
+    }
+    VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
+    if (info.guest_size == 0 || info.resources.layers == 0) {
+        return 0;
+    }
+    info.guest_size /= info.resources.layers;
+    info.resources.layers = 1;
+    D3D12LayTexture(info, 1, desc);
+    desc->image.format = static_cast<u16>(format.format);
+    return 1;
+}
+
+/// And of the picture it shows from @address
+static int D3D12DescribeShownMemory(const void* group, uint64_t address,
+                                    d3d12_texture_desc_t* desc) {
+    const auto& shown = *static_cast<const BufferAttributeGroup*>(group);
+    bool is_ten_bit = false;
+    switch (shown.attrib.pixel_format) {
+    case VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB:
+    case VIDEO_OUT_PIXEL_FORMAT_A8R8G8B8_SRGB:
+        break;
+    case VIDEO_OUT_PIXEL_FORMAT_A2R10G10B10:
+    case VIDEO_OUT_PIXEL_FORMAT_A2R10G10B10_SRGB:
+    case VIDEO_OUT_PIXEL_FORMAT_A2R10G10B10_BT2020_PQ:
+        is_ten_bit = true;
+        break;
+    default:
+        return 0;
+    }
+    if (shown.attrib.width == 0 || shown.attrib.height == 0) {
+        return 0;
+    }
+    const VideoCore::ImageInfo info{shown, address};
+    D3D12LayTexture(info, 1, desc);
+    desc->image.format =
+        is_ten_bit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    return 1;
+}
+
 /// The image a texture's descriptor describes, laid out as the Vulkan renderer has it
 /// (VideoCore::ImageInfo)
 static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* desc) {
@@ -2030,41 +2110,16 @@ static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* d
     if (info.resources.levels > D3D12_TEXTURES_LEVELS || info.guest_size == 0) {
         return 0;
     }
-    desc->address = info.guest_address;
-    desc->bytes = info.guest_size;
-    desc->texel_bits = info.num_bits;
-    desc->is_tiled = info.props.is_tiled;
-    desc->is_macro_tiled = info.props.is_tiled && AmdGpu::IsMacroTiled(info.array_mode);
-    desc->is_block = info.props.is_block;
-    desc->bank_swizzle = info.bank_swizzle;
-    desc->micro_tiled_levels = info.micro_tiled_mips;
-    if (info.props.is_tiled) {
-        VideoCore::TilingParams(info, false, desc->tiling);
-    }
     // No more levels than halve it to one texel
     u32 largest = std::max({info.size.width, info.size.height, info.size.depth});
     u32 levels = 1;
     while (largest >>= 1) {
         ++levels;
     }
-    levels = std::min<u32>(levels, info.resources.levels);
-    for (u32 mip = 0; mip < levels; ++mip) {
-        const VideoCore::MipInfo& from = info.mips_layout[mip];
-        const u32 dim = info.props.is_block ? 4 : 1;
-        desc->levels[mip].pitch = std::max<u32>((from.pitch + dim - 1) / dim, 1);
-        desc->levels[mip].height = std::max<u32>((from.height + dim - 1) / dim, 1);
-        desc->levels[mip].offset = from.offset;
-    }
+    D3D12LayTexture(info, std::min<u32>(levels, info.resources.levels), desc);
     // A line of texels is read as a picture one high, as the shaders have it
     // (program_dump.c: flat_image)
     desc->image.format = static_cast<u16>(format.format);
-    desc->image.dimensions = info.props.is_volume ? 3 : 2;
-    desc->image.sample_count = 1;
-    desc->image.mip_count = static_cast<u8>(levels);
-    desc->image.width = info.size.width;
-    desc->image.height = info.size.height;
-    desc->image.depth_or_layers =
-        static_cast<u16>(info.props.is_volume ? info.size.depth : info.resources.layers);
     return 1;
 }
 
@@ -2187,10 +2242,8 @@ static void D3D12MemoryChanges(gpu_rasterizer* rasterizer, uint64_t address, uin
 }
 
 static const d3d12_textures_host_t d3d12_textures_host = {
-    D3D12DescribeTexture,
-    D3D12LendMemory,
-    D3D12WatchMemory,
-    D3D12IsWatchable,
+    D3D12DescribeTexture, D3D12LendMemory,           D3D12WatchMemory,
+    D3D12IsWatchable,     D3D12DescribeTargetMemory, D3D12DescribeShownMemory,
 };
 
 /// The buffers of a stage, by the program's own numbers for them. False if it has too many.
@@ -2317,6 +2370,7 @@ static bool D3D12DescribeColour(const AmdGpu::Regs& regs, u32 cb, d3d12_draw_t* 
     target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
     target.width = hint.Valid() ? hint.width : col_buf.Pitch();
     target.height = hint.Valid() ? hint.height : col_buf.Height();
+    target.memory_slot = cb + 1;
     const VkClearValue clear = Vulkan::LiverpoolToVK::ColorBufferClearValue(col_buf);
     memcpy(target.clear_colour, clear.color.float32, sizeof(target.clear_colour));
     return true;

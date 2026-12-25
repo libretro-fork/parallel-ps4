@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a colour target has what the game's memory has under it, as with Vulkan. It started black, and never saw what was written there after:
+  - what the game or a shader put there before the first draw, or after a later one, is in the target when it is drawn into, written by a shader, sampled or shown;
+  - a picture a shader writes only part of keeps the rest;
+  - a frame the game makes without drawing, with the CPU or a compute shader, is shown. It was black;
+  - a buffer a shader writes that only reaches over a target's memory no longer has the target taken for overwritten, which put old memory in place of what was drawn when it was sampled.
+- Direct3D 12: red and blue were changed over on the screen for games whose display buffers have blue first (`A8R8G8B8`, and the 10-bit formats).
+
+  Both are checked in the Windows tests under wine on a software GPU, and not run with a game yet.
 - Direct3D 12: draws with tessellation are made; they were left out. Hull and domain shaders were the last stage the renderer did not have. The console's hull shader is one program, and Direct3D wants two functions, one for each control point and one for the whole patch: the program is translated twice, each time with only what that function needs (`dxil_hull.c`). Of 1,000 made-up shaders of each kind Microsoft's validator takes every one that is translated; 21 hull shaders are refused: 13 use an address of the console's as a number, and in 8 a point depends on the others, for which Direct3D has no function. A tessellated draw is made and compared in the Windows test, under wine on a software GPU. Not run with a game yet. Shaders kept from earlier versions are made again once, on Vulkan too.
 - Direct3D 12: draws with a geometry shader are made. So are the many others that were left out because the translator refused a shader of theirs:
   - pixel shaders that give their own depth, stencil value or samples, and those that read the sample's number, the samples covered, whether a pixel is only a helper, or the weights divided by w;

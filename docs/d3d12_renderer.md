@@ -688,10 +688,8 @@ the held/busy protocol do not change.
    depth is a texture; a level can be made from the one before in one dispatch. Neither is
    written through the sRGB curve.
 
-   Not done: a single picture a shader writes only part of starts as
-   nought, not as what memory has; a buffer written from an address that is not a multiple of
-   16 is not written; a target drawn into over a texture with levels that a shader wrote does
-   not have what was in it.
+   Not done: a buffer written from an address that is not a multiple of 16 is not written; of a
+   texture with levels whose first was drawn into, only that one is sampled.
 
    **In the tree, indirect draws.** The game's arguments are laid out as Direct3D's own. Where
    the CPU wrote them, one draw is made as if it never was indirect, so only the vertices it
@@ -712,8 +710,7 @@ the held/busy protocol do not change.
    or so, from the same code its own untiler uses, and the shader looks each texel up and
    writes rows, which are copied into the image. It is done again only when a shader wrote the
    texture's pages since; and where a target was drawn at the address, whichever is later is
-   what is sampled. A level of more than 32 MiB is read as the CPU has it. A target that is
-   drawn into after a shader wrote its memory as a buffer does not have that in it.
+   what is sampled. A level of more than 32 MiB is read as the CPU has it.
 
    **In the tree, readbacks** (`d3d12_landing.c`, C89), where the GPU Readbacks option asks for
    them. A page shaders write is marked, and the game's threads are stopped where they write
@@ -799,8 +796,25 @@ the held/busy protocol do not change.
    as the vertex shader's otherwise is, changes and all. Powers of two are divided as whole
    numbers, as the Vulkan renderer does.
 
-   **To do:** targets whose memory shaders wrote as a buffer; more of the indirect
-   draws.
+   **In the tree, the memory under targets.** A colour target is over memory the game has, and
+   starts as what is there, as the Vulkan renderer's do; so does a single picture that a shader
+   writes, of which it may write a part. How the memory has it is asked of the core's C++ once
+   (`describe_target`, `d3d12_texture_desc_t` as for a texture), its pages are watched, and it is
+   read by the texture cache's own code, or untiled by the GPU where a shader wrote it as a
+   buffer (`d3d12_draws_target_refresh`). That is done again when the game writes there, or a
+   shader writes a buffer that begins there: before the target is drawn into, written, sampled
+   by a texture of its size, or shown. A buffer that begins elsewhere and only reaches over it is
+   not taken for that, as games bind a whole heap to write a little of it. Where shaders wrote a
+   texture with levels there last, its first level is what the target starts as.
+   A target with its tiles described elsewhere starts cleared, as before. Not read: more samples
+   than one, depth, slices after the first, and formats that have their components elsewhere in
+   memory (`4_4_4_4`).
+
+   *The picture shown* where nothing was drawn is made of the memory too (`describe_shown`): a
+   game's own picture, from the CPU or a shader's buffer. The formats with blue first are shown
+   with red and blue changed over, for targets are drawn as memory has them.
+
+   **To do:** more of the indirect draws.
 8. The host passes in DXIL.
 
 ## What can be checked where

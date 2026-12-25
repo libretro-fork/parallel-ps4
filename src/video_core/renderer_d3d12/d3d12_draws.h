@@ -11,9 +11,10 @@
  * buffer, only what the draw reads of it; its tables are written and it is recorded.
  *
  * A texture that has been drawn into is sampled where it was drawn; one that is only in the
- * game's memory is made from there (d3d12_textures.h). Memory that shaders write has buffers
- * of its own (d3d12_buffers.h), and an image they write is a target or a texture that they
- * can. Dispatches are made here too, of the same parts.
+ * game's memory is made from there (d3d12_textures.h). A colour target starts as what memory has
+ * there, and takes what is written there later, by the game or by a shader. Memory that shaders
+ * write has buffers of its own (d3d12_buffers.h), and an image they write is a target or a texture
+ * that they can. Dispatches are made here too, of the same parts.
  *
  * The drawing thread's. It has a view of the device of its own (d3d12_device_share). Nothing
  * is allocated as draws are made but a target or a pipeline met for the first time. */
@@ -100,6 +101,10 @@ typedef struct d3d12_draw_target {
     uint32_t width;
     uint32_t height;
     float clear_colour[4];
+    /* What the host knows a colour target by, to say how the game's memory has it
+     * (describe_target); 0: it does not. Or an image's descriptor, filled in here. */
+    uint32_t memory_slot;
+    const uint64_t* memory_words;
 } d3d12_draw_target_t;
 
 #define D3D12_DRAW_CLEAR_DEPTH 1u
@@ -213,6 +218,14 @@ typedef struct d3d12_drawn_target {
      * is first asked for, and what the target was at the draw @single_draw */
     d3d12_image_t single;
     uint32_t single_draw;
+    /* How the game's memory has a colour target's one picture (desc.bytes 0: not known), and
+     * whether that is newer than what was drawn: written by the game, as a texture's is, or as a
+     * buffer that begins there by a shader. It is then read before the target is used. (The
+     * image in it is the target's own, and only there while that is done.) */
+    d3d12_texture_t memory;
+    uint8_t memory_asked;  /* of the host: D3D12_DRAWS_ASKED_* */
+    uint8_t memory_buffer; /* a shader wrote it as a buffer since */
+    uint8_t is_new;        /* it holds nothing yet, not even nought */
 } d3d12_drawn_target_t;
 
 typedef struct d3d12_draws {
@@ -267,6 +280,7 @@ typedef struct d3d12_draws {
     /* Colour and depth targets both, those in use first */
     d3d12_drawn_target_t* targets;
     uint32_t target_count;
+    int targets_pending; /* there may be one that its memory is newer than */
     uint32_t frame;
     uint32_t draw_count;
     /* What the list being recorded has set */
@@ -364,10 +378,18 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws);
  * NULL for none. For the frame it shows from there. */
 d3d12_drawn_target_t* d3d12_draws_target_at(d3d12_draws_t* draws, uint64_t address);
 
+/* The same for the frame the game shows from @address, with what memory has there if that is
+ * newer. One nothing was drawn into is made of the memory, where the host says how that has it
+ * (d3d12_textures_host_t's describe_shown, which gets @group). */
+d3d12_drawn_target_t* d3d12_draws_picture_at(d3d12_draws_t* draws, uint64_t address,
+                                             const void* group);
+
 /* Records @from drawn over the whole of the target @view (of the show format, @width by
- * @height, already in the state to be drawn into). Returns 0 if it could not be. */
+ * @height, already in the state to be drawn into). @is_blue_first: the picture has blue where its
+ * format has red, and the other way round. Returns 0 if it could not be. */
 int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
-                     D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height);
+                     D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height,
+                     int is_blue_first);
 
 /* The list being recorded, for what a caller adds to it; what the draws had set is then
  * taken as gone. NULL if there is none. */

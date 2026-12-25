@@ -612,9 +612,9 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     if (!presenter->draws) {
         return frame;
     }
-    /* The game's buffer, when it has been drawn into: copied now, before the game draws the
-     * next frame there */
-    target = d3d12_draws_target_at(presenter->draws, address);
+    /* The game's buffer, as it was drawn into or as the game wrote it: copied now, before the game
+     * makes the next frame there */
+    target = d3d12_draws_picture_at(presenter->draws, address, group);
     if (target &&
         d3d12_presenter_picture(presenter, frame, group->attrib.width, group->attrib.height)) {
         list = d3d12_draws_list(presenter->draws);
@@ -623,7 +623,8 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
             frame->has_picture = d3d12_draws_show(
                 presenter->draws, target,
                 d3d12_descriptor_pool_handle(&presenter->picture_views, frame->picture_view),
-                group->attrib.width, group->attrib.height);
+                group->attrib.width, group->attrib.height,
+                group->attrib.pixel_format != VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB);
         }
         list = d3d12_draws_list(presenter->draws);
         if (list) {

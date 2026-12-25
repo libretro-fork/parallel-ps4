@@ -172,11 +172,10 @@ void d3d12_textures_gone(d3d12_textures_t* textures, uint64_t address, uint64_t 
 /* The pages that are the texture's alone are watched no more once it is known to be written:
  * a game that writes all of it is stopped at the first page, not at each. Another texture of
  * the same bytes is then not watched either, so it is taken as written too. */
-static void d3d12_textures_unwatch(d3d12_textures_t* textures, uint32_t number) {
-    const uint64_t begin =
-        (textures->begins[number] + D3D12_TEXTURES_PAGE - 1) & ~(D3D12_TEXTURES_PAGE - 1);
-    const uint64_t end = textures->ends[number] & ~(D3D12_TEXTURES_PAGE - 1);
+void d3d12_textures_unwatch(d3d12_textures_t* textures, uint64_t begin, uint64_t end) {
     uint32_t i;
+    begin = (begin + D3D12_TEXTURES_PAGE - 1) & ~(D3D12_TEXTURES_PAGE - 1);
+    end &= ~(D3D12_TEXTURES_PAGE - 1);
     if (begin >= end) {
         return;
     }
@@ -210,7 +209,7 @@ void d3d12_textures_update(d3d12_textures_t* textures) {
             } else if (!textures->textures[i].is_dirty) {
                 textures->textures[i].is_dirty = 1;
                 if (!write.is_gone) {
-                    d3d12_textures_unwatch(textures, i);
+                    d3d12_textures_unwatch(textures, textures->begins[i], textures->ends[i]);
                 }
             }
         }
@@ -407,6 +406,19 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
     return 1;
 }
 
+void d3d12_textures_look(d3d12_textures_t* textures, d3d12_texture_t* texture) {
+    if (texture->is_doubtful && !texture->is_dirty && !d3d12_textures_is_same(textures, texture)) {
+        texture->is_dirty = 1;
+    }
+}
+
+int d3d12_textures_refill(d3d12_textures_t* textures, d3d12_device_t* device,
+                          ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
+                          d3d12_texture_t* texture, int* needs_submit) {
+    *needs_submit = 0;
+    return d3d12_textures_fill(textures, device, list, stream, texture, needs_submit);
+}
+
 /* Whether shaders wrote what @desc describes into @texture: the same picture under another
  * number format, or fewer of its levels */
 static int d3d12_textures_is_picture(const d3d12_texture_t* texture,
@@ -465,6 +477,19 @@ uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t 
         }
     }
     return last;
+}
+
+d3d12_texture_t* d3d12_textures_written_at(d3d12_textures_t* textures, uint64_t address) {
+    d3d12_texture_t* found = NULL;
+    uint32_t i;
+    for (i = 0; textures->written_count != 0 && i < textures->count; i++) {
+        d3d12_texture_t* const texture = &textures->textures[i];
+        if (textures->begins[i] == address && texture->written_number != 0 &&
+            (!found || texture->written_number > found->written_number)) {
+            found = texture;
+        }
+    }
+    return found;
 }
 
 /* The place of the texture @desc describes, taken for it if it has none */
@@ -549,9 +574,7 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
     if (texture->is_refused) {
         return NULL;
     }
-    if (texture->is_doubtful && !texture->is_dirty && !d3d12_textures_is_same(textures, texture)) {
-        texture->is_dirty = 1;
-    }
+    d3d12_textures_look(textures, texture);
     if (written_number != 0 && !texture->image.resource) {
         texture->is_written = 1; /* made so at once */
     }
@@ -570,6 +593,7 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
             return NULL;
         }
         texture->written_number = written_number;
+        textures->written_last = written_number;
     }
     texture->used_batch = textures->batch;
     return &texture->image;
