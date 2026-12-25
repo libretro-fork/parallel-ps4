@@ -30,10 +30,12 @@ RETRO_BEGIN_DECLS
     (DXIL_EMIT_BUFFERS_MAX + DXIL_EMIT_IMAGES_MAX + 2u * DXIL_EMIT_SAMPLERS_MAX)
 
 typedef struct dxil_emit_result {
-    /* The shader, for dxil_shader_write: its signatures are the two arrays below */
+    /* The shader, for dxil_shader_write: its signatures are the arrays below */
     dxil_validation_t shader;
     dxil_signature_element_t inputs[DXIL_SIGNATURE_ELEMENTS_MAX];
     dxil_signature_element_t outputs[DXIL_SIGNATURE_ELEMENTS_MAX];
+    /* and what a hull shader gives a domain shader for the whole patch */
+    dxil_signature_element_t patches[DXIL_SIGNATURE_ELEMENTS_MAX];
     /* and its resources. A buffer it reads is in the register of its number, in space 0; an
      * image in the register of its place among the program's images, in space 1; a sampler
      * in the register of its number. */

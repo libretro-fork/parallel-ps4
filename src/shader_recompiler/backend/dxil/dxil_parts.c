@@ -18,8 +18,9 @@ static uint32_t padded(uint32_t size) {
 
 static int element_valid(const dxil_signature_element_t* element) {
     return element->name && element->first_column < 4 && element->columns >= 1 &&
-           element->first_column + element->columns <= 4 && element->row < 32 &&
-           element->type >= DXIL_SIGNATURE_UINT32 && element->type <= DXIL_SIGNATURE_FLOAT32 &&
+           element->first_column + element->columns <= 4 &&
+           element->row + element->more_rows < 32 && element->type >= DXIL_SIGNATURE_UINT32 &&
+           element->type <= DXIL_SIGNATURE_FLOAT32 &&
            element->interpolation <= DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE;
 }
 
@@ -97,15 +98,34 @@ static unsigned name_owner(const dxil_signature_element_t* elements, unsigned in
     return index;
 }
 
+/* The system value of row @row of an element for the whole patch, by what is divided */
+static uint32_t patch_value(unsigned semantic, unsigned domain, unsigned row) {
+    if (semantic == DXIL_SEMANTIC_TESS_FACTOR) {
+        /* A quad's edges, a triangle's, how many lines and how long each */
+        return domain == 3 ? 11u : domain == 2 ? 13u : row == 0 ? 16u : 15u;
+    }
+    if (semantic == DXIL_SEMANTIC_INSIDE_TESS_FACTOR) {
+        return domain == 3 ? 12u : 14u;
+    }
+    return system_value(semantic);
+}
+
 #define SIGNATURE_HEADER 8u
 #define SIGNATURE_ELEMENT 32u
 
-size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_element_t* elements,
-                            unsigned count, int output) {
+/* A row of an element: the part has each as an element of its own */
+typedef struct signature_row {
+    uint8_t element;
+    uint8_t row;
+} signature_row_t;
+
+static size_t signature_write(void* out, size_t capacity, const dxil_signature_element_t* elements,
+                              unsigned count, int output, unsigned domain) {
     uint8_t* const base = (uint8_t*)out;
     uint32_t name_at[DXIL_SIGNATURE_ELEMENTS_MAX];
-    uint8_t place[DXIL_SIGNATURE_ELEMENTS_MAX];
-    uint32_t names = SIGNATURE_HEADER + count * SIGNATURE_ELEMENT;
+    signature_row_t rows[DXIL_SIGNATURE_ELEMENTS_MAX];
+    unsigned row_count = 0;
+    uint32_t names;
     uint32_t size;
     unsigned i;
     unsigned j;
@@ -114,11 +134,19 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
         return 0;
     }
     for (i = 0; i < count; i++) {
-        const unsigned owner = name_owner(elements, i);
-        size_t length;
-        if (!element_valid(&elements[i])) {
+        if (!element_valid(&elements[i]) ||
+            row_count + elements[i].more_rows >= DXIL_SIGNATURE_ELEMENTS_MAX) {
             return 0;
         }
+        for (j = 0; j <= elements[i].more_rows; j++) {
+            rows[row_count].element = (uint8_t)i;
+            rows[row_count++].row = (uint8_t)j;
+        }
+    }
+    names = SIGNATURE_HEADER + row_count * SIGNATURE_ELEMENT;
+    for (i = 0; i < count; i++) {
+        const unsigned owner = name_owner(elements, i);
+        size_t length;
         if (owner != i) {
             name_at[i] = name_at[owner];
             continue;
@@ -134,41 +162,58 @@ size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_ele
     if (size > capacity) {
         return 0;
     }
-    /* The elements are written in the order of their registers, and of their names' places
-     * where two share one: the place of each is how many come before it */
-    for (i = 0; i < count; i++) {
-        place[i] = 0;
-        for (j = 0; j < count; j++) {
-            if (element_register(&elements[j]) < element_register(&elements[i]) ||
-                (element_register(&elements[j]) == element_register(&elements[i]) &&
-                 (name_at[j] < name_at[i] || (name_at[j] == name_at[i] && j < i)))) {
-                place[i]++;
+    memset(base, 0, size);
+    put32(base, row_count);
+    put32(base + 4, SIGNATURE_HEADER);
+    for (i = 0; i < row_count; i++) {
+        const dxil_signature_element_t* const element = &elements[rows[i].element];
+        const uint32_t name = name_at[rows[i].element];
+        const uint32_t at_register =
+            element->no_register ? element_register(element) : element->row + rows[i].row;
+        const uint8_t mask = element_mask(element);
+        unsigned place = 0;
+        uint8_t* at;
+        /* The elements are written in the order of their registers, and of their names' places
+         * where two share one: the place of each is how many come before it */
+        for (j = 0; j < row_count; j++) {
+            const dxil_signature_element_t* const other = &elements[rows[j].element];
+            const uint32_t other_register =
+                other->no_register ? element_register(other) : other->row + rows[j].row;
+            const uint32_t other_name = name_at[rows[j].element];
+            if (other_register < at_register ||
+                (other_register == at_register &&
+                 (other_name < name || (other_name == name && j < i)))) {
+                place++;
             }
         }
-    }
-    memset(base, 0, size);
-    put32(base, count);
-    put32(base + 4, SIGNATURE_HEADER);
-    for (i = 0; i < count; i++) {
-        const dxil_signature_element_t* const element = &elements[i];
-        uint8_t* const at = base + SIGNATURE_HEADER + place[i] * SIGNATURE_ELEMENT;
-        const uint8_t mask = element_mask(element);
+        at = base + SIGNATURE_HEADER + place * SIGNATURE_ELEMENT;
         /* The stream (0), the name, the index, the system value, the type, the register */
-        put32(at + 4, name_at[i]);
-        put32(at + 8, element->index);
-        put32(at + 12, system_value(element->semantic));
+        put32(at + 4, name);
+        put32(at + 8, element->index + rows[i].row);
+        put32(at + 12, patch_value(element->semantic, domain, rows[i].row));
         put32(at + 16, element->type);
-        put32(at + 20, element_register(element));
+        put32(at + 20, at_register);
         at[24] = mask;
         /* An input's columns the shader always reads; of an output's register, all four the
          * shader never writes, the ones that are not the element's among them */
         at[25] = output ? (uint8_t)(element_used(element) ^ 0xfu) : element_used(element);
         /* Two bytes of padding and the minimum precision (default) stay zero */
-        if (name_owner(elements, i) == i) {
-            memcpy(base + name_at[i], element->name, strlen(element->name));
+        if (rows[i].row == 0 && name_owner(elements, rows[i].element) == rows[i].element) {
+            memcpy(base + name, element->name, strlen(element->name));
         }
     }
     return size;
+}
+
+size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_element_t* elements,
+                            unsigned count, int output) {
+    return signature_write(out, capacity, elements, count, output, 0);
+}
+
+size_t dxil_patch_signature_write(void* out, size_t capacity,
+                                  const dxil_signature_element_t* elements, unsigned count,
+                                  int output, unsigned domain) {
+    return signature_write(out, capacity, elements, count, output, domain);
 }
 
 /* The validation data */
@@ -182,8 +227,9 @@ static unsigned signature_vectors(const dxil_signature_element_t* elements, unsi
     unsigned vectors = 0;
     unsigned i;
     for (i = 0; i < count; i++) {
-        if (!elements[i].no_register && (unsigned)elements[i].row + 1 > vectors) {
-            vectors = (unsigned)elements[i].row + 1;
+        const unsigned end = (unsigned)elements[i].row + elements[i].more_rows + 1u;
+        if (!elements[i].no_register && end > vectors) {
+            vectors = end;
         }
     }
     return vectors;
@@ -193,24 +239,24 @@ static unsigned signature_vectors(const dxil_signature_element_t* elements, unsi
 static void signature_used(const dxil_signature_element_t* elements, unsigned count,
                            uint32_t* used) {
     unsigned i;
-    unsigned column;
+    unsigned row;
     for (i = 0; i < count; i++) {
-        for (column = 0; column < 4 && !elements[i].no_register; column++) {
-            if (element_used(&elements[i]) & (1u << column)) {
-                const unsigned bit = (unsigned)elements[i].row * 4 + column;
-                used[bit >> 5] |= 1u << (bit & 31);
-            }
+        for (row = elements[i].row;
+             row <= (unsigned)elements[i].row + elements[i].more_rows && !elements[i].no_register;
+             row++) {
+            used[row / 8] |= (uint32_t)element_used(&elements[i]) << row % 8 * 4;
         }
     }
 }
 
-unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint32_t* table,
-                                      unsigned* input_components,
-                                      unsigned* output_components) {
-    const unsigned input_vectors =
-        signature_vectors(validation->inputs, validation->input_count);
-    const unsigned output_vectors =
-        signature_vectors(validation->outputs, validation->output_count);
+/* Every component written may depend on every component read: the table of it, its words, and
+ * the components of each side */
+static unsigned dependency_table(const dxil_signature_element_t* inputs, unsigned input_count,
+                                 const dxil_signature_element_t* outputs, unsigned output_count,
+                                 uint32_t* table, unsigned* input_components,
+                                 unsigned* output_components) {
+    const unsigned input_vectors = signature_vectors(inputs, input_count);
+    const unsigned output_vectors = signature_vectors(outputs, output_count);
     const unsigned row_words = (output_vectors + 7) >> 3;
     const unsigned words = input_vectors * 4 * row_words;
     uint32_t inputs_used[4];
@@ -222,16 +268,11 @@ unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint3
     if (words == 0) {
         return 0;
     }
-    if (validation->dependencies) {
-        memcpy(table, validation->dependencies, words * sizeof(uint32_t));
-        return words;
-    }
-    /* Every component written may depend on every component read */
     memset(table, 0, words * sizeof(uint32_t));
     memset(inputs_used, 0, sizeof(inputs_used));
     memset(outputs_used, 0, sizeof(outputs_used));
-    signature_used(validation->inputs, validation->input_count, inputs_used);
-    signature_used(validation->outputs, validation->output_count, outputs_used);
+    signature_used(inputs, input_count, inputs_used);
+    signature_used(outputs, output_count, outputs_used);
     for (bit = 0; bit < input_vectors * 4; bit++) {
         if (inputs_used[bit >> 5] & (1u << (bit & 31))) {
             for (i = 0; i < row_words; i++) {
@@ -242,20 +283,51 @@ unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint3
     return words;
 }
 
-/* Element @index of the inputs followed by the outputs */
+unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint32_t* table,
+                                      unsigned* input_components, unsigned* output_components) {
+    const unsigned words =
+        dependency_table(validation->inputs, validation->input_count, validation->outputs,
+                         validation->output_count, table, input_components, output_components);
+    if (words != 0 && validation->dependencies) {
+        memcpy(table, validation->dependencies, words * sizeof(uint32_t));
+    }
+    return words;
+}
+
+unsigned dxil_validation_patch_dependencies(const dxil_validation_t* validation, uint32_t* table,
+                                            unsigned* patch_components) {
+    unsigned others;
+    if (validation->kind == DXIL_SHADER_HULL) {
+        return dependency_table(validation->inputs, validation->input_count, validation->patches,
+                                validation->patch_count, table, &others, patch_components);
+    }
+    *patch_components = 0;
+    return validation->kind == DXIL_SHADER_DOMAIN
+               ? dependency_table(validation->patches, validation->patch_count, validation->outputs,
+                                  validation->output_count, table, patch_components, &others)
+               : 0;
+}
+
+/* Element @index of the inputs followed by the outputs and those of the patch */
 static const dxil_signature_element_t* validation_nth(const dxil_validation_t* validation,
                                                       unsigned index) {
-    return index < validation->input_count ? &validation->inputs[index]
-                                           : &validation->outputs[index - validation->input_count];
+    if (index < validation->input_count) {
+        return &validation->inputs[index];
+    }
+    index -= validation->input_count;
+    return index < validation->output_count
+               ? &validation->outputs[index]
+               : &validation->patches[index - validation->output_count];
 }
 
 /* The names of the elements that have one of their own (a system value has none here), and
  * where each is in the string table, which starts with the empty string: @name_at for the
- * inputs followed by the outputs, 0 for an element with no name. A name is kept once. Returns
+ * elements in validation_nth's order, 0 for an element with no name. A name is kept once. Returns
  * the table's size; @table NULL only measures. */
 static uint32_t validation_names(const dxil_validation_t* validation, uint32_t* name_at,
                                  uint8_t* table) {
-    const unsigned count = validation->input_count + validation->output_count;
+    const unsigned count =
+        validation->input_count + validation->output_count + validation->patch_count;
     uint32_t size = 1;
     unsigned i;
     unsigned j;
@@ -293,7 +365,7 @@ static void validation_element(uint8_t* at, const dxil_signature_element_t* elem
                                uint32_t name, uint32_t index_at) {
     put32(at, name);
     put32(at + 4, index_at);
-    at[8] = 1; /* one row */
+    at[8] = (uint8_t)(element->more_rows + 1u);
     /* The columns, and for one in a register: where they start and that it has a place */
     if (element->no_register) {
         at[10] = element->columns;
@@ -309,35 +381,36 @@ static void validation_element(uint8_t* at, const dxil_signature_element_t* elem
 
 size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t* validation) {
     uint8_t* const base = (uint8_t*)out;
-    uint32_t name_at[DXIL_SIGNATURE_ELEMENTS_MAX * 2];
+    uint32_t name_at[DXIL_SIGNATURE_ELEMENTS_MAX * 3];
     uint32_t dependencies[DXIL_DEPENDENCY_WORDS_MAX];
     unsigned input_components;
     unsigned output_components;
-    const unsigned elements = validation->input_count + validation->output_count;
+    unsigned patch_components;
+    const unsigned elements =
+        validation->input_count + validation->output_count + validation->patch_count;
+    unsigned indices = 0;
     unsigned input_vectors;
     unsigned output_vectors;
     uint32_t strings;
     uint32_t table_dwords;
+    uint32_t patch_dwords;
     uint32_t size;
     uint32_t at;
     unsigned i;
     unsigned group;
-    if ((validation->kind != DXIL_SHADER_VERTEX && validation->kind != DXIL_SHADER_PIXEL &&
-         validation->kind != DXIL_SHADER_COMPUTE && validation->kind != DXIL_SHADER_GEOMETRY) ||
+    if ((unsigned)validation->kind > (unsigned)DXIL_SHADER_COMPUTE ||
+        validation->patch_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->output_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
         validation->resource_count > 0x10000u) {
         return 0;
     }
-    for (i = 0; i < validation->input_count; i++) {
-        if (!element_valid(&validation->inputs[i]) || strlen(validation->inputs[i].name) > 63) {
+    for (i = 0; i < elements; i++) {
+        const dxil_signature_element_t* const element = validation_nth(validation, i);
+        if (!element_valid(element) || strlen(element->name) > 63) {
             return 0;
         }
-    }
-    for (i = 0; i < validation->output_count; i++) {
-        if (!element_valid(&validation->outputs[i]) || strlen(validation->outputs[i].name) > 63) {
-            return 0;
-        }
+        indices += element->more_rows + 1u;
     }
     input_vectors = signature_vectors(validation->inputs, validation->input_count);
     output_vectors = signature_vectors(validation->outputs, validation->output_count);
@@ -345,15 +418,16 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     /* For each input component, a mask of the output components that depend on it */
     table_dwords = dxil_validation_dependencies(validation, dependencies, &input_components,
                                                 &output_components);
+    patch_dwords = dxil_validation_patch_dependencies(validation, dependencies, &patch_components);
     size = 4 + RUNTIME_INFO_SIZE + 4;
     if (validation->resource_count != 0) {
         size += 4 + validation->resource_count * RESOURCE_BIND_SIZE;
     }
-    size += 4 + strings + 4 + elements * 4;
+    size += 4 + strings + 4 + indices * 4;
     if (elements != 0) {
         size += 4 + elements * VALIDATION_ELEMENT_SIZE;
     }
-    size += table_dwords * 4;
+    size += (table_dwords + patch_dwords) * 4;
     if (size > capacity) {
         return 0;
     }
@@ -385,6 +459,23 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
         }
         base[at + 26] = (uint8_t)validation->geometry_max_vertices;
         base[at + 27] = (uint8_t)(validation->geometry_max_vertices >> 8);
+    } else if (validation->kind == DXIL_SHADER_HULL) {
+        put32(base + at, validation->tess_points_in);
+        put32(base + at + 4, validation->tess_points_out);
+        put32(base + at + 8, validation->tess_domain);
+        put32(base + at + 12, validation->tess_output);
+    } else if (validation->kind == DXIL_SHADER_DOMAIN) {
+        put32(base + at, validation->tess_points_in);
+        for (i = 0; i < validation->output_count; i++) {
+            if (validation->outputs[i].semantic == DXIL_SEMANTIC_POSITION) {
+                base[at + 4] = 1;
+            }
+        }
+        put32(base + at + 8, validation->tess_domain);
+    }
+    if (validation->patch_count != 0) {
+        base[at + 26] = (uint8_t)(patch_components / 4);
+        base[at + 30] = (uint8_t)validation->patch_count;
     }
     /* No wave operations: any lane count will do */
     put32(base + at + 16, 0);
@@ -434,29 +525,38 @@ size_t dxil_validation_write(void* out, size_t capacity, const dxil_validation_t
     at += 4;
     validation_names(validation, name_at, base + at);
     at += strings;
-    put32(base + at, elements);
+    put32(base + at, indices);
     at += 4;
-    for (i = 0; i < validation->input_count; i++) {
-        put32(base + at + i * 4, validation->inputs[i].index);
+    for (i = 0; i < elements; i++) {
+        const dxil_signature_element_t* const element = validation_nth(validation, i);
+        for (group = 0; group <= element->more_rows; group++) {
+            put32(base + at, element->index + group);
+            at += 4;
+        }
     }
-    for (i = 0; i < validation->output_count; i++) {
-        put32(base + at + (validation->input_count + i) * 4, validation->outputs[i].index);
-    }
-    at += elements * 4;
 
     if (elements != 0) {
         put32(base + at, VALIDATION_ELEMENT_SIZE);
         at += 4;
         /* The inputs, then the outputs, each with its name and its place in the indices */
-        for (i = 0; i < elements; i++) {
-            validation_element(base + at, validation_nth(validation, i), name_at[i], i);
+        for (i = indices = 0; i < elements; i++) {
+            const dxil_signature_element_t* const element = validation_nth(validation, i);
+            validation_element(base + at, element, name_at[i], indices);
+            indices += element->more_rows + 1u;
             at += VALIDATION_ELEMENT_SIZE;
         }
     }
 
+    table_dwords = dxil_validation_dependencies(validation, dependencies, &input_components,
+                                                &output_components);
     for (i = 0; i < table_dwords; i++) {
         put32(base + at + i * 4, dependencies[i]);
     }
     at += table_dwords * 4;
+    patch_dwords = dxil_validation_patch_dependencies(validation, dependencies, &patch_components);
+    for (i = 0; i < patch_dwords; i++) {
+        put32(base + at + i * 4, dependencies[i]);
+    }
+    at += patch_dwords * 4;
     return at;
 }

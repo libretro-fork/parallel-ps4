@@ -9,7 +9,7 @@
  * buffer, with an offset; a strip cut in two; quads; a shader that reads its vertex's
  * number, which has the offset in it; one draw behind another; thousands of draws with
  * large constants, more than the upload buffer holds; the picture shown in another format;
- * points that a geometry shader makes rectangles of.
+ * points that a geometry shader makes rectangles of, a patch through a hull and a domain shader.
  * Textures of the game's memory: in rows and in tiles, blocks, levels, layers, more than
  * the upload buffer holds; read again when the game has written them and not otherwise.
  * Dispatches: buffers written, more than once, read again by dispatches, copies, vertices,
@@ -212,6 +212,88 @@ static void build_geometry_program(void) {
         add(DXIL_IR_OP_EmitVertex, DXIL_IR_TYPE_VOID, 0);
     }
     add(DXIL_IR_OP_EmitPrimitive, DXIL_IR_TYPE_VOID, 0);
+}
+
+/* A hull shader of four points, given in the first parameter's first two numbers and handed on
+ * there. The third of the second parameter is the first word of its buffer 0, and what the edges
+ * and the inside are divided into is that of the last point, read back. Every point's run writes
+ * the red, so that the last one's is what counts: three quarters. */
+static void build_hull_program(void) {
+    dxil_ir_value_t point;
+    dxil_ir_value_t value;
+    dxil_ir_value_t level;
+    unsigned i;
+    program_begin(DXIL_SHADER_HULL);
+    program.tess_domain = DXIL_IR_TESS_DOMAIN_QUAD;
+    program.tess_partitioning = DXIL_IR_TESS_PARTITIONING_INTEGER;
+    program.tess_output = DXIL_IR_TESS_OUTPUT_TRIANGLE_CW;
+    program.tess_points_in = program.tess_points_out = 4;
+    program.tess_parameters_in = 1;
+    program.tess_parameters_out = 2;
+    point = INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_PACKED_HULL_INVOCATION), U32(0)));
+    point = INST(add(DXIL_IR_OP_ShiftRightLogical32, DXIL_IR_TYPE_U32, 2, point, U32(8)));
+    for (i = 0; i < 2; i++) {
+        value = INST(
+            add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, point, U32(0), U32(i)));
+        add(DXIL_IR_OP_SetTcsGenericAttribute, DXIL_IR_TYPE_VOID, 3, value, U32(0), U32(i));
+    }
+    value = INST(add(DXIL_IR_OP_LoadBufferF32, DXIL_IR_TYPE_F32, 2, U32(0), U32(0)));
+    add(DXIL_IR_OP_SetTcsGenericAttribute, DXIL_IR_TYPE_VOID, 3, value, U32(1), U32(2));
+    level = INST(
+        add(DXIL_IR_OP_ReadTcsGenericOuputAttribute, DXIL_IR_TYPE_F32, 3, U32(3), U32(1), U32(2)));
+    for (i = 0; i < DXIL_IR_PATCH_COMPONENT_0; i++) {
+        add(DXIL_IR_OP_SetPatch, DXIL_IR_TYPE_VOID, 2, value_of(DXIL_IR_TYPE_PATCH, i), level);
+    }
+    value = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, point));
+    value = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, value, F32(0x3e800000u)));
+    add(DXIL_IR_OP_SetPatch, DXIL_IR_TYPE_VOID, 2,
+        value_of(DXIL_IR_TYPE_PATCH, DXIL_IR_PATCH_COMPONENT_0 + 5u), value);
+}
+
+/* And its domain shader: from the patch's first point to its last in pixels, there and back
+ * again across, so that nothing is covered unless the patch is divided in two that way. Which
+ * parameter the points are is a word of its buffer 0. A four of the patch's that the hull shader
+ * has not is added to the green, and the pixel shader reads a parameter that this has not. */
+static void build_domain_program(void) {
+    dxil_ir_value_t place[2];
+    dxil_ir_value_t row;
+    dxil_ir_value_t green;
+    unsigned i;
+    program_begin(DXIL_SHADER_DOMAIN);
+    program.tess_domain = DXIL_IR_TESS_DOMAIN_QUAD;
+    program.tess_points_in = 4;
+    program.tess_parameters_in = 2;
+    program.absent_patches = 1u << 2;
+    program.extra_parameters = 1u << 5;
+    program.position_changes = DXIL_IR_POSITION_WINDOW | DXIL_IR_POSITION_TURN_Y;
+    program.position_buffer = 1;
+    place[0] = get(DXIL_IR_ATTRIBUTE_TESS_POINT_U, 0);
+    place[1] = get(DXIL_IR_ATTRIBUTE_TESS_POINT_U + 1u, 0);
+    /* 4u(1 - u) */
+    green = INST(add(DXIL_IR_OP_FPSub32, DXIL_IR_TYPE_F32, 2, F32(0x3f800000u), place[0]));
+    green = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, green, F32(0x40800000u)));
+    place[0] = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, place[0], green));
+    row = INST(add(DXIL_IR_OP_LoadBufferU32, DXIL_IR_TYPE_U32, 2, U32(0), U32(1)));
+    for (i = 0; i < 2; i++) {
+        const dxil_ir_value_t from =
+            INST(add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, U32(0), row, U32(i)));
+        const dxil_ir_value_t to =
+            INST(add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, U32(3), row, U32(i)));
+        dxil_ir_value_t at = INST(add(DXIL_IR_OP_FPSub32, DXIL_IR_TYPE_F32, 2, to, from));
+        at = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, at, place[i]));
+        at = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, at, from));
+        set(DXIL_IR_ATTRIBUTE_POSITION0, at, i);
+    }
+    set(DXIL_IR_ATTRIBUTE_PARAM0,
+        INST(add(DXIL_IR_OP_GetPatch, DXIL_IR_TYPE_F32, 1,
+                 value_of(DXIL_IR_TYPE_PATCH, DXIL_IR_PATCH_COMPONENT_0 + 5u))),
+        0);
+    green = INST(add(DXIL_IR_OP_GetPatch, DXIL_IR_TYPE_F32, 1,
+                     value_of(DXIL_IR_TYPE_PATCH, DXIL_IR_PATCH_COMPONENT_0 + 9u)));
+    set(DXIL_IR_ATTRIBUTE_PARAM0,
+        INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, green, F32(0x3f000000u))), 1);
+    set(DXIL_IR_ATTRIBUTE_PARAM0, F32(0x3f800000u), 3);
 }
 
 static dxil_ir_image_t sampled_image;
@@ -983,7 +1065,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     d3d12_image_destroy(&shown);
 
     /* Frames go by: what is not drawn into any more is let go */
-    check(draws.target_count == 19, "a target for each address drawn into");
+    check(draws.target_count == 20, "a target for each address drawn into");
     for (i = 0; i < 700; i++) {
         d3d12_draws_frame(&draws);
     }
@@ -2601,10 +2683,58 @@ static void draw_geometry(d3d12_shader_t* const* vertex, const d3d12_shader_t* g
     }
 }
 
+/* A patch of four points through a hull and a domain shader */
+static void draw_tessellated(d3d12_shader_t* const* vertex, const d3d12_shader_t* hull,
+                             const d3d12_shader_t* domain, const d3d12_shader_t* pixel,
+                             ID3D12Resource* readback) {
+    static const float levels[2] = {2.0f, 0.0f};
+    static const uint32_t row[2] = {7, 0};
+    const uint64_t address = COLOUR_ADDRESS + 0x980000u;
+    d3d12_draw_buffer_t hull_buffers[1];
+    d3d12_draw_buffer_t buffers[2];
+    d3d12_draw_t draw;
+    unsigned i;
+    for (i = 0; i < 4; i++) {
+        test_vertex_t* const at = &vertex_memory[6310 + i];
+        at->colour[0] = i == 3 ? 12.0f : 4.0f;
+        at->colour[1] = i == 3 ? 9.0f : 2.0f;
+    }
+    memset(hull_buffers, 0, sizeof(hull_buffers));
+    memset(buffers, 0, sizeof(buffers));
+    hull_buffers[0].data = levels;
+    hull_buffers[0].bytes = sizeof(levels);
+    buffers[0].data = row;
+    buffers[0].bytes = sizeof(row);
+    buffers[1].data = window_constants;
+    buffers[1].bytes = sizeof(window_constants);
+    buffers[1].is_host = 1;
+    describe(&draw, vertex[0], pixel, address);
+    draw.key.primitive_type = LIVERPOOL_PRIMITIVE_PATCH;
+    draw.key.patch_control_points = 4;
+    draw.key.stage_hashes[D3D12_PIPELINE_STAGE_HULL] = (uint64_t)(size_t)hull;
+    draw.key.stage_hashes[D3D12_PIPELINE_STAGE_DOMAIN] = (uint64_t)(size_t)domain;
+    draw.stages[D3D12_PIPELINE_STAGE_HULL].shader = hull;
+    draw.stages[D3D12_PIPELINE_STAGE_HULL].buffers = hull_buffers;
+    draw.stages[D3D12_PIPELINE_STAGE_HULL].buffer_count = 1;
+    draw.stages[D3D12_PIPELINE_STAGE_DOMAIN].shader = domain;
+    draw.stages[D3D12_PIPELINE_STAGE_DOMAIN].buffers = buffers;
+    draw.stages[D3D12_PIPELINE_STAGE_DOMAIN].buffer_count = 2;
+    draw.turns_y = 1;
+    draw.viewports[0].y = 0.0f;
+    draw.viewports[0].height = (float)TARGET_SIZE;
+    draw.vertex_count = 4;
+    draw.vertex_offset = 6310;
+    draw_it(&draw, "a patch through a hull and a domain shader");
+    expect_box(address, readback, 4, 2, 12, 9, 0.75f,
+               "a patch divided as its hull shader says, placed by its domain shader");
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
     d3d12_shader_t* geometry;
+    d3d12_shader_t* hull;
+    d3d12_shader_t* domain;
     d3d12_shader_t* starting;
     d3d12_shader_t* pixel;
     const d3d12_shader_t* pixels[2];
@@ -2652,6 +2782,10 @@ int main(void) {
     whole = translate();
     build_geometry_program();
     geometry = translate();
+    build_hull_program();
+    hull = translate();
+    build_domain_program();
+    domain = translate();
     build_sampling_program();
     sampling = translate();
     build_adding_program();
@@ -2664,7 +2798,8 @@ int main(void) {
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
-              sampling && adding && writing && halving && starting && geometry && readback,
+              sampling && adding && writing && halving && starting && geometry && hull && domain &&
+              readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -2683,6 +2818,7 @@ int main(void) {
         draw_all(vertex, pixel, readback);
         draw_changed(vertex, pixels, readback);
         draw_geometry(vertex, geometry, reading, readback);
+        draw_tessellated(vertex, hull, domain, reading, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_multisampled(vertex, pixel, whole, sampling, readback);
         draw_textures(vertex, sampling, readback);
@@ -2715,6 +2851,8 @@ int main(void) {
     d3d12_shader_free(vertex[3]);
     d3d12_shader_free(starting);
     d3d12_shader_free(geometry);
+    d3d12_shader_free(hull);
+    d3d12_shader_free(domain);
     d3d12_shader_free(reading);
     d3d12_shader_free(whole);
     d3d12_shader_free(sampling);

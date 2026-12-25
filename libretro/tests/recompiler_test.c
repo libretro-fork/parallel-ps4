@@ -397,13 +397,26 @@ static void check_runtime(void) {
         other.hw.gs.absent_parameters = 0xFFFFFFF0u;
         other.hw.gs.extra_parameters = 4;
         CHECK(!gcn_runtime_is_equal(&one, &other));
-        gcn_runtime_meet(&other, loads, stores);
+        gcn_runtime_meet(&other, loads, stores, 0);
         CHECK(gcn_runtime_is_equal(&one, &other));
         other.hw.gs.absent_parameters = 0xFFFFFFFFu;
         other.hw.gs.extra_parameters = 7;
-        gcn_runtime_meet(&other, loads, stores);
+        gcn_runtime_meet(&other, loads, stores, 0);
         CHECK(other.hw.gs.absent_parameters == 2 && other.hw.gs.extra_parameters == 3);
         CHECK(!gcn_runtime_is_equal(&one, &other));
+
+        /* The same of a domain shader, which reads the second four of the patch's numbers */
+        gcn_runtime_begin(&one, GCN_HARDWARE_VERTEX, GCN_STAGE_DOMAIN);
+        other = one;
+        other.sw.tes.absent_patches = ~2u;
+        other.sw.tes.extra_parameters = 4;
+        CHECK(!gcn_runtime_is_equal(&one, &other));
+        gcn_runtime_meet(&other, loads, stores, 2);
+        CHECK(gcn_runtime_is_equal(&one, &other));
+        other.sw.tes.absent_patches = ~0u;
+        other.sw.tes.extra_parameters = 7;
+        gcn_runtime_meet(&other, loads, stores, 2);
+        CHECK(other.sw.tes.absent_patches == 2 && other.sw.tes.extra_parameters == 3);
     }
 
     gcn_runtime_begin(&one, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL);

@@ -17,6 +17,7 @@
 
 #include "shader_recompiler/backend/dxil/dxil_container.h"
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_hull.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 
@@ -51,6 +52,7 @@ static dxil_ir_value_t value_of(uint32_t type, uint64_t payload) {
 #define U32(v) value_of(DXIL_IR_TYPE_U32, v)
 #define F32(bits) value_of(DXIL_IR_TYPE_F32, bits)
 #define ATTRIBUTE(a) value_of(DXIL_IR_TYPE_ATTRIBUTE, a)
+#define PATCH(p) value_of(DXIL_IR_TYPE_PATCH, p)
 #define FROM(block) value_of(DXIL_IR_TYPE_VOID, block)
 
 #define HALF 0x3f000000u
@@ -897,6 +899,198 @@ static void check_rasterizer(const dxil_emit_result_t* result, int geometry) {
     }
 }
 
+/* A hull shader the way the console's compilers write one: every run gives its point on, then the
+ * first alone, after all of them, reads the points in a loop and says how much to divide.
+ *
+ *   0: the point's number out of the packed register; its parameters; is it the first?
+ *   1: (if it is) the loop's start   2: adds a point's number up, round again below four
+ *   3: the levels and a number for the domain shader   4: the end
+ *
+ * @every: every run does that. @worked_out: which parameter is read is worked out too, and which
+ * of its numbers. */
+static void build_hull(int every, int worked_out) {
+    uint32_t id, value, first, sum, i, next, more, component;
+    begin(DXIL_SHADER_HULL);
+    program.tess_domain = DXIL_IR_TESS_DOMAIN_TRIANGLE;
+    program.tess_partitioning = DXIL_IR_TESS_PARTITIONING_ODD;
+    program.tess_output = DXIL_IR_TESS_OUTPUT_TRIANGLE_CCW;
+    program.tess_points_in = 3;
+    program.tess_points_out = 4;
+    program.tess_parameters_in = 2;
+    program.tess_parameters_out = 3;
+    block();
+    id = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PACKED_HULL_INVOCATION), U32(0));
+    id = add(DXIL_IR_OP_BitFieldUExtract, DXIL_IR_TYPE_U32, 3, INST(id), U32(8), U32(5));
+    for (component = 0; component < 4; component++) {
+        value = add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, INST(id),
+                    worked_out ? INST(add(DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, 2, INST(id),
+                                          U32(1)))
+                               : U32(1),
+                    worked_out ? INST(add(DXIL_IR_OP_BitwiseXor32, DXIL_IR_TYPE_U32, 2,
+                                          INST(add(DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, 2,
+                                                   INST(id), U32(3))),
+                                          U32(component)))
+                               : U32(component));
+        add(DXIL_IR_OP_SetTcsGenericAttribute, DXIL_IR_TYPE_VOID, 3, INST(value), U32(0),
+            U32(component));
+    }
+    add(DXIL_IR_OP_SetTcsGenericAttribute, DXIL_IR_TYPE_VOID, 3, F32(HALF),
+        worked_out ? INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2,
+                              INST(add(DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, 2, INST(id),
+                                       U32(1))),
+                              U32(1)))
+                   : U32(2),
+        U32(1));
+    first = add(DXIL_IR_OP_IEqual32, DXIL_IR_TYPE_U1, 2, INST(id), every ? INST(id) : U32(0));
+    if (every) {
+        first = add(DXIL_IR_OP_ULessThan32, DXIL_IR_TYPE_U1, 2, INST(id), U32(3));
+    }
+    add(DXIL_IR_OP_Barrier, DXIL_IR_TYPE_VOID, 0);
+    block();
+    block();
+    sum = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_F32, 4, FROM(1), F32(0), FROM(2), F32(0));
+    i = add(DXIL_IR_OP_Phi, DXIL_IR_TYPE_U32, 4, FROM(1), U32(0), FROM(2), U32(0));
+    value = add(DXIL_IR_OP_ReadTcsGenericOuputAttribute, DXIL_IR_TYPE_F32, 3, INST(i), U32(0),
+                U32(2));
+    value = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(sum), INST(value));
+    next = add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, INST(i), U32(1));
+    more = add(DXIL_IR_OP_ULessThan32, DXIL_IR_TYPE_U1, 2, INST(next), U32(4));
+    args[insts[sum].first_arg + 3] = INST(value);
+    args[insts[i].first_arg + 3] = INST(next);
+    block();
+    for (component = 0; component < 3; component++) {
+        add(DXIL_IR_OP_SetPatch, DXIL_IR_TYPE_VOID, 2, PATCH(component), INST(value));
+    }
+    add(DXIL_IR_OP_SetPatch, DXIL_IR_TYPE_VOID, 2, PATCH(DXIL_IR_PATCH_LEVEL_INSIDE), F32(ONE));
+    value = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+                ATTRIBUTE(DXIL_IR_ATTRIBUTE_PRIMITIVE_ID), U32(0));
+    value = add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, INST(value));
+    add(DXIL_IR_OP_SetPatch, DXIL_IR_TYPE_VOID, 2, PATCH(DXIL_IR_PATCH_COMPONENT_0 + 6),
+        INST(value));
+    block();
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_IF, 1, 4, 0, INST(first));
+    node(DXIL_IR_NODE_BLOCK, 1, 0, 0, U1(0));
+    node(DXIL_IR_NODE_LOOP, 2, 3, 2, U1(0));
+    node(DXIL_IR_NODE_BLOCK, 2, 0, 0, U1(0));
+    node(DXIL_IR_NODE_REPEAT, 2, 3, 0, INST(more));
+    node(DXIL_IR_NODE_BLOCK, 3, 0, 0, U1(0));
+    node(DXIL_IR_NODE_END_IF, 0, 4, 0, U1(0));
+    node(DXIL_IR_NODE_BLOCK, 4, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* What of it each of Direct3D's two functions takes, and which runs write for the patch */
+static void check_hull_split(int every) {
+    static uint32_t working[4096];
+    uint8_t for_insts[128];
+    uint8_t for_nodes[16];
+    uint32_t i;
+    int right = 1;
+    check(dxil_hull_scratch_size(&program) <= sizeof(working) &&
+              dxil_hull_split(&program, for_insts, for_nodes, working),
+          "hull: split in two");
+    for (i = 0; i < program.inst_count; i++) {
+        switch (insts[i].opcode) {
+        case DXIL_IR_OP_GetTessGenericAttribute:
+        case DXIL_IR_OP_SetTcsGenericAttribute:
+            right &= for_insts[i] == DXIL_HULL_POINT;
+            break;
+        case DXIL_IR_OP_Phi:
+        case DXIL_IR_OP_ReadTcsGenericOuputAttribute:
+        case DXIL_IR_OP_SetPatch:
+            right &= for_insts[i] == DXIL_HULL_PATCH;
+            break;
+        case DXIL_IR_OP_BitFieldUExtract:
+            right &= for_insts[i] == (DXIL_HULL_POINT | DXIL_HULL_PATCH);
+            break;
+        case DXIL_IR_OP_Barrier:
+            right &= for_insts[i] == 0;
+            break;
+        default:
+            break;
+        }
+    }
+    check(right, "hull: the points for one function, the patch for the other");
+    check(for_nodes[1] == DXIL_HULL_PATCH && for_nodes[3] == DXIL_HULL_PATCH &&
+              for_nodes[5] == DXIL_HULL_PATCH,
+          "hull: the branch and the loop are the patch's");
+    check(dxil_hull_writers(&program, for_insts, 4, working) == (every ? 7u : 1u),
+          "hull: the runs that write for the patch");
+}
+
+static void check_hull(const dxil_emit_result_t* result, int worked_out) {
+    const dxil_signature_element_t* const patches = result->patches;
+    check(result->shader.patch_count == 3 &&
+              patches[0].semantic == DXIL_SEMANTIC_TESS_FACTOR && patches[0].row == 0 &&
+              patches[0].more_rows == 2 && patches[0].first_column == 3 &&
+              patches[1].semantic == DXIL_SEMANTIC_INSIDE_TESS_FACTOR && patches[1].row == 3 &&
+              patches[1].more_rows == 0 && patches[2].index == 1 && patches[2].row == 5,
+          "hull: three edges, an inside, and the second four of numbers behind them");
+    if (worked_out) {
+        check(result->shader.input_count == 1 && result->inputs[0].row == 1 &&
+                  result->inputs[0].more_rows == 1 && result->shader.output_count == 1 &&
+                  result->outputs[0].row == 1 && result->outputs[0].more_rows == 2,
+              "hull: parameters by a number that is worked out are rows of one element");
+    } else {
+        check(result->shader.input_count == 1 && result->inputs[0].row == 2 &&
+                  result->shader.output_count == 3 && result->outputs[2].row == 3 &&
+                  result->outputs[1].used == 0xf,
+              "hull: every parameter of its points has a value");
+    }
+}
+
+/* A domain shader: a point of a line, between two control points; levels and the patch's numbers
+ * read, one four of them not there */
+static void build_domain(void) {
+    uint32_t u, v, a, b, id;
+    begin(DXIL_SHADER_DOMAIN);
+    program.tess_domain = DXIL_IR_TESS_DOMAIN_ISOLINE;
+    program.tess_points_in = 2;
+    program.tess_parameters_in = 1;
+    program.absent_patches = 1u << 3;
+    program.extra_parameters = 1u << 4;
+    block();
+    u = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_TESS_POINT_U), U32(0), U32(0));
+    v = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+            ATTRIBUTE(DXIL_IR_ATTRIBUTE_TESS_POINT_U + 1), U32(0), U32(0));
+    a = add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, U32(0), U32(0), U32(3));
+    id = add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
+             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PRIMITIVE_ID), U32(0));
+    id = add(DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, 2, INST(id), U32(1));
+    b = add(DXIL_IR_OP_GetTessGenericAttribute, DXIL_IR_TYPE_F32, 3, INST(id), U32(0), U32(3));
+    a = add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, INST(a), INST(u));
+    b = add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, INST(b), INST(v));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0),
+        INST(a), U32(0));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_POSITION0),
+        INST(b), U32(1));
+    a = add(DXIL_IR_OP_GetPatch, DXIL_IR_TYPE_F32, 1, PATCH(1));
+    b = add(DXIL_IR_OP_GetPatch, DXIL_IR_TYPE_F32, 1, PATCH(DXIL_IR_PATCH_COMPONENT_0 + 13));
+    a = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(a), INST(b));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0),
+        INST(a), U32(0));
+    a = add(DXIL_IR_OP_GetPatch, DXIL_IR_TYPE_F32, 1, PATCH(DXIL_IR_PATCH_COMPONENT_0 + 2));
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0),
+        INST(a), U32(1));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+static void check_domain(const dxil_emit_result_t* result) {
+    check(result->shader.patch_count == 2 && result->patches[0].more_rows == 1 &&
+              result->patches[1].index == 0 && result->patches[1].row == 2,
+          "domain: a line's two levels, and the numbers that are there");
+    check(result->shader.input_count == 1 && result->inputs[0].used == 8 &&
+              result->shader.output_count == 3 &&
+              result->outputs[0].semantic == DXIL_SEMANTIC_POSITION &&
+              result->outputs[0].used == 0xf && result->outputs[2].index == 4 &&
+              result->outputs[2].used == 0xf,
+          "domain: a position, and a parameter only the pixel shader has");
+}
+
 /* A compute shader that reads the console's user data registers and a constant through
  * them, and changes words of a buffer and a texel of an image in single steps */
 static dxil_ir_image_t counted_images[1];
@@ -957,7 +1151,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
               read.image_count == program.image_count &&
               memcmp(read.insts, program.insts, read.inst_count * sizeof(*read.insts)) == 0 &&
               memcmp(read.args, program.args, read.arg_count * sizeof(*read.args)) == 0 &&
-              (const void*)read.nodes == (const void*)((const unsigned char*)words + 80),
+              (const void*)read.nodes == (const void*)((const unsigned char*)words + 120),
           "the file read back is the program, its arrays the file's own bytes");
     dxil_module_reset(module);
     if (!dxil_emit(&read, module, scratch, scratch_size, &result)) {
@@ -1008,7 +1202,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
     memcpy(damaged, words, size);
     {
         dxil_ir_block_t* const file_blocks =
-            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 80 +
+            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 120 +
                                       program.node_count * sizeof(dxil_ir_node_t));
         file_blocks[0].inst_count = program.inst_count + 1;
         check(!dxil_ir_file_read(damaged, size, &read),
@@ -1034,6 +1228,8 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int rasterizer = which == 16;
     const int geometry = which == 12 || (rasterizer && program.stage == DXIL_SHADER_GEOMETRY);
     const int atomics = which == 13;
+    const int hull = which == 17 || which == 18;
+    const int domain = which == 19;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -1062,6 +1258,8 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
               "the translated shader makes a container that holds together");
         check(result.shader.kind ==
                   (compute    ? DXIL_SHADER_COMPUTE
+                   : hull     ? DXIL_SHADER_HULL
+                   : domain   ? DXIL_SHADER_DOMAIN
                    : geometry ? DXIL_SHADER_GEOMETRY
                    : pixel    ? DXIL_SHADER_PIXEL
                               : DXIL_SHADER_VERTEX),
@@ -1070,6 +1268,10 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
             check_extras(&result, which == 15);
         } else if (rasterizer) {
             check_rasterizer(&result, geometry);
+        } else if (hull) {
+            check_hull(&result, which == 18);
+        } else if (domain) {
+            check_domain(&result);
         } else if (geometry) {
             /* Read: the position and parameters 0 and 1. Written: the position (all four,
              * two of them filled in), parameter 4, and the layer in the last register. */
@@ -1305,6 +1507,16 @@ int main(int argc, char** argv) {
     translate(dir, "rasterizer_vs.dxil", 0, 16);
     build_rasterizer(1);
     translate(dir, "rasterizer_gs.dxil", 0, 16);
+    build_hull(0, 0);
+    check_hull_split(0);
+    translate(dir, "first_hs.dxil", 0, 17);
+    build_hull(1, 0);
+    check_hull_split(1);
+    translate(dir, "every_hs.dxil", 0, 17);
+    build_hull(1, 1);
+    translate(dir, "worked_out_hs.dxil", 0, 18);
+    build_domain();
+    translate(dir, "line_ds.dxil", 0, 19);
     build_atomics();
     translate(dir, "atomics_cs.dxil", 0, 13);
     build_compute();

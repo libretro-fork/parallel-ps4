@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: draws with tessellation are made; they were left out. Hull and domain shaders were the last stage the renderer did not have. The console's hull shader is one program, and Direct3D wants two functions, one for each control point and one for the whole patch: the program is translated twice, each time with only what that function needs (`dxil_hull.c`). Of 1,000 made-up shaders of each kind Microsoft's validator takes every one that is translated; 21 hull shaders are refused: 13 use an address of the console's as a number, and in 8 a point depends on the others, for which Direct3D has no function. A tessellated draw is made and compared in the Windows test, under wine on a software GPU. Not run with a game yet. Shaders kept from earlier versions are made again once, on Vulkan too.
 - Direct3D 12: draws with a geometry shader are made. So are the many others that were left out because the translator refused a shader of theirs:
   - pixel shaders that give their own depth, stencil value or samples, and those that read the sample's number, the samples covered, whether a pixel is only a helper, or the weights divided by w;
   - vertex shaders with clip or cull distances, or that choose the layer or the viewport;

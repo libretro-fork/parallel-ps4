@@ -306,7 +306,7 @@ for san in address,undefined thread; do
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
         libretro/tests/dxil_emit_test.c \
-        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
             dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
         -o "$OUT/$name"
     rm -rf "$OUT/dxil_emit" && mkdir -p "$OUT/dxil_emit"
@@ -316,7 +316,7 @@ for san in address,undefined thread; do
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include \
         libretro/tests/dxil_rect_test.c \
-        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c dxil_rect.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c dxil_rect.c \
             dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
         -o "$OUT/$name"
     rm -rf "$OUT/dxil_rect" && mkdir -p "$OUT/dxil_rect"
@@ -519,6 +519,32 @@ for san in address,undefined thread; do
             grep -qF -- "$line" "$OUT/dxil_emit/atomics_cs.glsl" ||
                 { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
         done
+        "$dxil_spirv" "$OUT/dxil_emit/every_hs.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/every_hs.glsl"
+        for line in \
+            'layout(vertices = 4) out;' \
+            'layout(location = 9) patch out vec4 PATCH_1;' \
+            '= bitfieldExtract(gl_InvocationID << 8u, ' \
+            '    TEXCOORD_1_1[gl_InvocationID].w = 0.0;' \
+            '    TEXCOORD_2[gl_InvocationID].y = 0.5;' \
+            '    if (false)' \
+            '            gl_TessLevelInner[0u] = 1.0;' \
+            '            PATCH_1.z = float(uint(gl_PrimitiveID));' \
+            ' < 4u;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/every_hs.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
+        "$dxil_spirv" "$OUT/dxil_emit/line_ds.dxil" --glsl --validate \
+            > "$OUT/dxil_emit/line_ds.glsl"
+        for line in \
+            'layout(isolines) in;' \
+            '= TEXCOORD[0u].w * gl_TessCoord.x;' \
+            '= TEXCOORD[uint(gl_PrimitiveID) & 1u].w * gl_TessCoord.y;' \
+            '= gl_TessLevelOuter[1u] + 0.0;' \
+            'TEXCOORD_1.y = PATCH.z;'; do
+            grep -qF -- "$line" "$OUT/dxil_emit/line_ds.glsl" ||
+                { echo "dxil_emit_test: dxil-spirv does not give: $line"; exit 1; }
+        done
         echo "dxil_emit_test: dxil-spirv gives the translated shaders as written"
     fi
     # Room handed out in a circle, the bookkeeping of the Direct3D 12 renderer's upload
@@ -554,7 +580,7 @@ for san in address,undefined thread; do
                 d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
                 d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_landing.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
-            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
@@ -575,7 +601,7 @@ for san in address,undefined thread; do
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_draw_state.c liverpool_to_d3d12.c d3d12_guids.c) \
             src/video_core/amdgpu/viewports.c \
-            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d
@@ -603,7 +629,7 @@ for san in address,undefined thread; do
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_draw_state.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
-            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
             -o "$OUT/$name" -lvkd3d-utils -lvkd3d
@@ -620,7 +646,7 @@ for san in address,undefined thread; do
                 d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
                 d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_landing.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
-            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
@@ -702,8 +728,8 @@ for san in address,undefined thread; do
             -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
             -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
             -Isrc -I$L/include libretro/tests/dxil_compute_test.c \
-            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_shader.c \
-                dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
+            $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c \
+                dxil_ir_file.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_pipeline.c liverpool_to_d3d12.c \
                 d3d12_device.c d3d12_guids.c) -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lm
         mkdir -p "$OUT/dxil_compute"
@@ -716,7 +742,7 @@ for san in address,undefined thread; do
     name=dxil_ir_text-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -Isrc -I$L/include tools/dxil_ir_text.c \
-        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_ir_file.c \
+        $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
             dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
         -o "$OUT/$name"
     ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" fs libretro/tests/dxil_ir_text_sample.irprogram.txt \
@@ -738,7 +764,7 @@ for san in address,undefined thread; do
     # And the program itself as the core writes it (dxil_ir_file.c): the tool makes of the
     # file the shader the test made of the program
     for shader in reads_ps lowered_ps asked_ps written_ps written_vs widths_ps lanes_ps \
-        stores_ps threads_cs strip_gs atomics_cs loop_vs; do
+        stores_ps threads_cs strip_gs atomics_cs loop_vs first_hs every_hs worked_out_hs line_ds; do
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" flat "$OUT/dxil_emit/$shader.irflat.bin" \
             "$OUT/dxil_emit/$shader.flat.dxil" | grep -q '^ok ' ||
             { echo "dxil_ir_text: $shader.irflat.bin is not translated"; exit 1; }
@@ -764,7 +790,9 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/written_vs.dxil" "$OUT/dxil_emit/widths_ps.dxil" \
             "$OUT/dxil_emit/lanes_ps.dxil" "$OUT/dxil_emit/stores_ps.dxil" \
             "$OUT/dxil_emit/threads_cs.dxil" "$OUT/dxil_emit/strip_gs.dxil" \
-            "$OUT/dxil_emit/atomics_cs.dxil" \
+            "$OUT/dxil_emit/atomics_cs.dxil" "$OUT/dxil_emit/first_hs.dxil" \
+            "$OUT/dxil_emit/every_hs.dxil" "$OUT/dxil_emit/worked_out_hs.dxil" \
+            "$OUT/dxil_emit/line_ds.dxil" \
             "$OUT/dxil_emit/extras_ps.dxil" "$OUT/dxil_emit/extras_no_stencil_ps.dxil" \
             "$OUT/dxil_emit/rasterizer_vs.dxil" "$OUT/dxil_emit/rasterizer_gs.dxil" \
             "$OUT/dxil_rect/missing_line_gs.dxil" "$OUT/dxil_rect/missing_point_gs.dxil" \
@@ -937,6 +965,7 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/ir_names.c src/shader_recompiler/ir/ir_text.c \
         src/shader_recompiler/backend/dxil/dxil_flatten.c \
         src/shader_recompiler/backend/dxil/dxil_emit.c src/shader_recompiler/backend/dxil/dxil_module.c \
+        src/shader_recompiler/backend/dxil/dxil_hull.c src/shader_recompiler/backend/dxil/dxil_ir_file.c \
         src/shader_recompiler/backend/dxil/dxil_bitstream.c \
         src/shader_recompiler/backend/dxil/dxil_container.c \
         src/shader_recompiler/backend/dxil/dxil_parts.c src/shader_recompiler/backend/dxil/dxil_shader.c \

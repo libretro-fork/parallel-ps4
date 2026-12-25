@@ -28,6 +28,7 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_TYPE_OPAQUE (1u << 0) /* an instruction's result */
 #define DXIL_IR_TYPE_SCALAR_REG (1u << 1) /* a register of the console's, by its number */
 #define DXIL_IR_TYPE_ATTRIBUTE (1u << 4)
+#define DXIL_IR_TYPE_PATCH (1u << 5) /* one of a patch's numbers (DXIL_IR_PATCH_*) */
 #define DXIL_IR_TYPE_U1 (1u << 6)
 #define DXIL_IR_TYPE_U8 (1u << 7)
 #define DXIL_IR_TYPE_U16 (1u << 8)
@@ -73,6 +74,10 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_WORKGROUP_INDEX 75u
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL 85u
 #define DXIL_IR_ATTRIBUTE_INVOCATION_ID 86u
+#define DXIL_IR_ATTRIBUTE_PATCH_VERTICES 87u
+#define DXIL_IR_ATTRIBUTE_TESS_POINT_U 88u /* and V */
+#define DXIL_IR_ATTRIBUTE_PACKED_HULL_INVOCATION 90u
+#define DXIL_IR_ATTRIBUTE_OFF_CHIP_BASE 91u /* and the factors' */
 #define DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE 94u
 #define DXIL_IR_ATTRIBUTE_SAMPLE_MASK 95u
 #define DXIL_IR_ATTRIBUTE_IS_HELPER 100u
@@ -80,6 +85,11 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK 97u
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP 79u /* then its centroid and sample forms */
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH 82u   /* and the same three */
+
+/* A patch's numbers: how much its four edges are divided, its inside both ways, and those the
+ * hull shader hands the domain shader for the whole patch */
+#define DXIL_IR_PATCH_LEVEL_INSIDE 4u
+#define DXIL_IR_PATCH_COMPONENT_0 6u
 
 /* An operand: an instruction's result (type OPAQUE, @payload the instruction's place in the
  * program's instructions), or a value of its own (@payload its bits: a float's as it is
@@ -186,10 +196,26 @@ typedef struct dxil_ir_program {
     /* Direct3D wants what a stage reads written by the stage before it, where the console leaves
      * it to be anything: the parameters, a bit each, a geometry shader reads and that stage does
      * not write (they are 0), and those the pixel shader reads and it does not write itself
-     * (which it gives as 0) */
+     * (which it gives as 0): a geometry shader's; a domain and a vertex shader have extra ones
+     * too. A domain shader's absent fours of numbers for the whole patch. */
     uint32_t absent_parameters;
     uint32_t extra_parameters;
-    /* What is done to a vertex or geometry shader's position before the rasterizer has it
+    uint32_t absent_patches;
+    /* A hull shader's and a domain shader's, in DXIL's numbers: what is divided (enum
+     * dxil_ir_tess_domain), and how (a hull shader's: enum dxil_ir_tess_partitioning), into
+     * what (dxil_ir_tess_output); the points of a patch given, and given on; how many
+     * parameters of each point there are of the two */
+    uint32_t tess_domain;
+    uint32_t tess_partitioning;
+    uint32_t tess_output;
+    uint32_t tess_points_in;
+    uint32_t tess_points_out;
+    uint32_t tess_parameters_in;
+    uint32_t tess_parameters_out;
+    /* The console runs the hull shader once for all its points (a point's own number is nought
+     * to it but where its points are handed on) */
+    uint32_t tess_one_thread;
+    /* What is done to a vertex, domain or geometry shader's position before the rasterizer has it
      * (DXIL_IR_POSITION_*, in the order of their bits), and for DXIL_IR_POSITION_WINDOW the
      * buffer that holds four floats: x's scale and offset, then y's */
     uint32_t position_changes;
@@ -216,6 +242,26 @@ typedef struct dxil_ir_program {
 #define DXIL_IR_POSITION_TURN_Y 4u
 
 #define DXIL_IR_NO_BUFFER 0xffffffffu
+
+enum dxil_ir_tess_domain {
+    DXIL_IR_TESS_DOMAIN_ISOLINE = 1,
+    DXIL_IR_TESS_DOMAIN_TRIANGLE = 2,
+    DXIL_IR_TESS_DOMAIN_QUAD = 3
+};
+
+enum dxil_ir_tess_partitioning {
+    DXIL_IR_TESS_PARTITIONING_INTEGER = 1,
+    DXIL_IR_TESS_PARTITIONING_POW2 = 2,
+    DXIL_IR_TESS_PARTITIONING_ODD = 3,
+    DXIL_IR_TESS_PARTITIONING_EVEN = 4
+};
+
+enum dxil_ir_tess_output {
+    DXIL_IR_TESS_OUTPUT_POINT = 1,
+    DXIL_IR_TESS_OUTPUT_LINE = 2,
+    DXIL_IR_TESS_OUTPUT_TRIANGLE_CW = 3,
+    DXIL_IR_TESS_OUTPUT_TRIANGLE_CCW = 4
+};
 
 /* DXIL's numbers for a geometry shader's primitives */
 enum dxil_ir_geometry_input {

@@ -101,7 +101,7 @@ size_t dxil_host_fullscreen_vertex(void* out, size_t capacity, void* scratch,
     dxil_inst_ret(module, DXIL_NONE);
     dxil_body_end(module);
 
-    if (!dxil_shader_metadata(module, entry, &shader)) {
+    if (!dxil_shader_metadata(module, entry, DXIL_NONE, &shader)) {
         return 0;
     }
     return dxil_shader_write(out, capacity, &shader, module);
@@ -135,7 +135,7 @@ size_t dxil_host_colour_pixel(void* out, size_t capacity, void* scratch, size_t 
     dxil_inst_ret(module, DXIL_NONE);
     dxil_body_end(module);
 
-    if (!dxil_shader_metadata(module, entry, &shader)) {
+    if (!dxil_shader_metadata(module, entry, DXIL_NONE, &shader)) {
         return 0;
     }
     return dxil_shader_write(out, capacity, &shader, module);

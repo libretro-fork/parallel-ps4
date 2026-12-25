@@ -11,6 +11,7 @@
 #include "core/emulator_settings.h"
 #include "shader_recompiler/backend/dxil/dxil_flatten.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_file.h"
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "shader_recompiler/ir/ir_text.h"
 #include "shader_recompiler/recompiler.h"
 
@@ -18,7 +19,10 @@
 
 /* The stage as Direct3D has it. The console's export and local stages are vertex shaders whose
  * outputs go to the stage after them. */
-static enum dxil_shader_kind flat_stage(uint32_t hw_stage) {
+static enum dxil_shader_kind flat_stage(uint32_t hw_stage, uint32_t sw_stage) {
+    if (sw_stage == GCN_STAGE_DOMAIN) {
+        return DXIL_SHADER_DOMAIN; /* the console runs it as a vertex or export shader */
+    }
     switch (hw_stage) {
     case GCN_HARDWARE_PIXEL:
         return DXIL_SHADER_PIXEL;
@@ -130,6 +134,54 @@ static void flat_geometry(dxil_ir_program_t* flat, const gcn_geometry_info_t* gs
     flat->geometry_instances = gs->num_invocations;
 }
 
+/* What a hull and a domain shader are told of the tessellator between them, in DXIL's numbers.
+ * How an edge is divided into powers of two is Integer here as in Vulkan's. */
+static void flat_hull(dxil_ir_program_t* flat, const gcn_tess_control_info_t* tcs) {
+    static const uint32_t partitionings[4] = {
+        DXIL_IR_TESS_PARTITIONING_INTEGER, DXIL_IR_TESS_PARTITIONING_INTEGER,
+        DXIL_IR_TESS_PARTITIONING_ODD, DXIL_IR_TESS_PARTITIONING_EVEN};
+
+    flat->tess_domain = tcs->tess_type + DXIL_IR_TESS_DOMAIN_ISOLINE;
+    flat->tess_partitioning = partitionings[tcs->tess_partitioning & 3u];
+    flat->tess_output = tcs->tess_topology + DXIL_IR_TESS_OUTPUT_POINT;
+    flat->tess_one_thread = gcn_is_passthrough(tcs) ? 1 : 0;
+    flat->tess_points_in = tcs->num_input_control_points;
+    flat->tess_points_out =
+        flat->tess_one_thread ? tcs->num_input_control_points : tcs->num_threads;
+    flat->tess_parameters_in = gcn_parameters_in(tcs->ls_stride);
+    flat->tess_parameters_out = gcn_parameters_in(tcs->hs_output_cp_stride);
+}
+
+static void flat_domain(dxil_ir_program_t* flat, const gcn_tess_eval_info_t* tes,
+                        const gcn_info_t* info) {
+    uint32_t i;
+
+    flat->tess_domain = tes->tess_type + DXIL_IR_TESS_DOMAIN_ISOLINE;
+    flat->tess_points_in = tes->num_control_points;
+    flat->tess_parameters_in = gcn_parameters_in(tes->hs_output_cp_stride);
+    flat->absent_patches = tes->absent_patches;
+    flat->extra_parameters = tes->extra_parameters;
+    for (i = 0; i < 32; i++) {
+        if (info->stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            flat->extra_parameters &= ~((uint32_t)1 << i);
+        }
+    }
+}
+
+/* The parameters a vertex shader before a hull shader has not, of those its size says the hull
+ * shader may read */
+static uint32_t flat_missing(const gcn_info_t* info, uint32_t parameters) {
+    uint32_t missing = 0;
+    uint32_t i;
+
+    for (i = 0; i < 32 && i < parameters; i++) {
+        if (!info->stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            missing |= (uint32_t)1 << i;
+        }
+    }
+    return missing;
+}
+
 void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
                          const gcn_runtime_info_t* runtime) {
     const gcn_info_t* const info = program->info;
@@ -158,12 +210,21 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
             flat->user_data_buffer = i;
         }
     }
-    flat->stage = flat_stage(info->hw_stage);
+    flat->stage = flat_stage(info->hw_stage, info->sw_stage);
+    if (info->sw_stage == GCN_STAGE_DOMAIN) {
+        flat_domain(flat, &runtime->sw.tes, info);
+    }
     switch (info->hw_stage) {
+    case GCN_HARDWARE_LOCAL:
+        flat->extra_parameters = flat_missing(info, gcn_parameters_in(runtime->hw.ls.ls_stride));
+        break;
+    case GCN_HARDWARE_HULL:
+        flat_hull(flat, &runtime->sw.tcs);
+        break;
     case GCN_HARDWARE_GEOMETRY: {
         gcn_runtime_info_t meeting = *runtime;
 
-        gcn_runtime_meet(&meeting, info->loads, info->stores);
+        gcn_runtime_meet(&meeting, info->loads, info->stores, info->uses_patches);
         flat->absent_parameters = meeting.hw.gs.absent_parameters;
         flat->extra_parameters = meeting.hw.gs.extra_parameters;
         flat_geometry(flat, &runtime->hw.gs);

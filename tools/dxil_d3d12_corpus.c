@@ -16,6 +16,8 @@
  *     the pixel shader reads from a register, as noughts of the type it reads;
  *   - a geometry shader, both;
  *   - a compute shader, nothing.
+ * A hull or a domain shader is counted and not tried: each needs the other, made for the same
+ * patch, which a description does not say. d3d12_draws_test draws with a pair.
  * Its targets are of the types the pixel shader writes, its vertex inputs of the types the
  * vertex shader reads.
  *
@@ -251,7 +253,7 @@ static size_t corpus_vertex_for(const dxil_signature_element_t* wanted, unsigned
         }
         dxil_inst_ret(module, DXIL_NONE);
         dxil_body_end(module);
-        if (dxil_shader_metadata(module, entry, &shader)) {
+        if (dxil_shader_metadata(module, entry, DXIL_NONE, &shader)) {
             size = dxil_shader_write(corpus_vertex, sizeof(corpus_vertex), &shader, module);
         }
     }
@@ -406,6 +408,7 @@ int main(int argc, char** argv) {
     unsigned made_count = 0;
     unsigned unread = 0;
     unsigned no_barycentrics = 0;
+    unsigned tessellation = 0;
     unsigned i;
     why[0] = 0;
     if (argc < 2 || !(list = fopen(argv[1], "r"))) {
@@ -445,6 +448,10 @@ int main(int argc, char** argv) {
                 continue;
             }
         }
+        if (corpus_shader.stage == DXIL_SHADER_HULL || corpus_shader.stage == DXIL_SHADER_DOMAIN) {
+            tessellation++;
+            continue;
+        }
         tried++;
         made = corpus_try(&device);
         if (made == D3D12_PIPELINE_OK) {
@@ -459,6 +466,9 @@ int main(int argc, char** argv) {
     d3d12_device_destroy(&device);
     printf("dxil_d3d12_corpus: %u of %u pipelines made%s\n", made_count, tried,
            unread ? ", and some shaders could not be read" : "");
+    if (tessellation) {
+        printf("dxil_d3d12_corpus: %u more are half of a tessellation: not tried\n", tessellation);
+    }
     if (no_barycentrics) {
         printf("dxil_d3d12_corpus: %u more take the barycentric weights, which this device "
                "has not: not tried\n",

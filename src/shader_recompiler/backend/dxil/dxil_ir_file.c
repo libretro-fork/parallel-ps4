@@ -25,11 +25,12 @@ typedef struct dxil_ir_file_header {
      * bit 16 its ways */
     uint32_t stage_own;
     uint32_t parameters[2]; /* absent, extra */
+    uint32_t tess[10];      /* absent patches, and dxil_ir_program_t's tess_* in their order */
 } dxil_ir_file_header_t;
 
 /* The file is the structures as the compiler lays them out: these are the sizes it has to
  * give them for a file to be read back by another build */
-typedef char dxil_ir_file_header_is_80[sizeof(dxil_ir_file_header_t) == 80 ? 1 : -1];
+typedef char dxil_ir_file_header_is_120[sizeof(dxil_ir_file_header_t) == 120 ? 1 : -1];
 typedef char dxil_ir_file_node_is_32[sizeof(dxil_ir_node_t) == 32 ? 1 : -1];
 typedef char dxil_ir_file_block_is_8[sizeof(dxil_ir_block_t) == 8 ? 1 : -1];
 typedef char dxil_ir_file_inst_is_16[sizeof(dxil_ir_inst_t) == 16 ? 1 : -1];
@@ -93,6 +94,16 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
                             : program->position_changes | program->position_buffer << 8;
     header->parameters[0] = program->absent_parameters;
     header->parameters[1] = program->extra_parameters;
+    header->tess[0] = program->absent_patches;
+    header->tess[1] = program->tess_domain;
+    header->tess[2] = program->tess_partitioning;
+    header->tess[3] = program->tess_output;
+    header->tess[4] = program->tess_points_in;
+    header->tess[5] = program->tess_points_out;
+    header->tess[6] = program->tess_parameters_in;
+    header->tess[7] = program->tess_parameters_out;
+    header->tess[8] = program->tess_one_thread;
+    header->tess[9] = 0;
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -171,6 +182,15 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->pixel_ways = 0;
     program->absent_parameters = header.parameters[0];
     program->extra_parameters = header.parameters[1];
+    program->absent_patches = header.tess[0];
+    program->tess_domain = header.tess[1];
+    program->tess_partitioning = header.tess[2];
+    program->tess_output = header.tess[3];
+    program->tess_points_in = header.tess[4];
+    program->tess_points_out = header.tess[5];
+    program->tess_parameters_in = header.tess[6];
+    program->tess_parameters_out = header.tess[7];
+    program->tess_one_thread = header.tess[8];
     if (program->stage == DXIL_SHADER_COMPUTE) {
         program->shared_memory_size = header.stage_own;
     } else if (program->stage == DXIL_SHADER_PIXEL) {

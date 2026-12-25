@@ -38,8 +38,9 @@ static dxil_ir_value_t flat_value(const flat_numbers_t* numbers, ir_value_t valu
 
         flat.payload = number < numbers->inst_count ? number : NO_NUMBER;
     } else if (value.value_type != IR_VALUE_SCALAR_REG && value.value_type != IR_VALUE_ATTRIBUTE &&
+               value.value_type != IR_VALUE_PATCH &&
                (value.value_type < IR_VALUE_U1 || value.value_type > IR_VALUE_F64)) {
-        /* Other registers, patches and strings: nothing a backend translates */
+        /* Other registers and strings: nothing a backend translates */
         flat.payload = 0;
     }
     return flat;

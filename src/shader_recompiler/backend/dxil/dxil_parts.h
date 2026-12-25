@@ -45,6 +45,8 @@ enum dxil_semantic {
     DXIL_SEMANTIC_DEPTH_LESS_EQUAL = 18,
     DXIL_SEMANTIC_DEPTH_GREATER_EQUAL = 19,
     DXIL_SEMANTIC_STENCIL_REF = 20,
+    DXIL_SEMANTIC_TESS_FACTOR = 25,
+    DXIL_SEMANTIC_INSIDE_TESS_FACTOR = 26,
     DXIL_SEMANTIC_BARYCENTRICS = 28
 };
 
@@ -67,7 +69,8 @@ enum dxil_interpolation {
     DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE = 7
 };
 
-/* One input or output: a row of up to four components */
+/* One input or output: a row of up to four components, or some of those below each other, which
+ * are its index and those after it */
 typedef struct dxil_signature_element {
     const char* name;      /* "TEXCOORD", "SV_Position": borrowed for the call */
     uint32_t index;        /* the semantic's index */
@@ -81,6 +84,7 @@ typedef struct dxil_signature_element {
                             * the shader always reads, an output's the shader writes */
     uint8_t no_register;   /* it is in no register (the barycentric weights, a pixel's depth
                             * or coverage): @row and @first_column say nothing */
+    uint8_t more_rows;     /* how many rows it has beside the first */
 } dxil_signature_element_t;
 
 #define DXIL_SIGNATURE_ELEMENTS_MAX 32u
@@ -91,6 +95,11 @@ typedef struct dxil_signature_element {
  * the part has them by register, and a module's metadata numbers them as they are given. */
 size_t dxil_signature_write(void* out, size_t capacity, const dxil_signature_element_t* elements,
                             unsigned count, int output);
+/* The PSG1 part, of a hull shader's outputs (@output) for the whole patch or a domain shader's
+ * inputs of them. @domain: what is divided, 1 a line, 2 a triangle, 3 a quad. */
+size_t dxil_patch_signature_write(void* out, size_t capacity,
+                                  const dxil_signature_element_t* elements, unsigned count,
+                                  int output, unsigned domain);
 
 /* A resource the shader binds, for the validation data */
 enum dxil_resource_type {
@@ -139,7 +148,7 @@ typedef struct dxil_resource_binding {
  * depend on which inputs is stated in both and has to be the same in both:
  * dxil_validation_dependencies gives it to each. */
 typedef struct dxil_validation {
-    enum dxil_shader_kind kind; /* vertex, pixel, geometry and compute shaders for now */
+    enum dxil_shader_kind kind; /* any of them */
     const dxil_signature_element_t* inputs;
     unsigned input_count;
     const dxil_signature_element_t* outputs;
@@ -164,6 +173,19 @@ typedef struct dxil_validation {
     uint32_t geometry_output;
     uint32_t geometry_max_vertices;
     uint32_t geometry_instances;
+    /* A hull shader's (its outputs) and a domain shader's (inputs) for the whole patch, */
+    const dxil_signature_element_t* patches;
+    unsigned patch_count;
+    /* and in DXIL's numbers (dxil_ir.h): what is divided, how, into what, the control points
+     * given and given on */
+    uint32_t tess_domain;
+    uint32_t tess_partitioning;
+    uint32_t tess_output;
+    uint32_t tess_points_in;
+    uint32_t tess_points_out;
+    /* Room the module's metadata is put together in, of a shader with patches:
+     * DXIL_STATE_WORDS_MAX words */
+    uint32_t* state_words;
 } dxil_validation_t;
 
 /* Each is said twice, as a flag of the shader in the module and as a feature the device has
@@ -188,6 +210,12 @@ enum dxil_shader_feature {
 unsigned dxil_validation_dependencies(const dxil_validation_t* validation, uint32_t* table,
                                       unsigned* input_components,
                                       unsigned* output_components);
+
+/* The same between the inputs and what a hull shader gives for the patch, or between that and a
+ * domain shader's outputs. @patch_components gets the patch's. 0 for another shader. */
+unsigned dxil_validation_patch_dependencies(const dxil_validation_t* validation, uint32_t* table,
+                                            unsigned* patch_components);
+#define DXIL_STATE_WORDS_MAX (2u * DXIL_DEPENDENCY_WORDS_MAX + 6u)
 
 /* The pipeline state validation part (PSV0), in the form of validator 1.7: runtime info 2,
  * resource bind info 1, signature element 0. Returns its size, a multiple of 4, or 0 with

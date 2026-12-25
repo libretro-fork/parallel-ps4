@@ -446,12 +446,30 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.sw.tcs.num_threads = regs.ls_hs_config.hs_output_control_points;
         info.sw.tcs.tess_type = u32(regs.tess_config.type);
         info.sw.tcs.offchip_lds_enable = regs.hs_program.settings.oc_lds_en;
+        if (front.stages_meet) {
+            info.sw.tcs.tess_topology = u32(regs.tess_config.topology);
+            info.sw.tcs.tess_partitioning = u32(regs.tess_config.partitioning);
+        }
         break;
     }
     case SwStage::TessellationEval: {
         info.sw.tes.tess_type = u32(regs.tess_config.type);
         info.sw.tes.tess_topology = u32(regs.tess_config.topology);
         info.sw.tes.tess_partitioning = u32(regs.tess_config.partitioning);
+        if (front.stages_meet) {
+            // The hull and the pixel shader are bound before it (RefreshGraphicsStages)
+            const Shader::Info* const hull = infos[u32(SwStage::TessellationControl)];
+            const Shader::Info* const pixel = infos[u32(SwStage::Fragment)];
+            Shader::RuntimeInfo storage;
+            const gcn_tess_control_info_t& tcs =
+                Shader::WithItsOwn(*hull, runtime_infos[u32(SwStage::TessellationControl)], storage)
+                    .sw.tcs;
+            info.sw.tes.num_control_points =
+                gcn_is_passthrough(&tcs) ? tcs.num_input_control_points : tcs.num_threads;
+            info.sw.tes.extra_parameters =
+                pixel && stage == HwStage::Vertex ? ParameterBits(pixel->loads) : 0;
+            info.sw.tes.absent_patches = ~hull->uses_patches;
+        }
         break;
     }
     default:

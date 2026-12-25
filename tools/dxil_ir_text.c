@@ -25,7 +25,7 @@
  *
  *   D=src/shader_recompiler/backend/dxil
  *   cc -O1 -Isrc -Ilibretro/libretro-common/include tools/dxil_ir_text.c $D/dxil_emit.c \
- *      $D/dxil_ir_file.c $D/dxil_shader.c $D/dxil_parts.c $D/dxil_module.c \
+ *      $D/dxil_hull.c $D/dxil_ir_file.c $D/dxil_shader.c $D/dxil_parts.c $D/dxil_module.c \
  *      $D/dxil_container.c $D/dxil_bitstream.c -o dxil_ir_text */
 
 #include <stdio.h>

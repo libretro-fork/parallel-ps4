@@ -54,6 +54,8 @@
 #define DXIL_SMALL_UAV_COUNT 8u
 
 #define DXIL_OP_ATTRIBUTE_AT_VERTEX 137u
+#define DXIL_OP_LOAD_POINT_OUTPUT 103u /* then a patch's number loaded, */
+#define DXIL_OP_STORE_PATCH 106u
 
 /* A component's type as the metadata numbers it: not the signature parts' numbers */
 #define DXIL_COMPONENT_I32 4u
@@ -99,6 +101,9 @@ void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module) {
     ops->atomic_compare_exchange = DXIL_NONE;
     ops->stream[0] = DXIL_NONE;
     ops->stream[1] = DXIL_NONE;
+    ops->patch[0] = DXIL_NONE;
+    ops->patch[1] = DXIL_NONE;
+    ops->patch[2] = DXIL_NONE;
 }
 
 /* What a load or a sample gives: four values and a status */
@@ -186,9 +191,9 @@ dxil_value_t dxil_shader_raw_buffer_load(dxil_module_t* module, dxil_shader_ops_
 }
 
 /* @vertex: DXIL_NONE for the stages that read one vertex's */
-static dxil_value_t shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops,
-                                      unsigned type, unsigned element, unsigned row,
-                                      unsigned column, dxil_value_t vertex) {
+static dxil_value_t shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                      unsigned element, dxil_value_t row, unsigned column,
+                                      dxil_value_t vertex) {
     const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
     const dxil_type_t value_type = is_float ? ops->type_float : ops->type_i32;
     dxil_value_t arguments[5];
@@ -209,7 +214,7 @@ static dxil_value_t shader_load_input(dxil_module_t* module, dxil_shader_ops_t* 
     }
     arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_LOAD_INPUT);
     arguments[1] = dxil_const_int(module, ops->type_i32, element);
-    arguments[2] = dxil_const_int(module, ops->type_i32, row);
+    arguments[2] = row;
     arguments[3] = dxil_const_int(module, ops->type_i8, column);
     arguments[4] = vertex != DXIL_NONE ? vertex : dxil_const_undef(module, ops->type_i32);
     return dxil_inst_call(module, ops->load_input[is_float], arguments, 5);
@@ -217,14 +222,75 @@ static dxil_value_t shader_load_input(dxil_module_t* module, dxil_shader_ops_t* 
 
 dxil_value_t dxil_shader_load_input(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
                                     unsigned element, unsigned row, unsigned column) {
-    return shader_load_input(module, ops, type, element, row, column, DXIL_NONE);
+    return shader_load_input(module, ops, type, element, dxil_const_int(module, ops->type_i32, row),
+                             column, DXIL_NONE);
 }
 
 dxil_value_t dxil_shader_load_input_of_vertex(dxil_module_t* module, dxil_shader_ops_t* ops,
                                               unsigned type, unsigned element, unsigned row,
                                               unsigned column, unsigned vertex) {
-    return shader_load_input(module, ops, type, element, row, column,
-                             dxil_const_int(module, ops->type_i32, vertex));
+    return shader_load_input(module, ops, type, element, dxil_const_int(module, ops->type_i32, row),
+                             column, dxil_const_int(module, ops->type_i32, vertex));
+}
+
+dxil_value_t dxil_shader_load_point(dxil_module_t* module, dxil_shader_ops_t* ops, int written,
+                                    unsigned element, dxil_value_t row, unsigned column,
+                                    dxil_value_t point) {
+    dxil_value_t arguments[5];
+    if (!written) {
+        return shader_load_input(module, ops, DXIL_SIGNATURE_FLOAT32, element, row, column, point);
+    }
+    if (ops->patch[0] == DXIL_NONE) {
+        /* The operation, the output, its row, its column, and which control point's */
+        dxil_type_t parameters[5];
+        parameters[0] = ops->type_i32;
+        parameters[1] = ops->type_i32;
+        parameters[2] = ops->type_i32;
+        parameters[3] = ops->type_i8;
+        parameters[4] = ops->type_i32;
+        ops->patch[0] =
+            dxil_function(module, "dx.op.loadOutputControlPoint.f32",
+                          dxil_type_function(module, ops->type_float, parameters, 5), 0);
+        dxil_function_attributes(module, ops->patch[0],
+                                 DXIL_FUNCTION_NOUNWIND | DXIL_FUNCTION_READNONE);
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_LOAD_POINT_OUTPUT);
+    arguments[1] = dxil_const_int(module, ops->type_i32, element);
+    arguments[2] = row;
+    arguments[3] = dxil_const_int(module, ops->type_i8, column);
+    arguments[4] = point;
+    return dxil_inst_call(module, ops->patch[0], arguments, 5);
+}
+
+dxil_value_t dxil_shader_patch_constant(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                        unsigned element, unsigned row, unsigned column,
+                                        dxil_value_t value) {
+    const unsigned store = value != DXIL_NONE ? 1u : 0u;
+    dxil_value_t* const function = &ops->patch[1 + store];
+    dxil_value_t arguments[5];
+    if (*function == DXIL_NONE) {
+        /* The operation, the element, its row, its column, and what is stored */
+        dxil_type_t parameters[5];
+        parameters[0] = ops->type_i32;
+        parameters[1] = ops->type_i32;
+        parameters[2] = ops->type_i32;
+        parameters[3] = ops->type_i8;
+        parameters[4] = ops->type_float;
+        *function = dxil_function(
+            module, store ? "dx.op.storePatchConstant.f32" : "dx.op.loadPatchConstant.f32",
+            dxil_type_function(module, store ? ops->type_void : ops->type_float, parameters,
+                               4 + store),
+            0);
+        dxil_function_attributes(module, *function,
+                                 DXIL_FUNCTION_NOUNWIND | (store ? 0u : DXIL_FUNCTION_READNONE));
+    }
+    arguments[0] = dxil_const_int(module, ops->type_i32,
+                                  store ? DXIL_OP_STORE_PATCH : DXIL_OP_LOAD_POINT_OUTPUT + 1u);
+    arguments[1] = dxil_const_int(module, ops->type_i32, element);
+    arguments[2] = dxil_const_int(module, ops->type_i32, row);
+    arguments[3] = dxil_const_int(module, ops->type_i8, column);
+    arguments[4] = value;
+    return dxil_inst_call(module, *function, arguments, 4 + store);
 }
 
 dxil_value_t dxil_shader_stream(dxil_module_t* module, dxil_shader_ops_t* ops, int end_strip) {
@@ -275,6 +341,13 @@ dxil_value_t dxil_shader_attribute_at_vertex(dxil_module_t* module, dxil_shader_
 void dxil_shader_store_output(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
                               unsigned element, unsigned row, unsigned column,
                               dxil_value_t value) {
+    dxil_shader_store_output_at(module, ops, type, element,
+                                dxil_const_int(module, ops->type_i32, row), column, value);
+}
+
+void dxil_shader_store_output_at(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                 unsigned element, dxil_value_t row, unsigned column,
+                                 dxil_value_t value) {
     const unsigned is_float = type == DXIL_SIGNATURE_FLOAT32;
     dxil_value_t arguments[5];
     if (ops->store_output[is_float] == DXIL_NONE) {
@@ -291,7 +364,7 @@ void dxil_shader_store_output(dxil_module_t* module, dxil_shader_ops_t* ops, uns
     }
     arguments[0] = dxil_const_int(module, ops->type_i32, DXIL_OP_STORE_OUTPUT);
     arguments[1] = dxil_const_int(module, ops->type_i32, element);
-    arguments[2] = dxil_const_int(module, ops->type_i32, row);
+    arguments[2] = row;
     arguments[3] = dxil_const_int(module, ops->type_i8, column);
     arguments[4] = value;
     dxil_inst_call(module, ops->store_output[is_float], arguments, 5);
@@ -315,8 +388,9 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
     for (i = 0; i < count; i++) {
         const dxil_signature_element_t* const element = &elements[i];
         dxil_md_t ops[11];
-        dxil_md_t index;
+        dxil_md_t indices[32];
         uint32_t component;
+        unsigned row;
         const uint32_t used =
             (uint32_t)(element->used & ((1u << element->columns) - 1u));
         switch (element->type) {
@@ -330,14 +404,16 @@ static dxil_md_t shader_signature(dxil_module_t* module, dxil_type_t type_i8,
             component = DXIL_COMPONENT_F32;
             break;
         }
-        index = shader_md_int(module, type_i32, element->index);
+        for (row = 0; row <= element->more_rows && row < 32; row++) {
+            indices[row] = shader_md_int(module, type_i32, element->index + row);
+        }
         ops[0] = shader_md_int(module, type_i32, i);
         ops[1] = dxil_md_string(module, element->name, strlen(element->name));
         ops[2] = shader_md_int(module, type_i8, component);
         ops[3] = shader_md_int(module, type_i8, element->semantic);
-        ops[4] = dxil_md_node(module, &index, 1);
+        ops[4] = dxil_md_node(module, indices, row);
         ops[5] = shader_md_int(module, type_i8, element->interpolation);
-        ops[6] = shader_md_int(module, type_i32, 1);
+        ops[6] = shader_md_int(module, type_i32, row);
         ops[7] = shader_md_int(module, type_i8, element->columns);
         /* An element in no register says so with -1 for both */
         ops[8] = shader_md_int(module, type_i32, element->no_register ? 0xffffffffu : element->row);
@@ -986,12 +1062,21 @@ static dxil_md_t shader_resources(dxil_module_t* module, dxil_type_t type_i32,
     return dxil_md_node(module, classes, 4);
 }
 
-int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
+/* Whether every one of @count words is nought */
+static int shader_words_zero(const uint32_t* words, unsigned count) {
+    while (count != 0 && words[count - 1] == 0) {
+        count--;
+    }
+    return count == 0;
+}
+
+int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry, dxil_value_t patch_entry,
                          const dxil_validation_t* shader) {
     static const char models[6][3] = {"ps", "vs", "gs", "hs", "ds", "cs"};
     const dxil_type_t type_i8 = dxil_type_int(module, 8);
     const dxil_type_t type_i32 = dxil_type_int(module, 32);
-    uint32_t state[2 + DXIL_DEPENDENCY_WORDS_MAX + 3];
+    uint32_t state_of_one[2 + DXIL_DEPENDENCY_WORDS_MAX + 3];
+    uint32_t* const state = shader->state_words ? shader->state_words : state_of_one;
     uint64_t flags = 0;
     int any_buffer = 0;
     unsigned input_components;
@@ -1019,9 +1104,14 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
         }
         any_buffer |= raw;
     }
-    if ((unsigned)shader->kind > DXIL_SHADER_COMPUTE || shader->resource_count > DXIL_SHADER_RESOURCES_MAX ||
+    if ((unsigned)shader->kind > DXIL_SHADER_COMPUTE ||
+        shader->resource_count > DXIL_SHADER_RESOURCES_MAX ||
         shader->input_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
-        shader->output_count > DXIL_SIGNATURE_ELEMENTS_MAX) {
+        shader->output_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
+        shader->patch_count > DXIL_SIGNATURE_ELEMENTS_MAX ||
+        ((shader->kind == DXIL_SHADER_HULL || shader->kind == DXIL_SHADER_DOMAIN) &&
+         !shader->state_words) ||
+        (shader->kind == DXIL_SHADER_HULL) != (patch_entry != DXIL_NONE)) {
         return 0;
     }
 
@@ -1052,14 +1142,19 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     ops[0] = shader_md_int(module, type_i32, 1);
     ops[1] = dxil_md_value(module, entry);
     ops[2] = node;
-    node = dxil_md_node(module, ops, 3);
+    if (patch_entry != DXIL_NONE) {
+        /* and so does the one for the whole patch */
+        ops[3] = dxil_md_value(module, patch_entry);
+        ops[4] = node;
+    }
+    node = dxil_md_node(module, ops, patch_entry != DXIL_NONE ? 5 : 3);
     dxil_md_named(module, "dx.typeAnnotations", &node, 1);
 
     /* The entry point: the function, its name, the signatures (inputs, outputs, a patch's
      * constants), the resources and the properties */
     ops[0] = shader_signature(module, type_i8, type_i32, shader->inputs, shader->input_count);
     ops[1] = shader_signature(module, type_i8, type_i32, shader->outputs, shader->output_count);
-    ops[2] = 0;
+    ops[2] = shader_signature(module, type_i8, type_i32, shader->patches, shader->patch_count);
     node = dxil_md_node(module, ops, 3);
     ops[0] = dxil_md_value(module, entry);
     ops[1] = dxil_md_string(module, "main", 4);
@@ -1113,7 +1208,7 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     }
     {
         /* The properties: (0) the shader's flags, (1) a geometry shader's primitives,
-         * (4) a compute shader's group size */
+         * (2) a domain shader's patch, (3) a hull shader's, (4) a compute shader's group size */
         dxil_md_t property[6];
         unsigned count = 0;
         if (flags != 0) {
@@ -1132,6 +1227,28 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
             geometry[4] = shader_md_int(module, type_i32, shader->geometry_instances);
             property[count++] = shader_md_int(module, type_i32, 1);
             property[count++] = dxil_md_node(module, geometry, 5);
+        }
+        if (shader->kind == DXIL_SHADER_DOMAIN) {
+            dxil_md_t patch[2];
+            patch[0] = shader_md_int(module, type_i32, shader->tess_domain);
+            patch[1] = shader_md_int(module, type_i32, shader->tess_points_in);
+            property[count++] = shader_md_int(module, type_i32, 2);
+            property[count++] = dxil_md_node(module, patch, 2);
+        }
+        if (shader->kind == DXIL_SHADER_HULL) {
+            /* The function for the whole patch, the points given and given on, what is
+             * divided, how and into what, and the most an edge is divided into: 64 */
+            dxil_md_t patch[7];
+            patch[0] = dxil_md_value(module, patch_entry);
+            patch[1] = shader_md_int(module, type_i32, shader->tess_points_in);
+            patch[2] = shader_md_int(module, type_i32, shader->tess_points_out);
+            patch[3] = shader_md_int(module, type_i32, shader->tess_domain);
+            patch[4] = shader_md_int(module, type_i32, shader->tess_partitioning);
+            patch[5] = shader_md_int(module, type_i32, shader->tess_output);
+            patch[6] = dxil_md_value(
+                module, dxil_const_float(module, dxil_type_float(module, 32), 0x42800000u));
+            property[count++] = shader_md_int(module, type_i32, 3);
+            property[count++] = dxil_md_node(module, patch, 7);
         }
         if (shader->kind == DXIL_SHADER_COMPUTE) {
             dxil_md_t size[3];
@@ -1154,41 +1271,54 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
                                          &output_components);
     state[0] = input_components;
     state[1] = output_components;
-    for (i = 0; i < words + 2 && state[i] == 0; i++) {
+    words += 2;
+    if (shader->kind == DXIL_SHADER_HULL || shader->kind == DXIL_SHADER_DOMAIN) {
+        /* The same of the patch's: a hull shader's outputs too, a domain shader's inputs */
+        unsigned patch_components;
+        const unsigned more =
+            dxil_validation_patch_dependencies(shader, state + words + 1, &patch_components);
+        state[words] = patch_components;
+        words += 1 + more;
     }
-    if (i < words + 2) {
+    if (!shader_words_zero(state, words)) {
         if (shader->kind == DXIL_SHADER_GEOMETRY) {
             /* A geometry shader has four streams: the other three have no outputs */
+            state[words] = 0;
+            state[words + 1] = 0;
             state[words + 2] = 0;
-            state[words + 3] = 0;
-            state[words + 4] = 0;
             words += 3;
         }
-        node = dxil_md_value(module, dxil_const_words(module, state, words + 2));
+        node = dxil_md_value(module, dxil_const_words(module, state, words));
         node = dxil_md_node(module, &node, 1);
         dxil_md_named(module, "dx.viewIdState", &node, 1);
     }
     return dxil_module_ok(module);
 }
 
-#define SHADER_PARTS 5u
+#define SHADER_PARTS 6u       /* a patch's signature only where there is one */
 #define SHADER_PART_HEADER 8u /* a part's name and size, in front of its data */
 
 size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* shader,
                          dxil_module_t* module) {
     uint8_t* const base = (uint8_t*)out;
     dxil_part_t parts[SHADER_PARTS];
-    size_t at = DXIL_CONTAINER_HEADER_SIZE + SHADER_PARTS * 4;
+    const unsigned part_count =
+        shader->kind == DXIL_SHADER_HULL || shader->kind == DXIL_SHADER_DOMAIN ? SHADER_PARTS
+                                                                               : SHADER_PARTS - 1;
+    size_t at = DXIL_CONTAINER_HEADER_SIZE + part_count * 4;
     size_t size;
     unsigned i;
     parts[0].fourcc = DXIL_PART_FEATURES;
     parts[1].fourcc = DXIL_PART_INPUT_SIGNATURE;
     parts[2].fourcc = DXIL_PART_OUTPUT_SIGNATURE;
     parts[3].fourcc = DXIL_PART_VALIDATION;
-    parts[4].fourcc = DXIL_PART_DXIL;
+    parts[part_count - 1].fourcc = DXIL_PART_DXIL;
+    if (part_count == SHADER_PARTS) {
+        parts[4].fourcc = DXIL_PART_PATCH_SIGNATURE;
+    }
     /* Each part's data goes where the container has it: the container is then finished around
      * them */
-    for (i = 0; i < SHADER_PARTS; i++) {
+    for (i = 0; i < part_count; i++) {
         uint8_t* data;
         size_t room;
         if (capacity < at + SHADER_PART_HEADER) {
@@ -1196,7 +1326,7 @@ size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* sh
         }
         data = base + at + SHADER_PART_HEADER;
         room = capacity - at - SHADER_PART_HEADER;
-        switch (i) {
+        switch (i == part_count - 1 ? SHADER_PARTS : i) {
         case 0:
             /* The optional features the shader needs of the device, 64 bits of them */
             size = 8;
@@ -1247,6 +1377,11 @@ size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* sh
         case 3:
             size = dxil_validation_write(data, room, shader);
             break;
+        case 4:
+            size =
+                dxil_patch_signature_write(data, room, shader->patches, shader->patch_count,
+                                           shader->kind == DXIL_SHADER_HULL, shader->tess_domain);
+            break;
         default:
             if (room < DXIL_PROGRAM_HEADER_SIZE) {
                 return 0;
@@ -1269,5 +1404,5 @@ size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* sh
         parts[i].size = (uint32_t)size;
         at += SHADER_PART_HEADER + size;
     }
-    return dxil_container_write(out, capacity, parts, SHADER_PARTS);
+    return dxil_container_write(out, capacity, parts, part_count);
 }

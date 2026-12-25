@@ -38,8 +38,22 @@ int gcn_is_passthrough(const gcn_tess_control_info_t* tcs) {
            tcs->num_threads == 1;
 }
 
-void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores) {
+uint32_t gcn_parameters_in(uint32_t bytes) {
+    return (bytes + 15u) >> 4;
+}
+
+void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores,
+                      uint32_t patches) {
     uint32_t i;
+
+    if (runtime->sw_stage == GCN_STAGE_DOMAIN) {
+        runtime->sw.tes.absent_patches &= patches;
+        for (i = 0; i < 32; i++) {
+            if (stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+                runtime->sw.tes.extra_parameters &= ~((uint32_t)1 << i);
+            }
+        }
+    }
 
     for (i = 0; i < 32 && runtime->hw_stage == GCN_HARDWARE_GEOMETRY; i++) {
         if (!loads[IR_ATTRIBUTE_PARAMETER_0 + i]) {

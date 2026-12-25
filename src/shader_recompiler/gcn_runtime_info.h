@@ -55,6 +55,10 @@ typedef struct gcn_tess_control_info {
     uint32_t offchip_lds_enable;
     uint32_t ls_stride;
     uint32_t hs_output_base;
+    /* AmdGpu::TessellationTopology and TessellationPartitioning: only for a host whose hull
+     * shader says them (Direct3D), and nought for another's */
+    uint32_t tess_topology;
+    uint32_t tess_partitioning;
 } gcn_tess_control_info_t;
 
 typedef struct gcn_tess_eval_info {
@@ -62,6 +66,12 @@ typedef struct gcn_tess_eval_info {
     uint32_t tess_type;
     uint32_t tess_topology;
     uint32_t tess_partitioning;
+    /* For a host whose stages have to have what the next reads (Direct3D), else nought: the
+     * points of a patch; the parameters the pixel shader reads that this has not, where it is the
+     * last before that; and the fours of numbers for the patch that the hull shader has not */
+    uint32_t num_control_points;
+    uint32_t extra_parameters;
+    uint32_t absent_patches;
 } gcn_tess_eval_info_t;
 
 /* --- By what the console runs it as --- */
@@ -203,10 +213,14 @@ void gcn_runtime_begin(gcn_runtime_info_t* runtime, uint32_t hw_stage, uint32_t 
 /* What only the tessellation's constants say of a hull or domain shader's stage */
 void gcn_runtime_add_tess(gcn_runtime_info_t* runtime, const gcn_tess_constants_t* constants);
 
-/* Leaves of a geometry shader's absent and extra parameters those that change its code, by what
- * the shader reads (@loads, by IR_ATTRIBUTE_*) and writes (@stores): so that draws with other
- * shaders beside it have the same code where they can */
-void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores);
+/* Leaves of a geometry or domain shader's absent and extra parameters those that change its code,
+ * by what the shader reads (@loads, by IR_ATTRIBUTE_*; @patches, gcn_info_t's uses_patches) and
+ * writes (@stores): so that draws with other shaders beside it have the same code where they can */
+void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores,
+                      uint32_t patches);
+
+/* The parameters in so many bytes of a vertex or control point */
+uint32_t gcn_parameters_in(uint32_t bytes);
 
 /* Whether code made for one does for the other. The size of a compute shader's shared memory is
  * the shader's own, and not looked at; nor a copy shader's code, whose hash is. */

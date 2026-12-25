@@ -1844,6 +1844,8 @@ static void D3D12PushImage(uint32_t image, int generation, uint32_t width, uint3
 // the Vulkan renderer's (PipelineCache), made without a Vulkan device and with modules that
 // are DXIL; the rest is the registers'
 
+/// The stages a draw can have
+static constexpr u32 D3D12FrontStages = 5;
 /// The buffers a stage can have (dxil_emit.h)
 static constexpr u32 D3D12StageBuffers = 64;
 static constexpr u32 D3D12StageImages = DXIL_EMIT_IMAGES_MAX;
@@ -1854,9 +1856,9 @@ static struct D3D12Front {
     std::unique_ptr<Vulkan::PipelineCache> cache;
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
     bool takes_stencil{}; ///< the device takes the stencil's value from a pixel shader
-    d3d12_draw_buffer_t buffers[3][D3D12StageBuffers];
-    d3d12_draw_image_t images[3][D3D12StageImages];
-    d3d12_draw_sampler_t samplers[3][D3D12StageSamplers];
+    d3d12_draw_buffer_t buffers[D3D12FrontStages][D3D12StageBuffers];
+    d3d12_draw_image_t images[D3D12FrontStages][D3D12StageImages];
+    d3d12_draw_sampler_t samplers[D3D12FrontStages][D3D12StageSamplers];
     d3d12_vertex_attribute_t attributes[D3D12_PIPELINE_VERTEX_INPUTS];
     float window[4]; ///< x's scale and offset, and y's (DXIL_IR_POSITION_WINDOW)
     /// Modules the front let go of: a pipeline may be in the making of one, so they stay until
@@ -1941,6 +1943,7 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     Vulkan::ShaderFrontDevice front{};
     front.vertex_input_dynamic = true;
     front.geometry_stage = true;
+    front.tessellation = true;
     front.stages_meet = true;
     front.viewport_y_up = true;
     front.free_module = [](void*, void* module) {
@@ -2491,11 +2494,13 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     static constexpr struct {
         Shader::SwStage from;
         u32 to;
-    } stages[] = {{Shader::SwStage::Vertex, D3D12_PIPELINE_STAGE_VERTEX},
-                  {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
-                  {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
+    } stages[D3D12FrontStages] = {{Shader::SwStage::Vertex, D3D12_PIPELINE_STAGE_VERTEX},
+                                  {Shader::SwStage::TessellationControl, D3D12_PIPELINE_STAGE_HULL},
+                                  {Shader::SwStage::TessellationEval, D3D12_PIPELINE_STAGE_DOMAIN},
+                                  {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
+                                  {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
     d3d12_pipeline_key_t& key = draw->key;
-    for (u32 i = 0; i < 3; ++i) {
+    for (u32 i = 0; i < D3D12FrontStages; ++i) {
         const u32 from = static_cast<u32>(stages[i].from);
         const Shader::Info* const info = front.StageInfo(from);
         if (!info) {
@@ -2519,7 +2524,8 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     }
     // The last stage before the rasterizer, which has the position
     const bool has_geometry = front.StageInfo(static_cast<u32>(Shader::SwStage::Geometry));
-    const u32 last = has_geometry ? 1 : 0;
+    const bool has_domain = front.StageInfo(static_cast<u32>(Shader::SwStage::TessellationEval));
+    const u32 last = has_geometry ? 3 : has_domain ? 2 : 0;
     const Shader::RuntimeInfo& last_runtime =
         front.StageRuntimeInfo(static_cast<u32>(stages[last].from));
     const bool clip_disable =
@@ -2545,6 +2551,8 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
 
     D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
     key.primitive_type = static_cast<u8>(regs.primitive_type);
+    key.patch_control_points =
+        has_domain ? static_cast<u8>(regs.ls_hs_config.hs_input_control_points) : 0;
     key.depth_clip_enable = regs.clipper_control.ZclipEnable();
     memcpy(&key.polygon_control, &regs.polygon_control, sizeof(u32));
     if (regs.polygon_control.NeedsBias()) {

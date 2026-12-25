@@ -11,10 +11,6 @@
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
 
 /* The parameters of four floats in so many bytes */
-static uint32_t parameters_in(uint32_t bytes) {
-    return (bytes + 15u) >> 4;
-}
-
 /* The descriptors the shader's buffers and images are given, into the program's scratch memory */
 static void describe_resources(spirv_shader_t* shader, const gcn_info_t* info,
                                ir_inst_pool_t* pool) {
@@ -111,15 +107,15 @@ static void describe_stage(spirv_shader_t* shader, const gcn_info_t* info,
     case GCN_STAGE_VERTEX:
         describe_vertex_inputs(shader, info);
         if (info->hw_stage == GCN_HARDWARE_LOCAL) {
-            shader->vertex_outputs = parameters_in(runtime->hw.ls.ls_stride);
+            shader->vertex_outputs = gcn_parameters_in(runtime->hw.ls.ls_stride);
         }
         break;
     case GCN_STAGE_HULL: {
         const gcn_tess_control_info_t* const tcs = &runtime->sw.tcs;
 
         shader->is_one_thread = gcn_is_passthrough(tcs);
-        shader->vertex_inputs = parameters_in(tcs->ls_stride);
-        shader->vertex_outputs = parameters_in(tcs->hs_output_cp_stride);
+        shader->vertex_inputs = gcn_parameters_in(tcs->ls_stride);
+        shader->vertex_outputs = gcn_parameters_in(tcs->hs_output_cp_stride);
         /* The register has the number of threads. A shader that hands its control points on has
          * one, and as many points as come in. */
         shader->point_count =
@@ -129,7 +125,7 @@ static void describe_stage(spirv_shader_t* shader, const gcn_info_t* info,
     case GCN_STAGE_DOMAIN: {
         const gcn_tess_eval_info_t* const tes = &runtime->sw.tes;
 
-        shader->vertex_inputs = parameters_in(tes->hs_output_cp_stride);
+        shader->vertex_inputs = gcn_parameters_in(tes->hs_output_cp_stride);
         shader->tess_type = (uint8_t)tes->tess_type;
         shader->tess_partitioning = (uint8_t)tes->tess_partitioning;
         shader->tess_topology = (uint8_t)tes->tess_topology;

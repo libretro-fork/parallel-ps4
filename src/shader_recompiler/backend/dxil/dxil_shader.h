@@ -59,6 +59,7 @@ typedef struct dxil_shader_ops {
     dxil_value_t atomic;
     dxil_value_t atomic_compare_exchange;
     dxil_value_t stream[2]; /* a vertex given, a strip ended */
+    dxil_value_t patch[3];  /* a point's output read, a patch's number read, and written */
 } dxil_shader_ops_t;
 
 void dxil_shader_ops_init(dxil_shader_ops_t* ops, dxil_module_t* module);
@@ -79,6 +80,10 @@ dxil_value_t dxil_shader_attribute_at_vertex(dxil_module_t* module, dxil_shader_
 void dxil_shader_store_output(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
                               unsigned element, unsigned row, unsigned column,
                               dxil_value_t value);
+/* The same with a row the shader works out, an i32 value */
+void dxil_shader_store_output_at(dxil_module_t* module, dxil_shader_ops_t* ops, unsigned type,
+                                 unsigned element, dxil_value_t row, unsigned column,
+                                 dxil_value_t value);
 
 /* The handle of resource @range (its place among the shader's resources of that class: enum
  * dxil_resource_class), which is in register @index. Made where it is asked for: once, in
@@ -180,6 +185,19 @@ dxil_value_t dxil_shader_load_input_of_vertex(dxil_module_t* module, dxil_shader
                                               unsigned type, unsigned element, unsigned row,
                                               unsigned column, unsigned vertex);
 
+/* A parameter of control point @point of a patch, a float: the input @element of a hull or
+ * domain shader, or (@written) the output of a hull shader's, which its function for the whole
+ * patch can read. @row and @point: i32 values. */
+dxil_value_t dxil_shader_load_point(dxil_module_t* module, dxil_shader_ops_t* ops, int written,
+                                    unsigned element, dxil_value_t row, unsigned column,
+                                    dxil_value_t point);
+
+/* A float of the patch's: read (@value DXIL_NONE: a domain shader), or @value put there (a hull
+ * shader's function for the whole patch) */
+dxil_value_t dxil_shader_patch_constant(dxil_module_t* module, dxil_shader_ops_t* ops,
+                                        unsigned element, unsigned row, unsigned column,
+                                        dxil_value_t value);
+
 /* A geometry shader's: the outputs as they stand are a vertex given (@end_strip 0), or the
  * strip of vertices given so far is ended. The first stream. */
 dxil_value_t dxil_shader_stream(dxil_module_t* module, dxil_shader_ops_t* ops, int end_strip);
@@ -216,10 +234,11 @@ dxil_value_t dxil_shader_texture_store(dxil_module_t* module, dxil_shader_ops_t*
                                        const dxil_value_t* values);
 
 /* The module's metadata for @shader, whose code is @entry (a defined function): the versions,
- * the shader model, the entry point with its signatures and its resources. Returns 0 if it
+ * the shader model, the entry point with its signatures and its resources. @patch_entry: a hull
+ * shader's function for the whole patch, DXIL_NONE for the others. Returns 0 if it
  * cannot be given, which for now includes a resource that is not a raw buffer to read, a
  * texture to read or a sampler. */
-int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
+int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry, dxil_value_t patch_entry,
                          const dxil_validation_t* shader);
 
 /* The container of @shader with @module as its code: the feature flags, both signatures, the

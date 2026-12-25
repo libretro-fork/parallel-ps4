@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
-static constexpr u32 ShaderMetaVersion = 16u;   // 16: what stages have in common
+static constexpr u32 ShaderMetaVersion = 17u;   // 17: hull and domain shaders' neighbours
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 

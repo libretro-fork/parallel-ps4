@@ -165,7 +165,7 @@ the held/busy protocol do not change.
    the loop budget; 8, 16 and 64-bit values; the rest of the float and integer operations
    with their NaN and range rules matched to the SPIR-V backend's; the pack and unpack
    operations; the other attributes and stages; then buffers and constants; images and
-   samplers; then tessellation, geometry shaders and the rest.
+   samplers; then geometry shaders, tessellation and the rest.
 
    **Real shaders.** `tools/dxil_ir_text.c` reads the text the core's Dump Shaders option
    writes of a program (`.irprogram.txt`, `.asl.txt`) back into the flat view and translates
@@ -775,7 +775,31 @@ the held/busy protocol do not change.
    sampled in Direct3D: the texel is read. The tests before the shader (`pixel_ways`) are as the
    SPIR-V backend has them. A register no code sets is 0.
 
-   **To do:** tessellation; targets whose memory shaders wrote as a buffer; more of the indirect
+   **In the tree, tessellation.** The console runs a hull shader once for each control point it
+   gives on, and any run may also say what is for the whole patch, from the points the others
+   gave. Direct3D has two functions: one for each point, and one for the patch, which alone can
+   read them all. The program is translated twice into one module (`dxil_hull.c` says what each
+   function takes, `emit_patch_function` writes the second). An instruction is taken by a
+   function if what that is for depends on it, with the branches and loops around it; what
+   neither needs, the barriers and the addresses in the console's memory among them, is not
+   written. Which runs write for the patch is found by going through the program once for each
+   with the point's number known: nearly always the first alone does, and its number is then a
+   constant; where several do, they are run one after another in a loop, the last to write being
+   the one that counts. Refused: a point that depends on the others' (Direct3D has no such
+   function), a hull shader that reads the patch's numbers back, and atomics in one.
+   Every parameter of a control point has a value: the vertex shader before a hull shader and
+   the hull shader itself give 0 for what the size of a point says there is and they do not
+   write, so each finds what it reads without its neighbour being part of its permutation. A
+   parameter whose number is worked out as the shader runs is a row of one element that has them
+   all. The levels are the patch signature's (PSG1) first rows, then the fours of numbers for the
+   domain shader. What is divided, how and into what is said by the hull shader in Direct3D and
+   by the domain shader in Vulkan: the front puts it in the first one's permutation here
+   (`stages_meet`), with the number of points, the parameters the pixel shader reads and the
+   fours the hull shader has not in the second one's. The domain shader's output is the position
+   as the vertex shader's otherwise is, changes and all. Powers of two are divided as whole
+   numbers, as the Vulkan renderer does.
+
+   **To do:** targets whose memory shaders wrote as a buffer; more of the indirect
    draws.
 8. The host passes in DXIL.
 

@@ -264,7 +264,8 @@ CORE_SOURCES_C += $(addprefix src/video_core/renderer_d3d12/,d3d12_commands.c d3
 	liverpool_to_d3d12.c)
 endif
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/dxil/,dxil_bitstream.c dxil_container.c dxil_module.c \
-	dxil_parts.c dxil_shader.c dxil_host.c dxil_emit.c dxil_flatten.c dxil_ir_file.c dxil_rect.c)
+	dxil_parts.c dxil_shader.c dxil_host.c dxil_emit.c dxil_hull.c dxil_flatten.c \
+	dxil_ir_file.c dxil_rect.c)
 CORE_SOURCES_C += $(addprefix src/core/libraries/np/np_handler/,np_invitation_json.c)
 CORE_SOURCES_C += $(addprefix src/shadnet/,pb_wire.c shadnet_msg.c)
 CORE_SOURCES_C += $(addprefix src/video_core/host_shaders/,host_spirv.c)

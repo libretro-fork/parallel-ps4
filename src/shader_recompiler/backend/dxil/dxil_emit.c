@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "shader_recompiler/backend/dxil/dxil_emit.h"
+#include "shader_recompiler/backend/dxil/dxil_hull.h"
+#include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 
 /* The dx.op operations' numbers (DirectXShaderCompiler's DxilConstants.h) */
@@ -48,6 +50,8 @@
 #define OP_GEOMETRY_INSTANCE 100u
 #define OP_MAKE_DOUBLE 101u
 #define OP_SPLIT_DOUBLE 102u
+#define OP_DOMAIN_LOCATION 105u
+#define OP_POINT_ID 107u
 #define OP_PRIMITIVE_ID 108u
 #define OP_LANE_INDEX 111u
 #define OP_ANY_TRUE 113u
@@ -73,6 +77,7 @@
 #define EMIT_LAYER_ROW 31u
 #define EMIT_DISTANCES 8u /* of the two kinds together */
 #define EMIT_SAMPLERS DXIL_EMIT_SAMPLERS_MAX
+#define EMIT_PATCHES 30u /* fours of numbers for the whole patch */
 
 /* The dx.op functions, each declared the first time it is wanted */
 enum emit_function {
@@ -98,6 +103,8 @@ enum emit_function {
     EMIT_FN_COVERAGE,
     EMIT_FN_GEOMETRY_INSTANCE,
     EMIT_FN_PRIMITIVE_ID,
+    EMIT_FN_POINT_ID,
+    EMIT_FN_DOMAIN_LOCATION,
     EMIT_FN_UNARY_I32,
     EMIT_FN_UNARY_BITS,
     EMIT_FN_QUATERNARY_I32,
@@ -156,6 +163,21 @@ typedef struct emit_context {
      * components the block being written has set so far */
     dxil_value_t position[4];
     unsigned position_set;
+    /* A hull shader is given as two functions (dxil_hull.h): which of them each instruction and
+     * node is for, the one being written, the point the console's run is (a value), and where
+     * the end of the run goes on to in the patch's */
+    uint8_t* split_insts;
+    uint8_t* split_nodes;
+    unsigned function;
+    dxil_value_t point;
+    dxil_label_t run_end;
+    /* The control points' parameters are one element, as some are read or written at a number the
+     * shader works out: of the inputs, of the outputs */
+    int point_rows[2];
+    /* The places of the patch's numbers: a hull shader's levels are elements 0 and 1 */
+    uint8_t patch_of[EMIT_PATCHES];
+    uint8_t point_missing[32]; /* of each parameter of its points a hull shader writes */
+    uint32_t patches_used;
     int block_open; /* the block being written has no ending yet */
 } emit_context_t;
 
@@ -267,7 +289,7 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         "dx.op.groupId.i32", "dx.op.threadIdInGroup.i32",
         "dx.op.flattenedThreadIdInGroup.i32",
         "dx.op.sampleIndex.i32", "dx.op.coverage.i32", "dx.op.gsInstanceID.i32",
-        "dx.op.primitiveID.i32",
+        "dx.op.primitiveID.i32", "dx.op.outputControlPointID.i32", "dx.op.domainLocation.f32",
         "dx.op.unary.i32", "dx.op.unaryBits.i32", "dx.op.quaternary.i32", "dx.op.barrier",
         "dx.op.waveActiveBallot", "dx.op.waveAnyTrue", "dx.op.unary.f64",
         "dx.op.binary.f64", "dx.op.tertiary.f64", "dx.op.makeDouble.f64",
@@ -339,11 +361,17 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         result = ctx->ops.type_i32;
         count = 2;
         break;
+    case EMIT_FN_DOMAIN_LOCATION:
+        parameters[1] = ctx->ops.type_i8;
+        result = ctx->ops.type_float;
+        count = 2;
+        break;
     case EMIT_FN_FLATTENED_THREAD_ID:
     case EMIT_FN_SAMPLE_INDEX:
     case EMIT_FN_COVERAGE:
     case EMIT_FN_GEOMETRY_INSTANCE:
     case EMIT_FN_PRIMITIVE_ID:
+    case EMIT_FN_POINT_ID:
         result = ctx->ops.type_i32;
         count = 1;
         break;
@@ -1126,7 +1154,7 @@ static void emit_position_fill(emit_context_t* ctx) {
                                      ctx->distance_out[i] / 4u, 0, ctx->distance_out[i] % 4u, zero);
         }
     }
-    for (i = 0; i < 32 && ctx->program->stage == DXIL_SHADER_GEOMETRY; i++) {
+    for (i = 0; i < 32; i++) {
         for (component = 0; component < 4 && (ctx->program->extra_parameters >> i & 1u);
              component++) {
             dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
@@ -1211,15 +1239,15 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
     element->type = DXIL_SIGNATURE_FLOAT32;
     element->columns = 4;
     if (attribute >= DXIL_IR_ATTRIBUTE_PARAM0 && attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
-        (stage == DXIL_SHADER_VERTEX || stage == DXIL_SHADER_GEOMETRY ||
-         (stage == DXIL_SHADER_PIXEL && !output))) {
+        (stage != DXIL_SHADER_PIXEL || !output)) {
         element->name = "TEXCOORD";
         element->index = attribute - DXIL_IR_ATTRIBUTE_PARAM0;
         element->semantic = DXIL_SEMANTIC_ARBITRARY;
         element->row = (uint8_t)(attribute - DXIL_IR_ATTRIBUTE_PARAM0 + 1);
         /* Between stages it is interpolated, unless the pixel shader does that itself; a
          * vertex's own inputs are not */
-        if (stage == DXIL_SHADER_PIXEL || output) {
+        if (stage == DXIL_SHADER_PIXEL || stage == DXIL_SHADER_HULL ||
+            stage == DXIL_SHADER_DOMAIN || output) {
             element->interpolation =
                 (uint8_t)(stage == DXIL_SHADER_PIXEL && ctx->per_vertex
                               ? DXIL_INTERPOLATION_CONSTANT
@@ -1230,7 +1258,7 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
     if ((attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX ||
          attribute == DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX) &&
         (stage == DXIL_SHADER_GEOMETRY || (stage == DXIL_SHADER_PIXEL && !output) ||
-         (stage == DXIL_SHADER_VERTEX && output))) {
+         ((stage == DXIL_SHADER_VERTEX || stage == DXIL_SHADER_DOMAIN) && output))) {
         /* The layer the triangle is drawn to, and the viewport: written by a vertex or
          * geometry shader, read by a pixel shader (and by the geometry shader that is put
          * between the two, dxil_rect.h). The same register in all, the last, so that they meet
@@ -1276,7 +1304,8 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         element->no_register = 1;
         return 1;
     }
-    if ((stage == DXIL_SHADER_VERTEX && output && attribute == DXIL_IR_ATTRIBUTE_POSITION0) ||
+    if (((stage == DXIL_SHADER_VERTEX || stage == DXIL_SHADER_DOMAIN) && output &&
+         attribute == DXIL_IR_ATTRIBUTE_POSITION0) ||
         (stage == DXIL_SHADER_GEOMETRY && attribute == DXIL_IR_ATTRIBUTE_POSITION0)) {
         /* A geometry shader reads each vertex's and writes its own */
         element->name = "SV_Position";
@@ -1404,6 +1433,12 @@ static int emit_places(const dxil_signature_element_t* elements, unsigned count)
     return 1;
 }
 
+/* An instruction that changes memory in one step */
+static int emit_is_atomic(uint32_t opcode) {
+    return (opcode >= DXIL_IR_OP_BufferAtomicIAdd32 && opcode <= DXIL_IR_OP_BufferAtomicCmpSwap32) ||
+           (opcode >= DXIL_IR_OP_ImageAtomicIAdd32 && opcode <= DXIL_IR_OP_ImageAtomicCmpSwap32);
+}
+
 /* What of an attribute's numbers an instruction names: eight for the distances */
 static unsigned emit_attribute_size(unsigned attribute) {
     return attribute == DXIL_IR_ATTRIBUTE_CLIP_DISTANCE ||
@@ -1443,8 +1478,125 @@ static enum emit_function emit_number_function(enum dxil_shader_kind stage, unsi
             *op = OP_PRIMITIVE_ID;
             return EMIT_FN_PRIMITIVE_ID;
         }
+    } else if ((stage == DXIL_SHADER_HULL || stage == DXIL_SHADER_DOMAIN) &&
+               attribute == DXIL_IR_ATTRIBUTE_PRIMITIVE_ID) {
+        *op = OP_PRIMITIVE_ID;
+        return EMIT_FN_PRIMITIVE_ID;
     }
     return EMIT_FN_COUNT;
+}
+
+/* An attribute only a hull or a domain shader reads, and by an operation */
+static int emit_is_tessellation(enum dxil_shader_kind stage, unsigned attribute) {
+    return stage == DXIL_SHADER_HULL
+               ? attribute == DXIL_IR_ATTRIBUTE_INVOCATION_ID ||
+                     attribute == DXIL_IR_ATTRIBUTE_PACKED_HULL_INVOCATION ||
+                     attribute == DXIL_IR_ATTRIBUTE_PATCH_VERTICES ||
+                     attribute == DXIL_IR_ATTRIBUTE_PRIMITIVE_ID
+               : stage == DXIL_SHADER_DOMAIN && (attribute == DXIL_IR_ATTRIBUTE_TESS_POINT_U ||
+                                                 attribute == DXIL_IR_ATTRIBUTE_TESS_POINT_U + 1u ||
+                                                 attribute == DXIL_IR_ATTRIBUTE_PRIMITIVE_ID);
+}
+
+/* How many of a patch's levels are of edges, and of the inside, by what is divided */
+static unsigned emit_edge_levels(uint32_t domain) {
+    return domain == DXIL_IR_TESS_DOMAIN_ISOLINE ? 2u : domain == DXIL_IR_TESS_DOMAIN_QUAD ? 4u : 3u;
+}
+
+static unsigned emit_inside_levels(uint32_t domain) {
+    return domain == DXIL_IR_TESS_DOMAIN_ISOLINE ? 0u : domain == DXIL_IR_TESS_DOMAIN_QUAD ? 2u : 1u;
+}
+
+/* The parameters of control points a hull or domain shader reads and writes, and the numbers for
+ * the whole patch: which there are. @inst is one of the instructions for them. */
+static int emit_count_point(emit_context_t* ctx, uint32_t index) {
+    const dxil_ir_program_t* const program = ctx->program;
+    const dxil_ir_inst_t* const inst = &program->insts[index];
+    const dxil_ir_value_t* const args = program->args + inst->first_arg;
+    const int written = inst->opcode != DXIL_IR_OP_GetTessGenericAttribute;
+    const uint32_t parameters =
+        written ? program->tess_parameters_out : program->tess_parameters_in;
+    uint8_t* const used = written ? ctx->output_used : ctx->input_used;
+    unsigned attribute;
+    unsigned component;
+    if (inst->opcode == DXIL_IR_OP_SetPatch || inst->opcode == DXIL_IR_OP_GetPatch) {
+        const uint64_t number = args[0].payload;
+        if (args[0].type != DXIL_IR_TYPE_PATCH ||
+            number >= DXIL_IR_PATCH_COMPONENT_0 + EMIT_PATCHES * 4u) {
+            return 0;
+        }
+        if (number >= DXIL_IR_PATCH_COMPONENT_0) {
+            ctx->patches_used |= 1u << (number - DXIL_IR_PATCH_COMPONENT_0) / 4u;
+        }
+        return 1;
+    }
+    if (inst->arg_count != 3) {
+        return 0;
+    }
+    if (args[1].type != DXIL_IR_TYPE_U32) {
+        /* Any of them */
+        ctx->point_rows[written] = 1;
+        return parameters != 0;
+    }
+    if (!emit_small(&args[1], parameters, &attribute)) {
+        return 0;
+    }
+    /* Which of the four can be worked out too, when it is read */
+    used[DXIL_IR_ATTRIBUTE_PARAM0 + attribute] |=
+        (uint8_t)(emit_small(&args[2], 4, &component) ? 1u << component : 0xfu);
+    return 1;
+}
+
+/* The elements of a patch: how much its edges and its inside are divided, a row each, and then
+ * the fours of numbers. The two shaders have them in the same places. */
+static int emit_patch_signature(emit_context_t* ctx) {
+    const dxil_ir_program_t* const program = ctx->program;
+    dxil_signature_element_t* const patches = ctx->result->patches;
+    const uint8_t given = program->stage == DXIL_SHADER_HULL;
+    const unsigned edges = emit_edge_levels(program->tess_domain);
+    const unsigned inside = emit_inside_levels(program->tess_domain);
+    unsigned count = 0;
+    unsigned i;
+    memset(patches, 0, sizeof(ctx->result->patches));
+    memset(ctx->patch_of, EMIT_NO_ELEMENT, sizeof(ctx->patch_of));
+    for (i = 0; i < 2; i++) {
+        const unsigned levels = i == 0 ? edges : inside;
+        dxil_signature_element_t* const element = &patches[count];
+        if (levels == 0) {
+            continue;
+        }
+        element->name = i == 0 ? "SV_TessFactor" : "SV_InsideTessFactor";
+        element->semantic =
+            (uint8_t)(i == 0 ? DXIL_SEMANTIC_TESS_FACTOR : DXIL_SEMANTIC_INSIDE_TESS_FACTOR);
+        element->type = DXIL_SIGNATURE_FLOAT32;
+        element->columns = 1;
+        element->first_column = i == 0 ? 3 : 0;
+        element->row = (uint8_t)(i == 0 ? 0 : edges);
+        element->more_rows = (uint8_t)(levels - 1);
+        element->used = given;
+        count++;
+    }
+    for (i = 0; i < EMIT_PATCHES; i++) {
+        dxil_signature_element_t* const element = &patches[count];
+        if (!(ctx->patches_used >> i & 1u) ||
+            (!given && (program->absent_patches >> i & 1u))) {
+            continue;
+        }
+        if (edges + inside + i > 31) {
+            return 0;
+        }
+        element->name = "PATCH";
+        element->index = i;
+        element->semantic = DXIL_SEMANTIC_ARBITRARY;
+        element->type = DXIL_SIGNATURE_FLOAT32;
+        element->columns = 4;
+        element->row = (uint8_t)(edges + inside + i);
+        element->used = 0xf;
+        ctx->patch_of[i] = (uint8_t)count++;
+    }
+    ctx->result->shader.patches = patches;
+    ctx->result->shader.patch_count = count;
+    return 1;
 }
 
 /* The signatures, from what the program reads and writes: an element for each attribute, in
@@ -1473,7 +1625,11 @@ static int emit_signatures(emit_context_t* ctx) {
     ctx->per_vertex = 0;
     ctx->position_missing = 0;
     ctx->position_set = 0;
-    if ((program->stage == DXIL_SHADER_VERTEX || program->stage == DXIL_SHADER_GEOMETRY) &&
+    ctx->point_rows[0] = 0;
+    ctx->point_rows[1] = 0;
+    ctx->patches_used = 0;
+    if ((program->stage == DXIL_SHADER_VERTEX || program->stage == DXIL_SHADER_DOMAIN ||
+         program->stage == DXIL_SHADER_GEOMETRY) &&
         (program->position_changes & DXIL_IR_POSITION_WINDOW)) {
         if (program->position_buffer >= EMIT_BUFFERS) {
             return emit_refuse(ctx, program->inst_count);
@@ -1483,7 +1639,29 @@ static int emit_signatures(emit_context_t* ctx) {
     for (i = 0; i < program->inst_count; i++) {
         const dxil_ir_inst_t* const inst = &program->insts[i];
         const dxil_ir_value_t* const args = program->args + inst->first_arg;
+        if (ctx->split_insts) {
+            /* Only the patch's function has the points the others have given, and nothing reads
+             * the patch's numbers back. What changes memory in one step is not done twice. */
+            if ((inst->opcode == DXIL_IR_OP_ReadTcsGenericOuputAttribute &&
+                 (ctx->split_insts[i] & DXIL_HULL_POINT)) ||
+                inst->opcode == DXIL_IR_OP_GetPatch || emit_is_atomic(inst->opcode)) {
+                return emit_refuse(ctx, i);
+            }
+            if (ctx->split_insts[i] == 0) {
+                continue;
+            }
+        }
         switch (inst->opcode) {
+        case DXIL_IR_OP_GetTessGenericAttribute:
+        case DXIL_IR_OP_ReadTcsGenericOuputAttribute:
+        case DXIL_IR_OP_SetTcsGenericAttribute:
+        case DXIL_IR_OP_GetPatch:
+        case DXIL_IR_OP_SetPatch:
+            if ((program->stage != DXIL_SHADER_HULL && program->stage != DXIL_SHADER_DOMAIN) ||
+                !emit_count_point(ctx, i)) {
+                return emit_refuse(ctx, i);
+            }
+            break;
         case DXIL_IR_OP_GetAttribute:
         case DXIL_IR_OP_GetAttributeU32:
         case DXIL_IR_OP_GetAttributeU1:
@@ -1505,7 +1683,8 @@ static int emit_signatures(emit_context_t* ctx) {
                 }
                 break;
             }
-            if (emit_is_parameter_of(attribute, program->absent_parameters)) {
+            if (emit_is_parameter_of(attribute, program->absent_parameters) ||
+                emit_is_tessellation(program->stage, attribute)) {
                 break;
             }
             if (attribute != DXIL_IR_ATTRIBUTE_SAMPLE_INDEX &&
@@ -1794,11 +1973,18 @@ static int emit_signatures(emit_context_t* ctx) {
             ctx->comparers[i] = DXIL_NONE;
         }
     }
-    if (program->stage == DXIL_SHADER_GEOMETRY) {
-        for (i = 0; i < 32; i++) {
-            if (program->extra_parameters >> i & 1u) {
-                ctx->output_used[DXIL_IR_ATTRIBUTE_PARAM0 + i] |= 0xfu;
-            }
+    for (i = 0; i < 32; i++) {
+        if (program->extra_parameters >> i & 1u) {
+            ctx->output_used[DXIL_IR_ATTRIBUTE_PARAM0 + i] |= 0xfu;
+        }
+    }
+    if (program->stage == DXIL_SHADER_HULL) {
+        /* All its points have, for the domain shader may read any of it: what this one leaves is
+         * nought (emit_position_fill's list, but a component at a time) */
+        for (i = 0; i < program->tess_parameters_out; i++) {
+            ctx->point_missing[i] =
+                (uint8_t)(~(unsigned)ctx->output_used[DXIL_IR_ATTRIBUTE_PARAM0 + i] & 0xfu);
+            ctx->output_used[DXIL_IR_ATTRIBUTE_PARAM0 + i] = 0xf;
         }
     }
     /* Of the weights of a kind at the pixel, its centroid and the sample, the first the program
@@ -1818,13 +2004,33 @@ static int emit_signatures(emit_context_t* ctx) {
      * read here by that */
     if (program->stage != DXIL_SHADER_PIXEL) {
         const uint8_t* const used =
-            program->stage == DXIL_SHADER_VERTEX ? ctx->output_used : ctx->input_used;
+            program->stage == DXIL_SHADER_VERTEX || program->stage == DXIL_SHADER_DOMAIN
+                ? ctx->output_used
+                : ctx->input_used;
         if (used[DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX] | used[DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX]) {
             result->shader.features |= DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX;
         }
     }
     memset(ctx->distance_in, EMIT_NO_ELEMENT, sizeof(ctx->distance_in));
     memset(ctx->distance_out, EMIT_NO_ELEMENT, sizeof(ctx->distance_out));
+    /* Control points' parameters read or written at a number the shader works out: one element of
+     * all there are, that number its row */
+    for (i = 0; i < 2; i++) {
+        const uint32_t rows = i == 0 ? program->tess_parameters_in : program->tess_parameters_out;
+        dxil_signature_element_t* const element = i == 0 ? result->inputs : result->outputs;
+        if (!ctx->point_rows[i]) {
+            continue;
+        }
+        if (rows > 31 || !emit_element(ctx, DXIL_IR_ATTRIBUTE_PARAM0, (int)i, element)) {
+            return emit_refuse(ctx, program->inst_count);
+        }
+        element->more_rows = (uint8_t)(rows - 1);
+        element->used = 0xf;
+        memset((i == 0 ? ctx->input_used : ctx->output_used) + DXIL_IR_ATTRIBUTE_PARAM0, 0, 32);
+        (i == 0 ? ctx->input_of : ctx->output_of)[DXIL_IR_ATTRIBUTE_PARAM0] = 0;
+        inputs += i == 0;
+        outputs += i != 0;
+    }
     for (attribute = 0; attribute < EMIT_ATTRIBUTES; attribute++) {
         if (attribute == DXIL_IR_ATTRIBUTE_CULL_DISTANCE) {
             continue; /* with the clip distances */
@@ -1844,7 +2050,8 @@ static int emit_signatures(emit_context_t* ctx) {
                 return emit_refuse(ctx, program->inst_count);
             }
             if (used[1] != 0 &&
-                ((program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_GEOMETRY) ||
+                ((program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_DOMAIN &&
+                  program->stage != DXIL_SHADER_GEOMETRY) ||
                  (outputs = emit_distances(used[1], result->outputs, outputs,
                                            ctx->distance_out)) == 0)) {
                 result->refused_attribute = attribute;
@@ -1930,6 +2137,15 @@ static int emit_signatures(emit_context_t* ctx) {
                                        !ctx->output_used[DXIL_IR_ATTRIBUTE_DEPTH] &&
                                        !ctx->output_used[DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE];
     }
+    if ((program->stage == DXIL_SHADER_HULL || program->stage == DXIL_SHADER_DOMAIN) &&
+        !emit_patch_signature(ctx)) {
+        return emit_refuse(ctx, program->inst_count);
+    }
+    result->shader.tess_domain = program->tess_domain;
+    result->shader.tess_partitioning = program->tess_partitioning;
+    result->shader.tess_output = program->tess_output;
+    result->shader.tess_points_in = program->tess_points_in;
+    result->shader.tess_points_out = program->tess_points_out;
     result->shader.geometry_input = program->geometry_input;
     result->shader.geometry_output = program->geometry_output;
     result->shader.geometry_max_vertices = program->geometry_max_vertices;
@@ -1947,6 +2163,20 @@ static int emit_signatures(emit_context_t* ctx) {
     return 1;
 }
 
+/* Which of the resources each buffer, image and sampler is, as emit_signatures left it */
+static void emit_places_of_resources(emit_context_t* ctx) {
+    const dxil_validation_t* const shader = &ctx->result->shader;
+    unsigned i;
+    for (i = 0; i < shader->resource_count; i++) {
+        const dxil_resource_binding_t* const resource = &shader->resources[i];
+        if (resource->type == DXIL_RESOURCE_SAMPLER) {
+            (resource->space ? ctx->comparers : ctx->samplers)[resource->lower] = i;
+        } else {
+            (resource->space ? ctx->images : ctx->buffers)[resource->lower] = i;
+        }
+    }
+}
+
 /* The handles of the resources, in the function's first block, which every other follows */
 static dxil_value_t emit_handle(emit_context_t* ctx, uint32_t resource) {
     const dxil_validation_t* const shader = &ctx->result->shader;
@@ -1957,6 +2187,10 @@ static dxil_value_t emit_handle(emit_context_t* ctx, uint32_t resource) {
 
 static void emit_handles(emit_context_t* ctx) {
     unsigned i;
+    if (ctx->function == DXIL_HULL_PATCH) {
+        /* A function has handles of its own: which resource each is, from the places again */
+        emit_places_of_resources(ctx);
+    }
     for (i = 0; i < EMIT_BUFFERS; i++) {
         if (ctx->buffers[i] != DXIL_NONE) {
             ctx->buffers[i] = emit_handle(ctx, ctx->buffers[i]);
@@ -2167,7 +2401,26 @@ static int emit_given_apart(emit_context_t* ctx, const dxil_ir_inst_t* inst, uns
     unsigned op = 0;
     const enum emit_function function =
         emit_number_function(ctx->program->stage, attribute, &op);
-    if (function != EMIT_FN_COUNT) {
+    if (emit_is_tessellation(ctx->program->stage, attribute) &&
+        attribute != DXIL_IR_ATTRIBUTE_PRIMITIVE_ID) {
+        if (ctx->program->stage == DXIL_SHADER_DOMAIN) {
+            *out = emit_op(ctx, EMIT_FN_DOMAIN_LOCATION, OP_DOMAIN_LOCATION,
+                           dxil_const_int(m, ctx->ops.type_i8,
+                                          attribute - DXIL_IR_ATTRIBUTE_TESS_POINT_U),
+                           DXIL_NONE);
+        } else if (attribute == DXIL_IR_ATTRIBUTE_PATCH_VERTICES) {
+            *out = dxil_const_int(m, i32, ctx->program->tess_points_in);
+        } else if (attribute == DXIL_IR_ATTRIBUTE_INVOCATION_ID) {
+            *out = ctx->point;
+        } else {
+            /* The point's number is from bit 8 on; the patch's, below, is only to find its place
+             * in the console's memory by. A shader that runs once for all its points is the
+             * first whichever it hands on. */
+            *out = ctx->program->tess_one_thread
+                       ? dxil_const_int(m, i32, 0)
+                       : dxil_inst_binop(m, DXIL_SHL, ctx->point, dxil_const_int(m, i32, 8));
+        }
+    } else if (function != EMIT_FN_COUNT) {
         dxil_value_t operation = dxil_const_int(m, i32, op);
         *out = component == 0 ? dxil_inst_call(m, emit_function(ctx, function), &operation, 1)
                               : dxil_const_int(m, i32, 0);
@@ -2227,6 +2480,93 @@ static int emit_given_apart(emit_context_t* ctx, const dxil_ir_inst_t* inst, uns
         }
     }
     return 1;
+}
+
+/* A parameter of a control point, or a number for the whole patch: read into @out, or written */
+static int emit_point(emit_context_t* ctx, const dxil_ir_inst_t* inst, dxil_value_t* out) {
+    const dxil_ir_program_t* const program = ctx->program;
+    const dxil_ir_value_t* const args = program->args + inst->first_arg;
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    const int written = inst->opcode != DXIL_IR_OP_GetTessGenericAttribute;
+    dxil_value_t point;
+    dxil_value_t row;
+    unsigned element;
+    unsigned attribute = 0;
+    unsigned component;
+    if (inst->opcode == DXIL_IR_OP_GetPatch || inst->opcode == DXIL_IR_OP_SetPatch) {
+        const unsigned number = (unsigned)args[0].payload;
+        const unsigned edges = emit_edge_levels(program->tess_domain);
+        const int inside = number >= DXIL_IR_PATCH_LEVEL_INSIDE;
+        const dxil_value_t value =
+            inst->opcode == DXIL_IR_OP_SetPatch ? emit_operand(ctx, &args[1], 0) : DXIL_NONE;
+        if (inst->opcode == DXIL_IR_OP_SetPatch && value == DXIL_NONE) {
+            return 0;
+        }
+        if (number >= DXIL_IR_PATCH_COMPONENT_0) {
+            element = ctx->patch_of[(number - DXIL_IR_PATCH_COMPONENT_0) / 4u];
+            row = 0;
+            component = (number - DXIL_IR_PATCH_COMPONENT_0) % 4u;
+        } else {
+            element = inside ? 1 : 0;
+            row = inside ? number - DXIL_IR_PATCH_LEVEL_INSIDE : number;
+            component = 0;
+            if (row >= (inside ? emit_inside_levels(program->tess_domain) : edges)) {
+                element = EMIT_NO_ELEMENT; /* one this domain has not */
+            }
+        }
+        if (element != EMIT_NO_ELEMENT) {
+            out[0] = dxil_shader_patch_constant(m, &ctx->ops, element, row, component, value);
+        } else if (value == DXIL_NONE) {
+            out[0] = dxil_const_float(m, ctx->ops.type_float, 0);
+        }
+        return dxil_module_ok(m);
+    }
+    if (ctx->point_rows[written]) {
+        element = 0;
+        row = emit_operand(ctx, &args[1], 0);
+    } else {
+        if (!emit_small(&args[1], 32, &attribute)) {
+            return 0;
+        }
+        element = (written ? ctx->output_of : ctx->input_of)[DXIL_IR_ATTRIBUTE_PARAM0 + attribute];
+        row = dxil_const_int(m, i32, 0);
+    }
+    point = emit_operand(ctx, &args[0], 0); /* or what is written */
+    if (element == EMIT_NO_ELEMENT || row == DXIL_NONE || point == DXIL_NONE) {
+        return 0;
+    }
+    if (inst->opcode == DXIL_IR_OP_SetTcsGenericAttribute) {
+        if (!emit_small(&args[2], 4, &component)) {
+            return 0;
+        }
+        dxil_shader_store_output_at(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32, element, row, component,
+                                    point);
+        return dxil_module_ok(m);
+    }
+    if (args[0].type == DXIL_IR_TYPE_U32 &&
+        args[0].payload >= (written ? program->tess_points_out : program->tess_points_in)) {
+        /* A point the patch has not */
+        out[0] = dxil_const_float(m, ctx->ops.type_float, 0);
+    } else if (emit_small(&args[2], 4, &component)) {
+        out[0] = dxil_shader_load_point(m, &ctx->ops, written, element, row, component, point);
+    } else {
+        /* One of the four, which the shader works out */
+        const dxil_value_t which = emit_operand(ctx, &args[2], 0);
+        if (which == DXIL_NONE) {
+            return 0;
+        }
+        out[0] = dxil_shader_load_point(m, &ctx->ops, written, element, row, 0, point);
+        for (component = 1; component < 4; component++) {
+            const dxil_value_t is_this =
+                dxil_inst_compare(m, DXIL_ICMP_EQ, which, dxil_const_int(m, i32, component));
+            out[0] = dxil_inst_select(
+                m, is_this,
+                dxil_shader_load_point(m, &ctx->ops, written, element, row, component, point),
+                out[0]);
+        }
+    }
+    return out[0] != DXIL_NONE;
 }
 
 /* One instruction. Its components' values go into ctx->values. */
@@ -2478,6 +2818,14 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
                                  ctx->result->outputs[ctx->output_of[attribute]].type,
                                  ctx->output_of[attribute], 0, component, a);
         return 1;
+
+    /* A hull or domain shader's control points, and what is for the whole patch */
+    case DXIL_IR_OP_GetTessGenericAttribute:
+    case DXIL_IR_OP_ReadTcsGenericOuputAttribute:
+    case DXIL_IR_OP_SetTcsGenericAttribute:
+    case DXIL_IR_OP_GetPatch:
+    case DXIL_IR_OP_SetPatch:
+        return emit_point(ctx, inst, out) || emit_refuse(ctx, index);
 
     /* A geometry shader's: the outputs as they stand are a vertex, and a strip is ended */
     case DXIL_IR_OP_EmitVertex:
@@ -4024,7 +4372,8 @@ static int emit_phis(emit_context_t* ctx) {
         const unsigned components = emit_components(inst->type);
         unsigned way;
         unsigned i;
-        if (inst->opcode != DXIL_IR_OP_Phi) {
+        if (inst->opcode != DXIL_IR_OP_Phi ||
+            (ctx->split_insts && !(ctx->split_insts[index] & ctx->function))) {
             continue;
         }
         for (way = 0; way < inst->arg_count / 2u; way++) {
@@ -4069,61 +4418,329 @@ void dxil_emit_limits(const dxil_ir_program_t* program, dxil_limits_t* limits) {
     /* An instruction of the program is a handful of DXIL's at most (four components, each
      * a call with its operands), and its constants are its operands' */
     const uint32_t extra = emit_extra(program);
+    /* and a hull shader is written twice, with what fills its outputs */
+    const uint32_t twice = program->stage == DXIL_SHADER_HULL ? 2u : 1u;
+    const uint32_t tessellated =
+        program->stage == DXIL_SHADER_HULL || program->stage == DXIL_SHADER_DOMAIN ? 1u : 0u;
     limits->types = 96;
     limits->type_members = 256;
     limits->functions = 80;
-    limits->constants = program->inst_count * 4 + program->arg_count + 256 + extra;
+    limits->constants = (program->inst_count * 4 + program->arg_count + extra) * twice + 256 +
+                        tessellated * DXIL_STATE_WORDS_MAX;
     limits->metadata = 1024;
     limits->metadata_operands = 4096;
     limits->named = 16;
-    limits->instructions = program->inst_count * 8 + 256 + extra;
-    limits->operands = program->inst_count * 40 + program->arg_count * 8 + 2048 + extra * 5;
-    limits->labels = program->block_count + 16;
+    limits->instructions = (program->inst_count * 8 + extra) * twice + 256 + tessellated * 512;
+    limits->operands = (program->inst_count * 40 + program->arg_count * 8 + extra * 5) * twice + 2048 +
+                       tessellated * 4096;
+    limits->labels = program->block_count * twice + 16;
     limits->text = 4096;
 }
 
 size_t dxil_emit_container_room(const dxil_ir_program_t* program) {
-    return (size_t)program->inst_count * 256 + 65536 + (size_t)emit_extra(program) * 16;
+    return ((size_t)program->inst_count * 256 + (size_t)emit_extra(program) * 16) *
+               (program->stage == DXIL_SHADER_HULL ? 2u : 1u) +
+           65536;
+}
+
+/* A hull shader's: which function each instruction and node is for, and dxil_hull.h's own; a hull
+ * and a domain shader's dependencies */
+static size_t emit_scratch_split(const dxil_ir_program_t* program) {
+    const size_t split = program->stage == DXIL_SHADER_HULL
+                             ? dxil_hull_scratch_size(program) + program->inst_count +
+                                   program->node_count
+                             : 0;
+    return program->stage == DXIL_SHADER_HULL || program->stage == DXIL_SHADER_DOMAIN
+               ? DXIL_STATE_WORDS_MAX * sizeof(uint32_t) + split
+               : 0;
 }
 
 size_t dxil_emit_scratch_size(const dxil_ir_program_t* program) {
     return (size_t)program->inst_count * 4 * sizeof(dxil_value_t) +
-           (size_t)program->block_count * sizeof(dxil_label_t);
+           (size_t)program->block_count * sizeof(dxil_label_t) + emit_scratch_split(program);
+}
+
+/* Whether what is said of the stage is something Direct3D has */
+static int emit_stage_valid(const dxil_ir_program_t* program) {
+    const uint32_t* const group = program->group_size;
+    switch (program->stage) {
+    case DXIL_SHADER_VERTEX:
+    case DXIL_SHADER_PIXEL:
+        return 1;
+    case DXIL_SHADER_GEOMETRY:
+        /* It is given and gives one of the primitives DXIL has, a vertex at least and no more
+         * than Direct3D's 1024, and is run once at least */
+        return (program->geometry_input == DXIL_IR_GEOMETRY_INPUT_POINT ||
+                program->geometry_input == DXIL_IR_GEOMETRY_INPUT_LINE ||
+                program->geometry_input == DXIL_IR_GEOMETRY_INPUT_TRIANGLE ||
+                program->geometry_input == DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY ||
+                program->geometry_input == DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY) &&
+               (program->geometry_output == DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST ||
+                program->geometry_output == DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP ||
+                program->geometry_output == DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP) &&
+               program->geometry_max_vertices >= 1 && program->geometry_max_vertices <= 1024 &&
+               program->geometry_instances >= 1 && program->geometry_instances <= 32;
+    case DXIL_SHADER_HULL:
+        if (program->tess_points_out < 1 || program->tess_points_out > DXIL_HULL_POINTS_MAX ||
+            program->tess_partitioning < DXIL_IR_TESS_PARTITIONING_INTEGER ||
+            program->tess_partitioning > DXIL_IR_TESS_PARTITIONING_EVEN ||
+            program->tess_output < DXIL_IR_TESS_OUTPUT_POINT ||
+            program->tess_output > DXIL_IR_TESS_OUTPUT_TRIANGLE_CCW ||
+            /* Lines are what a line is divided into, triangles what the others are; points any */
+            (program->tess_output != DXIL_IR_TESS_OUTPUT_POINT &&
+             (program->tess_output == DXIL_IR_TESS_OUTPUT_LINE) !=
+                 (program->tess_domain == DXIL_IR_TESS_DOMAIN_ISOLINE)) ||
+            program->tess_parameters_out > 31) {
+            return 0;
+        }
+        /* (and what they have in common) */
+        return program->tess_points_in >= 1 && program->tess_points_in <= DXIL_HULL_POINTS_MAX &&
+               program->tess_domain >= DXIL_IR_TESS_DOMAIN_ISOLINE &&
+               program->tess_domain <= DXIL_IR_TESS_DOMAIN_QUAD &&
+               program->tess_parameters_in <= 31;
+    case DXIL_SHADER_DOMAIN:
+        return program->tess_points_in >= 1 && program->tess_points_in <= DXIL_HULL_POINTS_MAX &&
+               program->tess_domain >= DXIL_IR_TESS_DOMAIN_ISOLINE &&
+               program->tess_domain <= DXIL_IR_TESS_DOMAIN_QUAD &&
+               program->tess_parameters_in <= 31;
+    case DXIL_SHADER_COMPUTE:
+        /* A group of threads is at least one each way, and no more than Direct3D runs: 1024 by
+         * 1024 by 64, 1024 in all */
+        return group[0] >= 1 && group[1] >= 1 && group[2] >= 1 && group[0] <= 1024 &&
+               group[1] <= 1024 && group[2] <= 64 && group[0] * group[1] * group[2] <= 1024;
+    default:
+        return 0;
+    }
+}
+
+/* What a hull shader's two functions begin with: every output it may leave unsaid, nought */
+static void emit_hull_fill(emit_context_t* ctx) {
+    const dxil_ir_program_t* const program = ctx->program;
+    const dxil_value_t zero = dxil_const_float(ctx->module, ctx->ops.type_float, 0);
+    unsigned component;
+    unsigned row;
+    unsigned i;
+    if (ctx->function == DXIL_HULL_POINT) {
+        for (i = 0; i < program->tess_parameters_out; i++) {
+            const int rows = ctx->point_rows[1];
+            for (component = 0; component < 4; component++) {
+                if (rows || (ctx->point_missing[i] >> component & 1u)) {
+                    dxil_shader_store_output(
+                        ctx->module, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                        rows ? 0 : ctx->output_of[DXIL_IR_ATTRIBUTE_PARAM0 + i], rows ? i : 0,
+                        component, zero);
+                }
+            }
+        }
+        return;
+    }
+    for (i = 0; i < ctx->result->shader.patch_count; i++) {
+        const dxil_signature_element_t* const element = &ctx->result->patches[i];
+        for (row = 0; row <= element->more_rows; row++) {
+            for (component = 0; component < element->columns; component++) {
+                dxil_shader_patch_constant(ctx->module, &ctx->ops, i, row, component, zero);
+            }
+        }
+    }
+}
+
+/* A condition's value. One of a hull shader that this function has no use for: a branch is not
+ * taken, and a loop is left at once. */
+static dxil_value_t emit_condition(emit_context_t* ctx, uint32_t index) {
+    const dxil_ir_node_t* const node = &ctx->program->nodes[index];
+    if (ctx->split_nodes && !(ctx->split_nodes[index] & ctx->function)) {
+        return dxil_const_int(ctx->module, ctx->type_i1, node->type == DXIL_IR_NODE_BREAK ? 1 : 0);
+    }
+    return emit_operand(ctx, &node->condition, 0);
+}
+
+/* The program's nodes, in the block that is open, into the function begun. Its ways out return,
+ * or go to ctx->run_end if there is one. */
+static int emit_nodes(emit_context_t* ctx) {
+    const dxil_ir_program_t* const program = ctx->program;
+    dxil_module_t* const module = ctx->module;
+    uint32_t n;
+    uint32_t i;
+    ctx->block_open = 1;
+    for (n = 0; n < program->node_count; n++) {
+        const dxil_ir_node_t* const node = &program->nodes[n];
+        dxil_value_t condition = DXIL_NONE;
+        if (node->block >= program->block_count || node->merge >= program->block_count ||
+            node->other >= program->block_count) {
+            return emit_refuse(ctx, program->inst_count);
+        }
+        if (node->type == DXIL_IR_NODE_IF || node->type == DXIL_IR_NODE_REPEAT ||
+            node->type == DXIL_IR_NODE_BREAK) {
+            condition = emit_condition(ctx, n);
+            if (condition == DXIL_NONE || !ctx->block_open) {
+                return emit_refuse(ctx, program->inst_count);
+            }
+        }
+        switch (node->type) {
+        case DXIL_IR_NODE_BLOCK: {
+            const dxil_ir_block_t* const block = &program->blocks[node->block];
+            if (ctx->block_open) {
+                dxil_inst_branch(module, ctx->labels[node->block]);
+            }
+            dxil_label_place(module, ctx->labels[node->block]);
+            ctx->block_open = 1;
+            if (block->first_inst > program->inst_count ||
+                block->inst_count > program->inst_count - block->first_inst) {
+                return emit_refuse(ctx, program->inst_count);
+            }
+            for (i = 0; i < block->inst_count; i++) {
+                const dxil_ir_inst_t* const inst = &program->insts[block->first_inst + i];
+                if (ctx->split_insts &&
+                    !(ctx->split_insts[block->first_inst + i] & ctx->function)) {
+                    continue;
+                }
+                if (inst->first_arg > program->arg_count ||
+                    inst->arg_count > program->arg_count - inst->first_arg ||
+                    !emit_inst(ctx, block->first_inst + i)) {
+                    if (ctx->result->refused_opcode == DXIL_IR_OP_COUNT) {
+                        emit_refuse(ctx, block->first_inst + i);
+                    }
+                    return 0;
+                }
+            }
+            if (ctx->position_set != 0) {
+                /* A position set in parts, some of them in another block */
+                return emit_refuse(ctx, program->inst_count);
+            }
+            break;
+        }
+        case DXIL_IR_NODE_IF:
+            dxil_inst_branch_if(module, condition, ctx->labels[node->block],
+                                ctx->labels[node->merge]);
+            ctx->block_open = 0;
+            break;
+        case DXIL_IR_NODE_END_IF:
+            if (ctx->block_open) {
+                dxil_inst_branch(module, ctx->labels[node->merge]);
+                ctx->block_open = 0;
+            }
+            break;
+        case DXIL_IR_NODE_LOOP:
+            if (!ctx->block_open) {
+                return emit_refuse(ctx, program->inst_count);
+            }
+            dxil_inst_branch(module, ctx->labels[node->block]);
+            ctx->block_open = 0;
+            break;
+        case DXIL_IR_NODE_REPEAT:
+            dxil_inst_branch_if(module, condition, ctx->labels[node->block],
+                                ctx->labels[node->merge]);
+            ctx->block_open = 0;
+            break;
+        case DXIL_IR_NODE_BREAK:
+            dxil_inst_branch_if(module, condition, ctx->labels[node->merge],
+                                ctx->labels[node->other]);
+            ctx->block_open = 0;
+            break;
+        case DXIL_IR_NODE_RETURN:
+        case DXIL_IR_NODE_UNREACHABLE:
+            /* (DXIL has nothing that says the second: the function ends there as anywhere) */
+            if (!ctx->block_open) {
+                return emit_refuse(ctx, program->inst_count);
+            }
+            if (ctx->run_end != DXIL_NONE) {
+                dxil_inst_branch(module, ctx->run_end);
+            } else {
+                dxil_inst_ret(module, DXIL_NONE);
+            }
+            ctx->block_open = 0;
+            break;
+        default:
+            return emit_refuse(ctx, program->inst_count);
+        }
+    }
+    return !ctx->block_open && emit_phis(ctx);
+}
+
+/* A function's body: the handles of the resources in its first block, and the program's own
+ * after it */
+static void emit_begin(emit_context_t* ctx, dxil_value_t function) {
+    uint32_t i;
+    dxil_body_begin(ctx->module, function);
+    for (i = 0; i < ctx->program->block_count; i++) {
+        ctx->labels[i] = dxil_label(ctx->module);
+    }
+    for (i = 0; i < ctx->program->inst_count * 4; i++) {
+        ctx->values[i] = DXIL_NONE;
+    }
+    emit_handles(ctx);
+}
+
+/* A hull shader's function for the whole patch: the runs of the console's that write anything for
+ * it, one after another, as the last to write a number is the one that counts. Nearly always
+ * that is one run, and no loop. */
+static int emit_patch_function(emit_context_t* ctx, dxil_value_t function, uint32_t writers) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    uint32_t first = 0;
+    uint32_t end = DXIL_HULL_POINTS_MAX;
+    ctx->function = DXIL_HULL_PATCH;
+    emit_begin(ctx, function);
+    emit_hull_fill(ctx);
+    if (writers == 0) {
+        dxil_inst_ret(m, DXIL_NONE);
+        dxil_body_end(m);
+        return dxil_module_ok(m);
+    }
+    while (!(writers >> first & 1u)) {
+        first++;
+    }
+    while (!(writers >> (end - 1) & 1u)) {
+        end--;
+    }
+    if (end - first == 1) {
+        ctx->point = dxil_const_int(m, i32, first);
+        if (!emit_nodes(ctx)) {
+            return 0;
+        }
+    } else {
+        const dxil_label_t before = dxil_label(m);
+        const dxil_label_t head = dxil_label(m);
+        const dxil_label_t after = dxil_label(m);
+        dxil_value_t next;
+        ctx->run_end = dxil_label(m);
+        dxil_inst_branch(m, before);
+        dxil_label_place(m, before);
+        dxil_inst_branch(m, head);
+        dxil_label_place(m, head);
+        ctx->point = dxil_inst_phi(m, i32, 2);
+        if (!emit_nodes(ctx)) {
+            return 0;
+        }
+        dxil_label_place(m, ctx->run_end);
+        next = dxil_inst_binop(m, DXIL_ADD, ctx->point, dxil_const_int(m, i32, 1));
+        dxil_phi_set(m, ctx->point, 0, dxil_const_int(m, i32, first), before);
+        dxil_phi_set(m, ctx->point, 1, next, ctx->run_end);
+        dxil_inst_branch_if(
+            m, dxil_inst_compare(m, DXIL_ICMP_ULT, next, dxil_const_int(m, i32, end)), head, after);
+        dxil_label_place(m, after);
+        dxil_inst_ret(m, DXIL_NONE);
+    }
+    dxil_body_end(m);
+    return dxil_module_ok(m);
 }
 
 int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scratch,
               size_t scratch_size, dxil_emit_result_t* result) {
+    const int is_hull = program->stage == DXIL_SHADER_HULL;
     emit_context_t ctx;
+    dxil_type_t type;
     dxil_value_t entry;
-    uint32_t n;
+    dxil_value_t patch_entry = DXIL_NONE;
+    uint32_t* state_words;
+    uint32_t writers = 0;
     uint32_t i;
+    int written;
     result->refused_inst = program->inst_count;
     result->refused_opcode = DXIL_IR_OP_COUNT;
     result->refused_attribute = DXIL_EMIT_NO_ATTRIBUTE;
     result->refused_attribute_output = 0;
-    if (!scratch || scratch_size < dxil_emit_scratch_size(program) ||
-        (program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_PIXEL &&
-         program->stage != DXIL_SHADER_COMPUTE && program->stage != DXIL_SHADER_GEOMETRY) ||
-        /* A geometry shader is given and gives one of the primitives DXIL has, a vertex at
-         * least and no more than Direct3D's 1024, and is run once at least */
-        (program->stage == DXIL_SHADER_GEOMETRY &&
-         ((program->geometry_input != DXIL_IR_GEOMETRY_INPUT_POINT &&
-           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_LINE &&
-           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_TRIANGLE &&
-           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_LINE_ADJACENCY &&
-           program->geometry_input != DXIL_IR_GEOMETRY_INPUT_TRIANGLE_ADJACENCY) ||
-          (program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST &&
-           program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP &&
-           program->geometry_output != DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP) ||
-          program->geometry_max_vertices == 0 || program->geometry_max_vertices > 1024 ||
-          program->geometry_instances == 0 || program->geometry_instances > 32)) ||
-        /* A group of compute threads is at least one each way, and no more than Direct3D
-         * runs: 1024 by 1024 by 64, 1024 in all */
-        (program->stage == DXIL_SHADER_COMPUTE &&
-         (program->group_size[0] == 0 || program->group_size[1] == 0 ||
-          program->group_size[2] == 0 || program->group_size[0] > 1024 ||
-          program->group_size[1] > 1024 || program->group_size[2] > 64 ||
-          program->group_size[0] * program->group_size[1] * program->group_size[2] > 1024))) {
+    if (!scratch || scratch_size < dxil_emit_scratch_size(program) || !emit_stage_valid(program)) {
         return 0;
     }
     ctx.program = program;
@@ -4131,8 +4748,24 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
     ctx.result = result;
     ctx.values = (dxil_value_t*)scratch;
     ctx.labels = (dxil_label_t*)(ctx.values + (size_t)program->inst_count * 4);
-    for (i = 0; i < program->inst_count * 4; i++) {
-        ctx.values[i] = DXIL_NONE;
+    state_words = (uint32_t*)(ctx.labels + program->block_count);
+    ctx.split_insts = NULL;
+    ctx.split_nodes = NULL;
+    ctx.function = 0;
+    ctx.point = DXIL_NONE;
+    ctx.run_end = DXIL_NONE;
+    if (is_hull) {
+        void* const working = state_words + DXIL_STATE_WORDS_MAX;
+        ctx.split_insts = (uint8_t*)working + dxil_hull_scratch_size(program);
+        ctx.split_nodes = ctx.split_insts + program->inst_count;
+        ctx.function = DXIL_HULL_POINT;
+        if (!dxil_ir_file_check(program) ||
+            !dxil_hull_split(program, ctx.split_insts, ctx.split_nodes, working)) {
+            return 0;
+        }
+        writers = dxil_hull_writers(program, ctx.split_insts,
+                                    program->tess_one_thread ? 1 : program->tess_points_out,
+                                    working);
     }
     for (i = 0; i < EMIT_FN_COUNT; i++) {
         ctx.functions[i] = DXIL_NONE;
@@ -4151,110 +4784,31 @@ int dxil_emit(const dxil_ir_program_t* program, dxil_module_t* module, void* scr
             module, "shared_memory",
             dxil_type_array(module, ctx.ops.type_i32, (program->shared_memory_size + 3) / 4));
     }
-    entry = dxil_function(module, "main",
-                          dxil_type_function(module, ctx.ops.type_void, NULL, 0), 1);
-    dxil_body_begin(module, entry);
-    for (i = 0; i < program->block_count; i++) {
-        ctx.labels[i] = dxil_label(module);
+    type = dxil_type_function(module, ctx.ops.type_void, NULL, 0);
+    entry = dxil_function(module, "main", type, 1);
+    if (is_hull) {
+        patch_entry = dxil_function(module, "patch", type, 1);
     }
-    /* The function's first block is open, and holds the resources' handles: the program's
-     * first block follows it */
-    emit_handles(&ctx);
-    emit_position_fill(&ctx);
-    ctx.block_open = 1;
-    for (n = 0; n < program->node_count; n++) {
-        const dxil_ir_node_t* const node = &program->nodes[n];
-        dxil_value_t condition = DXIL_NONE;
-        if (node->block >= program->block_count || node->merge >= program->block_count ||
-            node->other >= program->block_count) {
-            return emit_refuse(&ctx, program->inst_count);
-        }
-        if (node->type == DXIL_IR_NODE_IF || node->type == DXIL_IR_NODE_REPEAT ||
-            node->type == DXIL_IR_NODE_BREAK) {
-            condition = emit_operand(&ctx, &node->condition, 0);
-            if (condition == DXIL_NONE || !ctx.block_open) {
-                return emit_refuse(&ctx, program->inst_count);
-            }
-        }
-        switch (node->type) {
-        case DXIL_IR_NODE_BLOCK: {
-            const dxil_ir_block_t* const block = &program->blocks[node->block];
-            if (ctx.block_open) {
-                dxil_inst_branch(module, ctx.labels[node->block]);
-            }
-            dxil_label_place(module, ctx.labels[node->block]);
-            ctx.block_open = 1;
-            if (block->first_inst > program->inst_count ||
-                block->inst_count > program->inst_count - block->first_inst) {
-                return emit_refuse(&ctx, program->inst_count);
-            }
-            for (i = 0; i < block->inst_count; i++) {
-                const dxil_ir_inst_t* const inst = &program->insts[block->first_inst + i];
-                if (inst->first_arg > program->arg_count ||
-                    inst->arg_count > program->arg_count - inst->first_arg ||
-                    !emit_inst(&ctx, block->first_inst + i)) {
-                    if (result->refused_opcode == DXIL_IR_OP_COUNT) {
-                        emit_refuse(&ctx, block->first_inst + i);
-                    }
-                    return 0;
-                }
-            }
-            if (ctx.position_set != 0) {
-                /* A position set in parts, some of them in another block */
-                return emit_refuse(&ctx, program->inst_count);
-            }
-            break;
-        }
-        case DXIL_IR_NODE_IF:
-            dxil_inst_branch_if(module, condition, ctx.labels[node->block],
-                                ctx.labels[node->merge]);
-            ctx.block_open = 0;
-            break;
-        case DXIL_IR_NODE_END_IF:
-            if (ctx.block_open) {
-                dxil_inst_branch(module, ctx.labels[node->merge]);
-                ctx.block_open = 0;
-            }
-            break;
-        case DXIL_IR_NODE_LOOP:
-            if (!ctx.block_open) {
-                return emit_refuse(&ctx, program->inst_count);
-            }
-            dxil_inst_branch(module, ctx.labels[node->block]);
-            ctx.block_open = 0;
-            break;
-        case DXIL_IR_NODE_REPEAT:
-            dxil_inst_branch_if(module, condition, ctx.labels[node->block],
-                                ctx.labels[node->merge]);
-            ctx.block_open = 0;
-            break;
-        case DXIL_IR_NODE_BREAK:
-            dxil_inst_branch_if(module, condition, ctx.labels[node->merge],
-                                ctx.labels[node->other]);
-            ctx.block_open = 0;
-            break;
-        case DXIL_IR_NODE_RETURN:
-            if (!ctx.block_open) {
-                return emit_refuse(&ctx, program->inst_count);
-            }
-            dxil_inst_ret(module, DXIL_NONE);
-            ctx.block_open = 0;
-            break;
-        case DXIL_IR_NODE_UNREACHABLE:
-            if (!ctx.block_open) {
-                return emit_refuse(&ctx, program->inst_count);
-            }
-            /* DXIL has nothing that says so: the function ends here as anywhere */
-            dxil_inst_ret(module, DXIL_NONE);
-            ctx.block_open = 0;
-            break;
-        default:
-            return emit_refuse(&ctx, program->inst_count);
-        }
+    emit_begin(&ctx, entry);
+    if (is_hull) {
+        /* The number of the point given on, wherever the program asks for it */
+        dxil_value_t operation = dxil_const_int(module, ctx.ops.type_i32, OP_POINT_ID);
+        ctx.point = dxil_inst_call(module, emit_function(&ctx, EMIT_FN_POINT_ID), &operation, 1);
+        emit_hull_fill(&ctx);
+    } else {
+        emit_position_fill(&ctx);
     }
-    if (ctx.block_open || !emit_phis(&ctx)) {
+    if (!emit_nodes(&ctx)) {
         return 0;
     }
     dxil_body_end(module);
-    return dxil_shader_metadata(module, entry, &result->shader);
+    if (is_hull && !emit_patch_function(&ctx, patch_entry, writers)) {
+        return 0;
+    }
+    if (is_hull || program->stage == DXIL_SHADER_DOMAIN) {
+        result->shader.state_words = state_words;
+    }
+    written = dxil_shader_metadata(module, entry, patch_entry, &result->shader);
+    result->shader.state_words = NULL; /* (the working memory is the caller's again) */
+    return written;
 }

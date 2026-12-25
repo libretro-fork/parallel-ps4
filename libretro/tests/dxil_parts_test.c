@@ -255,8 +255,48 @@ int main(void) {
           "pixel: the resource");
     check(word_at(out, 84) == 4 && word_at(out, 88) == 0, "pixel: an empty string table");
     check(out[115] == DXIL_SEMANTIC_TARGET, "pixel: the target");
-    v.kind = DXIL_SHADER_HULL;
-    check(dxil_validation_write(out, sizeof(out), &v) == 0, "a stage not written yet is refused");
+    v.kind = (enum dxil_shader_kind)6;
+    check(dxil_validation_write(out, sizeof(out), &v) == 0, "a stage there is none of is refused");
+    {
+        /* A hull shader's outputs for a triangle: three edges below each other in the last
+         * column, the inside, and four numbers. Each row is an element of its own in the
+         * signature part, with the next index, and one element in the validation data. */
+        dxil_signature_element_t patches[3];
+        patches[0] = element("SV_TessFactor", 0, DXIL_SEMANTIC_TESS_FACTOR, 0, 1, 1, 0);
+        patches[0].first_column = 3;
+        patches[0].more_rows = 2;
+        patches[1] = element("SV_InsideTessFactor", 0, DXIL_SEMANTIC_INSIDE_TESS_FACTOR, 3, 1, 1, 0);
+        patches[2] = element("PATCH", 1, DXIL_SEMANTIC_ARBITRARY, 5, 4, 0xf, 0);
+        size = dxil_patch_signature_write(out, sizeof(out), patches, 3, 1, 2);
+        /* 8, five of 32, 14 + 20 + 6 of names */
+        check(size == 208 && word_at(out, 0) == 5, "patch: five rows");
+        check(word_at(out, 8 + 32 + 8) == 1 && word_at(out, 8 + 32 + 12) == 13 &&
+                  word_at(out, 8 + 32 + 20) == 1 && out[8 + 32 + 24] == 8 &&
+                  out[8 + 32 + 25] == 7 && word_at(out, 8 + 32 + 4) == word_at(out, 8 + 4),
+              "patch: the second edge");
+        check(word_at(out, 8 + 96 + 12) == 14 && word_at(out, 8 + 96 + 20) == 3 &&
+                  word_at(out, 8 + 128 + 8) == 1 && word_at(out, 8 + 128 + 20) == 5,
+              "patch: the inside, and the numbers");
+        v.kind = DXIL_SHADER_HULL;
+        v.patches = patches;
+        v.patch_count = 3;
+        v.tess_domain = 2;
+        v.tess_output = 3;
+        v.tess_points_in = 3;
+        v.tess_points_out = 4;
+        size = dxil_validation_write(out, sizeof(out), &v);
+        /* The points, what is divided and into what; the registers and elements of the patch */
+        check(size != 0 && word_at(out, 4) == 3 && word_at(out, 8) == 4 && word_at(out, 12) == 2 &&
+                  word_at(out, 16) == 3 && out[28] == DXIL_SHADER_HULL && out[30] == 6 &&
+                  out[34] == 3,
+              "hull: what the validation data says of the patch");
+        v.kind = DXIL_SHADER_DOMAIN;
+        size = dxil_validation_write(out, sizeof(out), &v);
+        check(size != 0 && word_at(out, 4) == 3 && out[8] == 0 && word_at(out, 12) == 2,
+              "domain: the points, no position, what is divided");
+        v.patches = NULL;
+        v.patch_count = 0;
+    }
     /* A geometry shader: its primitives at the start of the runtime info, the most
      * vertices after the stage */
     v.kind = DXIL_SHADER_GEOMETRY;
