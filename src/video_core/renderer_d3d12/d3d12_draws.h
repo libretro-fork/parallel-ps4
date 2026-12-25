@@ -281,6 +281,16 @@ typedef struct d3d12_draws {
     uint16_t show_format;
     d3d12_passes_t passes;
     uint32_t sample_counts; /* those the device has, a bit for each power of two */
+    /* A colour target that is none, for the gaps between a draw's */
+    uint32_t no_target_view;
+    /* The device refused a list: until frame @apart_until each draw has a batch of its own, so
+     * that the one it is about is found, and is all that is lost */
+    int is_apart;
+    uint32_t apart_until;
+    uint32_t refused_seen; /* of commands.refused_lists */
+    int told_lost;
+    uint32_t trouble_count;
+    char trouble[192]; /* to be said (d3d12_draws_trouble); empty: nothing */
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
     uint32_t dispatch_results[D3D12_DRAW_RESULTS];
@@ -303,6 +313,10 @@ void d3d12_draws_destroy(d3d12_draws_t* draws);
  * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which
  * stay while a pipeline may be made of them. */
 int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
+
+/* What went wrong on the device since the last asked and is to be said, into @text: a draw it
+ * refused, or that it is lost, and where. Returns 0 for nothing. */
+int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size);
 
 /* A dispatch, the same */
 int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch);

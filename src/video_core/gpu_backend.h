@@ -335,6 +335,9 @@ typedef struct gpu_d3d12_host {
      * could be, and those the driver compiled nothing for. */
     const struct d3d12_kept_host* (*keeps_pipelines)(void);
     void (*pipelines_ready)(uint32_t records, uint32_t made, uint32_t from_driver);
+    /* Something is wrong on the device, said a few times at most: what, and with which draw.
+     * Either thread. NULL: nobody is told. */
+    void (*trouble)(const char* text);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

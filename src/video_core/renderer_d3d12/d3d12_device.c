@@ -38,6 +38,7 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS options;
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1;
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3;
+    uint32_t format;
     memset(&device->caps, 0, sizeof(device->caps));
 
     /* The highest shader model the device takes, asked from 6.2 down: a device says no to
@@ -67,6 +68,16 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
     if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS3,
                                                    &options3, sizeof(options3)))) {
         device->caps.barycentrics = options3.BarycentricsSupported != 0;
+    }
+    for (format = 1; format < D3D12_DEVICE_FORMATS; format++) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support;
+        memset(&support, 0, sizeof(support));
+        support.Format = (DXGI_FORMAT)format;
+        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_FORMAT_SUPPORT,
+                                                       &support, sizeof(support))) &&
+            (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)) {
+            device->caps.written_formats[format / 32u] |= 1u << (format % 32u);
+        }
     }
 }
 
@@ -295,8 +306,22 @@ uint64_t d3d12_device_mark(d3d12_device_t* device) {
     return device->fence_submitted;
 }
 
-uint64_t d3d12_device_completed(const d3d12_device_t* device) {
-    return ID3D12Fence_GetCompletedValue(device->fence);
+uint64_t d3d12_device_completed(d3d12_device_t* device) {
+    const uint64_t completed = ID3D12Fence_GetCompletedValue(device->fence);
+    /* A lost device's fences are at the highest there is */
+    if (completed == ~(uint64_t)0) {
+        device->is_lost = 1;
+    }
+    return completed;
+}
+
+HRESULT d3d12_device_lost_reason(const d3d12_device_t* device) {
+    return ID3D12Device_GetDeviceRemovedReason(device->device);
+}
+
+int d3d12_device_writes(const d3d12_device_t* device, uint32_t format) {
+    return format < D3D12_DEVICE_FORMATS &&
+           (device->caps.written_formats[format / 32u] >> (format % 32u) & 1u) != 0;
 }
 
 int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark) {

@@ -72,6 +72,7 @@ typedef struct d3d12_presenter {
     int share_state;
     const char* why_not_shared;
     int told_not_shared;
+    int told_refused;
     uint8_t gds[D3D12_PRESENTER_GDS_BYTES];
     /* The game's draws; NULL when none are made */
     d3d12_draws_t* draws;
@@ -356,11 +357,20 @@ static void gpu_d3d12_rasterizer_unmap_memory(gpu_rasterizer_t* r, uint64_t addr
     d3d12_presenter_memory_changes(r, address, size, GPU_D3D12_MEMORY_UNMAPPED);
 }
 
+/* What went wrong on the device, if anything did, is told */
+static void d3d12_presenter_tell(d3d12_presenter_t* presenter) {
+    char text[192];
+    if (d3d12_draws_trouble(presenter->draws, text, sizeof(text)) && presenter->host->trouble) {
+        presenter->host->trouble(text);
+    }
+}
+
 /* What has been recorded is given to the GPU: it draws while the game goes on */
 static void d3d12_presenter_submit(d3d12_presenter_t* presenter) {
     if (presenter->drew) {
         presenter->drew = 0;
         d3d12_draws_submit(presenter->draws);
+        d3d12_presenter_tell(presenter);
     }
 }
 
@@ -623,6 +633,7 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     presenter->drew = 0;
     d3d12_draws_submit(presenter->draws);
     d3d12_draws_frame(presenter->draws);
+    d3d12_presenter_tell(presenter);
     return frame;
 }
 
@@ -761,6 +772,12 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
          * fence's event; when frames are the game's the fence itself is handed over
          * (libretro_d3d12.h, version 2) and nothing waits. */
         mark = d3d12_commands_submit(&presenter->commands, &presenter->device);
+        if (presenter->commands.refused_lists != 0 && !presenter->told_refused) {
+            presenter->told_refused = 1;
+            if (host->trouble) {
+                host->trouble("the device refused the list that shows a frame");
+            }
+        }
         d3d12_device_wait(&presenter->device, mark);
         host->push_image(presenter->images.index, generation, width, height);
         if (!is_reusing_frame) {

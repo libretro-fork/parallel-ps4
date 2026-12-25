@@ -22,6 +22,7 @@ RETRO_BEGIN_DECLS
 
 /* What the device can do of what the translated shaders may ask (the feature bits a shader's
  * container names: dxil_shader.c) */
+#define D3D12_DEVICE_FORMATS 160u
 typedef struct d3d12_device_caps {
     uint32_t shader_model;   /* 0x62 for 6.2, the least the renderer takes */
     uint32_t wave_lanes_min; /* 0 with no wave operations */
@@ -33,6 +34,7 @@ typedef struct d3d12_device_caps {
     uint8_t typed_uav_load_formats; /* four values a texel loaded from a written texture */
     uint8_t layer_from_any_stage;   /* a vertex shader may write the render target's index */
     uint8_t reserved[2];
+    uint32_t written_formats[D3D12_DEVICE_FORMATS / 32u]; /* a bit for each (d3d12_device_writes) */
 } d3d12_device_caps_t;
 
 typedef struct d3d12_device {
@@ -59,6 +61,7 @@ typedef struct d3d12_device {
     HMODULE dxgi_module;
     int modules_borrowed; /* another view's (d3d12_device_share) */
 #endif
+    int is_lost; /* found so by d3d12_device_completed: nothing is made or drawn any more */
 } d3d12_device_t;
 
 /* Makes the device on the adapter numbered @adapter_luid (eight bytes; NULL: the system's
@@ -91,8 +94,15 @@ uint64_t d3d12_device_memory(const d3d12_device_t* device);
  * far. */
 uint64_t d3d12_device_mark(d3d12_device_t* device);
 
-/* The mark the GPU has got to: asked of the fence, no wait. */
-uint64_t d3d12_device_completed(const d3d12_device_t* device);
+/* The mark the GPU has got to: asked of the fence, no wait. Notes in is_lost that the device is
+ * lost, which the fence shows. */
+uint64_t d3d12_device_completed(d3d12_device_t* device);
+
+/* Why the device is lost, as Direct3D 12 says it; S_OK while it is not */
+HRESULT d3d12_device_lost_reason(const d3d12_device_t* device);
+
+/* Whether shaders write images of @format (a DXGI_FORMAT) */
+int d3d12_device_writes(const d3d12_device_t* device, uint32_t format);
 
 /* Whether the GPU has got to @mark: asked of the fence, no wait. */
 int d3d12_device_reached(const d3d12_device_t* device, uint64_t mark);

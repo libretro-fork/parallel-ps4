@@ -35,6 +35,8 @@
 #ifdef _WIN32
 #include <windows.h>
 static constexpr DWORD MS_VC_EXCEPTION = 0x406D1388;
+// What the MSVC runtime raises for a C++ throw
+static constexpr DWORD CPP_EXCEPTION = 0xE06D7363;
 #else
 #include <csignal>
 #include <pthread.h>
@@ -159,6 +161,12 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     case DBG_PRINTEXCEPTION_WIDE_C:
         // Used by OutputDebugString functions.
         return EXCEPTION_CONTINUE_EXECUTION;
+    case CPP_EXCEPTION:
+        // A C++ exception on its way to whoever catches it. The system's Direct3D 12 and the
+        // drivers throw them within a call that fails, and catch them there: nothing is over,
+        // and nothing is to be closed for it (the pipelines made were not kept after the first).
+        // One that nobody catches comes to the filter of last resort.
+        return EXCEPTION_CONTINUE_SEARCH;
     case MS_VC_EXCEPTION:
         LOG_DEBUG(Debug, "Pass MS_VC_EXCEPTION at 0x%llx to handler",
                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address)));

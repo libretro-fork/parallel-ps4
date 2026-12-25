@@ -2391,6 +2391,103 @@ static void draw_next_run(d3d12_shader_t* const* vertex, const d3d12_shader_t* p
     d3d12_draws_destroy(&draws);
 }
 
+/* What the system's Direct3D 12 does not forgive, with the checker that knows its rules
+ * (d3d12_strict.h) between the renderer and the one the tests run on */
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+static void draw_strictly(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                          const d3d12_shader_t* adding, const d3d12_shader_t* writing,
+                          ID3D12Resource* readback) {
+    const uint64_t address = COLOUR_ADDRESS + 0x900000u;
+    const unsigned faults = d3d12_strict_faults();
+    ID3D12GraphicsCommandList* list;
+    d3d12_draw_t draw;
+    d3d12_draw_buffer_t none[2];
+    d3d12_draw_image_t no_image;
+    char text[192];
+    uint64_t words[2];
+    uint32_t state = 12345;
+    float reds[4];
+    uint32_t i;
+
+    /* A target that is not there before one that is: the first has a view all the same */
+    put_quarter(0, 0, 0.25f);
+    describe(&draw, vertex[0], pixel, 0);
+    draw.key.target_count = 2;
+    draw.key.target_formats[0] = DXGI_FORMAT_UNKNOWN;
+    draw.key.target_formats[1] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    draw.key.target_number_formats[1] = LIVERPOOL_NUMBER_FLOAT;
+    draw.key.target_write_masks[1] = 0xf;
+    draw.targets[1] = draw.targets[0];
+    draw.targets[1].address = address;
+    draw_it(&draw, "a target after a gap");
+
+    /* Buffers and an image to write that are not there */
+    memset(none, 0, sizeof(none));
+    memset(&no_image, 0, sizeof(no_image));
+    dispatch_it(adding, none, &no_image, 1, 0, "nothing to write to");
+    dispatch_it(writing, none, &no_image, 1, 0, "no image to write to");
+
+    /* Samplers of any words */
+    for (i = 0; i < 1500; i++) {
+        D3D12_GPU_DESCRIPTOR_HANDLE table;
+        D3D12_SAMPLER_DESC sampler;
+        unsigned part;
+        for (part = 0; part < 4; part++) {
+            state = state * 1664525u + 1013904223u;
+            words[part / 2u] = words[part / 2u] << 32 | (state ^ state >> 13);
+        }
+        liverpool_d3d12_sampler(words[0], words[1], NULL, (int)(i & 1u), &sampler);
+        if (!d3d12_sampler_tables_get(&draws.samplers, &draws.device, &sampler, 1, &table)) {
+            d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+            d3d12_sampler_tables_reset(&draws.samplers);
+        }
+    }
+    check(d3d12_strict_faults() == faults, "nothing Direct3D 12 would lose the device for");
+
+    /* A list the device refuses is not given to it. The draws after it go one by one, and are
+     * all there */
+    describe(&draw, vertex[0], pixel, address + 0x10000u);
+    draw_it(&draw, "a draw before the refusal");
+    d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+    check(!d3d12_draws_trouble(&draws, text, sizeof(text)), "no trouble yet");
+    list = d3d12_draws_list(&draws);
+    d3d12_strict_expect(1);
+    ID3D12GraphicsCommandList_CopyBufferRegion(list, readback, READBACK_BYTES - 4u,
+                                               draws.stream.resource, 0, 64);
+    d3d12_draws_submit(&draws);
+    check(draws.commands.refused_lists == 1 && draws.is_apart, "a list was refused");
+    check(d3d12_draws_trouble(&draws, text, sizeof(text)) && strstr(text, "refused a list"),
+          "which is said");
+    put_quarter(0, 1, 0.5f);
+    draw_it(&draw, "a draw after the refusal");
+    check(draws.list == NULL, "it has a batch of its own");
+    reds[0] = 0.25f;
+    reds[1] = 0.5f;
+    reds[2] = reds[3] = -1.0f;
+    expect(address + 0x10000u, readback, reds, 0.75f, "what was drawn before and after");
+
+    /* A draw that is refused itself is named, and one that always is is left out */
+    for (i = 0; i < 3; i++) {
+        list = d3d12_draws_list(&draws);
+        d3d12_strict_expect(1);
+        ID3D12GraphicsCommandList_CopyBufferRegion(list, readback, READBACK_BYTES - 4u,
+                                                   draws.stream.resource, 0, 64);
+        check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAWN, "a draw that is refused");
+        check(d3d12_draws_trouble(&draws, text, sizeof(text)) && strstr(text, "refused a draw"),
+              "is named");
+    }
+    check(d3d12_draws_draw(&draws, &draw) == D3D12_DRAW_PIPELINE_FAILED, "and then left out");
+    for (i = 0; i < 2; i++) {
+        d3d12_draws_frame(&draws);
+    }
+    check(!draws.is_apart, "draws go together again");
+    check(!d3d12_device_reached(&draws.device, draws.device.fence_submitted + 1u) &&
+              !draws.device.is_lost,
+          "the device is still there");
+    check(d3d12_strict_faults() == faults, "and nothing was given to it that it refused");
+}
+#endif
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -2478,6 +2575,9 @@ int main(void) {
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+        draw_strictly(vertex, pixel, adding, writing, readback);
+#endif
     }
     d3d12_draws_destroy(&draws);
     if (!failures) {

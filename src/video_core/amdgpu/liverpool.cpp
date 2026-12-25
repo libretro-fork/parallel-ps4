@@ -1802,6 +1802,10 @@ static void D3D12FramesNotShared(const char* why) {
     }
 }
 
+static void D3D12Trouble(const char* text) {
+    LOG_ERROR(Render, "Direct3D 12: %s", text);
+}
+
 static int D3D12FramesWanted(void) {
     return Libretro::GpuFramesWantedDirect3D12();
 }
@@ -2675,7 +2679,7 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,        D3D12DescribeDispatch,
     D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
     D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
-    D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,
+    D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

@@ -38,7 +38,8 @@ typedef struct d3d12_pipeline_cache_entry {
     uint8_t entry_state;
     uint8_t is_compute;
     uint8_t failure; /* D3D12_PIPELINE_*, for a failed one */
-    uint8_t reserved;
+    uint8_t refusals; /* of the draws made with it that had a batch of their own, those the
+                       * device refused */
     d3d12_pipeline_t pipeline;
 } d3d12_pipeline_cache_entry_t;
 

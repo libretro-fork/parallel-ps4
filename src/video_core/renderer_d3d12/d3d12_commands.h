@@ -28,6 +28,10 @@ typedef struct d3d12_commands {
     int before_recording;
     unsigned batch; /* the one being recorded, or to be taken next */
     int recording;
+    /* Lists that could not be closed, for something in them the device does not take, and what
+     * the last such said. They are not given to the queue: that would lose the device. */
+    uint32_t refused_lists;
+    HRESULT refused_result;
 } d3d12_commands_t;
 
 /* Returns 0 if the device gives none. */
@@ -43,7 +47,8 @@ ID3D12GraphicsCommandList* d3d12_commands_begin(d3d12_commands_t* commands, d3d1
  * being recorded, or the device has been lost. */
 ID3D12GraphicsCommandList* d3d12_commands_before(d3d12_commands_t* commands);
 
-/* Gives the batch to the queue. The mark the GPU reaches when it is done with it. */
+/* Gives the batch to the queue, but for a list of it the device refuses (refused_lists). The
+ * mark the GPU reaches when it is done with it. */
 uint64_t d3d12_commands_submit(d3d12_commands_t* commands, d3d12_device_t* device);
 
 RETRO_END_DECLS

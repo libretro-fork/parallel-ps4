@@ -7,7 +7,8 @@
 # one on a build machine). What the distribution's vkd3d cannot show is shown here: the
 # Windows branches of the renderer's code (the libraries loaded, not linked; the system's
 # own root signature serializer), pipelines made of the translated shaders, and a draw
-# with one, read back.
+# with one, read back. Each call goes by way of libretro/tests/d3d12_strict.c, which knows what
+# the system's Direct3D 12 does not forgive and vkd3d does.
 #
 #   tools/d3d12_wine_rig.sh <folder to build and run in> [<folder of translated shaders>]
 #
@@ -63,12 +64,17 @@ tests="liverpool_to_d3d12_test d3d12_pipeline_cache_test d3d12_device_test d3d12
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cp "$VKD3D_PROTON_DIR/d3d12.dll" "$VKD3D_PROTON_DIR/d3d12core.dll" "$out/"
+# Between the renderer and vkd3d-proton: what the system's Direct3D 12 does not take
+$CC $CROSS -std=gnu89 -O1 -g -w -Isrc -I$L/include -c libretro/tests/d3d12_strict.c \
+    -o "$out/d3d12_strict.o"
 for t in $tests; do
     # No warnings asked for: the suite builds the same files with them, for the machine
     # it runs on
-    $CC $CROSS -std=gnu89 -O1 -g -static -w \
+    strict="-include libretro/tests/d3d12_strict.h"
+    [ $t != gpu_frames_d3d12_test ] || strict= # its Direct3D 12 is made up, its images too
+    $CC $CROSS -std=gnu89 -O1 -g -static -w $strict \
         -ffunction-sections -Wl,--gc-sections -Isrc -I$L/include libretro/tests/$t.c \
-        $renderer $translator -o "$out/$t.exe" -ldxguid
+        $renderer $translator "$out/d3d12_strict.o" -o "$out/$t.exe" -ldxguid
 done
 $CC $CROSS -std=gnu89 -O1 -static -w \
     -Isrc -I$L/include tools/dxil_d3d12_check.c $translator $R/d3d12_pipeline.c \
@@ -88,6 +94,7 @@ for t in $tests; do
     result=$(run "$t.exe" | tr -d '\r') || true
     echo "$result" | sed 's/^/wine: /'
     case "$result" in
+    *d3d12_strict:*) echo "d3d12_wine_rig: $t does what Direct3D 12 does not take"; failed=1 ;;
     *"$t: ok"*) ;;
     *) echo "d3d12_wine_rig: $t did not pass"; failed=1 ;;
     esac

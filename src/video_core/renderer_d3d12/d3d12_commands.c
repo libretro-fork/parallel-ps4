@@ -93,6 +93,17 @@ ID3D12GraphicsCommandList* d3d12_commands_before(d3d12_commands_t* commands) {
     return commands->before;
 }
 
+/* Closed, and to be given to the queue: 0 when the device refuses what was recorded */
+static int d3d12_commands_close(d3d12_commands_t* commands, ID3D12GraphicsCommandList* list) {
+    const HRESULT hr = ID3D12GraphicsCommandList_Close(list);
+    if (FAILED(hr)) {
+        commands->refused_lists++;
+        commands->refused_result = hr;
+        return 0;
+    }
+    return 1;
+}
+
 uint64_t d3d12_commands_submit(d3d12_commands_t* commands, d3d12_device_t* device) {
     ID3D12CommandList* lists[2];
     UINT count = 0;
@@ -101,13 +112,17 @@ uint64_t d3d12_commands_submit(d3d12_commands_t* commands, d3d12_device_t* devic
         return device->fence_submitted;
     }
     if (commands->before_recording) {
-        ID3D12GraphicsCommandList_Close(commands->before);
-        lists[count++] = (ID3D12CommandList*)commands->before;
+        if (d3d12_commands_close(commands, commands->before)) {
+            lists[count++] = (ID3D12CommandList*)commands->before;
+        }
         commands->before_recording = 0;
     }
-    ID3D12GraphicsCommandList_Close(commands->list);
-    lists[count++] = (ID3D12CommandList*)commands->list;
-    ID3D12CommandQueue_ExecuteCommandLists(device->queue, count, lists);
+    if (d3d12_commands_close(commands, commands->list)) {
+        lists[count++] = (ID3D12CommandList*)commands->list;
+    }
+    if (count != 0) {
+        ID3D12CommandQueue_ExecuteCommandLists(device->queue, count, lists);
+    }
     mark = d3d12_device_mark(device);
     commands->batch_marks[commands->batch] = mark;
     commands->batch = (commands->batch + 1u) % D3D12_COMMANDS_BATCHES;

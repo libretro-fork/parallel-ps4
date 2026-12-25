@@ -31,6 +31,12 @@
 /* A target another size than the texture where it was drawn, and not drawn into for this many
  * frames: the game has put something else there since */
 #define D3D12_DRAWS_STALE_FRAMES 2u
+/* Frames each draw has a batch of its own after the device refused a list, how often it is to
+ * refuse the draws of one pipeline before none is made with it, and how many times trouble is
+ * told of */
+#define D3D12_DRAWS_APART_FRAMES 2u
+#define D3D12_DRAWS_REFUSALS 3u
+#define D3D12_DRAWS_TROUBLES 16u
 
 /* A shader reads it, whichever stage's */
 #define D3D12_DRAWS_SAMPLED                                                                        \
@@ -119,6 +125,7 @@ static uint32_t d3d12_draws_sample_counts(d3d12_device_t* device) {
 }
 
 int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint16_t show_format) {
+    D3D12_RENDER_TARGET_VIEW_DESC no_target;
     memset(draws, 0, sizeof(*draws));
     draws->show_format = show_format;
     if (!d3d12_device_share(&draws->device, device)) {
@@ -133,7 +140,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       D3D12_DRAWS_DESCRIPTORS) ||
         !d3d12_sampler_tables_create(&draws->samplers, &draws->device) ||
         !d3d12_descriptor_pool_create(&draws->colour_views, &draws->device,
-                                      D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DRAWS_TARGETS) ||
+                                      D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DRAWS_TARGETS + 1u) ||
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
@@ -151,6 +158,13 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         d3d12_draws_destroy(draws);
         return 0;
     }
+    memset(&no_target, 0, sizeof(no_target));
+    no_target.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    no_target.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    draws->no_target_view = d3d12_descriptor_pool_take(&draws->colour_views);
+    ID3D12Device_CreateRenderTargetView(
+        draws->device.device, NULL, &no_target,
+        d3d12_descriptor_pool_handle(&draws->colour_views, draws->no_target_view));
     return 1;
 }
 
@@ -421,6 +435,72 @@ ID3D12GraphicsCommandList* d3d12_draws_list(d3d12_draws_t* draws) {
     return list;
 }
 
+/* Something to be said: the first of a few, until it has been */
+static void d3d12_draws_say(d3d12_draws_t* draws, const char* what, HRESULT result, uint64_t first,
+                            uint64_t second) {
+    if (draws->trouble[0] != 0 || draws->trouble_count >= D3D12_DRAWS_TROUBLES) {
+        return;
+    }
+    draws->trouble_count++;
+    sprintf(draws->trouble, "%s (0x%08lx), frame %lu, shaders 0x%lx%08lx 0x%lx%08lx", what,
+            (unsigned long)result & 0xffffffffu, (unsigned long)draws->frame,
+            (unsigned long)(first >> 32), (unsigned long)(first & 0xffffffffu),
+            (unsigned long)(second >> 32), (unsigned long)(second & 0xffffffffu));
+}
+
+int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size) {
+    if (draws->trouble[0] == 0 || size < sizeof(draws->trouble)) {
+        return 0;
+    }
+    memcpy(text, draws->trouble, sizeof(draws->trouble));
+    draws->trouble[0] = 0;
+    return 1;
+}
+
+/* A list was refused, and what it was to copy is not there: all of it is read again */
+static void d3d12_draws_list_refused(d3d12_draws_t* draws) {
+    draws->refused_seen = draws->commands.refused_lists;
+    if (!draws->is_apart) {
+        d3d12_draws_say(draws, "The device refused a list of draws: they go one by one for a while",
+                        draws->commands.refused_result, 0, 0);
+        draws->is_apart = 1;
+    }
+    draws->apart_until = draws->frame + D3D12_DRAWS_APART_FRAMES;
+    if (draws->textures.host) {
+        retro_atomic_store_release_int(&draws->textures.writes_lost, 1);
+    }
+}
+
+/* After a draw or dispatch, when the device is lost or each has a batch of its own */
+static void d3d12_draws_check(d3d12_draws_t* draws, const d3d12_pipeline_key_t* key, int is_compute,
+                              uint64_t first, uint64_t second) {
+    const uint32_t refused = draws->commands.refused_lists;
+    if (draws->device.is_lost) {
+        if (!draws->told_lost) {
+            draws->told_lost = 1;
+            draws->trouble[0] = 0;
+            d3d12_draws_say(draws, "The device is lost", d3d12_device_lost_reason(&draws->device),
+                            first, second);
+        }
+        return;
+    }
+    if (!draws->list) {
+        return;
+    }
+    d3d12_draws_submit(draws);
+    if (draws->commands.refused_lists != refused) {
+        d3d12_pipeline_cache_entry_t* const entry = d3d12_pipeline_cache_find(
+            &draws->pipelines, key, d3d12_pipeline_key_hash(key, is_compute), is_compute);
+        draws->trouble[0] = 0;
+        d3d12_draws_say(draws,
+                        is_compute ? "The device refused a dispatch" : "The device refused a draw",
+                        draws->commands.refused_result, first, second);
+        if (entry && entry->refusals < D3D12_DRAWS_REFUSALS) {
+            entry->refusals++;
+        }
+    }
+}
+
 uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     uint64_t mark;
     uint32_t i;
@@ -447,6 +527,9 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
         d3d12_buffers_commit(&draws->rows, mark);
     }
     d3d12_still_commit(&draws->still, mark);
+    if (draws->commands.refused_lists != draws->refused_seen) {
+        d3d12_draws_list_refused(draws);
+    }
     for (i = 0; i < draws->target_count; i++) {
         if (draws->targets[i].last_mark == 0) {
             draws->targets[i].last_mark = mark;
@@ -667,6 +750,9 @@ void d3d12_draws_frame(d3d12_draws_t* draws) {
                               : D3D12_DRAWS_TARGET_FRAMES;
     uint32_t i = 0;
     draws->frame++;
+    if (draws->is_apart && (int32_t)(draws->frame - draws->apart_until) >= 0) {
+        draws->is_apart = 0;
+    }
     d3d12_buffers_frame(&draws->buffers, &draws->device);
     d3d12_still_frame(&draws->still);
     if (draws->textures.host) {
@@ -771,9 +857,11 @@ static void d3d12_draws_null_view(d3d12_draws_t* draws, const dxil_resource_bind
         if (resource->type != DXIL_RESOURCE_UAV_TYPED) {
             written.Format = DXGI_FORMAT_R32_TYPELESS;
             written.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            written.Buffer.NumElements = 4; /* none is no view, and that loses the device */
             written.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         } else if (resource->kind == DXIL_RESOURCE_KIND_TEXTURE_3D) {
             written.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+            written.Texture3D.WSize = 1;
         } else if (resource->kind == DXIL_RESOURCE_KIND_TEXTURE_2D) {
             written.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         } else {
@@ -1140,7 +1228,10 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
     d3d12_image_view_desc_t view;
     d3d12_image_t* made;
     *needs_submit = 0;
+    /* No image is written through the sRGB curve: as it is stored, as the console does. A view of
+     * a format the device does not write would lose it. */
     if (draws->written_image_count == DXIL_EMIT_IMAGES_MAX ||
+        !d3d12_device_writes(&draws->device, d3d12_draws_plain_format(image->format)) ||
         d3d12_draws_number_class(image->number_format) != resource->component) {
         return 0;
     }
@@ -1203,7 +1294,6 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
             }
         }
     }
-    /* No image is written through the sRGB curve: as it is stored, as the console does */
     view.format = d3d12_draws_plain_format(image->format);
     d3d12_image_view_written(made, &draws->device, &view, descriptor);
     draws->written_images[draws->written_image_count].image = made;
@@ -1358,6 +1448,18 @@ static void d3d12_draws_begin_use(d3d12_draws_t* draws) {
     draws->writes = 0;
 }
 
+/* A sampler where the game gives none */
+static void d3d12_draws_plain_sampler(D3D12_SAMPLER_DESC* sampler, int compares) {
+    sampler->Filter =
+        compares ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
+    sampler->AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler->AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler->AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler->MaxAnisotropy = 1;
+    sampler->ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sampler->MaxLOD = D3D12_FLOAT32_MAX;
+}
+
 /* A stage's two tables, written and bound. Returns 0 with *@needs_submit as the rings have
  * it. */
 static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipeline,
@@ -1450,6 +1552,10 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
         D3D12_SAMPLER_DESC samplers[D3D12_SAMPLER_TABLE_SAMPLERS];
         const uint32_t count = pipeline->layout.stages[number].sampler_descriptors;
         memset(samplers, 0, sizeof(samplers));
+        for (i = 0; i < count && i < D3D12_SAMPLER_TABLE_SAMPLERS; i++) {
+            /* One of a number the shader passes over: a sampler all the same */
+            d3d12_draws_plain_sampler(&samplers[i], 0);
+        }
         for (i = 0; i < shader->resource_count; i++) {
             const dxil_resource_binding_t* const resource = &shader->resources[i];
             const uint32_t at = pipeline->layout.stages[number].offsets[i];
@@ -1462,13 +1568,7 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                                             sampler);
                     continue;
                 }
-                sampler->Filter = compares ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT
-                                           : D3D12_FILTER_MIN_MAG_MIP_POINT;
-                sampler->AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-                sampler->AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-                sampler->AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-                sampler->ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-                sampler->MaxLOD = D3D12_FLOAT32_MAX;
+                d3d12_draws_plain_sampler(sampler, compares);
             }
         }
         if (!d3d12_sampler_tables_get(&draws->samplers, &draws->device, samplers, count, &gpu)) {
@@ -1779,6 +1879,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     d3d12_draws_target_room(draws);
     for (i = 0; i < key->target_count; i++) {
         numbers[i] = D3D12_DRAWS_TARGETS;
+        views[i] = d3d12_descriptor_pool_handle(&draws->colour_views, draws->no_target_view);
         if (draw->targets[i].address == 0 || key->target_formats[i] == DXGI_FORMAT_UNKNOWN) {
             continue;
         }
@@ -1898,7 +1999,8 @@ static int d3d12_draws_find_pipeline(d3d12_draws_t* draws, const d3d12_draw_t* d
             d3d12_pipeline_maker_finish(&draws->maker);
         }
     }
-    if (entry->entry_state == D3D12_PIPELINE_ENTRY_READY) {
+    if (entry->entry_state == D3D12_PIPELINE_ENTRY_READY &&
+        entry->refusals < D3D12_DRAWS_REFUSALS) {
         *pipeline = &entry->pipeline;
         return D3D12_DRAWN;
     }
@@ -2487,6 +2589,10 @@ int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
         draws->results[result]++;
     }
     draws->is_busy = 0;
+    if (draws->is_apart || draws->device.is_lost) {
+        d3d12_draws_check(draws, &draw->key, 0, draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
+                          draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
+    }
     return result;
 }
 
@@ -2516,7 +2622,8 @@ static int d3d12_draws_find_compute(d3d12_draws_t* draws, const d3d12_dispatch_t
          * out while its pipeline is made, as a draw is */
         d3d12_pipeline_maker_finish(&draws->maker);
     }
-    if (entry->entry_state != D3D12_PIPELINE_ENTRY_READY) {
+    if (entry->entry_state != D3D12_PIPELINE_ENTRY_READY ||
+        entry->refusals >= D3D12_DRAWS_REFUSALS) {
         return D3D12_DRAW_PIPELINE_FAILED;
     }
     *pipeline = &entry->pipeline;
@@ -2598,6 +2705,11 @@ int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch)
     }
     draws->is_busy = 0;
     draws->dispatch_results[result]++;
+    if (draws->is_apart || draws->device.is_lost) {
+        d3d12_pipeline_key_t key;
+        d3d12_pipeline_key_compute(&key, dispatch->shader_hash);
+        d3d12_draws_check(draws, &key, 1, dispatch->shader_hash, 0);
+    }
     return result;
 }
 

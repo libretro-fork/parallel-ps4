@@ -5,7 +5,10 @@ Windows. This file is its plan and its record: what was decided and why, what is
 what has been run where. It is kept true as the work goes: a step that lands moves from "to do" to
 "in the tree" in the commit that lands it.
 
-Nothing here has been run on Windows or on a real GPU yet.
+On Windows and a real GPU it has been run once, with Code Vein: its pipelines were made and its
+first loading screen drawn and handed to the frontend, and within the first second the device was
+lost. What it was lost for is not known; what is done about it is under "What Windows does not
+forgive". Everything else said here to have been run was run on vkd3d or vkd3d-proton.
 
 ## Decisions
 
@@ -817,3 +820,20 @@ Every new kind of shader goes through it before it is called written.
 
 Not there: the Direct3D 12 runtime itself making a pipeline, whether two stages link, what a
 vendor's DXIL compiler makes of the code. Those take Windows and step 3's program.
+
+## What Windows does not forgive
+
+vkd3d takes many calls the system's Direct3D 12 does not: there, a view that is not as it has to be,
+or a list given to the queue that could not be closed, loses the device, and each call after that
+fails. So:
+
+- The tests on the wine rig go by way of `libretro/tests/d3d12_strict.c`, included before all else
+  into each of the renderer's files. It knows the rules for resources, views, samplers, copies,
+  targets and tables, follows each part of each resource through its states in the order the queue
+  is given the lists, and says when something is let go of or written over that the GPU may be
+  using. One word from it fails the rig.
+- `d3d12_commands_submit` leaves out a list that could not be closed. `d3d12_draws.c` then gives each
+  draw a batch of its own for two frames, so that the one refused is found, named in the log and all
+  that is lost; a pipeline whose draws were refused three times is left out.
+- A lost device shows in its fence, which is read for the upload buffer anyway. It is told of once,
+  with the reason and the draw at which it was found. It is not made again.
