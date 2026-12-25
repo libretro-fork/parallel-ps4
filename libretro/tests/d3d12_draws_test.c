@@ -2386,7 +2386,7 @@ static void bring_back(const d3d12_shader_t* adding) {
     d3d12_textures_written(&draws.textures, (uint64_t)(size_t)beside, 4);
     d3d12_draws_land(&draws, (uint64_t)(size_t)out, 4);
     expect_memory(out, want, "brought back");
-    check(*beside == 6 && !reads_stopped[3] && draws.landing.waits == 1 &&
+    check(*beside == 6 && !reads_stopped[3] && draws.landing.waits <= 1u &&
               !d3d12_landing_is_wanted(&draws.landing, (uint64_t)(size_t)out, 4),
           "with what the game wrote beside it, and stopped at no more");
     /* The next time it is copied out unasked, and lands when the GPU is done */

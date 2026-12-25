@@ -2764,6 +2764,10 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
         if (made == D3D12_DRAWN) {
             draw->depth_clears = 0; /* once, before the first */
         }
+        if (made == D3D12_DRAW_PIPELINE_WAITED && result != D3D12_DRAWN) {
+            /* It may be there by the next of them, and part of the draw would be made */
+            return made;
+        }
         result = result == D3D12_DRAWN ? result : made;
     }
     return result;
