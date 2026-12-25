@@ -60,8 +60,10 @@
 #include "libretro_core_options.h"
 #include "pad_scale.h"
 #include "pkg_reader.h"
+#include "renderer_choice.h"
 #include "shared_state.h"
 #include "touch_track.h"
+#include "user_folder.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -223,16 +225,36 @@ void Log(enum retro_log_level level, const char* fmt, ...) {
     }
 }
 
-std::string SystemDirectory() {
+// The core's folder in the frontend's system directory, found when a game is loaded
+std::string user_folder;
+
+// One called shadPS4, from before, is renamed: only here, with no emulator running.
+void FindUserFolder() {
     const char* dir = nullptr;
-    if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) && dir && *dir) {
-        std::string path = dir;
-        if (path.back() != '/' && path.back() != '\\') {
-            path += '/';
-        }
-        return path + "shadPS4";
+    char folder[Libretro::PATH_BYTES / 2];
+    if (!environ_cb || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir)) {
+        dir = nullptr;
     }
-    return {};
+    switch (user_folder_find(folder, sizeof(folder), dir)) {
+    case USER_FOLDER_RENAMED:
+        Log(RETRO_LOG_INFO, "The folder " USER_FOLDER_OLD_NAME " is called %s now", folder);
+        break;
+    case USER_FOLDER_KEPT:
+        Log(RETRO_LOG_WARN,
+            "%s could not be renamed to " USER_FOLDER_NAME " (is a file in it open?): it is used "
+            "as it is",
+            folder);
+        break;
+    case USER_FOLDER_BOTH:
+        Log(RETRO_LOG_WARN,
+            "There is a folder " USER_FOLDER_OLD_NAME " from before beside %s: what is in it is "
+            "not used",
+            folder);
+        break;
+    default:
+        break;
+    }
+    user_folder = folder;
 }
 
 std::string OptionValue(const char* key, const char* fallback) {
@@ -668,9 +690,6 @@ void ReadCoreOptions(Libretro::SharedOptions& options) {
     options.sample_positions = enabled("shadps4_game_sample_positions", "disabled");
     options.copy_gpu_buffers = enabled("shadps4_copy_gpu_buffers", "enabled");
     options.draw_pipe = enabled("shadps4_draw_pipe", "disabled");
-    // Only the Windows core has the option, and the second renderer
-    options.renderer =
-        OptionValue("shadps4_renderer", "vulkan") == "d3d12" ? 1 : 0;
     options.async_shaders = OptionValue("shadps4_shader_compilation", "async") != "wait" ? 1 : 0;
     options.audio_float = (audio_multi_int16_cb ? audio_multi_float_cb != nullptr
                                                 : audio_batch_float_cb != nullptr)
@@ -1239,9 +1258,9 @@ bool WriteParts(const std::string& dir) {
 // game's x86-64 code on the CPU. Its process is the x86-64 build of the core instead, started
 // through box64, which translates it; the two halves trade through the same shared memory.
 // The core carries both and writes them into the frontend's system directory, in
-// shadPS4/x86_64/, as an executable has to be a file there to be started.
+// parallel-ps4/x86_64/, as an executable has to be a file there to be started.
 bool StartEmulator(const std::string& argument) {
-    const std::string dir = SystemDirectory() + "/x86_64/";
+    const std::string dir = user_folder + "/x86_64/";
     if (!WriteParts(dir)) {
         return false;
     }
@@ -1848,6 +1867,11 @@ static bool StartGame(const std::string& boot_path, const std::string& user_dir,
     std::strcpy(shared->update_path, update_path.c_str());
     std::strcpy(shared->addcont_paths, addcont_paths.c_str());
     ReadCoreOptions(shared->options);
+#ifdef _WIN32
+    // Only the Windows core has the option, and the second renderer
+    const std::string renderer_option = OptionValue("shadps4_video_renderer", "auto");
+    shared->options.renderer = renderer_choice(environ_cb, renderer_option.c_str());
+#endif
     // The frontend's frame rate for this game, until it starts again
     frame_rate = shared->options.frame_rate ? shared->options.frame_rate : 60;
     // The mix's inputs: made here, empty, at the width the frontend takes, before the
@@ -1865,12 +1889,24 @@ static bool StartGame(const std::string& boot_path, const std::string& user_dir,
     // The images come through the shared memory.
     // The context asked for is the emulator's renderer's: its images are opened
     // in no other.
-    if (shared->options.gpu_frames != 0 &&
-        Libretro::GpuFrames::Request(environ_cb, log_cb,
-                                     shared->options.renderer == 1)) {
-      gpu_frames = true;
-      Libretro::GpuFrames::SetShared(shared, &wakes.control);
+    if (shared->options.gpu_frames != 0) {
+      gpu_frames = Libretro::GpuFrames::Request(
+          environ_cb, log_cb, shared->options.renderer == RENDERER_CHOICE_D3D12);
+      if (!gpu_frames && shared->options.renderer == RENDERER_CHOICE_D3D12 &&
+          Libretro::GpuFrames::Request(environ_cb, log_cb, false)) {
+        // A frontend that stays on its Vulkan driver
+        gpu_frames = true;
+        shared->options.renderer = RENDERER_CHOICE_VULKAN;
+        Log(RETRO_LOG_WARN, "The frontend's video driver does not take the Direct3D 12 "
+                            "renderer's frames: the Vulkan one is used");
+      }
+      if (gpu_frames) {
+        Libretro::GpuFrames::SetShared(shared, &wakes.control);
+      }
     }
+    Log(RETRO_LOG_INFO, "Renderer: %s (option: %s)",
+        shared->options.renderer == RENDERER_CHOICE_D3D12 ? "Direct3D 12" : "Vulkan",
+        renderer_option.c_str());
     shared->options.gpu_frames = gpu_frames ? 1 : 0;
     shared->options.gpu_frames_api = Libretro::GpuFrames::Direct3D12()
                                          ? Libretro::GPU_FRAMES_API_D3D12
@@ -1988,13 +2024,21 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
         Log(RETRO_LOG_ERROR, "No content: load a game's eboot.bin or PKG");
         return false;
     }
-    const std::string user_dir = SystemDirectory();
+    FindUserFolder();
+    const std::string user_dir = user_folder;
     if (user_dir.empty()) {
-        Log(RETRO_LOG_ERROR, "The frontend gave no system directory");
+        Log(RETRO_LOG_ERROR, "The frontend gave no system directory, or one with too long a path");
         return false;
     }
-    if (std::strlen(game->path) >= Libretro::PATH_BYTES ||
-        user_dir.size() >= Libretro::PATH_BYTES) {
+    // A game installed in the folder, in a playlist from when that had its old name
+    std::string game_path = game->path;
+    {
+        char moved[Libretro::PATH_BYTES / 2];
+        if (user_folder_moved_path(moved, sizeof(moved), game->path, user_dir.c_str())) {
+            game_path = moved;
+        }
+    }
+    if (game_path.size() >= Libretro::PATH_BYTES || user_dir.size() >= Libretro::PATH_BYTES) {
         Log(RETRO_LOG_ERROR, "The game's path or the system directory is too long");
         return false;
     }
@@ -2037,11 +2081,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
     // A PKG is run from as it is, or installed first and its eboot.bin run (PKG Content).
     std::string update_path;
     std::string addcont_paths;
-    if (!IsPkgPath(game->path)) {
-        SetUpPatchManager(EbootSerial(game->path));
+    if (!IsPkgPath(game_path)) {
+        SetUpPatchManager(EbootSerial(game_path));
     } else {
         std::string title_id;
-        if (!FindPkgContent(game->path, user_dir, title_id, update_path, addcont_paths)) {
+        if (!FindPkgContent(game_path, user_dir, title_id, update_path, addcont_paths)) {
             return false;
         }
         SetUpPatchManager(title_id);
@@ -2053,7 +2097,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             output_width = options.width;
             output_height = options.height;
             auto* job = new PkgInstallJob;
-            job->game = game->path;
+            job->game = game_path;
             job->user_dir = user_dir;
             job->title_id = title_id;
             job->update = update_path;
@@ -2069,7 +2113,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             return true;
         }
     }
-    return StartGame(game->path, user_dir, update_path, addcont_paths);
+    return StartGame(game_path, user_dir, update_path, addcont_paths);
 }
 
 RETRO_API bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) {

@@ -22,7 +22,7 @@ namespace {
 
 constexpr size_t PathTypeCount = static_cast<size_t>(PathType::LicensesDir) + 1;
 
-// The libretro core keeps everything under the frontend's system directory (system/shadPS4),
+// The libretro core keeps everything under the frontend's system directory (system/parallel-ps4),
 // set before the first path is asked for (libretro/host.cpp)
 char libretro_user_dir[PATH_MAX_LENGTH];
 

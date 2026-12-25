@@ -417,20 +417,25 @@ struct retro_core_option_v2_definition option_defs_us[] = {
 #ifdef _WIN32
     {// The second renderer is being written (docs/d3d12_renderer.md): it is here so that each
      // step of it can be run, and says what it does not do yet.
-     "shadps4_renderer",
+     // Called shadps4_renderer before, with vulkan the default: a frontend has that one saved,
+     // which would have stood in for Auto.
+     "shadps4_video_renderer",
      "Renderer",
      NULL,
-     "What the emulated GPU's picture is drawn with. Direct3D 12 is being "
+     "What the emulated GPU's picture is drawn with. Auto goes by the "
+     "frontend's video driver: Direct3D 12 with d3d12, Vulkan with any other. "
+     "Direct3D 12 is being "
      "written: some effects are not drawn yet, and parts "
      "of the picture are black or missing. Takes effect at the next start.",
      NULL,
      "video",
      {
+         {"auto", "Auto"},
          {"vulkan", "Vulkan"},
          {"d3d12", "Direct3D 12 (unfinished)"},
          {NULL, NULL},
      },
-     "vulkan"},
+     "auto"},
 #endif
     {// Off by default until it has been run in games (docs/draw_pipe.md).
      "shadps4_draw_pipe",
@@ -519,7 +524,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
      NULL,
      "Switching this on writes what three frames give the GPU (each draw with "
      "its shaders, targets and textures, and the pictures the shaders read), "
-     "five seconds apart, to shadPS4/shader/frames under the frontend's system "
+     "five seconds apart, to parallel-ps4/shader/frames under the frontend's system "
      "directory: do it where the picture is wrong, then switch it off again. "
      "Switching it on again writes anew.",
      NULL,
@@ -567,7 +572,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
      "Dump Shaders (diagnostics)",
      NULL,
      "Writes every shader the game uses, as the game has it (.bin) and as it "
-     "is given to the GPU (.spv), to shadPS4/shader/dumps under the frontend's "
+     "is given to the GPU (.spv), to parallel-ps4/shader/dumps under the frontend's "
      "system directory, the ones the shader cache gives too. For looking into a "
      "picture that is wrong; takes effect when a game is started.",
      NULL,
@@ -717,7 +722,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     {"shadps4_log",
      "Logging",
      NULL,
-     "Writes the emulator's log to system/shadPS4/log/. Turning it off can "
+     "Writes the emulator's log to system/parallel-ps4/log/. Turning it off can "
      "gain a little speed; a log is needed to report a problem.",
      NULL,
      "logging",

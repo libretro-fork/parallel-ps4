@@ -6,7 +6,7 @@
 // shadPS4's PKG code (src/core/file_format/pkg.cpp, src/core/crypto), which upstream
 // removed (be22674f); the cryptography is LibreSSL's in the place of Crypto++. The two
 // RSA keys are not in the core: they are read from a file the user puts in
-// system/shadPS4/ (PkgKeysFile).
+// system/parallel-ps4/ (PkgKeysFile).
 
 #pragma once
 
@@ -50,7 +50,7 @@ struct PkgKeys {
     std::vector<u8> fake_private_exponent;
 };
 
-// system/shadPS4/pkg_keys.txt: one "name = hex" a line, the names those of PkgKeys; a
+// system/parallel-ps4/pkg_keys.txt: one "name = hex" a line, the names those of PkgKeys; a
 // public exponent left out is 65537.
 std::filesystem::path PkgKeysFile(const std::filesystem::path& user_dir);
 bool LoadPkgKeys(const std::filesystem::path& file, PkgKeys& keys, std::string& error);

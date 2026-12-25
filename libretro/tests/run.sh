@@ -1014,6 +1014,18 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -fsanitize=address,undefined -Ilibretro libretro/tests/set_retire_test.c \
     libretro/set_retire.c -o "$OUT/set_retire_test"
 "$OUT/set_retire_test"
+# What is settled when a game is loaded: the renderer Auto takes, with driver switching off too,
+# and the core's folder, one with the old name being renamed with all that is in it
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -c -o "$OUT/user_folder.o" -isystem $L/include libretro/user_folder.c
+build $CC -O1 -g -Wall -fsanitize=address,undefined -Ilibretro -I$L/include \
+    libretro/tests/start_choices_test.c libretro/user_folder.c libretro/renderer_choice.c \
+    $L/streams/file_stream.c $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+    $L/compat/compat_strl.c $L/compat/fopen_utf8.c $L/encodings/encoding_utf.c \
+    $L/string/stdstring.c $L/string/rstrtod.c $L/time/rtime.c -o "$OUT/start_choices_test" -lpthread
+rm -rf "$OUT/start_choices"
+mkdir "$OUT/start_choices"
+"$OUT/start_choices_test" "$OUT/start_choices"
 # The core's side of the frontend's temporal upscaler, against a frontend made by the test
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -Ilibretro -I$L/include \

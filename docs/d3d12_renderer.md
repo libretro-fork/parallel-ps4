@@ -82,8 +82,7 @@ the held/busy protocol do not change.
    read without a call as before. The presenter's half the same way: `gpu_presenter_t`, made
    by `gpu_vk_presenter_create` in `gnm_gpu_create`, which is the one place that names a
    renderer and where the second one will be chosen; libSceVideoOut's GPU side calls
-   `gpu_presenter_<name>`. **To do:** the Renderer core option, with the second renderer
-   (step 5). The texture and buffer caches are still Vulkan's own and sit under the Vulkan
+   `gpu_presenter_<name>`. The texture and buffer caches are still Vulkan's own and sit under the Vulkan
    rasterizer: their shared logic moves down in step 7.
 5. The device: adapter, queues, heaps, the output images, the presenter and the hand-over to the
    frontend. A blank frame and the overlays, no guest draws. **In the tree, a first part**
@@ -117,7 +116,8 @@ the held/busy protocol do not change.
    - The **Renderer** core option (Windows): Vulkan, or Direct3D 12, which says of itself
      that it is unfinished and shows a black picture. Chosen, the game runs with the
      emulated GPU's commands processed and nothing drawn. No device for it: Vulkan is used
-     and the log says why. No `Auto` while the renderer draws nothing: it would choose it.
+     and the log says why. `Auto`, the default, goes by the frontend's video driver
+     (`libretro/renderer_choice.c`), with driver switching off as well.
    - Frames handed over on the GPU, to a frontend whose video driver is Direct3D 12. With
      the Renderer option on Direct3D 12 the core asks the frontend for a Direct3D 12
      context in place of a Vulkan one (a frontend that can switches driver) and tells the

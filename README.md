@@ -13,7 +13,7 @@ Builds for Windows, Linux (x86_64) and Linux on ARM (aarch64) are on the [Releas
 - **Windows:** `parallel_ps4_libretro.dll`, Windows 10 or newer.
 - **Linux:** `parallel_ps4_libretro.so`, glibc 2.39 or newer.
 
-Put the core into RetroArch's `cores` folder and `parallel_ps4_libretro.info` into its `info` folder. The core was called `shadps4_libretro` before; its folder in `system/` is still `shadPS4/`, so what is there is kept.
+Put the core into RetroArch's `cores` folder and `parallel_ps4_libretro.info` into its `info` folder. The core was called `shadps4_libretro` before; its folder in `system/` was called `shadPS4/`. That one is renamed to `parallel-ps4/`, with all that is in it, when a game is started and there is no `parallel-ps4/` yet.
 
 On Windows and on Linux x86_64 the emulator runs the game's code directly on the host CPU and has no recompiler, so it needs a 64-bit x86 CPU, with AVX2.
 
@@ -36,9 +36,9 @@ A fake-signed PKG (fPKG) of a game can be loaded as it is. The update and additi
 How the PKG is run is the core option System > PKG Content:
 
 - **Run from PKG** (the default): the game runs straight out of the PKG. Its files are decrypted and unpacked as the game reads them, and nothing is written to the disk.
-- **Install:** the game is extracted into `system/shadPS4/games/<title ID>/`, its update into `games/<title ID>-UPDATE/` and each additional content into `addcont/<title ID>/<entitlement label>/`, and the game is run from there. This happens the first time; after that the installed game is started at once, and a PKG that was replaced by another (a new update) is installed again. It reads faster where the drive or the machine is slow, but takes the room of the whole game.
+- **Install:** the game is extracted into `system/parallel-ps4/games/<title ID>/`, its update into `games/<title ID>-UPDATE/` and each additional content into `addcont/<title ID>/<entitlement label>/`, and the game is run from there. This happens the first time; after that the installed game is started at once, and a PKG that was replaced by another (a new update) is installed again. It reads faster where the drive or the machine is slow, but takes the room of the whole game.
 
-The core carries no keys. PKGs are opened with two RSA keys that go into `system/shadPS4/pkg_keys.txt`, one `name = hex` a line, big-endian:
+The core carries no keys. PKGs are opened with two RSA keys that go into `system/parallel-ps4/pkg_keys.txt`, one `name = hex` a line, big-endian:
 
 ```
 derived_key3_modulus = ...
@@ -53,8 +53,8 @@ fake_private_exponent = ...
 
 The PS4 has no BIOS file, and the core starts without one. What takes its place are system modules and fonts dumped from a console's firmware, and some games do not start without them:
 
-- **System modules** (`.sprx` files) go into `system/shadPS4/sys_modules/`.
-- **Fonts** go into `system/shadPS4/fonts/font/` and `system/shadPS4/fonts/font2/`, the console's two font folders. Without them some games show no text or are unstable.
+- **System modules** (`.sprx` files) go into `system/parallel-ps4/sys_modules/`.
+- **Fonts** go into `system/parallel-ps4/fonts/font/` and `system/parallel-ps4/fonts/font2/`, the console's two font folders. Without them some games show no text or are unstable.
 
 The core creates these folders the first time a game is started. They have to be dumped from your own console; the core does not download them.
 
@@ -62,7 +62,7 @@ The emulator has its own replacement for some modules and uses it when the dumpe
 
 For the others there is no replacement, and a game that calls into one that is missing usually stops: `libSceUlt`, `libSceJpegDec`, `libSceJson`, `libSceJson2`, `libSceCesCs`, `libSceFreeTypeOt`, `libSceFreeTypeOl`, `libSceFreeTypeOptOl`, `libSceAvPlayerStreaming`, `libSceAt9Enc`, `libSceAudiodec` and its `libSceAudiodecCpu*` modules, `libSceBeisobmf`, `libSceBemp2sys`, `libSceWkFontConfig`, `libScePsmKitSystem`, `libSceDepth`, `libScePadTracker`, `libSceMoveTracker`, `libSceXml`.
 
-When a game stops at start, look in `system/shadPS4/log/shad_log.txt` for these lines. They name what is missing:
+When a game stops at start, look in `system/parallel-ps4/log/shad_log.txt` for these lines. They name what is missing:
 
 ```
 No HLE available for libSceJpegDec.sprx module
@@ -74,11 +74,11 @@ No dumped system fonts, expect missing text or instability
 
 The core carries the game patches of shadPS4's and GoldHEN's patch repositories (framerate unlocks, intro skips, resolution and performance patches). Once a game is loaded, the core options have a last category, **Patch Manager**, listing that game's patches, each one on or off; it is not there for a game without any. A patch is applied as the game's executable is loaded, so a change takes effect at the next start of the game: Restart from the Quick Menu. A patch is made for one version of a game (its description says which) and is applied only to that version. RetroArch's game options (Quick Menu > Core Options > Manage Core Options > Save Game Options) keep the choice for that game alone.
 
-Patch files in `system/shadPS4/patches/` are still read as standalone shadPS4 reads them, those with `isEnabled="true"` applied as well.
+Patch files in `system/parallel-ps4/patches/` are still read as standalone shadPS4 reads them, those with `isEnabled="true"` applied as well.
 
 ## Files
 
-Everything the core keeps is in `system/shadPS4/`, laid out as standalone shadPS4's user folder, so what is set up there can be copied over: settings, save data, the shader cache, the folders for dumped system modules and fonts, and the emulator's logs in `log/`: `shadps4.log` covers the start, and from the point a game is loaded the log is `shad_log.txt` (or a file named after the game's ID with the core option Separate Log Files).
+Everything the core keeps is in `system/parallel-ps4/`, laid out as standalone shadPS4's user folder, so what is set up there can be copied over: settings, save data, the shader cache, the folders for dumped system modules and fonts, and the emulator's logs in `log/`: `shadps4.log` covers the start, and from the point a game is loaded the log is `shad_log.txt` (or a file named after the game's ID with the core option Separate Log Files).
 
 ## Controls
 
@@ -92,7 +92,7 @@ RetroArch's ports 1 to 4 are the console's controllers, as many as the core opti
 - **Trophies:** Trophy Notifications, Trophy Notification Position, Trophy Notification Duration
 - **Logging:** Logging, Separate Log Files, Log Sync
 
-They are the settings of standalone shadPS4's settings dialog that apply to a core, with its defaults. Volume, Show FPS Counter and the three trophy options take effect at once, while the game runs; the others when the next game is started, or after Reset. The one default that differs is Copy GPU Buffers, on in the core: its picture reaches RetroArch a frame or two late, which makes the fault that setting gets around a regular one. Settings without a core option are in the emulator's config files under `system/shadPS4/`; a per-game setting there wins over the core option. The option texts are translated through libretro's [Crowdin project](https://crowdin.com/project/libretro).
+They are the settings of standalone shadPS4's settings dialog that apply to a core, with its defaults. Volume, Show FPS Counter and the three trophy options take effect at once, while the game runs; the others when the next game is started, or after Reset. The one default that differs is Copy GPU Buffers, on in the core: its picture reaches RetroArch a frame or two late, which makes the fault that setting gets around a regular one. Settings without a core option are in the emulator's config files under `system/parallel-ps4/`; a per-game setting there wins over the core option. The option texts are translated through libretro's [Crowdin project](https://crowdin.com/project/libretro).
 
 There are no save states: the emulator has none.
 
