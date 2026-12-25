@@ -37,6 +37,7 @@ enum ir_value_type {
     IR_VALUE_U16 = 1 << 8,
     IR_VALUE_U32 = 1 << 9,
     IR_VALUE_U64 = 1 << 10,
+    IR_VALUE_F16 = 1 << 11,
     IR_VALUE_F32 = 1 << 12,
     IR_VALUE_F64 = 1 << 13,
     IR_VALUE_U32X2 = 1 << 14, /* and types that only results have */
@@ -130,6 +131,8 @@ void ir_inst_pool_reset(ir_inst_pool_t* pool);
 /* A number no instruction of the pool is marked with yet, never 0: to mark those a pass has
  * been to */
 uint32_t ir_inst_pool_new_mark(ir_inst_pool_t* pool);
+/* The first of @count such, one after another: to number them with */
+uint32_t ir_inst_pool_new_marks(ir_inst_pool_t* pool, uint32_t count);
 
 /* Memory that stays until the pool is reset, 8-aligned, not cleared. Out of memory stops the
  * emulator, here and below. */
@@ -177,10 +180,13 @@ void ir_inst_replace_uses(ir_inst_t* inst, uint32_t value_type, uint64_t value_b
 /* Whether an instruction is there for more than its result */
 int ir_op_has_side_effects(uint32_t op);
 
-/* The type of an instruction's result (IR::Inst::Type), and of the operand an opcode takes first
- * (IR::ArgTypeOf) */
+/* The type of an instruction's result. An opcode's: IR_VALUE_INST where it depends. */
 uint32_t ir_inst_result_type(const ir_inst_t* inst);
-uint32_t ir_op_first_operand_type(uint32_t op);
+uint32_t ir_op_result_type(uint32_t op);
+/* How many operands an opcode takes (a phi: 0), and of what type operand @index, below 6, is:
+ * IR_VALUE_INST where that may be any */
+uint32_t ir_op_operand_count(uint32_t op);
+uint32_t ir_op_operand_type(uint32_t op, uint32_t index);
 
 /* The instruction @arg is an operand of: its address lies ahead of the first operand */
 static INLINE ir_inst_t* ir_arg_user(const ir_arg_t* arg) {

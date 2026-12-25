@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <map>
 #include <span>
+#include "shader_recompiler/ir/ir_block.h"
 #include "shader_recompiler/ir/value.h"
 
 namespace Shader::IR {
@@ -55,8 +55,9 @@ struct AbstractSyntaxNode {
 /// In the pool's memory: gcn_syntax_build's nodes (ir_syntax_node_t)
 using AbstractSyntaxList = std::span<const AbstractSyntaxNode>;
 
-std::string DumpASLNode(const AbstractSyntaxNode& node,
-                        const std::map<const Block*, size_t>& block_to_index,
-                        const std::map<const Inst*, size_t>& inst_to_index);
+/// The structured program for the C code
+inline const ir_syntax_node_t* CNodes(const AbstractSyntaxList& list) noexcept {
+    return reinterpret_cast<const ir_syntax_node_t*>(list.data());
+}
 
 } // namespace Shader::IR

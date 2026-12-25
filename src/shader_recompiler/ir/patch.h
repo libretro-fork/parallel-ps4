@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <string>
 #include "common/types.h"
+#include "shader_recompiler/ir/type.h"
 
 namespace Shader::IR {
 
@@ -158,6 +158,8 @@ constexpr u32 GenericPatchElement(Patch patch) {
     return (static_cast<u32>(patch) - static_cast<u32>(Patch::Component0)) % 4;
 }
 
-[[nodiscard]] std::string NameOf(Patch patch);
+[[nodiscard]] inline NameText NameOf(Patch patch) {
+    return NameText{ir_patch_name, static_cast<u32>(patch)};
+}
 
 } // namespace Shader::IR

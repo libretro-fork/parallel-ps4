@@ -96,7 +96,6 @@ extern const enum_names_t enum_names_SaveDataDialogMode;
 extern const enum_names_t enum_names_SaveDataSystemMessageType;
 extern const enum_names_t enum_names_Shader_Gcn_InstCategory;
 extern const enum_names_t enum_names_Shader_Gcn_Opcode;
-extern const enum_names_t enum_names_Shader_IR_RegType;
 extern const enum_names_t enum_names_Shader_Output;
 extern const enum_names_t enum_names_VideoCore_TextureCache_MetaType;
 

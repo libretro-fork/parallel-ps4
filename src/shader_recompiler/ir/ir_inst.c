@@ -29,8 +29,14 @@ static void* chunks_take_more(ir_chunks_t* chunks, size_t bytes) {
     void* memory;
 
     if (!chunk || chunk->bytes < bytes) {
-        const size_t wanted = bytes > IR_INST_CHUNK_BYTES ? bytes : IR_INST_CHUNK_BYTES;
-        ir_inst_chunk_t* const added = (ir_inst_chunk_t*)malloc(sizeof(*added) + wanted);
+        size_t wanted = IR_INST_CHUNK_BYTES;
+        ir_inst_chunk_t* added;
+
+        /* Rounded up, for the next one that is a little larger to fit in it too */
+        while (wanted < bytes) {
+            wanted *= 2;
+        }
+        added = (ir_inst_chunk_t*)malloc(sizeof(*added) + wanted);
 
         if (!added) {
             c_unreachable(__FILE__, __LINE__, "chunks_take_more", "out of memory");
@@ -113,12 +119,20 @@ void ir_scratch_list_grow(ir_inst_pool_t* pool, ir_scratch_list_t* list, uint32_
     list->item_capacity = item_capacity;
 }
 
-uint32_t ir_inst_pool_new_mark(ir_inst_pool_t* pool) {
-    if (++pool->last_mark == 0) {
-        /* Four billion passes on, what an instruction is marked with is long gone */
-        pool->last_mark = 1;
+uint32_t ir_inst_pool_new_marks(ir_inst_pool_t* pool, uint32_t count) {
+    const uint32_t first = pool->last_mark + 1;
+
+    if (first == 0 || 0xFFFFFFFFu - first < count) {
+        /* Four billion marks on, what an instruction is marked with is long gone */
+        pool->last_mark = count;
+        return 1;
     }
-    return pool->last_mark;
+    pool->last_mark += count;
+    return first;
+}
+
+uint32_t ir_inst_pool_new_mark(ir_inst_pool_t* pool) {
+    return ir_inst_pool_new_marks(pool, 1);
 }
 
 /* Operands laid at @memory, which has room for the user's address and @num_args of them */
@@ -281,26 +295,39 @@ enum ir_type_name {
     IR_TYPE_StringLiteral = 1 << 26
 };
 
-uint32_t ir_inst_result_type(const ir_inst_t* inst) {
+uint32_t ir_op_result_type(uint32_t op) {
 #define IR_RESULT_TYPE(name, type) IR_TYPE_##type,
     static const uint32_t types[] = {DXIL_IR_OPCODES(IR_RESULT_TYPE) IR_TYPE_Void};
 #undef IR_RESULT_TYPE
 
+    return types[op];
+}
+
+uint32_t ir_inst_result_type(const ir_inst_t* inst) {
     if (inst->op == DXIL_IR_OP_Phi) {
         return (uint32_t)inst->flags;
     }
     if (inst->op == DXIL_IR_OP_GetVirtualRegister) {
         return (uint32_t)(inst->args[0].value_bits >> 32);
     }
-    return types[inst->op];
+    return ir_op_result_type(inst->op);
 }
 
-uint32_t ir_op_first_operand_type(uint32_t op) {
-#define IR_FIRST_OPERAND(name, count, first, b, c, d, e, f) IR_TYPE_##first,
-    static const uint32_t types[] = {DXIL_IR_OPCODE_OPERANDS(IR_FIRST_OPERAND) IR_TYPE_Void};
-#undef IR_FIRST_OPERAND
+uint32_t ir_op_operand_count(uint32_t op) {
+#define IR_OPERAND_COUNT(name, count, a, b, c, d, e, f) count,
+    static const uint8_t counts[] = {DXIL_IR_OPCODE_OPERANDS(IR_OPERAND_COUNT) 0};
+#undef IR_OPERAND_COUNT
 
-    return types[op];
+    return counts[op];
+}
+
+uint32_t ir_op_operand_type(uint32_t op, uint32_t index) {
+#define IR_OPERAND_TYPES(name, count, a, b, c, d, e, f)                                            \
+    {IR_TYPE_##a, IR_TYPE_##b, IR_TYPE_##c, IR_TYPE_##d, IR_TYPE_##e, IR_TYPE_##f},
+    static const uint32_t types[][6] = {DXIL_IR_OPCODE_OPERANDS(IR_OPERAND_TYPES){0}};
+#undef IR_OPERAND_TYPES
+
+    return types[op][index];
 }
 
 int ir_op_has_side_effects(uint32_t op) {

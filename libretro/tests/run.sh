@@ -826,6 +826,20 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/passes/ssa_registers.c \
         src/shader_recompiler/ir/passes/ssa_rewrite.c -o "$OUT/$name"
     "$OUT/$name"
+    # Instructions made by what they are given, programs written out and laid flat
+    name=ir_make_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/ir_make_test.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \
+        src/shader_recompiler/ir/ir_names.c src/shader_recompiler/ir/ir_text.c \
+        src/shader_recompiler/backend/dxil/dxil_flatten.c \
+        src/shader_recompiler/backend/dxil/dxil_emit.c src/shader_recompiler/backend/dxil/dxil_module.c \
+        src/shader_recompiler/backend/dxil/dxil_bitstream.c \
+        src/shader_recompiler/backend/dxil/dxil_container.c \
+        src/shader_recompiler/backend/dxil/dxil_parts.c src/shader_recompiler/backend/dxil/dxil_shader.c \
+        $L/compat/compat_strl.c -o "$OUT/$name" -lm
+    "$OUT/$name"
     # And those that make of its waves, shared memory and doubles what a host has: 64 threads in
     # step, before and after
     name=ir_lower_test-$(echo $san | tr , -)

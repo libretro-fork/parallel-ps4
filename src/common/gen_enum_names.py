@@ -44,7 +44,6 @@ HEADERS = [
     "core/memory.h",
     "core/platform.h",
     "shader_recompiler/frontend/opcodes.h",
-    "shader_recompiler/ir/ssa.h",
     "shader_recompiler/runtime_info.h",
     "video_core/amdgpu/pixel_format.h",
     "video_core/amdgpu/pm4_cmds.h",
@@ -121,7 +120,6 @@ ENUMS = [
     "SaveDataSystemMessageType",
     "Shader::Gcn::InstCategory",
     "Shader::Gcn::Opcode",
-    "Shader::IR::RegType",
     "Shader::Output",
     "VideoCore::TextureCache::MetaType",
 ]

@@ -34,7 +34,7 @@ MIDDLE
 awk -F'[(),]' '/^OPCODE\(/ {
     name = $2; gsub(/ /, "", name)
     n = 0
-    for (i = 4; i <= NF; i++) { g = $i; gsub(/ /, "", g); if (g != "") t[n++] = g }
+    for (i = 4; i <= NF; i++) { g = $i; gsub(/ /, "", g); if (g != "" && g != "Void") t[n++] = g }
     line = "    X(" name ", " n
     for (i = 0; i < 6; i++) line = line ", " (i < n ? t[i] : "Void")
     print line ") \\"

@@ -74,7 +74,6 @@ void Translator::S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst) {
     }();
 
     IR::BufferInstInfo buffer_info{};
-    buffer_info.pc.Assign(pc);
 
     const IR::Value vsharp =
         ir.CompositeConstruct(ir.GetScalarReg(sbase), ir.GetScalarReg(sbase + 1),

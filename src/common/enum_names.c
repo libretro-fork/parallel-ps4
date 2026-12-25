@@ -1775,22 +1775,6 @@ static const enum_name_entry_t enum_names_Shader_Gcn_Opcode_entries[] = {
 const enum_names_t enum_names_Shader_Gcn_Opcode = {enum_names_Shader_Gcn_Opcode_entries,
     sizeof(enum_names_Shader_Gcn_Opcode_entries) / sizeof(enum_names_Shader_Gcn_Opcode_entries[0])};
 
-static const enum_name_entry_t enum_names_Shader_IR_RegType_entries[] = {
-    {(int64_t)0, "ScalarReg"},
-    {(int64_t)104, "VectorReg"},
-    {(int64_t)360, "Scc"},
-    {(int64_t)361, "Exec"},
-    {(int64_t)362, "VccLo"},
-    {(int64_t)363, "VccHi"},
-    {(int64_t)364, "M0"},
-    {(int64_t)365, "IntrusiveEnd"},
-    {(int64_t)366, "GotoVariable"},
-    {(int64_t)367, "VirtualReg"},
-    {(int64_t)368, "None"},
-};
-const enum_names_t enum_names_Shader_IR_RegType = {enum_names_Shader_IR_RegType_entries,
-    sizeof(enum_names_Shader_IR_RegType_entries) / sizeof(enum_names_Shader_IR_RegType_entries[0])};
-
 static const enum_name_entry_t enum_names_Shader_Output_entries[] = {
     {(int64_t)0, "None"},
     {(int64_t)1, "PointSize"},

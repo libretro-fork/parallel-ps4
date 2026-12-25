@@ -72,11 +72,6 @@ static_assert(sizeof(IR::AbstractSyntaxNode) == sizeof(ir_syntax_node_t) &&
               offsetof(IR::AbstractSyntaxNode, type) == offsetof(ir_syntax_node_t, type) &&
               static_cast<u32>(IR::AbstractSyntaxNode::Type::Break) == DXIL_IR_NODE_BREAK);
 
-/// The structured program for the C passes
-static const ir_syntax_node_t* CNodes(const IR::AbstractSyntaxList& list) {
-    return reinterpret_cast<const ir_syntax_node_t*>(list.data());
-}
-
 /// What the host's shared memory cannot be used as is made of words, or put into a buffer
 static void LowerSharedMemory(IR::Program& program, const RuntimeInfo& runtime_info,
                               const Profile& profile) {
@@ -119,7 +114,7 @@ static void InsertSharedMemoryBarriers(IR::Program& program, const RuntimeInfo& 
     // at all.) Only a workgroup of more than one wave has to carry its own.
     const u32 num_threads = cs.workgroup_size[0] * cs.workgroup_size[1] * cs.workgroup_size[2];
     ir_insert_shared_barriers(
-        CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()),
+        IR::CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()),
         cs.workgroup_size.data(), num_threads <= IR_WAVE_LANES && profile.needs_lds_barriers);
 }
 
@@ -136,7 +131,7 @@ static void LowerWaves(IR::Program& program, const RuntimeInfo& runtime_info,
     };
     program.info.shared_memory_scratch_size = ir_lower_waves(
         IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()),
-        CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()), &wave_info);
+        IR::CNodes(program.syntax_list), static_cast<u32>(program.syntax_list.size()), &wave_info);
 }
 
 /// Drops the pixels beyond the clip distances the vertex shader exports, where the host's

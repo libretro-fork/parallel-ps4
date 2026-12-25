@@ -303,9 +303,8 @@ void PatchImageArgs(const ir_resource_t& resource, const Info& info) {
         view.is_degamma =
             sampler.force_degamma && image.GetNumberFmt() != AmdGpu::NumberFormat::Srgb;
     }
-    ASSERT_MSG(ir_patch_image(inst, &view), "Unsupported use of an image: %.*s, %s",
-               static_cast<int>(IR::NameOf(static_cast<IR::Opcode>(inst->op)).size()),
-               IR::NameOf(static_cast<IR::Opcode>(inst->op)).data(),
+    ASSERT_MSG(ir_patch_image(inst, &view), "Unsupported use of an image: %s, %s",
+               ir_op_name(inst->op),
                AmdGpu::NameOf(static_cast<AmdGpu::ImageType>(view.view_type)));
 }
 
@@ -316,9 +315,7 @@ void PatchGlobalShare(ir_inst_t* inst, Info& info, Descriptors& descriptors) {
         .is_written = true,
     });
     const u32 types = ir_patch_global_share(inst, binding);
-    ASSERT_MSG(types != 0, "Unexpected opcode %.*s",
-               static_cast<int>(IR::NameOf(static_cast<IR::Opcode>(inst->op)).size()),
-               IR::NameOf(static_cast<IR::Opcode>(inst->op)).data());
+    ASSERT_MSG(types != 0, "Unexpected opcode %s", ir_op_name(inst->op));
     info.buffers[binding].used_types |= static_cast<IR::Type>(types);
 }
 

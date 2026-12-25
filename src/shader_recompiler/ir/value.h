@@ -44,9 +44,11 @@ public:
     /// @bits_: an instruction's address, or a constant with zeroes above it (ir_inst.h)
     explicit Value(IR::Type type_, u64 bits_) noexcept : type{type_}, bits{bits_} {}
 
-    bool IsPhi() const noexcept;
-    IR::Type Type() const noexcept;
-    u64 Hash() const noexcept;
+    IR::Type Type() const noexcept {
+        return type == Type::Opaque ? static_cast<IR::Type>(ir_inst_result_type(
+                                          reinterpret_cast<const ir_inst_t*>(bits)))
+                                    : type;
+    }
 
     inline bool IsEmpty() const noexcept {
         return type == Type::Void;
@@ -162,6 +164,9 @@ static_assert(static_cast<u32>(IR::Type::Void) == IR_VALUE_NONE &&
               static_cast<u32>(IR::Type::F32x4) == IR_VALUE_F32X4);
 static_assert(std::is_trivially_copyable_v<Value>);
 
+/// For a value whose type is known: that is not looked at again
+struct KnownType {};
+
 template <IR::Type type_>
 class TypedValue : public Value {
 public:
@@ -174,6 +179,10 @@ public:
     explicit TypedValue(const Value& value) : Value(value) {
         ASSERT_MSG((value.Type() & type_) != IR::Type::Void, "Incompatible types %s and %s",
                    Shader::IR::NameOf(type_).c_str(), Shader::IR::NameOf(value.Type()).c_str());
+    }
+
+    TypedValue(const Value& value, KnownType) noexcept : Value(value) {
+        DEBUG_ASSERT((value.Type() & type_) != IR::Type::Void);
     }
 
     explicit TypedValue(IR::Inst* inst_) : TypedValue(Value(inst_)) {}
@@ -197,12 +206,3 @@ using F16F32F64 = TypedValue<Type::F16 | Type::F32 | Type::F64>;
 using UAny = TypedValue<Type::U8 | Type::U16 | Type::U32 | Type::U64>;
 
 } // namespace Shader::IR
-
-namespace std {
-template <>
-struct hash<Shader::IR::Value> {
-    std::size_t operator()(const Shader::IR::Value& v) const {
-        return v.Hash();
-    }
-};
-} // namespace std

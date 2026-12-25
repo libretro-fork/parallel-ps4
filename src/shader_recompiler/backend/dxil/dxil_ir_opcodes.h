@@ -497,12 +497,12 @@
     X(SetTcsGenericAttribute, 3, F32, U32, U32, Void, Void, Void) \
     X(ReadTcsGenericOuputAttribute, 3, U32, U32, U32, Void, Void, Void) \
     X(GetPcLo, 1, U32, Void, Void, Void, Void, Void) \
-    X(GetScc, 1, Void, Void, Void, Void, Void, Void) \
-    X(GetExec, 1, Void, Void, Void, Void, Void, Void) \
-    X(GetVcc, 1, Void, Void, Void, Void, Void, Void) \
-    X(GetVccLo, 1, Void, Void, Void, Void, Void, Void) \
-    X(GetVccHi, 1, Void, Void, Void, Void, Void, Void) \
-    X(GetM0, 1, Void, Void, Void, Void, Void, Void) \
+    X(GetScc, 0, Void, Void, Void, Void, Void, Void) \
+    X(GetExec, 0, Void, Void, Void, Void, Void, Void) \
+    X(GetVcc, 0, Void, Void, Void, Void, Void, Void) \
+    X(GetVccLo, 0, Void, Void, Void, Void, Void, Void) \
+    X(GetVccHi, 0, Void, Void, Void, Void, Void, Void) \
+    X(GetM0, 0, Void, Void, Void, Void, Void, Void) \
     X(SetScc, 1, U1, Void, Void, Void, Void, Void) \
     X(SetExec, 1, U1, Void, Void, Void, Void, Void) \
     X(SetVcc, 1, U1, Void, Void, Void, Void, Void) \

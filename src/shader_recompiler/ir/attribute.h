@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include <string>
 #include "common/assert.h"
 #include "common/types.h"
+#include "shader_recompiler/ir/type.h"
 
 namespace Shader::IR {
 
@@ -124,7 +124,9 @@ constexpr bool IsBarycentricCoord(Attribute attribute) noexcept {
            attribute <= Attribute::BaryCoordSmoothSample;
 }
 
-[[nodiscard]] std::string NameOf(Attribute attribute);
+[[nodiscard]] inline NameText NameOf(Attribute attribute) {
+    return NameText{ir_attribute_name, static_cast<u32>(attribute)};
+}
 
 [[nodiscard]] constexpr Attribute operator+(Attribute attr, int num) {
     const int result{static_cast<int>(attr) + num};

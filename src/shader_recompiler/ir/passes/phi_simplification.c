@@ -206,7 +206,7 @@ static int is_movable(uint32_t op) {
         break;
     }
     /* A constant's type, that is a value's */
-    return ir_op_first_operand_type(op) >= IR_VALUE_U1 && !ir_op_has_side_effects(op);
+    return ir_op_operand_type(op, 0) >= IR_VALUE_U1 && !ir_op_has_side_effects(op);
 }
 
 /* Whether all the ring takes from outside is the same operation of something */
@@ -277,7 +277,7 @@ static void queue_users(phi_rings_t* rings, uint32_t ring_number) {
 /* The operation is taken off what the ring takes, and done to what others take from it */
 static void move_source(phi_rings_t* rings, uint32_t ring_number, const phi_source_t* source) {
     const phi_ring_t* const ring = &rings->rings[ring_number];
-    const uint32_t value_type = ir_op_first_operand_type(source->op);
+    const uint32_t value_type = ir_op_operand_type(source->op, 0);
     uint32_t i;
     uint32_t k;
 

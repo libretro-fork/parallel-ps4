@@ -3,8 +3,6 @@
 
 #pragma once
 
-#include <initializer_list>
-#include <map>
 #include <span>
 #include <type_traits>
 #include "common/intrusive_list_cpp.h"
@@ -30,12 +28,6 @@ public:
     Block() = delete;
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
-
-    void AppendNewInst(Opcode op, std::initializer_list<Value> args);
-
-    iterator PrependNewInst(iterator insertion_point, const Inst& base_inst);
-    iterator PrependNewInst(iterator insertion_point, Opcode op,
-                            std::initializer_list<Value> args = {}, u32 flags = 0);
 
     void AddBranch(Block* block) {
         ir_block_add_next(this, block);
@@ -138,12 +130,5 @@ inline ir_block_t* const* CBlocks(const BlockList& blocks) noexcept {
 inline BlockList CppBlocks(ir_block_t* const* blocks, u32 count) noexcept {
     return {reinterpret_cast<Block* const*>(blocks), count};
 }
-
-[[nodiscard]] std::string DumpBlock(const Block& block);
-
-[[nodiscard]] std::string DumpBlock(const Block& block,
-                                    const std::map<const Block*, size_t>& block_to_index,
-                                    std::map<const Inst*, size_t>& inst_to_index,
-                                    size_t& inst_index);
 
 } // namespace Shader::IR

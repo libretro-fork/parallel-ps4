@@ -1866,12 +1866,16 @@ static Vulkan::ShaderModuleHandle D3D12ShaderHandle(d3d12_shader_t* shader) {
 static Vulkan::ShaderModuleHandle D3D12MakeShader(void*, const Shader::Info& info,
                                                   const Shader::RuntimeInfo& runtime_info,
                                                   const Shader::IR::Program& ir_program, size_t) {
-    Shader::IR::DxilTranslation translation;
-    Shader::IR::FlattenProgram(ir_program, info, translation.flat, &runtime_info);
-    const size_t size = Shader::IR::TranslateToDxil(translation);
-    d3d12_shader_t* const shader = size != 0 ? d3d12_shader_create(translation.container.data(),
-                                                                   size, translation.result.get())
-                                             : nullptr;
+    ir_inst_pool_t* const pool = ir_program.blocks.front()->pool;
+    dxil_ir_program_t flat;
+    Shader::IR::FlattenProgram(ir_program, info, flat, &runtime_info);
+    dxil_translation_t translation;
+    d3d12_shader_t* const shader =
+        dxil_translate(&translation, &flat, pool)
+            ? d3d12_shader_create(translation.container, translation.container_size,
+                                  translation.result)
+            : nullptr;
+    ir_scratch_reset(pool);
     if (!shader) {
         LOG_WARNING(Render, "Direct3D 12: %s shader 0x%" PRIx64 " is not translated",
                     Shader::NameOf(info.hw_stage), info.pgm_hash);

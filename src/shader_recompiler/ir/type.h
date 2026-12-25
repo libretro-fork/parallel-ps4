@@ -3,8 +3,9 @@
 
 #pragma once
 
-#include <string>
 #include "common/enum.h"
+#include "common/types.h"
+#include "shader_recompiler/ir/ir_names.h"
 
 namespace Shader::IR {
 
@@ -40,8 +41,25 @@ enum class Type {
 };
 DECLARE_ENUM_FLAG_OPERATORS(Type)
 
-[[nodiscard]] std::string NameOf(Type type);
+/// What ir_names.h calls something, with the room for it
+class NameText {
+public:
+    NameText(const char* (*name_of)(u32, char*, size_t), u32 number)
+        : name{name_of(number, text, sizeof(text))} {}
+    NameText(const NameText&) = delete;
+    NameText& operator=(const NameText&) = delete;
 
-[[nodiscard]] bool AreTypesCompatible(Type lhs, Type rhs) noexcept;
+    [[nodiscard]] const char* c_str() const noexcept {
+        return name;
+    }
+
+private:
+    char text[IR_NAME_ROOM];
+    const char* name;
+};
+
+[[nodiscard]] inline NameText NameOf(Type type) {
+    return NameText{ir_type_name, static_cast<u32>(type)};
+}
 
 } // namespace Shader::IR

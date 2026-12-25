@@ -133,9 +133,7 @@ void EmitInst(EmitContext& ctx, IR::Inst* inst) {
 #include "shader_recompiler/ir/opcodes.inc"
 #undef OPCODE
     }
-    UNREACHABLE_MSG("Invalid opcode %.*s",
-                    static_cast<int>(Shader::IR::NameOf(inst->GetOpcode()).size()),
-                    Shader::IR::NameOf(inst->GetOpcode()).data());
+    UNREACHABLE_MSG("Invalid opcode %s", Shader::IR::NameOf(inst->GetOpcode()));
 }
 
 Id TypeId(const EmitContext& ctx, IR::Type type) {

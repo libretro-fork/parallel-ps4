@@ -47,7 +47,6 @@ union TextureInstInfo {
     BitField<11, 1, u32> is_gather;
     BitField<12, 1, u32> is_r128;
     BitField<13, 1, u32> is_level_query; ///< The level a sample would read, not the sample
-    BitField<16, 16, u32> pc;
 };
 
 union BufferInstInfo {
@@ -61,7 +60,6 @@ union BufferInstInfo {
     BitField<17, 4, AmdGpu::DataFormat> inst_data_fmt;
     BitField<21, 3, AmdGpu::NumberFormat> inst_num_fmt;
     BitField<24, 1, u64> sharp_source;
-    BitField<32, 16, u64> pc;
     BitField<48, 16, u64> flatbuf_off_dw;
 };
 
