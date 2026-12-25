@@ -105,13 +105,31 @@ static size_t changed(unsigned components, int split) {
     return size;
 }
 
+/* @indices: 1 the layer's, 2 the viewport's */
+static size_t between(enum dxil_rect_kind kind, uint32_t written, uint32_t read, unsigned clips,
+                      unsigned culls, unsigned indices) {
+    dxil_rect_t rect;
+    rect.kind = kind;
+    rect.written = written;
+    rect.read = read;
+    rect.clip_count = (uint8_t)clips;
+    rect.cull_count = (uint8_t)culls;
+    rect.has_layer = (uint8_t)(indices & 1u);
+    rect.has_viewport = (uint8_t)(indices >> 1);
+    return dxil_rect_geometry(container, sizeof(container), &rect);
+}
+
 int main(int argc, char** argv) {
     const char* const dir = argc > 1 ? argv[1] : NULL;
-    keep(dir, "rect_gs.dxil", dxil_rect_geometry(container, sizeof(container), 1, 0x7u, 0x5u));
-    keep(dir, "missing_gs.dxil", dxil_rect_geometry(container, sizeof(container), 0, 0x3u, 0x12u));
-    keep(dir, "position_gs.dxil", dxil_rect_geometry(container, sizeof(container), 1, 0, 0));
+    keep(dir, "rect_gs.dxil", between(DXIL_RECT_RECTANGLE, 0x7u, 0x5u, 0, 0, 0));
+    keep(dir, "missing_gs.dxil", between(DXIL_RECT_TRIANGLE, 0x3u, 0x12u, 0, 0, 0));
+    keep(dir, "missing_line_gs.dxil", between(DXIL_RECT_LINE, 0x3u, 0x12u, 1, 0, 1));
+    keep(dir, "missing_point_gs.dxil", between(DXIL_RECT_POINT, 0x3u, 0x12u, 0, 8, 2));
+    keep(dir, "position_gs.dxil", between(DXIL_RECT_RECTANGLE, 0, 0, 0, 0, 0));
+    keep(dir, "distances_gs.dxil", between(DXIL_RECT_RECTANGLE, 1, 1, 5, 2, 3));
+    check(between(DXIL_RECT_RECTANGLE, 1, 1, 5, 4, 0) == 0, "more distances than there can be");
     /* The most a pixel shader reads here: 31 registers beside the position's */
-    check(dxil_rect_geometry(container, sizeof(container), 1, 0x7fffffffu, 0x7fffffffu) != 0,
+    check(between(DXIL_RECT_RECTANGLE, 0x7fffffffu, 0x7fffffffu, 0, 0, 0) != 0,
           "with every parameter");
     keep(dir, "changed_vs.dxil", changed(4, 0));
     keep(dir, "changed_part_vs.dxil", changed(2, 0));

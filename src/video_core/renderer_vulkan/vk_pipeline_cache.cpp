@@ -240,6 +240,29 @@ static void BuildCommon(Shader::RuntimeInfo& info, const AmdGpu::ShaderProgram& 
     info.props.dx10_clamp = program.settings.dx10_clamp;
 }
 
+/// What is done to the position of the last stage before the rasterizer
+template <typename LastStage>
+static void PositionInfo(LastStage& stage, const AmdGpu::Regs& regs,
+                         const ShaderFrontDevice& front) {
+    stage.emulate_depth_negative_one_to_one =
+        !front.depth_clip_control &&
+        regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
+    stage.clip_disable = regs.IsClipDisabled();
+    // As amdgpu_viewports has them: with clipping off the viewport is the whole window
+    stage.turn_y = front.viewport_y_up &&
+                   (stage.clip_disable ||
+                    (regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f) > 0.f);
+}
+
+/// The parameters among @attributes (gcn_info_t's loads or stores), a bit each
+static u32 ParameterBits(const u8* attributes) {
+    u32 bits = 0;
+    for (u32 i = 0; i < 32; ++i) {
+        bits |= u32(attributes[IR_ATTRIBUTE_PARAMETER_0 + i] != 0) << i;
+    }
+    return bits;
+}
+
 /// The primitive a tessellation's output reaches the geometry shader as
 static AmdGpu::PrimitiveType TessellatedPrimitive(AmdGpu::TessellationTopology topology) {
     switch (topology) {
@@ -293,6 +316,17 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.hw.gs.in_vertex_data_size = regs.vgt_esgs_ring_itemsize;
         info.hw.gs.out_vertex_data_size = regs.vgt_gs_vert_itemsize[0];
         info.hw.gs.gs_scenario = u32(regs.vgt_gs_mode.mode);
+        if (front.stages_meet) {
+            // Both are bound before it (RefreshGraphicsStages). The vertex shader's own: of a
+            // tessellation's stages, the last
+            const Shader::Info* const before = infos[u32(SwStage::TessellationEval)]
+                                                   ? infos[u32(SwStage::TessellationEval)]
+                                                   : infos[u32(SwStage::Vertex)];
+            const Shader::Info* const pixel = infos[u32(SwStage::Fragment)];
+            info.hw.gs.absent_parameters = ~ParameterBits(before->stores);
+            info.hw.gs.extra_parameters = pixel ? ParameterBits(pixel->loads) : 0;
+            PositionInfo(info.hw.gs, regs, front);
+        }
         const Shader::ShaderParams params_vc = AmdGpu::GetParams(regs.vs_program);
         info.hw.gs.copy_code = params_vc.code.data();
         info.hw.gs.copy_word_count = params_vc.code.size();
@@ -304,15 +338,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         BuildCommon(info, regs.vs_program);
         info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
         info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
-        info.hw.vs.emulate_depth_negative_one_to_one =
-            !front.depth_clip_control &&
-            regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
-        info.hw.vs.clip_disable = regs.IsClipDisabled();
-        // As amdgpu_viewports has them: with clipping off the viewport is the whole window
-        info.hw.vs.turn_y =
-            front.viewport_y_up &&
-            (info.hw.vs.clip_disable ||
-             (regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f) > 0.f);
+        PositionInfo(info.hw.vs, regs, front);
         info.hw.vs.store_positions = store_positions && l_stage == SwStage::Vertex;
         break;
     }
@@ -1329,7 +1355,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         sw_stage == SwStage::Vertex ? program->FindFetchShader() : nullptr;
     Shader::MakeStageKey(stage_key, info, fetch, runtime_info, binding);
     const Shader::RuntimeInfo& runtime_now =
-        Shader::WithTessConstants(info, runtime_info, tess_runtime_info);
+        Shader::WithItsOwn(info, runtime_info, tess_runtime_info);
 
     size_t found = 0;
     while (found < program->modules.size() &&

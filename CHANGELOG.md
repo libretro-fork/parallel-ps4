@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: draws with a geometry shader are made. So are the many others that were left out because the translator refused a shader of theirs:
+  - pixel shaders that give their own depth, stencil value or samples, and those that read the sample's number, the samples covered, whether a pixel is only a helper, or the weights divided by w;
+  - vertex shaders with clip or cull distances, or that choose the layer or the viewport;
+  - shaders that sample a texture of whole numbers, or sample outside a pixel shader;
+  - lines and points whose pixel shader reads something the vertex shader does not write.
+
+  Depth and stencil are tested before a pixel shader where the game asks for it, which was not looked at: a shader that writes to memory did so for hidden pixels too. Registers a shader never sets are 0. Of 2,000 made-up shaders of those stages Microsoft's validator takes every one that is translated, where it refused most of the pixel and geometry shaders before; what is still refused is atomics on images of floats and a few kinds of image access. A new test draws a point through a geometry shader and compares the picture. Not run on Windows or with a game yet. Tessellation is still missing.
 - The shader recompiler is C89 to the end: what puts its steps together (`recompiler.c`), what is known of a shader and of its draw (`gcn_info.c`, `gcn_runtime_info.c`), its dumps (`program_dump.c`) and what describes it to the SPIR-V backend (`emit_spirv.c`). The last four C++ files and the C++ side of its instructions are gone, eleven headers; the renderers see the C structures through thin wrappers. 1,000 made-up shaders in each of 18 setups, of every stage, come out the same as before, and so do their dumps, the DXIL among them. A new test takes whole shaders from their words to SPIR-V, also from what a draw saw as the compiler thread does. Not run with a game yet.
   - NVIDIA: a pixel shader behind clip distances was compiled twice. Its translation counted the clip distances among the draw's inputs, and the shader was filed under that, where no draw found it: the second draw had it made again, in the middle of the game, and what was kept of the first was never used.
   - What the shader cache keeps of a shader's buffers and images is those it has and no longer room for as many as one can have: some 600 bytes for a small shader instead of 8 KiB, read back at each start.

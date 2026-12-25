@@ -11,6 +11,7 @@
 
 #define RECT_INSTS 4096u
 #define RECT_ARGS 16384u
+#define RECT_ELEMENTS 35u
 #define RECT_ONE 0x3f800000u
 #define RECT_MINUS_ONE 0xbf800000u
 
@@ -21,9 +22,10 @@ typedef struct rect_builder {
     dxil_emit_result_t result;
     dxil_ir_inst_t insts[RECT_INSTS];
     dxil_ir_value_t args[RECT_ARGS];
-    /* What each of the four vertices given has for each component, by the position (0) and
-     * the parameters (1 to 32) */
-    dxil_ir_value_t corners[4][33][4];
+    const dxil_rect_t* rect;
+    /* What each of the four vertices given has for each component, by the position (0), the
+     * parameters (1 to 32) and the distances, the clip distances first (33 and 34) */
+    dxil_ir_value_t corners[4][RECT_ELEMENTS][4];
 } rect_builder_t;
 
 static dxil_ir_value_t rect_value(uint32_t type, uint32_t bits) {
@@ -67,13 +69,37 @@ static dxil_ir_value_t rect_select(rect_builder_t* b, dxil_ir_value_t condition,
     return rect_inst(b, DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, 3, condition, x, y);
 }
 
-static uint32_t rect_attribute(unsigned element) {
-    return element == 0 ? DXIL_IR_ATTRIBUTE_POSITION0 : DXIL_IR_ATTRIBUTE_PARAM0 + element - 1u;
+/* Whether the vertex shader gives component @component of an element, and as which number of
+ * which attribute */
+static int rect_given(const dxil_rect_t* rect, unsigned element, unsigned component,
+                      uint32_t* attribute, uint32_t* number) {
+    *number = component;
+    if (element == 0) {
+        *attribute = DXIL_IR_ATTRIBUTE_POSITION0;
+        return 1;
+    }
+    if (element < 33) {
+        *attribute = DXIL_IR_ATTRIBUTE_PARAM0 + element - 1u;
+        return rect->written >> (element - 1u) & 1u;
+    }
+    *number += (element - 33u) * 4u;
+    *attribute = DXIL_IR_ATTRIBUTE_CLIP_DISTANCE;
+    if (*number >= rect->clip_count) {
+        *number -= rect->clip_count;
+        *attribute = DXIL_IR_ATTRIBUTE_CULL_DISTANCE;
+        return *number < rect->cull_count;
+    }
+    return 1;
+}
+
+/* Whether an element is given on at all */
+static int rect_wanted(const dxil_rect_t* rect, unsigned element) {
+    return element == 0 || element >= 33 || (rect->read >> (element - 1u) & 1u);
 }
 
 /* The strip's vertices from the triangle's: the corner first, then the two after it as they go
  * round, then the one across from the corner */
-static void rect_corners(rect_builder_t* b, uint32_t elements) {
+static void rect_corners(rect_builder_t* b) {
     dxil_ir_value_t given[3];
     dxil_ir_value_t same_x[3];
     dxil_ir_value_t same_y[3];
@@ -99,12 +125,15 @@ static void rect_corners(rect_builder_t* b, uint32_t elements) {
         weight[i] = rect_select(b, corner[i], rect_value(DXIL_IR_TYPE_F32, RECT_MINUS_ONE),
                                 rect_value(DXIL_IR_TYPE_F32, RECT_ONE));
     }
-    for (element = 0; element < 33; element++) {
-        if (element != 0 && !(elements & (1u << (element - 1u)))) {
-            continue;
-        }
+    for (element = 0; element < RECT_ELEMENTS; element++) {
         for (component = 0; component < 4; component++) {
+            uint32_t attribute;
+            uint32_t number;
             dxil_ir_value_t across = rect_value(DXIL_IR_TYPE_VOID, 0);
+            if (!rect_wanted(b->rect, element) ||
+                !rect_given(b->rect, element, component, &attribute, &number)) {
+                continue;
+            }
             for (i = 0; i < 3; i++) {
                 dxil_ir_value_t part;
                 given[i] = b->corners[i][element][component];
@@ -122,9 +151,35 @@ static void rect_corners(rect_builder_t* b, uint32_t elements) {
     }
 }
 
-static void rect_build(rect_builder_t* b, int rectangle, uint32_t written, uint32_t read) {
+/* An attribute of one of the vertices given, and one of the vertex being given */
+static dxil_ir_value_t rect_read(rect_builder_t* b, uint32_t attribute, uint32_t number,
+                                 unsigned vertex) {
+    return rect_inst(b, DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                     rect_value(DXIL_IR_TYPE_ATTRIBUTE, attribute),
+                     rect_value(DXIL_IR_TYPE_U32, number), rect_value(DXIL_IR_TYPE_U32, vertex));
+}
+
+static void rect_write(rect_builder_t* b, uint32_t attribute, uint32_t number,
+                       dxil_ir_value_t value) {
+    rect_inst(b, DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+              rect_value(DXIL_IR_TYPE_ATTRIBUTE, attribute), value,
+              rect_value(DXIL_IR_TYPE_U32, number));
+}
+
+static void rect_build(rect_builder_t* b) {
+    static const uint8_t inputs[5] = {0, DXIL_IR_GEOMETRY_INPUT_POINT, DXIL_IR_GEOMETRY_INPUT_LINE,
+                                      DXIL_IR_GEOMETRY_INPUT_TRIANGLE,
+                                      DXIL_IR_GEOMETRY_INPUT_TRIANGLE};
+    static const uint8_t outputs[5] = {
+        0, DXIL_IR_GEOMETRY_OUTPUT_POINT_LIST, DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP,
+        DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP, DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP};
     const dxil_ir_value_t none = rect_value(DXIL_IR_TYPE_VOID, 0);
-    const unsigned count = rectangle ? 4u : 3u;
+    const dxil_rect_t* const rect = b->rect;
+    const unsigned count = (unsigned)rect->kind;
+    const unsigned given = count < 3 ? count : 3;
+    dxil_ir_value_t indices[2];
+    uint32_t attribute;
+    uint32_t number;
     unsigned vertex;
     unsigned element;
     unsigned component;
@@ -136,41 +191,49 @@ static void rect_build(rect_builder_t* b, int rectangle, uint32_t written, uint3
     b->program.insts = b->insts;
     b->program.args = b->args;
     b->program.user_data_buffer = DXIL_IR_NO_BUFFER;
-    b->program.geometry_input = DXIL_IR_GEOMETRY_INPUT_TRIANGLE;
-    b->program.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+    b->program.geometry_input = inputs[count];
+    b->program.geometry_output = outputs[count];
     b->program.geometry_max_vertices = count;
     b->program.geometry_instances = 1;
     b->nodes[0].type = DXIL_IR_NODE_BLOCK;
     b->nodes[1].type = DXIL_IR_NODE_RETURN;
-    for (element = 0; element < 33; element++) {
-        if (element != 0 && !(written & read & (1u << (element - 1u)))) {
-            continue;
-        }
-        for (vertex = 0; vertex < 3; vertex++) {
-            for (component = 0; component < 4; component++) {
-                b->corners[vertex][element][component] = rect_inst(
-                    b, DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
-                    rect_value(DXIL_IR_TYPE_ATTRIBUTE, rect_attribute(element)),
-                    rect_value(DXIL_IR_TYPE_U32, component), rect_value(DXIL_IR_TYPE_U32, vertex));
-            }
-        }
-    }
-    if (rectangle) {
-        rect_corners(b, written & read);
-    }
-    for (vertex = 0; vertex < count; vertex++) {
-        for (element = 0; element < 33; element++) {
-            const uint32_t bit = element ? 1u << (element - 1u) : 0u;
-            if (element != 0 && !(read & bit)) {
+    for (element = 0; element < RECT_ELEMENTS; element++) {
+        for (component = 0; component < 4; component++) {
+            if (!rect_wanted(rect, element) ||
+                !rect_given(rect, element, component, &attribute, &number)) {
                 continue;
             }
-            for (component = 0; component < 4; component++) {
-                rect_inst(b, DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
-                          rect_value(DXIL_IR_TYPE_ATTRIBUTE, rect_attribute(element)),
-                          element == 0 || (written & bit) ? b->corners[vertex][element][component]
-                                                          : rect_value(DXIL_IR_TYPE_F32, 0),
-                          rect_value(DXIL_IR_TYPE_U32, component));
+            for (vertex = 0; vertex < given; vertex++) {
+                b->corners[vertex][element][component] = rect_read(b, attribute, number, vertex);
             }
+        }
+    }
+    /* The primitive's, whichever vertex says it */
+    if (rect->has_layer) {
+        indices[0] = rect_read(b, DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX, 0, 0);
+    }
+    if (rect->has_viewport) {
+        indices[1] = rect_read(b, DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX, 0, 0);
+    }
+    if (rect->kind == DXIL_RECT_RECTANGLE) {
+        rect_corners(b);
+    }
+    for (vertex = 0; vertex < count; vertex++) {
+        for (element = 0; element < RECT_ELEMENTS; element++) {
+            for (component = 0; component < 4; component++) {
+                const int is_given = rect_given(rect, element, component, &attribute, &number);
+                if (rect_wanted(rect, element) && (is_given || element < 33)) {
+                    rect_write(b, attribute, number,
+                               is_given ? b->corners[vertex][element][component]
+                                        : rect_value(DXIL_IR_TYPE_F32, 0));
+                }
+            }
+        }
+        if (rect->has_layer) {
+            rect_write(b, DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX, 0, indices[0]);
+        }
+        if (rect->has_viewport) {
+            rect_write(b, DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX, 0, indices[1]);
         }
         rect_inst(b, DXIL_IR_OP_EmitVertex, DXIL_IR_TYPE_VOID, 0, none, none, none);
     }
@@ -178,15 +241,17 @@ static void rect_build(rect_builder_t* b, int rectangle, uint32_t written, uint3
     b->block.inst_count = b->program.inst_count;
 }
 
-size_t dxil_rect_geometry(void* out, size_t room, int rectangle, uint32_t written, uint32_t read) {
-    rect_builder_t* const b = (rect_builder_t*)calloc(1, sizeof(*b));
+size_t dxil_rect_geometry(void* out, size_t room, const dxil_rect_t* rect) {
+    rect_builder_t* const b =
+        rect->clip_count + rect->cull_count <= 8 ? (rect_builder_t*)calloc(1, sizeof(*b)) : NULL;
     void* storage = NULL;
     void* scratch = NULL;
     size_t size = 0;
     if (!b) {
         return 0;
     }
-    rect_build(b, rectangle, written, read);
+    b->rect = rect;
+    rect_build(b);
     if (b->program.inst_count <= RECT_INSTS) {
         dxil_limits_t limits;
         size_t storage_size;

@@ -79,6 +79,13 @@ static void flat_image(dxil_ir_image_t* flat, const gcn_image_resource_t* image,
     }
 }
 
+/* What the SPIR-V back end does to the position as the shader ends; the window's scale is in a
+ * buffer after the program's own */
+static uint32_t flat_position(int wide_depth, int window_places, int turn_y) {
+    return (wide_depth ? DXIL_IR_POSITION_DEPTH_FROM_MINUS_W : 0u) |
+           (window_places ? DXIL_IR_POSITION_WINDOW : 0u) | (turn_y ? DXIL_IR_POSITION_TURN_Y : 0u);
+}
+
 /* The primitives, the same the SPIR-V back end's execution modes say. AmdGpu::PrimitiveType and
  * GsOutputPrimitiveType's numbers. */
 static void flat_geometry(dxil_ir_program_t* flat, const gcn_geometry_info_t* gs) {
@@ -117,6 +124,8 @@ static void flat_geometry(dxil_ir_program_t* flat, const gcn_geometry_info_t* gs
     default:
         break;
     }
+    flat->position_changes =
+        flat_position(gs->emulate_depth_negative_one_to_one, gs->clip_disable, gs->turn_y);
     flat->geometry_max_vertices = gs->output_vertices;
     flat->geometry_instances = gs->num_invocations;
 }
@@ -151,21 +160,20 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
     }
     flat->stage = flat_stage(info->hw_stage);
     switch (info->hw_stage) {
-    case GCN_HARDWARE_GEOMETRY:
+    case GCN_HARDWARE_GEOMETRY: {
+        gcn_runtime_info_t meeting = *runtime;
+
+        gcn_runtime_meet(&meeting, info->loads, info->stores);
+        flat->absent_parameters = meeting.hw.gs.absent_parameters;
+        flat->extra_parameters = meeting.hw.gs.extra_parameters;
         flat_geometry(flat, &runtime->hw.gs);
         break;
+    }
     case GCN_HARDWARE_VERTEX: {
-        /* What the SPIR-V back end does to the position as the shader ends; the window's scale is
-         * in a buffer after the program's own */
         const gcn_hw_vertex_info_t* const vs = &runtime->hw.vs;
 
         flat->position_changes =
-            (vs->emulate_depth_negative_one_to_one ? DXIL_IR_POSITION_DEPTH_FROM_MINUS_W : 0u) |
-            (vs->clip_disable ? DXIL_IR_POSITION_WINDOW : 0u) |
-            (vs->turn_y ? DXIL_IR_POSITION_TURN_Y : 0u);
-        if (vs->clip_disable) {
-            flat->position_buffer = info->buffer_count;
-        }
+            flat_position(vs->emulate_depth_negative_one_to_one, vs->clip_disable, vs->turn_y);
         break;
     }
     case GCN_HARDWARE_PIXEL:
@@ -177,6 +185,14 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
                 flat->target_types |= flat_component(number_format) << i * 2u;
             }
         }
+        /* As the SPIR-V back end's execution mode says it */
+        if (runtime->hw.fs.depth_before_shader ||
+            (runtime->hw.fs.early_z && (info->usage_bits & IR_USES_STORAGE_IMAGES) &&
+             !(info->usage_bits & IR_USES_DISCARD) && !info->stores[IR_ATTRIBUTE_DEPTH] &&
+             !info->stores[IR_ATTRIBUTE_STENCIL_REFERENCE] &&
+             !info->stores[IR_ATTRIBUTE_SAMPLE_MASK])) {
+            flat->pixel_ways |= DXIL_IR_PIXEL_TESTED_BEFORE;
+        }
         break;
     case GCN_HARDWARE_COMPUTE:
         for (i = 0; i < 3; i++) {
@@ -187,6 +203,9 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
         break;
     default:
         break;
+    }
+    if (flat->position_changes & DXIL_IR_POSITION_WINDOW) {
+        flat->position_buffer = info->buffer_count;
     }
 }
 

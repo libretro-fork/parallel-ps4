@@ -54,6 +54,9 @@ struct ShaderFrontDevice {
     /// Viewports have y running up and no other way: the vertex shader turns it over for one
     /// that has not (gcn_hw_vertex_info_t::turn_y)
     bool viewport_y_up;
+    /// What a stage reads the stage before it has to write, and what a geometry shader gives is
+    /// the rasterizer's as the vertex shader's is (gcn_geometry_info_t)
+    bool stages_meet;
     /// The vertex input's formats are set with the draw, not made part of the pipeline
     bool vertex_input_dynamic;
     /// By the base 2 logarithm of the sample count (2, 4, 8): the side of the pixel block a

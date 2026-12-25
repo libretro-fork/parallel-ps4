@@ -98,7 +98,17 @@ typedef struct gcn_geometry_info {
     uint32_t in_primitive;                        /* AmdGpu::PrimitiveType */
     uint32_t out_primitive[GCN_GEOMETRY_STREAMS]; /* AmdGpu::GsOutputPrimitiveType */
     uint32_t gs_scenario;                         /* AmdGpu::GsScenario */
-    const uint32_t* copy_code;                    /* its copy shader, lent, and the hash of it */
+    /* For a renderer that wants what a stage reads written by the one before it
+     * (ShaderFrontDevice::stages_meet), a bit for each parameter: those the stage before does not
+     * write, and those the pixel shader reads. gcn_runtime_meet leaves of the first those the
+     * shader reads, and of the second those it does not write. */
+    uint32_t absent_parameters;
+    uint32_t extra_parameters;
+    /* And what gcn_hw_vertex_info_t has of the position, for the same */
+    uint8_t emulate_depth_negative_one_to_one;
+    uint8_t clip_disable;
+    uint8_t turn_y;
+    const uint32_t* copy_code; /* its copy shader, lent, and the hash of it */
     size_t copy_word_count;
     uint64_t copy_hash;
 } gcn_geometry_info_t;
@@ -192,6 +202,11 @@ void gcn_runtime_begin(gcn_runtime_info_t* runtime, uint32_t hw_stage, uint32_t 
 
 /* What only the tessellation's constants say of a hull or domain shader's stage */
 void gcn_runtime_add_tess(gcn_runtime_info_t* runtime, const gcn_tess_constants_t* constants);
+
+/* Leaves of a geometry shader's absent and extra parameters those that change its code, by what
+ * the shader reads (@loads, by IR_ATTRIBUTE_*) and writes (@stores): so that draws with other
+ * shaders beside it have the same code where they can */
+void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores);
 
 /* Whether code made for one does for the other. The size of a compute shader's shared memory is
  * the shader's own, and not looked at; nor a copy shader's code, whose hash is. */

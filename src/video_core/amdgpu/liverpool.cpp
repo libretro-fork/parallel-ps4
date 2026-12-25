@@ -1853,9 +1853,10 @@ static struct D3D12Front {
     AmdGpu::Liverpool* gpu{};
     std::unique_ptr<Vulkan::PipelineCache> cache;
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
-    d3d12_draw_buffer_t buffers[2][D3D12StageBuffers];
-    d3d12_draw_image_t images[2][D3D12StageImages];
-    d3d12_draw_sampler_t samplers[2][D3D12StageSamplers];
+    bool takes_stencil{}; ///< the device takes the stencil's value from a pixel shader
+    d3d12_draw_buffer_t buffers[3][D3D12StageBuffers];
+    d3d12_draw_image_t images[3][D3D12StageImages];
+    d3d12_draw_sampler_t samplers[3][D3D12StageSamplers];
     d3d12_vertex_attribute_t attributes[D3D12_PIPELINE_VERTEX_INPUTS];
     float window[4]; ///< x's scale and offset, and y's (DXIL_IR_POSITION_WINDOW)
     /// Modules the front let go of: a pipeline may be in the making of one, so they stay until
@@ -1874,6 +1875,9 @@ static Vulkan::ShaderModuleHandle D3D12MakeShader(void*, const Shader::Info& inf
     ir_inst_pool_t* const pool = program.blocks[0]->pool;
     dxil_ir_program_t flat;
     gcn_flatten_program(&flat, &program, &runtime_info);
+    if (!d3d12_front.takes_stencil) {
+        flat.pixel_ways |= DXIL_IR_PIXEL_NO_STENCIL;
+    }
     dxil_translation_t translation;
     d3d12_shader_t* const shader =
         dxil_translate(&translation, &flat, pool)
@@ -1936,6 +1940,8 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     const d3d12_device_caps_t& caps = device->caps;
     Vulkan::ShaderFrontDevice front{};
     front.vertex_input_dynamic = true;
+    front.geometry_stage = true;
+    front.stages_meet = true;
     front.viewport_y_up = true;
     front.free_module = [](void*, void* module) {
         if (module) {
@@ -1971,6 +1977,8 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     profile.needs_manual_interpolation = caps.barycentrics != 0;
     profile.fast_shader_math = emu_settings_get_fast_shader_math();
     profile.numbers_from_draw_start = true;
+    profile.supports_shader_stencil_export = caps.stencil_from_shader != 0;
+    d3d12_front.takes_stencil = caps.stencil_from_shader != 0;
     d3d12_front.leaves_out = emu_settings_get_async_shaders();
     d3d12_front.cache = std::make_unique<Vulkan::PipelineCache>(front, profile, d3d12_front.gpu);
     // What the front would have deferred on a scheduler only puts a module on the list
@@ -2484,9 +2492,10 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         Shader::SwStage from;
         u32 to;
     } stages[] = {{Shader::SwStage::Vertex, D3D12_PIPELINE_STAGE_VERTEX},
+                  {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
                   {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
     d3d12_pipeline_key_t& key = draw->key;
-    for (u32 i = 0; i < 2; ++i) {
+    for (u32 i = 0; i < 3; ++i) {
         const u32 from = static_cast<u32>(stages[i].from);
         const Shader::Info* const info = front.StageInfo(from);
         if (!info) {
@@ -2508,13 +2517,18 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     if (!vs_info) {
         return D3D12_DRAW_NOTHING;
     }
-    const gcn_hw_vertex_info_t& vs_runtime =
-        front.StageRuntimeInfo(static_cast<u32>(Shader::SwStage::Vertex)).hw.vs;
-    draw->turns_y = vs_runtime.turn_y;
-    if (vs_runtime.clip_disable) {
+    // The last stage before the rasterizer, which has the position
+    const bool has_geometry = front.StageInfo(static_cast<u32>(Shader::SwStage::Geometry));
+    const u32 last = has_geometry ? 1 : 0;
+    const Shader::RuntimeInfo& last_runtime =
+        front.StageRuntimeInfo(static_cast<u32>(stages[last].from));
+    const bool clip_disable =
+        has_geometry ? last_runtime.hw.gs.clip_disable : last_runtime.hw.vs.clip_disable;
+    draw->turns_y = has_geometry ? last_runtime.hw.gs.turn_y : last_runtime.hw.vs.turn_y;
+    if (clip_disable) {
         // Pixels to the clip space of the whole window, which is then the viewport
         // (amdgpu_viewports): the Vulkan renderer's push constants, in a buffer
-        d3d12_draw_stage_t& stage = draw->stages[D3D12_PIPELINE_STAGE_VERTEX];
+        d3d12_draw_stage_t& stage = draw->stages[stages[last].to];
         if (stage.buffer_count == D3D12StageBuffers) {
             return D3D12_DRAW_SHADER_REFUSED;
         }
@@ -2526,7 +2540,7 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         window[1] = (control.xoffset_enable ? viewport.xoffset : 0.f) / half_window - 1.f;
         window[2] = (control.yscale_enable ? viewport.yscale : 1.f) / half_window;
         window[3] = (control.yoffset_enable ? viewport.yoffset : 0.f) / half_window - 1.f;
-        d3d12_front.buffers[0][stage.buffer_count++] = {window, sizeof(d3d12_front.window), 1};
+        d3d12_front.buffers[last][stage.buffer_count++] = {window, sizeof(d3d12_front.window), 1};
     }
 
     D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
@@ -2609,7 +2623,7 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     viewports.max_viewport_width = D3D12_VIEWPORT_BOUNDS_MAX;
     viewports.max_viewport_height = D3D12_VIEWPORT_BOUNDS_MAX;
     draw->viewport_count = amdgpu_viewports(&viewports, draw->viewports);
-    if (vs_runtime.clip_disable && draw->viewport_count > 1) {
+    if (clip_disable && draw->viewport_count > 1) {
         // One window's scale is what the shader has: as the Vulkan renderer's
         draw->viewport_count = 1;
     }

@@ -33,6 +33,48 @@ static uint32_t d3d12_pipeline_maker_parameters(const dxil_signature_element_t* 
     return bits;
 }
 
+/* What the two have in common and what they have not */
+static void d3d12_pipeline_maker_rect(const d3d12_shader_t* vertex, const d3d12_shader_t* pixel,
+                                      dxil_rect_t* rect) {
+    uint32_t i;
+    memset(rect, 0, sizeof(*rect));
+    rect->written = d3d12_pipeline_maker_parameters(vertex->outputs, vertex->output_count);
+    rect->read = pixel ? d3d12_pipeline_maker_parameters(pixel->inputs, pixel->input_count) : 0;
+    for (i = 0; i < vertex->output_count; i++) {
+        const dxil_signature_element_t* const element = &vertex->outputs[i];
+        rect->clip_count += element->semantic == DXIL_SEMANTIC_CLIP_DISTANCE ? element->columns : 0;
+        rect->cull_count += element->semantic == DXIL_SEMANTIC_CULL_DISTANCE ? element->columns : 0;
+        rect->has_layer |= element->semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX;
+        rect->has_viewport |= element->semantic == DXIL_SEMANTIC_VIEWPORT_ARRAY_INDEX;
+    }
+}
+
+/* What a shader between the two is given of such primitives (enum dxil_rect_kind), 0 for those
+ * with their neighbours */
+static unsigned d3d12_pipeline_maker_kind(uint32_t primitive_type) {
+    switch (primitive_type) {
+    case LIVERPOOL_PRIMITIVE_RECT_LIST:
+        return DXIL_RECT_RECTANGLE;
+    case LIVERPOOL_PRIMITIVE_ADJ_LINE_LIST:
+    case LIVERPOOL_PRIMITIVE_ADJ_LINE_STRIP:
+    case LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_LIST:
+    case LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_STRIP:
+        return 0;
+    default:
+        break;
+    }
+    switch (liverpool_d3d12_topology_type(primitive_type)) {
+    case D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT:
+        return DXIL_RECT_POINT;
+    case D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE:
+        return DXIL_RECT_LINE;
+    case D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE:
+        return DXIL_RECT_TRIANGLE;
+    default:
+        return 0;
+    }
+}
+
 static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipeline_job_t* job) {
     d3d12_pipeline_shader_t shaders[D3D12_PIPELINE_STAGES];
     const d3d12_shader_t* const vertex = job->shaders[D3D12_PIPELINE_STAGE_VERTEX];
@@ -50,20 +92,15 @@ static void d3d12_pipeline_maker_make(d3d12_pipeline_maker_t* maker, d3d12_pipel
     if (vertex && !job->shaders[D3D12_PIPELINE_STAGE_GEOMETRY] &&
         !job->shaders[D3D12_PIPELINE_STAGE_HULL]) {
         /* What Direct3D has not between the two is made here (dxil_rect.h) */
-        const int rectangle = job->key.primitive_type == LIVERPOOL_PRIMITIVE_RECT_LIST;
-        const uint32_t written =
-            d3d12_pipeline_maker_parameters(vertex->outputs, vertex->output_count);
-        const uint32_t read =
-            pixel ? d3d12_pipeline_maker_parameters(pixel->inputs, pixel->input_count) : 0;
-        const int triangles = liverpool_d3d12_topology_type(job->key.primitive_type) ==
-                                  D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE &&
-                              job->key.primitive_type != LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_LIST &&
-                              job->key.primitive_type != LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_STRIP;
-        if (rectangle || (triangles && (read & ~written) != 0)) {
+        const unsigned kind = d3d12_pipeline_maker_kind(job->key.primitive_type);
+        dxil_rect_t rect;
+        d3d12_pipeline_maker_rect(vertex, pixel, &rect);
+        if (kind == DXIL_RECT_RECTANGLE || (kind != 0 && (rect.read & ~rect.written) != 0)) {
             size_t size = 0;
+            rect.kind = (enum dxil_rect_kind)kind;
             between = malloc(DXIL_RECT_ROOM);
             if (between) {
-                size = dxil_rect_geometry(between, DXIL_RECT_ROOM, rectangle, written, read);
+                size = dxil_rect_geometry(between, DXIL_RECT_ROOM, &rect);
             }
             if (size == 0) {
                 free(between);

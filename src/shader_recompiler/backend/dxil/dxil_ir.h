@@ -51,9 +51,15 @@ RETRO_BEGIN_DECLS
 
 /* IR_ATTRIBUTE_*, the ones named here */
 #define DXIL_IR_ATTRIBUTE_RENDER_TARGET0 0u /* to 7 */
+#define DXIL_IR_ATTRIBUTE_DEPTH 8u
+#define DXIL_IR_ATTRIBUTE_NULL 9u /* an output that is none */
 #define DXIL_IR_ATTRIBUTE_POSITION0 12u
 #define DXIL_IR_ATTRIBUTE_PARAM0 32u /* to 63 */
+#define DXIL_IR_ATTRIBUTE_CLIP_DISTANCE 64u /* eight numbers, and of the next */
+#define DXIL_IR_ATTRIBUTE_CULL_DISTANCE 65u
 #define DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX 66u
+#define DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX 67u
+#define DXIL_IR_ATTRIBUTE_PRIMITIVE_ID 69u
 #define DXIL_IR_ATTRIBUTE_POINT_SIZE 93u
 #define DXIL_IR_ATTRIBUTE_VERTEX_ID 68u
 #define DXIL_IR_ATTRIBUTE_INSTANCE_ID 70u
@@ -65,6 +71,11 @@ RETRO_BEGIN_DECLS
 #define DXIL_IR_ATTRIBUTE_FRAG_COORD 78u
 #define DXIL_IR_ATTRIBUTE_SAMPLE_INDEX 72u
 #define DXIL_IR_ATTRIBUTE_WORKGROUP_INDEX 75u
+#define DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL 85u
+#define DXIL_IR_ATTRIBUTE_INVOCATION_ID 86u
+#define DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE 94u
+#define DXIL_IR_ATTRIBUTE_SAMPLE_MASK 95u
+#define DXIL_IR_ATTRIBUTE_IS_HELPER 100u
 #define DXIL_IR_ATTRIBUTE_PACKED_ANCILLARY 96u
 #define DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK 97u
 #define DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP 79u /* then its centroid and sample forms */
@@ -172,7 +183,13 @@ typedef struct dxil_ir_program {
     uint32_t geometry_output;
     uint32_t geometry_max_vertices;
     uint32_t geometry_instances;
-    /* What is done to a vertex shader's position before the rasterizer has it
+    /* Direct3D wants what a stage reads written by the stage before it, where the console leaves
+     * it to be anything: the parameters, a bit each, a geometry shader reads and that stage does
+     * not write (they are 0), and those the pixel shader reads and it does not write itself
+     * (which it gives as 0) */
+    uint32_t absent_parameters;
+    uint32_t extra_parameters;
+    /* What is done to a vertex or geometry shader's position before the rasterizer has it
      * (DXIL_IR_POSITION_*, in the order of their bits), and for DXIL_IR_POSITION_WINDOW the
      * buffer that holds four floats: x's scale and offset, then y's */
     uint32_t position_changes;
@@ -181,7 +198,14 @@ typedef struct dxil_ir_program {
      * otherwise DXIL_SIGNATURE_UINT32 or DXIL_SIGNATURE_SINT32. The program gives the bits of
      * whole numbers as floats. */
     uint32_t target_types;
+    uint32_t pixel_ways; /* and DXIL_IR_PIXEL_* */
 } dxil_ir_program_t;
+
+/* The depth and stencil tests are before a pixel shader, which does not run where they fail. Not
+ * for one that writes what they test. */
+#define DXIL_IR_PIXEL_TESTED_BEFORE 1u
+/* The device takes no stencil value from a shader: what this one gives is left out */
+#define DXIL_IR_PIXEL_NO_STENCIL 2u
 
 /* The program's depths run from -w to w: made nought to w, which is all Direct3D has */
 #define DXIL_IR_POSITION_DEPTH_FROM_MINUS_W 1u

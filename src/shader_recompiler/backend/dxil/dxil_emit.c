@@ -43,8 +43,12 @@
 #define OP_BARRIER 80u
 #define OP_DISCARD 82u
 #define OP_THREAD_ID 93u /* then the group's, the thread's in its group, and that as one */
+#define OP_SAMPLE_INDEX 90u
+#define OP_COVERAGE 91u
+#define OP_GEOMETRY_INSTANCE 100u
 #define OP_MAKE_DOUBLE 101u
 #define OP_SPLIT_DOUBLE 102u
+#define OP_PRIMITIVE_ID 108u
 #define OP_LANE_INDEX 111u
 #define OP_ANY_TRUE 113u
 #define OP_BALLOT 116u
@@ -63,7 +67,11 @@
 #define EMIT_NO_ELEMENT 0xffu
 #define EMIT_BUFFERS DXIL_EMIT_BUFFERS_MAX
 #define EMIT_IMAGES DXIL_EMIT_IMAGES_MAX
-#define EMIT_LAYER_ROW 31u /* the register of the render target's index, in every stage */
+/* The registers that are the same in every stage whatever else it has, the last three: the clip
+ * and cull distances' two, and the one of the render target's index and the viewport's */
+#define EMIT_DISTANCE_ROW 29u
+#define EMIT_LAYER_ROW 31u
+#define EMIT_DISTANCES 8u /* of the two kinds together */
 #define EMIT_SAMPLERS DXIL_EMIT_SAMPLERS_MAX
 
 /* The dx.op functions, each declared the first time it is wanted */
@@ -86,6 +94,10 @@ enum emit_function {
     EMIT_FN_GROUP_ID,
     EMIT_FN_THREAD_ID_IN_GROUP,
     EMIT_FN_FLATTENED_THREAD_ID,
+    EMIT_FN_SAMPLE_INDEX,
+    EMIT_FN_COVERAGE,
+    EMIT_FN_GEOMETRY_INSTANCE,
+    EMIT_FN_PRIMITIVE_ID,
     EMIT_FN_UNARY_I32,
     EMIT_FN_UNARY_BITS,
     EMIT_FN_QUATERNARY_I32,
@@ -116,6 +128,10 @@ typedef struct emit_context {
     uint8_t output_of[EMIT_ATTRIBUTES];
     uint8_t input_used[EMIT_ATTRIBUTES];
     uint8_t output_used[EMIT_ATTRIBUTES];
+    /* The places of the clip distances (0 to 7) and the cull distances (8 to 15) read and
+     * written: a signature element times 4, and the column in it */
+    uint8_t distance_in[2 * EMIT_DISTANCES];
+    uint8_t distance_out[2 * EMIT_DISTANCES];
     /* The buffers read, by the number the program has them under: each one's handle, made
      * in the function's first block */
     dxil_value_t buffers[EMIT_BUFFERS];
@@ -127,13 +143,16 @@ typedef struct emit_context {
     dxil_value_t comparers[EMIT_SAMPLERS];
     /* The memory a compute shader's group shares, as words; DXIL_NONE if it uses none */
     dxil_value_t shared;
+    /* Which of the weights are read for each of the six: Direct3D has a pixel shader read one set
+     * of each kind alone, with perspective and without */
+    uint8_t weights_of[6];
     /* A pixel shader that reads the barycentric weights reads its parameters as they are at
      * each vertex and interpolates them itself */
     int per_vertex;
     /* The components of the position a vertex or geometry shader writes that the program
      * never does: Direct3D wants all four written, so those are given a value */
     unsigned position_missing;
-    /* A vertex shader's position that is changed before it is written (dxil_ir.h): the
+    /* A vertex or geometry shader's position that is changed before it is written (dxil_ir.h): the
      * components the block being written has set so far */
     dxil_value_t position[4];
     unsigned position_set;
@@ -247,6 +266,8 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         "dx.op.waveReadLaneFirst.i32", "dx.op.quadReadLaneAt.i32", "dx.op.threadId.i32",
         "dx.op.groupId.i32", "dx.op.threadIdInGroup.i32",
         "dx.op.flattenedThreadIdInGroup.i32",
+        "dx.op.sampleIndex.i32", "dx.op.coverage.i32", "dx.op.gsInstanceID.i32",
+        "dx.op.primitiveID.i32",
         "dx.op.unary.i32", "dx.op.unaryBits.i32", "dx.op.quaternary.i32", "dx.op.barrier",
         "dx.op.waveActiveBallot", "dx.op.waveAnyTrue", "dx.op.unary.f64",
         "dx.op.binary.f64", "dx.op.tertiary.f64", "dx.op.makeDouble.f64",
@@ -319,6 +340,10 @@ static dxil_value_t emit_function(emit_context_t* ctx, enum emit_function which)
         count = 2;
         break;
     case EMIT_FN_FLATTENED_THREAD_ID:
+    case EMIT_FN_SAMPLE_INDEX:
+    case EMIT_FN_COVERAGE:
+    case EMIT_FN_GEOMETRY_INSTANCE:
+    case EMIT_FN_PRIMITIVE_ID:
         result = ctx->ops.type_i32;
         count = 1;
         break;
@@ -1089,17 +1114,36 @@ static int emit_thread_function(unsigned attribute, unsigned* function) {
 /* What the program leaves of the position unwritten: nothing for x, y and z, one for w, so
  * that a vertex with only some of it said is still a point */
 static void emit_position_fill(emit_context_t* ctx) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_value_t zero = dxil_const_float(m, ctx->ops.type_float, 0);
     unsigned component;
-    if (ctx->program->stage == DXIL_SHADER_VERTEX && ctx->program->position_changes != 0) {
+    unsigned i;
+    /* What the program may say on some of its ways only: a distance not said is nought. And what
+     * the next stage reads that this one has not */
+    for (i = 0; i < 2 * EMIT_DISTANCES; i++) {
+        if (ctx->distance_out[i] != EMIT_NO_ELEMENT) {
+            dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                     ctx->distance_out[i] / 4u, 0, ctx->distance_out[i] % 4u, zero);
+        }
+    }
+    for (i = 0; i < 32 && ctx->program->stage == DXIL_SHADER_GEOMETRY; i++) {
+        for (component = 0; component < 4 && (ctx->program->extra_parameters >> i & 1u);
+             component++) {
+            dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                     ctx->output_of[DXIL_IR_ATTRIBUTE_PARAM0 + i], 0, component,
+                                     zero);
+        }
+    }
+    if (ctx->program->position_changes != 0) {
         return; /* written with the others (emit_position_changed) */
     }
     for (component = 0; component < 4; component++) {
         if (ctx->position_missing & (1u << component)) {
-            dxil_shader_store_output(
-                ctx->module, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
-                ctx->output_of[DXIL_IR_ATTRIBUTE_POSITION0], 0, component,
-                dxil_const_float(ctx->module, ctx->ops.type_float,
-                                 component == 3 ? 0x3f800000u : 0u));
+            dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                     ctx->output_of[DXIL_IR_ATTRIBUTE_POSITION0], 0, component,
+                                     component == 3
+                                         ? dxil_const_float(m, ctx->ops.type_float, 0x3f800000u)
+                                         : zero);
         }
     }
 }
@@ -1183,15 +1227,21 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         }
         return element->row < 32;
     }
-    if (attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX &&
-        ((stage == DXIL_SHADER_PIXEL && !output) || (stage == DXIL_SHADER_GEOMETRY && output))) {
-        /* The layer the triangle is drawn to: written by a geometry shader, read by a pixel
-         * shader. The same register in both, the last, so that the two meet whatever else
-         * each has. Whether Direct3D gives a pixel shader this when no stage before writes
-         * it is to be seen on Windows. */
+    if ((attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX ||
+         attribute == DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX) &&
+        (stage == DXIL_SHADER_GEOMETRY || (stage == DXIL_SHADER_PIXEL && !output) ||
+         (stage == DXIL_SHADER_VERTEX && output))) {
+        /* The layer the triangle is drawn to, and the viewport: written by a vertex or
+         * geometry shader, read by a pixel shader (and by the geometry shader that is put
+         * between the two, dxil_rect.h). The same register in all, the last, so that they meet
+         * whatever else each has. Whether Direct3D gives a pixel shader this when no stage
+         * before writes it is to be seen on Windows. */
+        const int layer = attribute == DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX;
         element->row = EMIT_LAYER_ROW;
-        element->name = "SV_RenderTargetArrayIndex";
-        element->semantic = DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX;
+        element->first_column = (uint8_t)!layer;
+        element->name = layer ? "SV_RenderTargetArrayIndex" : "SV_ViewportArrayIndex";
+        element->semantic = (uint8_t)(layer ? DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX
+                                            : DXIL_SEMANTIC_VIEWPORT_ARRAY_INDEX);
         element->type = DXIL_SIGNATURE_UINT32;
         element->interpolation = DXIL_INTERPOLATION_CONSTANT;
         element->columns = 1;
@@ -1250,6 +1300,37 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         }
         return 1;
     }
+    if (stage == DXIL_SHADER_PIXEL && output &&
+        (attribute == DXIL_IR_ATTRIBUTE_DEPTH || attribute == DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE ||
+         attribute == DXIL_IR_ATTRIBUTE_SAMPLE_MASK)) {
+        /* In no register: a pixel's depth, stencil value and samples */
+        if (attribute == DXIL_IR_ATTRIBUTE_DEPTH) {
+            element->name = "SV_Depth";
+            element->semantic = DXIL_SEMANTIC_DEPTH;
+        } else {
+            const int stencil = attribute == DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE;
+            element->name = stencil ? "SV_StencilRef" : "SV_Coverage";
+            element->semantic =
+                (uint8_t)(stencil ? DXIL_SEMANTIC_STENCIL_REF : DXIL_SEMANTIC_COVERAGE);
+            element->type = DXIL_SIGNATURE_UINT32;
+        }
+        element->columns = 1;
+        element->no_register = 1;
+        return 1;
+    }
+    if (!output && ((stage == DXIL_SHADER_PIXEL && attribute == DXIL_IR_ATTRIBUTE_SAMPLE_INDEX) ||
+                    (stage == DXIL_SHADER_GEOMETRY && attribute == DXIL_IR_ATTRIBUTE_PRIMITIVE_ID))) {
+        /* Read by an operation (emit_number_function), and named in the signature all the same */
+        const int sample = stage == DXIL_SHADER_PIXEL;
+        element->name = sample ? "SV_SampleIndex" : "SV_PrimitiveID";
+        element->semantic = (uint8_t)(sample ? DXIL_SEMANTIC_SAMPLE_INDEX : DXIL_SEMANTIC_PRIMITIVE_ID);
+        element->type = DXIL_SIGNATURE_UINT32;
+        element->interpolation =
+            (uint8_t)(sample ? DXIL_INTERPOLATION_CONSTANT : DXIL_INTERPOLATION_UNDEFINED);
+        element->columns = 1;
+        element->no_register = 1;
+        return 1;
+    }
     if (stage == DXIL_SHADER_VERTEX && !output &&
         (attribute == DXIL_IR_ATTRIBUTE_VERTEX_ID || attribute == DXIL_IR_ATTRIBUTE_INSTANCE_ID)) {
         const int vertex = attribute == DXIL_IR_ATTRIBUTE_VERTEX_ID;
@@ -1261,6 +1342,109 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
         return 1;
     }
     return 0;
+}
+
+/* The elements of the clip and cull distances of which the first eight bits and the last of
+ * @used are, added to @elements at @count: they follow each other without gaps, in the two
+ * registers Direct3D has for both kinds, whatever their numbers. The place of each into @places.
+ * The new count, or 0 for more than the two registers hold. */
+static unsigned emit_distances(uint32_t used, dxil_signature_element_t* elements, unsigned count,
+                               uint8_t* places) {
+    unsigned kinds[2];
+    unsigned at = 0;
+    unsigned i;
+    kinds[0] = kinds[1] = 0;
+    for (i = 0; i < 2 * EMIT_DISTANCES; i++) {
+        const unsigned cull = i >= EMIT_DISTANCES;
+        dxil_signature_element_t* element;
+        if (!(used & (1u << i))) {
+            continue;
+        }
+        if (at >= EMIT_DISTANCES || count >= DXIL_SIGNATURE_ELEMENTS_MAX) {
+            return 0;
+        }
+        element = &elements[count];
+        if (at % 4 != 0 && kinds[cull] != 0) {
+            element--; /* the one begun */
+        } else {
+            memset(element, 0, sizeof(*element));
+            element->name = cull ? "SV_CullDistance" : "SV_ClipDistance";
+            element->index = kinds[cull]++;
+            element->semantic =
+                (uint8_t)(cull ? DXIL_SEMANTIC_CULL_DISTANCE : DXIL_SEMANTIC_CLIP_DISTANCE);
+            element->type = DXIL_SIGNATURE_FLOAT32;
+            element->interpolation = DXIL_INTERPOLATION_LINEAR;
+            element->row = (uint8_t)(EMIT_DISTANCE_ROW + at / 4);
+            element->first_column = (uint8_t)(at % 4);
+            count++;
+        }
+        places[i] = (uint8_t)((element - elements) * 4 + element->columns);
+        element->used |= (uint8_t)(1u << element->columns++);
+        at++;
+    }
+    return count;
+}
+
+/* Whether no two of @count elements are in one place */
+static int emit_places(const dxil_signature_element_t* elements, unsigned count) {
+    uint32_t taken[4];
+    unsigned i;
+    memset(taken, 0, sizeof(taken));
+    for (i = 0; i < count; i++) {
+        const uint32_t columns = ((1u << elements[i].columns) - 1u) << elements[i].first_column;
+        const uint32_t bits = columns << elements[i].row % 8 * 4;
+        if (elements[i].no_register) {
+            continue;
+        }
+        if (elements[i].row > 31 || (taken[elements[i].row / 8] & bits)) {
+            return 0;
+        }
+        taken[elements[i].row / 8] |= bits;
+    }
+    return 1;
+}
+
+/* What of an attribute's numbers an instruction names: eight for the distances */
+static unsigned emit_attribute_size(unsigned attribute) {
+    return attribute == DXIL_IR_ATTRIBUTE_CLIP_DISTANCE ||
+                   attribute == DXIL_IR_ATTRIBUTE_CULL_DISTANCE
+               ? EMIT_DISTANCES
+               : 4;
+}
+
+/* Whether the parameter @attribute is, is among the bits of @parameters */
+static int emit_is_parameter_of(unsigned attribute, uint32_t parameters) {
+    return attribute >= DXIL_IR_ATTRIBUTE_PARAM0 && attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
+           (parameters >> (attribute - DXIL_IR_ATTRIBUTE_PARAM0) & 1u);
+}
+
+/* The operation that gives an attribute that is one number and no element's, or EMIT_FN_COUNT */
+static enum emit_function emit_number_function(enum dxil_shader_kind stage, unsigned attribute,
+                                               unsigned* op) {
+    if (stage == DXIL_SHADER_PIXEL) {
+        switch (attribute) {
+        case DXIL_IR_ATTRIBUTE_SAMPLE_INDEX:
+            *op = OP_SAMPLE_INDEX;
+            return EMIT_FN_SAMPLE_INDEX;
+        case DXIL_IR_ATTRIBUTE_SAMPLE_MASK:
+        case DXIL_IR_ATTRIBUTE_IS_HELPER:
+            /* A pixel that is run for its neighbours' sake alone covers no sample */
+            *op = OP_COVERAGE;
+            return EMIT_FN_COVERAGE;
+        default:
+            break;
+        }
+    } else if (stage == DXIL_SHADER_GEOMETRY) {
+        if (attribute == DXIL_IR_ATTRIBUTE_INVOCATION_ID) {
+            *op = OP_GEOMETRY_INSTANCE;
+            return EMIT_FN_GEOMETRY_INSTANCE;
+        }
+        if (attribute == DXIL_IR_ATTRIBUTE_PRIMITIVE_ID) {
+            *op = OP_PRIMITIVE_ID;
+            return EMIT_FN_PRIMITIVE_ID;
+        }
+    }
+    return EMIT_FN_COUNT;
 }
 
 /* The signatures, from what the program reads and writes: an element for each attribute, in
@@ -1289,7 +1473,7 @@ static int emit_signatures(emit_context_t* ctx) {
     ctx->per_vertex = 0;
     ctx->position_missing = 0;
     ctx->position_set = 0;
-    if (program->stage == DXIL_SHADER_VERTEX &&
+    if ((program->stage == DXIL_SHADER_VERTEX || program->stage == DXIL_SHADER_GEOMETRY) &&
         (program->position_changes & DXIL_IR_POSITION_WINDOW)) {
         if (program->position_buffer >= EMIT_BUFFERS) {
             return emit_refuse(ctx, program->inst_count);
@@ -1304,8 +1488,12 @@ static int emit_signatures(emit_context_t* ctx) {
         case DXIL_IR_OP_GetAttributeU32:
         case DXIL_IR_OP_GetAttributeU1:
             if (inst->arg_count < 2 || !emit_attribute(ctx, &args[0], &attribute) ||
-                !emit_small(&args[1], 4, &component)) {
+                !emit_small(&args[1], emit_attribute_size(attribute), &component)) {
                 return emit_refuse(ctx, i);
+            }
+            if (attribute == DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK) {
+                result->shader.features |= DXIL_SHADER_FEATURE_WAVE_OPS;
+                break;
             }
             if (program->stage == DXIL_SHADER_COMPUTE) {
                 /* A compute shader has no inputs but which thread it is, and those are
@@ -1314,6 +1502,27 @@ static int emit_signatures(emit_context_t* ctx) {
                     result->refused_attribute = attribute;
                     result->refused_attribute_output = 0;
                     return emit_refuse(ctx, program->inst_count);
+                }
+                break;
+            }
+            if (emit_is_parameter_of(attribute, program->absent_parameters)) {
+                break;
+            }
+            if (attribute != DXIL_IR_ATTRIBUTE_SAMPLE_INDEX &&
+                attribute != DXIL_IR_ATTRIBUTE_PRIMITIVE_ID) {
+                unsigned op;
+                if (emit_number_function(program->stage, attribute, &op) != EMIT_FN_COUNT) {
+                    break;
+                }
+            }
+            if (attribute == DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL &&
+                program->stage == DXIL_SHADER_PIXEL && component < 3) {
+                /* Made of the weights and of the position's last */
+                ctx->input_used[DXIL_IR_ATTRIBUTE_FRAG_COORD] |= 8u;
+                if (component < 2) {
+                    ctx->input_used[DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH] |=
+                        (uint8_t)(2u << component);
+                    ctx->per_vertex = 1;
                 }
                 break;
             }
@@ -1329,7 +1538,7 @@ static int emit_signatures(emit_context_t* ctx) {
             break;
         case DXIL_IR_OP_SetAttribute:
             if (inst->arg_count < 3 || !emit_attribute(ctx, &args[0], &attribute) ||
-                !emit_small(&args[2], 4, &component)) {
+                !emit_small(&args[2], emit_attribute_size(attribute), &component)) {
                 return emit_refuse(ctx, i);
             }
             if (program->stage == DXIL_SHADER_COMPUTE) {
@@ -1338,8 +1547,12 @@ static int emit_signatures(emit_context_t* ctx) {
                 result->refused_attribute_output = 1;
                 return emit_refuse(ctx, program->inst_count);
             }
-            if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE) {
+            if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE || attribute == DXIL_IR_ATTRIBUTE_NULL) {
                 break; /* Direct3D's points are a pixel */
+            }
+            if (attribute == DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE &&
+                (program->pixel_ways & DXIL_IR_PIXEL_NO_STENCIL)) {
+                break;
             }
             ctx->output_used[attribute] |= (uint8_t)(1u << component);
             break;
@@ -1581,7 +1794,65 @@ static int emit_signatures(emit_context_t* ctx) {
             ctx->comparers[i] = DXIL_NONE;
         }
     }
+    if (program->stage == DXIL_SHADER_GEOMETRY) {
+        for (i = 0; i < 32; i++) {
+            if (program->extra_parameters >> i & 1u) {
+                ctx->output_used[DXIL_IR_ATTRIBUTE_PARAM0 + i] |= 0xfu;
+            }
+        }
+    }
+    /* Of the weights of a kind at the pixel, its centroid and the sample, the first the program
+     * reads stand for the others: they differ where a triangle's edge crosses a multisampled
+     * pixel */
+    for (i = 0; i < 6; i++) {
+        uint8_t* const used = &ctx->input_used[DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + i / 3 * 3];
+        const unsigned first = used[0] != 0 ? 0u : used[1] != 0 ? 1u : 2u;
+        ctx->weights_of[i] =
+            (uint8_t)(DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + i / 3 * 3 + first);
+        if (i % 3 > first) {
+            used[first] |= used[i % 3];
+            used[i % 3] = 0;
+        }
+    }
+    /* The layer or the viewport given by another stage than the geometry shader: by this one, or
+     * read here by that */
+    if (program->stage != DXIL_SHADER_PIXEL) {
+        const uint8_t* const used =
+            program->stage == DXIL_SHADER_VERTEX ? ctx->output_used : ctx->input_used;
+        if (used[DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX] | used[DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX]) {
+            result->shader.features |= DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX;
+        }
+    }
+    memset(ctx->distance_in, EMIT_NO_ELEMENT, sizeof(ctx->distance_in));
+    memset(ctx->distance_out, EMIT_NO_ELEMENT, sizeof(ctx->distance_out));
     for (attribute = 0; attribute < EMIT_ATTRIBUTES; attribute++) {
+        if (attribute == DXIL_IR_ATTRIBUTE_CULL_DISTANCE) {
+            continue; /* with the clip distances */
+        }
+        if (attribute == DXIL_IR_ATTRIBUTE_CLIP_DISTANCE) {
+            uint32_t used[2];
+            used[0] = ctx->input_used[DXIL_IR_ATTRIBUTE_CULL_DISTANCE];
+            used[1] = ctx->output_used[DXIL_IR_ATTRIBUTE_CULL_DISTANCE];
+            used[0] = used[0] << EMIT_DISTANCES | ctx->input_used[attribute];
+            used[1] = used[1] << EMIT_DISTANCES | ctx->output_used[attribute];
+            /* Read by the geometry shader that hands them on alone */
+            if (used[0] != 0 &&
+                (program->stage != DXIL_SHADER_GEOMETRY ||
+                 (inputs = emit_distances(used[0], result->inputs, inputs, ctx->distance_in)) ==
+                     0)) {
+                result->refused_attribute = attribute;
+                return emit_refuse(ctx, program->inst_count);
+            }
+            if (used[1] != 0 &&
+                ((program->stage != DXIL_SHADER_VERTEX && program->stage != DXIL_SHADER_GEOMETRY) ||
+                 (outputs = emit_distances(used[1], result->outputs, outputs,
+                                           ctx->distance_out)) == 0)) {
+                result->refused_attribute = attribute;
+                result->refused_attribute_output = 1;
+                return emit_refuse(ctx, program->inst_count);
+            }
+            continue;
+        }
         if (ctx->input_used[attribute] != 0) {
             if (inputs >= DXIL_SIGNATURE_ELEMENTS_MAX ||
                 !emit_element(ctx, attribute, 0, &result->inputs[inputs])) {
@@ -1606,6 +1877,7 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             if (!result->inputs[inputs].no_register &&
                 attribute != DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX &&
+                attribute != DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX &&
                 (unsigned)result->inputs[inputs].row + 1 > next_row) {
                 next_row = (unsigned)result->inputs[inputs].row + 1;
             }
@@ -1634,31 +1906,29 @@ static int emit_signatures(emit_context_t* ctx) {
                 ctx->position_missing = ~(unsigned)ctx->output_used[attribute] & 0xfu;
                 ctx->output_used[attribute] = 0xf;
             }
+            if (attribute == DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE) {
+                result->shader.features |= DXIL_SHADER_FEATURE_STENCIL_REF;
+            }
             result->outputs[outputs].used = ctx->output_used[attribute];
             ctx->output_of[attribute] = (uint8_t)outputs++;
         }
     }
-    /* No two elements of a side in one register (a parameter that takes the layer's) */
-    {
-        uint32_t rows_in = 0;
-        uint32_t rows_out = 0;
-        unsigned n;
-        for (n = 0; n < inputs; n++) {
-            if (!result->inputs[n].no_register) {
-                if (rows_in & (1u << result->inputs[n].row)) {
-                    return emit_refuse(ctx, program->inst_count);
-                }
-                rows_in |= 1u << result->inputs[n].row;
+    /* No two elements of a side in one place (a parameter that takes the distances') */
+    if (!emit_places(result->inputs, inputs) || !emit_places(result->outputs, outputs)) {
+        return emit_refuse(ctx, program->inst_count);
+    }
+    if (program->stage == DXIL_SHADER_PIXEL) {
+        result->shader.depth_output = ctx->output_used[DXIL_IR_ATTRIBUTE_DEPTH] != 0;
+        result->shader.sample_frequency = ctx->input_used[DXIL_IR_ATTRIBUTE_SAMPLE_INDEX] != 0;
+        for (i = 0; i < inputs; i++) {
+            if (result->inputs[i].interpolation == DXIL_INTERPOLATION_LINEAR_SAMPLE ||
+                result->inputs[i].interpolation == DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE) {
+                result->shader.sample_frequency = 1;
             }
         }
-        for (n = 0; n < outputs; n++) {
-            if (!result->outputs[n].no_register) {
-                if (rows_out & (1u << result->outputs[n].row)) {
-                    return emit_refuse(ctx, program->inst_count);
-                }
-                rows_out |= 1u << result->outputs[n].row;
-            }
-        }
+        result->shader.tested_before = (program->pixel_ways & DXIL_IR_PIXEL_TESTED_BEFORE) != 0 &&
+                                       !ctx->output_used[DXIL_IR_ATTRIBUTE_DEPTH] &&
+                                       !ctx->output_used[DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE];
     }
     result->shader.geometry_input = program->geometry_input;
     result->shader.geometry_output = program->geometry_output;
@@ -1803,6 +2073,62 @@ static unsigned emit_image_place(emit_context_t* ctx, const dxil_ir_image_t* des
     }
 }
 
+/* A texture of whole numbers sampled (four, at the coordinates @given; @level NULL for the first
+ * level), which Direct3D has not: the texel the place is in is read. The console filters none of
+ * them either. A place beyond the edge gives the texel at the edge, whatever the sampler says. */
+static int emit_whole_sample(emit_context_t* ctx, unsigned image, const dxil_ir_value_t* given,
+                             const dxil_ir_value_t* level, dxil_value_t* out) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t type_float = ctx->ops.type_float;
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    const dxil_ir_image_t* const described = &ctx->program->images[image];
+    const dxil_value_t zero = dxil_const_int(m, i32, 0);
+    dxil_value_t coordinates[4];
+    dxil_value_t size;
+    dxil_value_t mip = zero;
+    dxil_value_t texel;
+    unsigned sized;
+    unsigned i;
+    const unsigned count = emit_image_coordinates(described->kind, &sized);
+    if (count == 0 || count > 3) {
+        return 0;
+    }
+    coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
+    if (emit_image_place(ctx, described, given, 1, count, coordinates) != count) {
+        return 0;
+    }
+    if (level) {
+        mip = emit_operand(ctx, level, 0);
+        if (mip == DXIL_NONE) {
+            return 0;
+        }
+        mip = emit_op(ctx, EMIT_FN_BINARY_F32, OP_FMAX, mip, dxil_const_float(m, type_float, 0));
+        mip = dxil_inst_cast(m, DXIL_FPTOSI, mip, i32);
+    }
+    size = dxil_shader_dimensions(m, &ctx->ops, ctx->images[image], mip);
+    for (i = 0; i < count; i++) {
+        const dxil_value_t length = dxil_inst_extract(m, size, i);
+        dxil_value_t at = coordinates[i];
+        if (i < sized) {
+            at = dxil_inst_binop(m, DXIL_MUL, at, dxil_inst_cast(m, DXIL_UITOFP, length, type_float));
+            at = emit_op(ctx, EMIT_FN_UNARY_F32, OP_ROUND_NI, at, DXIL_NONE);
+        } else {
+            at = emit_op(ctx, EMIT_FN_UNARY_F32, OP_ROUND_NE, at, DXIL_NONE); /* a layer */
+        }
+        at = dxil_inst_cast(m, DXIL_FPTOSI, at, i32);
+        at = emit_op(ctx, EMIT_FN_BINARY_I32, OP_IMIN, at,
+                     dxil_inst_binop(m, DXIL_SUB, length, dxil_const_int(m, i32, 1)));
+        coordinates[i] = emit_op(ctx, EMIT_FN_BINARY_I32, OP_IMAX, at, zero);
+    }
+    texel = dxil_shader_texture_load(m, &ctx->ops, DXIL_SIGNATURE_UINT32, ctx->images[image], mip,
+                                     coordinates);
+    for (i = 0; i < 4; i++) {
+        /* The program has every texel as floats: an integer's is its bits */
+        out[i] = dxil_inst_cast(m, DXIL_BITCAST, dxil_inst_extract(m, texel, i), type_float);
+    }
+    return out[3] != DXIL_NONE;
+}
+
 /* A sample's offset in whole texels, when it is constants: a number of its own, or a vector
  * made of numbers. Anything else is no offset, as it is for the SPIR-V. */
 static const dxil_ir_value_t* emit_constant_offset(const emit_context_t* ctx,
@@ -1829,6 +2155,78 @@ static const dxil_ir_value_t* emit_constant_offset(const emit_context_t* ctx,
         return args;
     }
     return NULL;
+}
+
+/* An attribute that is no element of the signature, or not as it stands: gives 1 with its value
+ * in @out (DXIL_NONE when it could not be made), 0 for one that is read as elements are */
+static int emit_given_apart(emit_context_t* ctx, const dxil_ir_inst_t* inst, unsigned attribute,
+                            unsigned component, dxil_value_t* out) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t type = emit_scalar_type(ctx, inst->type);
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    unsigned op = 0;
+    const enum emit_function function =
+        emit_number_function(ctx->program->stage, attribute, &op);
+    if (function != EMIT_FN_COUNT) {
+        dxil_value_t operation = dxil_const_int(m, i32, op);
+        *out = component == 0 ? dxil_inst_call(m, emit_function(ctx, function), &operation, 1)
+                              : dxil_const_int(m, i32, 0);
+        if (attribute == DXIL_IR_ATTRIBUTE_IS_HELPER) {
+            *out = dxil_inst_compare(m, DXIL_ICMP_EQ, *out, dxil_const_int(m, i32, 0));
+            if (type != ctx->type_i1) {
+                *out = dxil_inst_cast(m, DXIL_ZEXT, *out, i32);
+            }
+        }
+    } else if (emit_is_parameter_of(attribute, ctx->program->absent_parameters)) {
+        *out = type == ctx->ops.type_float ? dxil_const_float(m, type, 0)
+                                           : dxil_const_int(m, type, 0);
+    } else if (attribute == DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK) {
+        /* A bit for each lane before this one, in two words */
+        const dxil_value_t lane = emit_lane_index(ctx);
+        const dxil_value_t upper = dxil_inst_compare(m, DXIL_ICMP_UGE, lane, dxil_const_int(m, i32, 32));
+        const dxil_value_t bits = dxil_inst_binop(
+            m, DXIL_SUB,
+            dxil_inst_binop(m, DXIL_SHL, dxil_const_int(m, i32, 1),
+                            dxil_inst_binop(m, DXIL_AND, lane, dxil_const_int(m, i32, 31))),
+            dxil_const_int(m, i32, 1));
+        *out = component == 0
+                   ? dxil_inst_select(m, upper, dxil_const_int(m, i32, 0xffffffffu), bits)
+               : component == 1 ? dxil_inst_select(m, upper, bits, dxil_const_int(m, i32, 0))
+                                : dxil_const_int(m, i32, 0);
+    } else if (attribute == DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL &&
+               ctx->program->stage == DXIL_SHADER_PIXEL && component < 3) {
+        /* I/W, J/W and 1/W */
+        *out = dxil_shader_load_input(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                      ctx->input_of[DXIL_IR_ATTRIBUTE_FRAG_COORD], 0, 3);
+        if (component < 2) {
+            *out = dxil_inst_binop(
+                m, DXIL_MUL, *out,
+                dxil_shader_load_input(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
+                                       ctx->input_of[ctx->weights_of[3]], 0,
+                                       component + 1));
+        }
+    } else if (attribute == DXIL_IR_ATTRIBUTE_CLIP_DISTANCE ||
+               attribute == DXIL_IR_ATTRIBUTE_CULL_DISTANCE) {
+        const uint8_t at =
+            ctx->distance_in[(attribute - DXIL_IR_ATTRIBUTE_CLIP_DISTANCE) * EMIT_DISTANCES +
+                             component];
+        unsigned vertex;
+        *out = at != EMIT_NO_ELEMENT && inst->arg_count >= 3 &&
+                       emit_small(&ctx->program->args[inst->first_arg + 2], 6, &vertex)
+                   ? dxil_shader_load_input_of_vertex(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32, at / 4u,
+                                                      0, at % 4u, vertex)
+                   : DXIL_NONE;
+    } else {
+        return 0;
+    }
+    if (*out != DXIL_NONE && dxil_value_type(m, *out) != type) {
+        if (type == ctx->type_i1) {
+            *out = dxil_inst_compare(m, DXIL_ICMP_NE, *out, dxil_const_int(m, i32, 0));
+        } else {
+            *out = dxil_inst_cast(m, DXIL_BITCAST, *out, type);
+        }
+    }
+    return 1;
 }
 
 /* One instruction. Its components' values go into ctx->values. */
@@ -1876,7 +2274,11 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
     case DXIL_IR_OP_UndefF32:
     case DXIL_IR_OP_UndefU64:
         for (i = 0; i < components; i++) {
-            out[i] = dxil_const_undef(m, emit_scalar_type(ctx, inst->type));
+            /* A register the program never set. Nought rather than anything, which Direct3D
+             * does not have a program make use of */
+            const dxil_type_t type = emit_scalar_type(ctx, inst->type);
+            out[i] = type == ctx->ops.type_float ? dxil_const_float(m, type, 0)
+                                                 : dxil_const_int(m, type, 0);
         }
         return components != 0 || emit_refuse(ctx, index);
 
@@ -1953,6 +2355,12 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
     case DXIL_IR_OP_GetAttribute:
     case DXIL_IR_OP_GetAttributeU32:
     case DXIL_IR_OP_GetAttributeU1:
+        if (emit_attribute(ctx, &args[0], &attribute) && emit_small(&args[1], 2, &component) &&
+            attribute == DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK) {
+            return (emit_given_apart(ctx, inst, attribute, component, &out[0]) &&
+                    out[0] != DXIL_NONE) ||
+                   emit_refuse(ctx, index);
+        }
         if (ctx->program->stage == DXIL_SHADER_COMPUTE) {
             /* Which thread this is: the operation's number goes with the function's place
              * among the four */
@@ -1974,8 +2382,17 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             }
             return out[0] != DXIL_NONE || emit_refuse(ctx, index);
         }
-        if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[1], 4, &component) ||
-            ctx->input_of[attribute] == EMIT_NO_ELEMENT ||
+        if (!emit_attribute(ctx, &args[0], &attribute) ||
+            !emit_small(&args[1], emit_attribute_size(attribute), &component)) {
+            return emit_refuse(ctx, index);
+        }
+        if (emit_given_apart(ctx, inst, attribute, component, &out[0])) {
+            return out[0] != DXIL_NONE || emit_refuse(ctx, index);
+        }
+        if (emit_barycentric(attribute)) {
+            attribute = ctx->weights_of[attribute - DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP];
+        }
+        if (ctx->input_of[attribute] == EMIT_NO_ELEMENT ||
             component >= ctx->result->inputs[ctx->input_of[attribute]].columns) {
             return emit_refuse(ctx, index);
         }
@@ -2018,10 +2435,25 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         }
         return out[0] != DXIL_NONE || emit_refuse(ctx, index);
     case DXIL_IR_OP_SetAttribute:
-        if (!emit_attribute(ctx, &args[0], &attribute) || !emit_small(&args[2], 4, &component)) {
+        if (!emit_attribute(ctx, &args[0], &attribute) ||
+            !emit_small(&args[2], emit_attribute_size(attribute), &component)) {
             return emit_refuse(ctx, index);
         }
-        if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE) {
+        if (attribute == DXIL_IR_ATTRIBUTE_POINT_SIZE || attribute == DXIL_IR_ATTRIBUTE_NULL ||
+            (attribute == DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE &&
+             (ctx->program->pixel_ways & DXIL_IR_PIXEL_NO_STENCIL))) {
+            return 1;
+        }
+        if (attribute == DXIL_IR_ATTRIBUTE_CLIP_DISTANCE ||
+            attribute == DXIL_IR_ATTRIBUTE_CULL_DISTANCE) {
+            const uint8_t at =
+                ctx->distance_out[(attribute - DXIL_IR_ATTRIBUTE_CLIP_DISTANCE) * EMIT_DISTANCES +
+                                  component];
+            a = emit_operand(ctx, &args[1], 0);
+            if (a == DXIL_NONE || at == EMIT_NO_ELEMENT) {
+                return emit_refuse(ctx, index);
+            }
+            dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32, at / 4u, 0, at % 4u, a);
             return 1;
         }
         if (ctx->output_of[attribute] == EMIT_NO_ELEMENT) {
@@ -2031,8 +2463,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         if (a == DXIL_NONE) {
             return emit_refuse(ctx, index);
         }
-        if (attribute == DXIL_IR_ATTRIBUTE_POSITION0 && ctx->program->stage == DXIL_SHADER_VERTEX &&
-            ctx->program->position_changes != 0) {
+        if (attribute == DXIL_IR_ATTRIBUTE_POSITION0 && ctx->program->position_changes != 0) {
             ctx->position[component] = a;
             ctx->position_set |= 1u << component;
             return (ctx->position_set | ctx->position_missing) != 0xfu ||
@@ -2619,14 +3050,11 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             return emit_refuse(ctx, index);
         }
         if (opcode == DXIL_IR_OP_ImageSampleDrefExplicitLod) {
-            /* Only the first level, said as a constant */
-            if (args[3].type != DXIL_IR_TYPE_F32 || (args[3].payload & 0x7fffffffu) != 0) {
-                return emit_refuse(ctx, index);
-            }
+            /* Direct3D has the first level alone here, whichever is said: shadow maps have no
+             * other */
             level_zero = 1;
-        } else if (args[3].type != DXIL_IR_TYPE_VOID ||
-                   ctx->program->stage != DXIL_SHADER_PIXEL) {
-            return emit_refuse(ctx, index);
+        } else if (ctx->program->stage != DXIL_SHADER_PIXEL) {
+            level_zero = 1; /* as a sample that compares nothing, below */
         }
         coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
         a = emit_operand(ctx, &args[2], 0);
@@ -2669,9 +3097,11 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         unsigned offset_count;
         unsigned given = 0;
         coordinate_count = emit_image_coordinates(described->kind, &offset_count);
-        if (inst->arg_count != 6 || coordinate_count == 0 ||
-            described->component != DXIL_SIGNATURE_FLOAT32 || components != 4) {
+        if (inst->arg_count != 6 || coordinate_count == 0 || components != 4) {
             return emit_refuse(ctx, index);
+        }
+        if (described->component != DXIL_SIGNATURE_FLOAT32) {
+            return emit_whole_sample(ctx, image, &args[1], NULL, out) || emit_refuse(ctx, index);
         }
         coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
         if (emit_image_place(ctx, described, &args[1], 1, coordinate_count, coordinates) !=
@@ -2842,9 +3272,13 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         unsigned coordinate_count;
         unsigned offset_count;
         coordinate_count = emit_image_coordinates(described->kind, &offset_count);
-        if (inst->arg_count != 2 || coordinate_count == 0 || components != 4 ||
-            ctx->program->stage != DXIL_SHADER_PIXEL) {
+        if (inst->arg_count != 2 || coordinate_count == 0 || components != 4) {
             return emit_refuse(ctx, index);
+        }
+        if (ctx->program->stage != DXIL_SHADER_PIXEL) {
+            /* Where nothing changes between pixels it is the first */
+            out[0] = out[1] = out[2] = out[3] = dxil_const_float(m, ctx->ops.type_float, 0);
+            return 1;
         }
         coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
         if (emit_image_place(ctx, described, &args[1], 1, coordinate_count, coordinates) !=
@@ -2878,10 +3312,14 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         unsigned offset_count;
         unsigned given = 0;
         coordinate_count = emit_image_coordinates(described->kind, &offset_count);
-        /* A texture of integers is not sampled in Direct3D: not translated yet */
-        if (coordinate_count == 0 || described->component != DXIL_SIGNATURE_FLOAT32 ||
-            components != 4) {
+        if (coordinate_count == 0 || components != 4) {
             return emit_refuse(ctx, index);
+        }
+        if (described->component != DXIL_SIGNATURE_FLOAT32) {
+            return emit_whole_sample(ctx, image, &args[1],
+                                     opcode == DXIL_IR_OP_ImageSampleExplicitLod ? &args[2] : NULL,
+                                     out) ||
+                   emit_refuse(ctx, index);
         }
         coordinates[0] = coordinates[1] = coordinates[2] = coordinates[3] = DXIL_NONE;
         if (emit_image_place(ctx, described, &args[1], 1, coordinate_count, coordinates) !=
@@ -2895,17 +3333,18 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
                 return emit_refuse(ctx, index);
             }
         } else {
-            /* The level from how the coordinates change between pixels: a pixel shader's */
-            if (ctx->program->stage != DXIL_SHADER_PIXEL) {
-                return emit_refuse(ctx, index);
-            }
-            how = DXIL_SAMPLE;
+            /* The level from how the coordinates change between pixels: a pixel shader's. In
+             * another nothing changes, which is the first level. */
+            const int pixel = ctx->program->stage == DXIL_SHADER_PIXEL;
+            how = pixel ? DXIL_SAMPLE : DXIL_SAMPLE_LEVEL;
             if (args[2].type != DXIL_IR_TYPE_VOID) {
-                how = DXIL_SAMPLE_BIAS;
+                how = pixel ? DXIL_SAMPLE_BIAS : DXIL_SAMPLE_LEVEL;
                 extra = emit_operand(ctx, &args[2], 0);
                 if (extra == DXIL_NONE) {
                     return emit_refuse(ctx, index);
                 }
+            } else if (!pixel) {
+                extra = dxil_const_float(m, ctx->ops.type_float, 0);
             }
         }
         constant = emit_constant_offset(ctx, &args[3], &given);
@@ -3615,6 +4054,8 @@ static uint32_t emit_extra(const dxil_ir_program_t* program) {
         emit_layout_t layout;
         if (emit_pack_layout(opcode, &layout) || opcode == DXIL_IR_OP_FPLdexp ||
             opcode == DXIL_IR_OP_FindUMsb64 || opcode == DXIL_IR_OP_FindILsb64 ||
+            opcode == DXIL_IR_OP_ImageSampleImplicitLod ||
+            opcode == DXIL_IR_OP_ImageSampleExplicitLod || opcode == DXIL_IR_OP_ImageGradient ||
             opcode == DXIL_IR_OP_BallotFindLsb || opcode == DXIL_IR_OP_BitCount64 ||
             opcode == DXIL_IR_OP_StoreBufferU8 || opcode == DXIL_IR_OP_StoreBufferU16 ||
             emit_is_shared(opcode)) {

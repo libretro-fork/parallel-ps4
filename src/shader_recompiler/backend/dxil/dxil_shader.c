@@ -29,6 +29,9 @@
 #define DXIL_FLAG_RAW_AND_STRUCTURED_BUFFERS ((uint64_t)1 << 4)
 #define DXIL_FLAG_DOUBLES ((uint64_t)1 << 2)
 #define DXIL_FLAG_DOUBLE_EXTENSIONS ((uint64_t)1 << 6)
+#define DXIL_FLAG_TESTED_BEFORE ((uint64_t)1 << 3)
+#define DXIL_FLAG_LAYER_FROM_VERTEX ((uint64_t)1 << 9)
+#define DXIL_FLAG_STENCIL_REF ((uint64_t)1 << 11)
 #define DXIL_FLAG_WAVE_OPS ((uint64_t)1 << 19)
 #define DXIL_FLAG_INT64 ((uint64_t)1 << 20)
 #define DXIL_FLAG_TYPED_UAV_LOAD ((uint64_t)1 << 13)
@@ -40,6 +43,8 @@
 #define DXIL_FEATURE_BARYCENTRICS 0x20000u
 #define DXIL_FEATURE_DOUBLES 0x1u
 #define DXIL_FEATURE_DOUBLE_EXTENSIONS 0x20u
+#define DXIL_FEATURE_STENCIL_REF 0x200u
+#define DXIL_FEATURE_LAYER_FROM_VERTEX 0x2000u
 #define DXIL_FEATURE_WAVE_OPS 0x4000u
 #define DXIL_FEATURE_INT64 0x8000u
 #define DXIL_FEATURE_UAVS_AT_EVERY_STAGE 0x4u
@@ -1077,6 +1082,15 @@ int dxil_shader_metadata(dxil_module_t* module, dxil_value_t entry,
     if (shader->features & DXIL_SHADER_FEATURE_WAVE_OPS) {
         flags |= DXIL_FLAG_WAVE_OPS;
     }
+    if (shader->features & DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX) {
+        flags |= DXIL_FLAG_LAYER_FROM_VERTEX;
+    }
+    if (shader->features & DXIL_SHADER_FEATURE_STENCIL_REF) {
+        flags |= DXIL_FLAG_STENCIL_REF;
+    }
+    if (shader->tested_before) {
+        flags |= DXIL_FLAG_TESTED_BEFORE;
+    }
     /* What the code computes with beyond 32 bits: read off the code itself */
     {
         const unsigned computes = dxil_module_computes(module);
@@ -1196,6 +1210,12 @@ size_t dxil_shader_write(void* out, size_t capacity, const dxil_validation_t* sh
                 }
                 if (shader->features & DXIL_SHADER_FEATURE_WAVE_OPS) {
                     data[1] |= (uint8_t)(DXIL_FEATURE_WAVE_OPS >> 8);
+                }
+                if (shader->features & DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX) {
+                    data[1] |= (uint8_t)(DXIL_FEATURE_LAYER_FROM_VERTEX >> 8);
+                }
+                if (shader->features & DXIL_SHADER_FEATURE_STENCIL_REF) {
+                    data[1] |= (uint8_t)(DXIL_FEATURE_STENCIL_REF >> 8);
                 }
                 {
                     const unsigned computes = dxil_module_computes(module);

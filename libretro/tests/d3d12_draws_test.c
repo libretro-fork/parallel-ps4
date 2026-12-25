@@ -8,7 +8,8 @@
  * What is drawn: two instances; indices of both sizes that reach vertices far into a
  * buffer, with an offset; a strip cut in two; quads; a shader that reads its vertex's
  * number, which has the offset in it; one draw behind another; thousands of draws with
- * large constants, more than the upload buffer holds; the picture shown in another format.
+ * large constants, more than the upload buffer holds; the picture shown in another format;
+ * points that a geometry shader makes rectangles of.
  * Textures of the game's memory: in rows and in tiles, blocks, levels, layers, more than
  * the upload buffer holds; read again when the game has written them and not otherwise.
  * Dispatches: buffers written, more than once, read again by dispatches, copies, vertices,
@@ -40,8 +41,8 @@ static void check(int ok, const char* what) {
     }
 }
 
-static dxil_ir_value_t program_args[128];
-static dxil_ir_inst_t program_insts[48];
+static dxil_ir_value_t program_args[400];
+static dxil_ir_inst_t program_insts[160];
 static dxil_ir_block_t program_blocks[1];
 static dxil_ir_node_t program_nodes[2];
 static dxil_ir_program_t program;
@@ -159,6 +160,58 @@ static void build_pixel_program(uint32_t last_word, int reads_more) {
         }
         set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, part, i);
     }
+}
+
+/* A geometry shader: of a point, twice, a rectangle of four pixels by seven from the point on, in
+ * pixels, the second six to the right. Its right half is clipped away. The colour handed on; its
+ * green has a parameter in it that no vertex shader here writes. The width is the second word of
+ * the shader's buffer 0. */
+static void build_geometry_program(void) {
+    dxil_ir_value_t x;
+    dxil_ir_value_t y;
+    dxil_ir_value_t width;
+    dxil_ir_value_t moved;
+    dxil_ir_value_t colour[4];
+    unsigned i;
+    unsigned vertex;
+    program_begin(DXIL_SHADER_GEOMETRY);
+    program.geometry_input = DXIL_IR_GEOMETRY_INPUT_POINT;
+    program.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_TRIANGLE_STRIP;
+    program.geometry_max_vertices = 4;
+    program.geometry_instances = 2;
+    program.absent_parameters = 1u << 3;
+    program.extra_parameters = 1u << 5;
+    program.position_changes = DXIL_IR_POSITION_WINDOW | DXIL_IR_POSITION_TURN_Y;
+    program.position_buffer = 1;
+    moved = INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 3,
+                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_INVOCATION_ID), U32(0), U32(0)));
+    moved = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, moved));
+    moved = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, moved, F32(0x40c00000u)));
+    x = INST(
+        add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, get(DXIL_IR_ATTRIBUTE_POSITION0, 0), moved));
+    y = get(DXIL_IR_ATTRIBUTE_POSITION0, 1);
+    width = INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(0), U32(1)));
+    width = INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, width));
+    for (i = 0; i < 4; i++) {
+        colour[i] = get(DXIL_IR_ATTRIBUTE_PARAM0, i);
+    }
+    colour[1] = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, colour[1],
+                         get(DXIL_IR_ATTRIBUTE_PARAM0 + 3, 1)));
+    for (vertex = 0; vertex < 4; vertex++) {
+        const int right = vertex >> 1;
+        set(DXIL_IR_ATTRIBUTE_POSITION0,
+            right ? INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, x, width)) : x, 0);
+        set(DXIL_IR_ATTRIBUTE_POSITION0,
+            (vertex & 1u) ? INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, y, F32(0x40e00000u)))
+                          : y,
+            1);
+        set(DXIL_IR_ATTRIBUTE_CLIP_DISTANCE, F32(right ? 0xbf800000u : 0x3f800000u), 6);
+        for (i = 0; i < 4; i++) {
+            set(DXIL_IR_ATTRIBUTE_PARAM0, colour[i], i);
+        }
+        add(DXIL_IR_OP_EmitVertex, DXIL_IR_TYPE_VOID, 0);
+    }
+    add(DXIL_IR_OP_EmitPrimitive, DXIL_IR_TYPE_VOID, 0);
 }
 
 static dxil_ir_image_t sampled_image;
@@ -930,7 +983,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     d3d12_image_destroy(&shown);
 
     /* Frames go by: what is not drawn into any more is let go */
-    check(draws.target_count == 18, "a target for each address drawn into");
+    check(draws.target_count == 19, "a target for each address drawn into");
     for (i = 0; i < 700; i++) {
         d3d12_draws_frame(&draws);
     }
@@ -2488,9 +2541,70 @@ static void draw_strictly(d3d12_shader_t* const* vertex, const d3d12_shader_t* p
 }
 #endif
 
+/* A point drawn through the geometry shader, and what it makes of it */
+static void draw_geometry(d3d12_shader_t* const* vertex, const d3d12_shader_t* geometry,
+                          const d3d12_shader_t* reading, ID3D12Resource* readback) {
+    static const float width[4] = {0.0f, 4.0f, 0.0f, 0.0f};
+    const uint64_t address = COLOUR_ADDRESS + 0x700000u;
+    d3d12_draw_buffer_t buffers[2];
+    d3d12_draw_t draw;
+    const uint8_t* pixels;
+    d3d12_drawn_target_t* target;
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    vertex_memory[6300].position[0] = 2.0f;
+    vertex_memory[6300].position[1] = 3.0f;
+    vertex_memory[6300].colour[0] = 0.25f;
+    vertex_memory[6300].colour[1] = 0.5f;
+    vertex_memory[6300].colour[3] = 1.0f;
+    memset(buffers, 0, sizeof(buffers));
+    buffers[0].data = width;
+    buffers[0].bytes = sizeof(width);
+    buffers[1].data = window_constants;
+    buffers[1].bytes = sizeof(window_constants);
+    buffers[1].is_host = 1;
+    describe(&draw, vertex[0], reading, address);
+    draw.key.primitive_type = LIVERPOOL_PRIMITIVE_POINT_LIST;
+    draw.key.stage_hashes[D3D12_PIPELINE_STAGE_GEOMETRY] = (uint64_t)(size_t)geometry;
+    draw.stages[D3D12_PIPELINE_STAGE_GEOMETRY].shader = geometry;
+    draw.stages[D3D12_PIPELINE_STAGE_GEOMETRY].buffers = buffers;
+    draw.stages[D3D12_PIPELINE_STAGE_GEOMETRY].buffer_count = 2;
+    draw.turns_y = 1;
+    draw.viewports[0].y = 0.0f;
+    draw.viewports[0].height = (float)TARGET_SIZE;
+    draw.vertex_count = 1;
+    draw.vertex_offset = 6300;
+    draw_it(&draw, "a point through a geometry shader");
+    target = d3d12_draws_target_at(&draws, address);
+    pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    check(pixels != NULL, "a geometry shader's picture");
+    for (y = 0; pixels && y < TARGET_SIZE; y++) {
+        for (x = 0; x < TARGET_SIZE; x++) {
+            const int in = ((x >= 2 && x < 4) || (x >= 8 && x < 10)) && y >= 3 && y < 10;
+            float pixel[4];
+            memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
+            if (pixel[0] != (in ? 0.25f : 0.0f) || pixel[1] != (in ? 0.5f : 0.0f) ||
+                pixel[2] != (in ? 0.75f : 0.0f)) {
+                if (!wrong) {
+                    printf("d3d12_draws_test: geometry: pixel %u,%u is %g %g %g\n", x, y, pixel[0],
+                           pixel[1], pixel[2]);
+                }
+                wrong++;
+            }
+        }
+    }
+    check(wrong == 0, "a geometry shader makes two rectangles of a point, half of each clipped");
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
+    d3d12_shader_t* geometry;
     d3d12_shader_t* starting;
     d3d12_shader_t* pixel;
     const d3d12_shader_t* pixels[2];
@@ -2536,6 +2650,8 @@ int main(void) {
     build_pixel_program(PIXEL_WORDS - 1u, 0);
     program.target_types = DXIL_SIGNATURE_UINT32;
     whole = translate();
+    build_geometry_program();
+    geometry = translate();
     build_sampling_program();
     sampling = translate();
     build_adding_program();
@@ -2548,7 +2664,7 @@ int main(void) {
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
-              sampling && adding && writing && halving && starting && readback,
+              sampling && adding && writing && halving && starting && geometry && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -2566,6 +2682,7 @@ int main(void) {
         }
         draw_all(vertex, pixel, readback);
         draw_changed(vertex, pixels, readback);
+        draw_geometry(vertex, geometry, reading, readback);
         draw_rest(vertex, pixel, sampling, readback, &device);
         draw_multisampled(vertex, pixel, whole, sampling, readback);
         draw_textures(vertex, sampling, readback);
@@ -2597,6 +2714,7 @@ int main(void) {
     d3d12_shader_free(vertex[2]);
     d3d12_shader_free(vertex[3]);
     d3d12_shader_free(starting);
+    d3d12_shader_free(geometry);
     d3d12_shader_free(reading);
     d3d12_shader_free(whole);
     d3d12_shader_free(sampling);

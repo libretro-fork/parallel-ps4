@@ -148,6 +148,7 @@ typedef struct dxil_validation {
     unsigned resource_count;
     int depth_output;     /* a pixel shader writes depth */
     int sample_frequency; /* a pixel shader runs per sample */
+    int tested_before;    /* the depth and stencil tests come before a pixel shader */
     /* For each input component (its row * 4 + its column, through the last row in use), a
      * mask of the output components (numbered the same way) whose value it goes into: one
      * word an input component for up to 8 output rows, two up to 16, and so on. NULL: every
@@ -172,7 +173,11 @@ enum dxil_shader_feature {
     /* A texture the shader writes is also read, and holds more than one value a texel */
     DXIL_SHADER_FEATURE_TYPED_UAV_LOAD = 2,
     /* The shader looks at the other pixels or vertices it is run beside */
-    DXIL_SHADER_FEATURE_WAVE_OPS = 4
+    DXIL_SHADER_FEATURE_WAVE_OPS = 4,
+    /* Another shader than a geometry shader says which layer or viewport what it draws is for */
+    DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX = 8,
+    /* A pixel shader gives the stencil's value */
+    DXIL_SHADER_FEATURE_STENCIL_REF = 16
 };
 
 /* The dependency table of @validation into @table (DXIL_DEPENDENCY_WORDS_MAX words of room),

@@ -32,9 +32,15 @@ inline void MakeStageKey(gcn_stage_key_t& key, const Info& info, const Gcn::Fetc
 }
 
 /// What the registers say of a stage (@runtime_info), with what only its tessellation constants
-/// do: @runtime_info itself for a stage without any, else @storage
-inline const RuntimeInfo& WithTessConstants(const Info& info, const RuntimeInfo& runtime_info,
-                                            RuntimeInfo& storage) {
+/// do, or a geometry shader's neighbours: @runtime_info itself for a stage without any, else
+/// @storage
+inline const RuntimeInfo& WithItsOwn(const Info& info, const RuntimeInfo& runtime_info,
+                                     RuntimeInfo& storage) {
+    if (runtime_info.hw_stage == HwStage::Geometry) {
+        storage = runtime_info;
+        gcn_runtime_meet(&storage, info.loads, info.stores);
+        return storage;
+    }
     if (info.sw_stage != SwStage::TessellationControl &&
         info.sw_stage != SwStage::TessellationEval) {
         return runtime_info;
@@ -107,7 +113,7 @@ struct StageSpecialization {
     gcn_stage_key_t key;
     MakeStageKey(key, info, fetch, runtime_info, start);
     RuntimeInfo storage{};
-    return {WithTessConstants(info, runtime_info, storage), fetch, key};
+    return {WithItsOwn(info, runtime_info, storage), fetch, key};
 }
 
 } // namespace Shader

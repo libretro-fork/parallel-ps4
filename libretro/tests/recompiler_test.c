@@ -383,6 +383,29 @@ static void check_runtime(void) {
     other.hw.gs.copy_hash = 1;
     CHECK(!gcn_runtime_is_equal(&one, &other));
 
+    {
+        /* The stages beside a geometry shader that reads parameter 1 and writes 2: which has
+         * nothing for it, and which wants something it has not */
+        uint8_t loads[IR_ATTRIBUTE_COUNT];
+        uint8_t stores[IR_ATTRIBUTE_COUNT];
+
+        memset(loads, 0, sizeof(loads));
+        memset(stores, 0, sizeof(stores));
+        loads[IR_ATTRIBUTE_PARAMETER_0 + 1] = 1;
+        stores[IR_ATTRIBUTE_PARAMETER_0 + 2] = 8;
+        other = one;
+        other.hw.gs.absent_parameters = 0xFFFFFFF0u;
+        other.hw.gs.extra_parameters = 4;
+        CHECK(!gcn_runtime_is_equal(&one, &other));
+        gcn_runtime_meet(&other, loads, stores);
+        CHECK(gcn_runtime_is_equal(&one, &other));
+        other.hw.gs.absent_parameters = 0xFFFFFFFFu;
+        other.hw.gs.extra_parameters = 7;
+        gcn_runtime_meet(&other, loads, stores);
+        CHECK(other.hw.gs.absent_parameters == 2 && other.hw.gs.extra_parameters == 3);
+        CHECK(!gcn_runtime_is_equal(&one, &other));
+    }
+
     gcn_runtime_begin(&one, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL);
     other = one;
     CHECK(gcn_runtime_is_equal(&one, &other));

@@ -621,7 +621,7 @@ the held/busy protocol do not change.
    Direct3D makes no pipeline. The position is changed as the vertex shader writes it
    (`DXIL_IR_POSITION_*`): pixels to clip space with clipping off, depth from -w to w, y
    turned over for a viewport that has it running down. Which are made is part of the
-   shader's permutation (`HwVertexRuntimeInfo`), so a shader that needs none has nothing
+   shader's permutation (`gcn_hw_vertex_info_t`), so a shader that needs none has nothing
    added. A point's size is not written: Direct3D's points are a pixel.
 
    **In the tree, textures that were drawn into.** A texture is known by its address
@@ -756,8 +756,27 @@ the held/busy protocol do not change.
    when the two buffers for it (32 MiB each) are in use, the CPU untiles as before: neither
    waits for the other.
 
-   **To do:** geometry and tessellation; targets
-   whose memory shaders wrote as a buffer; more of the indirect draws.
+   **In the tree, geometry shaders and what else stages hand on.** The front gives the console's
+   geometry shaders to the pipeline as a stage of their own, the export stage before it being the
+   vertex shader. Direct3D makes a pipeline only where each stage's inputs are among the outputs
+   of the one before. So a geometry shader's permutation has in it (`gcn_runtime_meet`) the
+   parameters it reads that are not written before it, which are 0, and those the pixel shader
+   reads that it does not write, which it gives as 0; only those that change its code count, so
+   it has few permutations more. It is the last before the rasterizer, and has the position's
+   changes. What had the translator refuse a shader before is there: depth, stencil value (where
+   the device takes one from a shader) and samples given by a pixel shader; the sample's number,
+   the samples covered, whether a pixel is only a helper, and the weights divided by w read by
+   one; clip and cull distances, the layer and the viewport given by a vertex or geometry shader.
+   The distances are packed into registers 29 and 30, whatever their numbers, as Direct3D has two
+   registers for both kinds; layer and viewport share register 31. The shader that stands in for
+   rectangles and parameters that are missing hands all of these on, and there is one for lines
+   and points. Of the weights at the pixel, its centroid and its sample Direct3D has a shader
+   read one of each kind: the first stands for the others. A texture of whole numbers cannot be
+   sampled in Direct3D: the texel is read. The tests before the shader (`pixel_ways`) are as the
+   SPIR-V backend has them. A register no code sets is 0.
+
+   **To do:** tessellation; targets whose memory shaders wrote as a buffer; more of the indirect
+   draws.
 8. The host passes in DXIL.
 
 ## What can be checked where

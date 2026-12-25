@@ -33,7 +33,8 @@ typedef struct d3d12_device_caps {
     uint8_t barycentrics;
     uint8_t typed_uav_load_formats; /* four values a texel loaded from a written texture */
     uint8_t layer_from_any_stage;   /* a vertex shader may write the render target's index */
-    uint8_t reserved[2];
+    uint8_t stencil_from_shader;    /* a pixel shader may give the stencil's value */
+    uint8_t reserved;
     uint32_t written_formats[D3D12_DEVICE_FORMATS / 32u]; /* a bit for each (d3d12_device_writes) */
 } d3d12_device_caps_t;
 

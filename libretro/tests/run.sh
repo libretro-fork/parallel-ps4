@@ -765,6 +765,10 @@ for san in address,undefined thread; do
             "$OUT/dxil_emit/lanes_ps.dxil" "$OUT/dxil_emit/stores_ps.dxil" \
             "$OUT/dxil_emit/threads_cs.dxil" "$OUT/dxil_emit/strip_gs.dxil" \
             "$OUT/dxil_emit/atomics_cs.dxil" \
+            "$OUT/dxil_emit/extras_ps.dxil" "$OUT/dxil_emit/extras_no_stencil_ps.dxil" \
+            "$OUT/dxil_emit/rasterizer_vs.dxil" "$OUT/dxil_emit/rasterizer_gs.dxil" \
+            "$OUT/dxil_rect/missing_line_gs.dxil" "$OUT/dxil_rect/missing_point_gs.dxil" \
+            "$OUT/dxil_rect/distances_gs.dxil" \
             "$OUT/dxil_emit/text_sample_ps.dxil"
         for shader in operations shared ballot doubles; do
             [ ! -f "$OUT/dxil_compute/${shader}_cs.dxil" ] ||

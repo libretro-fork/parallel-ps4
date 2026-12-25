@@ -21,13 +21,15 @@ typedef struct dxil_ir_file_header {
     uint32_t user_data_buffer;
     uint32_t geometry[4]; /* input, output, the most vertices, instances */
     /* What is done to a vertex shader's position, and from bit 8 the buffer it is done with;
-     * the bytes a compute shader's group shares; what a pixel shader's targets hold */
+     * the bytes a compute shader's group shares; what a pixel shader's targets hold, and from
+     * bit 16 its ways */
     uint32_t stage_own;
+    uint32_t parameters[2]; /* absent, extra */
 } dxil_ir_file_header_t;
 
 /* The file is the structures as the compiler lays them out: these are the sizes it has to
  * give them for a file to be read back by another build */
-typedef char dxil_ir_file_header_is_72[sizeof(dxil_ir_file_header_t) == 72 ? 1 : -1];
+typedef char dxil_ir_file_header_is_80[sizeof(dxil_ir_file_header_t) == 80 ? 1 : -1];
 typedef char dxil_ir_file_node_is_32[sizeof(dxil_ir_node_t) == 32 ? 1 : -1];
 typedef char dxil_ir_file_block_is_8[sizeof(dxil_ir_block_t) == 8 ? 1 : -1];
 typedef char dxil_ir_file_inst_is_16[sizeof(dxil_ir_inst_t) == 16 ? 1 : -1];
@@ -87,8 +89,10 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->geometry[3] = program->geometry_instances;
     header->stage_own = program->stage == DXIL_SHADER_COMPUTE ? program->shared_memory_size
                         : program->stage == DXIL_SHADER_PIXEL
-                            ? program->target_types
+                            ? program->target_types | program->pixel_ways << 16
                             : program->position_changes | program->position_buffer << 8;
+    header->parameters[0] = program->absent_parameters;
+    header->parameters[1] = program->extra_parameters;
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -164,10 +168,14 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->position_changes = 0;
     program->position_buffer = 0;
     program->target_types = 0;
+    program->pixel_ways = 0;
+    program->absent_parameters = header.parameters[0];
+    program->extra_parameters = header.parameters[1];
     if (program->stage == DXIL_SHADER_COMPUTE) {
         program->shared_memory_size = header.stage_own;
     } else if (program->stage == DXIL_SHADER_PIXEL) {
-        program->target_types = header.stage_own;
+        program->target_types = header.stage_own & 0xffffu;
+        program->pixel_ways = header.stage_own >> 16;
     } else {
         program->position_changes = header.stage_own & 0xffu;
         program->position_buffer = header.stage_own >> 8;

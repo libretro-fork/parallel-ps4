@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
+#include "shader_recompiler/ir/passes/stages.h"
 
 const char* gcn_stage_name(uint32_t hw_stage) {
     static const char names[][3] = {"fs", "vs", "gs", "es", "hs", "ls", "cs"};
@@ -37,6 +38,19 @@ int gcn_is_passthrough(const gcn_tess_control_info_t* tcs) {
            tcs->num_threads == 1;
 }
 
+void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores) {
+    uint32_t i;
+
+    for (i = 0; i < 32 && runtime->hw_stage == GCN_HARDWARE_GEOMETRY; i++) {
+        if (!loads[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            runtime->hw.gs.absent_parameters &= ~((uint32_t)1 << i);
+        }
+        if (stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            runtime->hw.gs.extra_parameters &= ~((uint32_t)1 << i);
+        }
+    }
+}
+
 static int gcn_runtime_is_software_equal(const gcn_runtime_info_t* a, const gcn_runtime_info_t* b) {
     switch (a->sw_stage) {
     case GCN_STAGE_VERTEX:
@@ -59,7 +73,10 @@ static int gcn_runtime_is_geometry_equal(const gcn_geometry_info_t* a,
            a->num_invocations == b->num_invocations && a->output_vertices == b->output_vertices &&
            a->in_primitive == b->in_primitive &&
            memcmp(a->out_primitive, b->out_primitive, sizeof(a->out_primitive)) == 0 &&
-           a->copy_hash == b->copy_hash;
+           a->copy_hash == b->copy_hash && a->absent_parameters == b->absent_parameters &&
+           a->extra_parameters == b->extra_parameters &&
+           a->emulate_depth_negative_one_to_one == b->emulate_depth_negative_one_to_one &&
+           a->clip_disable == b->clip_disable && a->turn_y == b->turn_y;
 }
 
 /* Without the inputs the shader has not */

@@ -53,6 +53,7 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
                                                    &options, sizeof(options)))) {
         device->caps.doubles = options.DoublePrecisionFloatShaderOps != 0;
         device->caps.typed_uav_load_formats = options.TypedUAVLoadAdditionalFormats != 0;
+        device->caps.stencil_from_shader = options.PSSpecifiedStencilRefSupported != 0;
         device->caps.layer_from_any_stage =
             options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation != 0;
     }

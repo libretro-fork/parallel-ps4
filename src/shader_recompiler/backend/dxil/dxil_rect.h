@@ -27,11 +27,28 @@ RETRO_BEGIN_DECLS
 /* The most bytes the shader's container takes */
 #define DXIL_RECT_ROOM ((size_t)256 * 1024)
 
-/* Writes the container at @out. @rectangle: a triangle given is a rectangle's three
- * vertices; else it is handed on as it is. @written, @read: a bit a parameter the vertex
- * shader writes and the pixel shader reads. Returns the container's size, 0 if it could not
- * be made. */
-size_t dxil_rect_geometry(void* out, size_t room, int rectangle, uint32_t written, uint32_t read);
+/* What is given: handed on as it is, but for a rectangle's three vertices */
+enum dxil_rect_kind {
+    DXIL_RECT_POINT = 1, /* the number of its vertices */
+    DXIL_RECT_LINE = 2,
+    DXIL_RECT_TRIANGLE = 3,
+    DXIL_RECT_RECTANGLE = 4
+};
+
+typedef struct dxil_rect {
+    enum dxil_rect_kind kind;
+    uint32_t written; /* a bit a parameter the vertex shader writes */
+    uint32_t read;    /* and the pixel shader reads */
+    /* What else the vertex shader writes, for the rasterizer: how many clip and cull distances
+     * (eight together at most), and whether the layer's and the viewport's index */
+    uint8_t clip_count;
+    uint8_t cull_count;
+    uint8_t has_layer;
+    uint8_t has_viewport;
+} dxil_rect_t;
+
+/* Writes the container at @out. Returns its size, 0 if it could not be made. */
+size_t dxil_rect_geometry(void* out, size_t room, const dxil_rect_t* rect);
 
 RETRO_END_DECLS
 

@@ -755,6 +755,148 @@ static void build_geometry(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+#define SET(attribute, number, value)                                                             \
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3, ATTRIBUTE(attribute), value, U32(number))
+#define GET(type, attribute, number, vertex)                                                      \
+    INST(add((type) == DXIL_IR_TYPE_F32  ? DXIL_IR_OP_GetAttribute                               \
+             : (type) == DXIL_IR_TYPE_U1 ? DXIL_IR_OP_GetAttributeU1                             \
+                                         : DXIL_IR_OP_GetAttributeU32,                           \
+             type, 3, ATTRIBUTE(attribute), U32(number), U32(vertex)))
+#define AS_FLOAT(value) INST(add(DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, 1, value))
+
+/* A pixel shader that gives its depth, its stencil value and its samples; and takes all there is
+ * to know of itself, the weights in more ways than Direct3D has */
+static void build_extras(int no_stencil) {
+    dxil_ir_value_t sum;
+    begin(DXIL_SHADER_PIXEL);
+    program.pixel_ways =
+        DXIL_IR_PIXEL_TESTED_BEFORE | (no_stencil ? DXIL_IR_PIXEL_NO_STENCIL : 0u);
+    block();
+    sum = GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_SAMPLE_INDEX, 0, 0);
+    sum = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, sum,
+                   GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_SAMPLE_MASK, 0, 0)));
+    sum = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, sum,
+                   GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK, 0, 0)));
+    sum = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, sum,
+                   GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_SUBGROUP_LT_MASK, 1, 0)));
+    SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 0, AS_FLOAT(sum));
+    sum = GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL, 0, 0);
+    sum = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, sum,
+                   GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_BARY_COORD_PULL_MODEL, 2, 0)));
+    sum = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, sum,
+                   GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH + 1, 1, 0)));
+    sum = INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, sum,
+                   GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_BARY_COORD_NO_PERSP + 2, 0, 0)));
+    SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 1, sum);
+    sum = INST(add(DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, 3,
+                   GET(DXIL_IR_TYPE_U1, DXIL_IR_ATTRIBUTE_IS_HELPER, 0, 0), F32(ONE),
+                   F32(HALF)));
+    SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 2, sum);
+    SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 3, INST(add(DXIL_IR_OP_UndefF32, DXIL_IR_TYPE_F32, 0)));
+    if (!no_stencil) {
+        SET(DXIL_IR_ATTRIBUTE_DEPTH, 0, sum);
+    }
+    SET(DXIL_IR_ATTRIBUTE_STENCIL_REFERENCE, 0, F32(7));
+    SET(DXIL_IR_ATTRIBUTE_SAMPLE_MASK, 0, F32(3));
+    SET(DXIL_IR_ATTRIBUTE_NULL, 0, F32(3));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* What a vertex or a geometry shader gives the rasterizer beside the position: clip and cull
+ * distances whose numbers have gaps, a layer, a viewport. The geometry shader reads a parameter
+ * the stage before does not write and does not write one the pixel shader reads, and all its
+ * position's changes are made. */
+static void build_rasterizer(int geometry) {
+    unsigned i;
+    begin(geometry ? DXIL_SHADER_GEOMETRY : DXIL_SHADER_VERTEX);
+    if (geometry) {
+        program.geometry_input = DXIL_IR_GEOMETRY_INPUT_LINE;
+        program.geometry_output = DXIL_IR_GEOMETRY_OUTPUT_LINE_STRIP;
+        program.geometry_max_vertices = 2;
+        program.geometry_instances = 4;
+        program.absent_parameters = 1u << 2;
+        program.extra_parameters = 1u << 5;
+        program.position_changes =
+            DXIL_IR_POSITION_DEPTH_FROM_MINUS_W | DXIL_IR_POSITION_WINDOW | DXIL_IR_POSITION_TURN_Y;
+        program.position_buffer = 3;
+    }
+    block();
+    for (i = 0; i < (geometry ? 2u : 1u); i++) {
+        SET(DXIL_IR_ATTRIBUTE_CLIP_DISTANCE, 0, F32(ONE));
+        SET(DXIL_IR_ATTRIBUTE_CLIP_DISTANCE, 3, F32(HALF));
+        SET(DXIL_IR_ATTRIBUTE_CLIP_DISTANCE, 7, F32(HALF));
+        SET(DXIL_IR_ATTRIBUTE_CULL_DISTANCE, 1, F32(ONE));
+        SET(DXIL_IR_ATTRIBUTE_CULL_DISTANCE, 5, F32(ONE));
+        SET(DXIL_IR_ATTRIBUTE_VIEWPORT_INDEX, 0, F32(1));
+        if (geometry) {
+            SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX, 0,
+                AS_FLOAT(GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_PRIMITIVE_ID, 0, 0)));
+            SET(DXIL_IR_ATTRIBUTE_PARAM0, 0,
+                AS_FLOAT(GET(DXIL_IR_TYPE_U32, DXIL_IR_ATTRIBUTE_INVOCATION_ID, 0, 0)));
+            SET(DXIL_IR_ATTRIBUTE_PARAM0, 1,
+                GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_PARAM0 + 2, 1, i));
+            SET(DXIL_IR_ATTRIBUTE_PARAM0, 2,
+                GET(DXIL_IR_TYPE_F32, DXIL_IR_ATTRIBUTE_PARAM0 + 1, 1, i));
+        } else {
+            SET(DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX, 0, AS_FLOAT(U32(2)));
+        }
+        SET(DXIL_IR_ATTRIBUTE_POSITION0, 0, F32(HALF));
+        SET(DXIL_IR_ATTRIBUTE_POSITION0, 1, F32(HALF));
+        if (geometry) {
+            add(DXIL_IR_OP_EmitVertex, DXIL_IR_TYPE_VOID, 0);
+        }
+    }
+    if (geometry) {
+        add(DXIL_IR_OP_EmitPrimitive, DXIL_IR_TYPE_VOID, 0);
+    }
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
+/* What dxil_emit says of those */
+static void check_extras(const dxil_emit_result_t* result, int no_stencil) {
+    unsigned i;
+    unsigned sets = 0;
+    for (i = 0; i < result->shader.input_count; i++) {
+        sets += result->inputs[i].semantic == DXIL_SEMANTIC_BARYCENTRICS;
+    }
+    /* The centroid's weights with perspective are those of the pull model's, at the pixel */
+    check(sets == 2, "extras: a set of weights of each kind");
+    check(result->shader.sample_frequency && result->shader.depth_output == !no_stencil &&
+              result->shader.tested_before == no_stencil &&
+              ((result->shader.features & DXIL_SHADER_FEATURE_STENCIL_REF) != 0) == !no_stencil &&
+              result->shader.output_count == (no_stencil ? 2u : 4u),
+          "extras: depth, the samples and the stencil's value, where the device takes that");
+}
+
+static void check_rasterizer(const dxil_emit_result_t* result, int geometry) {
+    const dxil_signature_element_t* const out = result->outputs;
+    const unsigned at = geometry ? 3 : 1; /* behind the position and two parameters */
+    /* Clip distances 0, 3 and 7 are 0 to 2 of the first register, cull distance 1 its last and
+     * cull distance 5 the next one's first */
+    check(result->shader.output_count == at + 5 &&
+              out[at].semantic == DXIL_SEMANTIC_CLIP_DISTANCE && out[at].columns == 3 &&
+              out[at].row == 29 && out[at].first_column == 0 && out[at].used == 7 &&
+              out[at + 1].semantic == DXIL_SEMANTIC_CULL_DISTANCE && out[at + 1].columns == 1 &&
+              out[at + 1].row == 29 && out[at + 1].first_column == 3 && out[at + 1].index == 0 &&
+              out[at + 2].semantic == DXIL_SEMANTIC_CULL_DISTANCE && out[at + 2].row == 30 &&
+              out[at + 2].first_column == 0 && out[at + 2].index == 1,
+          "rasterizer: the distances one after the other in two registers");
+    check(out[at + 3].semantic == DXIL_SEMANTIC_RENDER_TARGET_ARRAY_INDEX &&
+              out[at + 4].semantic == DXIL_SEMANTIC_VIEWPORT_ARRAY_INDEX &&
+              out[at + 3].row == 31 && out[at + 4].row == 31 && out[at + 4].first_column == 1 &&
+              ((result->shader.features & DXIL_SHADER_FEATURE_LAYER_FROM_VERTEX) != 0) ==
+                  !geometry,
+          "rasterizer: the layer and the viewport in one register");
+    if (geometry) {
+        check(out[2].index == 5 && out[2].used == 15, "a parameter only the pixel shader has");
+        check(result->shader.input_count == 2 && result->inputs[0].index == 1 &&
+                  result->inputs[1].semantic == DXIL_SEMANTIC_PRIMITIVE_ID,
+              "the parameter that is not written before is not read");
+    }
+}
+
 /* A compute shader that reads the console's user data registers and a constant through
  * them, and changes words of a buffer and a texel of an image in single steps */
 static dxil_ir_image_t counted_images[1];
@@ -815,7 +957,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
               read.image_count == program.image_count &&
               memcmp(read.insts, program.insts, read.inst_count * sizeof(*read.insts)) == 0 &&
               memcmp(read.args, program.args, read.arg_count * sizeof(*read.args)) == 0 &&
-              (const void*)read.nodes == (const void*)((const unsigned char*)words + 72),
+              (const void*)read.nodes == (const void*)((const unsigned char*)words + 80),
           "the file read back is the program, its arrays the file's own bytes");
     dxil_module_reset(module);
     if (!dxil_emit(&read, module, scratch, scratch_size, &result)) {
@@ -866,7 +1008,7 @@ static void round_trip(const char* dir, const char* file, dxil_module_t* module,
     memcpy(damaged, words, size);
     {
         dxil_ir_block_t* const file_blocks =
-            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 72 +
+            (dxil_ir_block_t*)(void*)((unsigned char*)damaged + 80 +
                                       program.node_count * sizeof(dxil_ir_node_t));
         file_blocks[0].inst_count = program.inst_count + 1;
         check(!dxil_ir_file_read(damaged, size, &read),
@@ -888,7 +1030,9 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
     const int lanes = which == 9;
     const int stores = which == 10;
     const int compute = which == 11 || which == 13;
-    const int geometry = which == 12;
+    const int extras = which == 14 || which == 15;
+    const int rasterizer = which == 16;
+    const int geometry = which == 12 || (rasterizer && program.stage == DXIL_SHADER_GEOMETRY);
     const int atomics = which == 13;
     static unsigned char out[8192];
     static dxil_emit_result_t result;
@@ -922,7 +1066,11 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
                    : pixel    ? DXIL_SHADER_PIXEL
                               : DXIL_SHADER_VERTEX),
               "the stage");
-        if (geometry) {
+        if (extras) {
+            check_extras(&result, which == 15);
+        } else if (rasterizer) {
+            check_rasterizer(&result, geometry);
+        } else if (geometry) {
             /* Read: the position and parameters 0 and 1. Written: the position (all four,
              * two of them filled in), parameter 4, and the layer in the last register. */
             check(result.shader.input_count == 3 && result.inputs[0].row == 0 &&
@@ -1149,6 +1297,14 @@ int main(int argc, char** argv) {
     translate(dir, "stores_ps.dxil", 1, 10);
     build_geometry();
     translate(dir, "strip_gs.dxil", 0, 12);
+    build_extras(0);
+    translate(dir, "extras_ps.dxil", 1, 14);
+    build_extras(1);
+    translate(dir, "extras_no_stencil_ps.dxil", 1, 15);
+    build_rasterizer(0);
+    translate(dir, "rasterizer_vs.dxil", 0, 16);
+    build_rasterizer(1);
+    translate(dir, "rasterizer_gs.dxil", 0, 16);
     build_atomics();
     translate(dir, "atomics_cs.dxil", 0, 13);
     build_compute();

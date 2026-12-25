@@ -21,8 +21,9 @@
 
 RETRO_BEGIN_DECLS
 
-/* 2: a compute shader's group size. 3: the user data buffer, a geometry shader's primitives */
-#define DXIL_IR_FILE_VERSION 3u
+/* 2: a compute shader's group size. 3: the user data buffer, a geometry shader's primitives. 4:
+ * the parameters stages have not in common */
+#define DXIL_IR_FILE_VERSION 4u
 
 /* How many bytes @program is as a file. */
 size_t dxil_ir_file_size(const dxil_ir_program_t* program);
