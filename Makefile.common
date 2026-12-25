@@ -174,8 +174,7 @@ CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/backend/spirv/,emit_spirv.
 	spirv_emit_context.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/,fetch_shader.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/translate/,data_share.cpp \
-	export.cpp scalar_alu.cpp scalar_flow.cpp scalar_memory.cpp translate.cpp vector_alu.cpp \
-	vector_interpolation.cpp vector_memory.cpp)
+	export.cpp translate.cpp vector_alu.cpp vector_interpolation.cpp vector_memory.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/,program.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/passes/,\
 	flatten_extended_userdata_pass.cpp resource_patching_pass.cpp)
@@ -261,6 +260,7 @@ CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,ir_block.c ir_inst.c ir_
 	passes/usage.c passes/user_data.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/,copy_shader.c gcn_cfg.c gcn_decode.c \
 	gcn_fetch.c gcn_format.c gcn_structure.c gcn_syntax.c)
+CORE_SOURCES_C += $(addprefix src/shader_recompiler/frontend/translate/,gcn_operands.c gcn_scalar.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spv_module.c spv_positions.c)
 # The Direct3D 12 renderer: Windows' (the test suite runs these files elsewhere, on vkd3d)
 ifeq ($(OS_WIN),1)

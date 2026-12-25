@@ -7,32 +7,6 @@
 
 namespace Shader::Gcn {
 
-enum OperandFieldRange {
-    ScalarGPRMin = 0,
-    ScalarGPRMax = 103,
-    SignedConstIntPosMin = 129,
-    SignedConstIntPosMax = 192,
-    SignedConstIntNegMin = 193,
-    SignedConstIntNegMax = 208,
-    ConstFloatMin = 240,
-    VectorGPRMin = 256,
-    VectorGPRMax = 511
-};
-
-struct InstControlSOPK {
-    s16 simm;
-};
-
-struct InstControlSOPP {
-    s16 simm;
-};
-
-struct InstControlSMRD {
-    u32 offset : 8;
-    u32 imm : 1;
-    u32 : 23;
-};
-
 struct InstControlMUBUF {
     u64 offset : 12;
     u64 offen : 1;
@@ -102,9 +76,6 @@ struct InstControlEXP {
 
 union InstControl {
     u64 raw;
-    InstControlSOPK sopk;
-    InstControlSOPP sopp;
-    InstControlSMRD smrd;
     InstControlMUBUF mubuf;
     InstControlMTBUF mtbuf;
     InstControlMIMG mimg;

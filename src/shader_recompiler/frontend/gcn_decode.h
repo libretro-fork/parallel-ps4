@@ -11,7 +11,7 @@
 
 #include <retro_common_api.h>
 
-#include "shader_recompiler/frontend/gcn_encoding.h"
+#include "shader_recompiler/frontend/gcn_opcodes.h"
 
 #ifdef __cplusplus
 /* The same members, as the enums the translator switches on */

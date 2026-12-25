@@ -808,6 +808,17 @@ for san in address,undefined thread; do
         src/shader_recompiler/frontend/gcn_fetch.c src/shader_recompiler/frontend/gcn_decode.c \
         src/shader_recompiler/frontend/gcn_format.c src/common/enum_names.c -o "$OUT/$name"
     "$OUT/$name"
+    # The scalar unit's instructions and all operands, run next to a plain console
+    name=gcn_scalar_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc -isystem libretro/libretro-common/include \
+        libretro/tests/gcn_scalar_test.c src/shader_recompiler/frontend/translate/gcn_operands.c \
+        src/shader_recompiler/frontend/translate/gcn_scalar.c \
+        src/shader_recompiler/frontend/gcn_decode.c src/shader_recompiler/frontend/gcn_format.c \
+        src/shader_recompiler/ir/ir_inst.c src/shader_recompiler/ir/ir_block.c \
+        src/shader_recompiler/ir/ir_make.c src/shader_recompiler/ir/ir_names.c \
+        src/common/enum_names.c $L/compat/compat_strl.c -o "$OUT/$name" -lm
+    "$OUT/$name"
     # The recompiler's instructions with their uses, and the folding of constants
     name=ir_inst_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

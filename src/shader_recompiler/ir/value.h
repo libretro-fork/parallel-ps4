@@ -43,6 +43,13 @@ public:
         : Value{Type::StringLiteral, reinterpret_cast<u64>(value)} {}
     /// @bits_: an instruction's address, or a constant with zeroes above it (ir_inst.h)
     explicit Value(IR::Type type_, u64 bits_) noexcept : type{type_}, bits{bits_} {}
+    /// The C code's
+    explicit Value(const ir_value_t& value) noexcept
+        : type{static_cast<IR::Type>(value.value_type)}, bits{value.value_bits} {}
+
+    [[nodiscard]] ir_value_t ToC() const noexcept {
+        return {static_cast<u32>(type), 0, bits};
+    }
 
     IR::Type Type() const noexcept {
         return type == Type::Opaque ? static_cast<IR::Type>(ir_inst_result_type(
@@ -170,6 +177,8 @@ struct KnownType {};
 template <IR::Type type_>
 class TypedValue : public Value {
 public:
+    static constexpr u32 ValueType = static_cast<u32>(type_);
+
     TypedValue() = default;
 
     template <IR::Type other_type>

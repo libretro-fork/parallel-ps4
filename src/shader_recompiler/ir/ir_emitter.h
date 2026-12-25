@@ -842,10 +842,10 @@ private:
     static_assert(sizeof(Value) == sizeof(ir_value_t) && alignof(Value) == alignof(ir_value_t));
 
     static Value FromC(ir_value_t value) noexcept {
-        return Value{static_cast<Type>(value.value_type), value.value_bits};
+        return Value{value};
     }
     static ir_value_t ToC(const Value& value) noexcept {
-        return ir_value(static_cast<u32>(value.Kind()), value.Bits());
+        return value.ToC();
     }
     static const ir_value_t* ToC(const Value* values) noexcept {
         return reinterpret_cast<const ir_value_t*>(values);

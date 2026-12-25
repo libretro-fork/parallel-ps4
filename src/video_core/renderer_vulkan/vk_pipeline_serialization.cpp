@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion =
-    29u; // 29: second words of 64-bit reads and writes of control points
+    30u; // 30: more scalar instructions, and halves of registers read at once
 static constexpr u32 ShaderMetaVersion = 10u; // 10: gcn_fetch_t
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization

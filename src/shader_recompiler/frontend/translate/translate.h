@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/condition.h"
@@ -50,12 +51,6 @@ enum class AtomicOp : u32 {
     Fmax,
 };
 
-enum class NegateMode : u32 {
-    None,
-    Src1,
-    Result,
-};
-
 template <typename T>
 using pk_type = std::pair<T, T>;
 
@@ -73,84 +68,10 @@ public:
     void EmitPrologue(IR::Block* first_block);
     void EmitFetch(const GcnInst& inst);
     void EmitExport(const GcnInst& inst);
-    void EmitFlowControl(const GcnInst& inst);
-    void EmitScalarAlu(const GcnInst& inst);
-    void EmitScalarMemory(const GcnInst& inst);
     void EmitVectorAlu(const GcnInst& inst);
     void EmitVectorInterpolation(const GcnInst& inst);
     void EmitDataShare(const GcnInst& inst);
     void EmitVectorMemory(const GcnInst& inst);
-
-    // Instruction encodings
-    void EmitSOPC(const GcnInst& inst);
-    void EmitSOPK(const GcnInst& inst);
-
-    // Scalar ALU
-    // SOP2
-    void S_ADD_U32(const GcnInst& inst);
-    void S_SUB_U32(const GcnInst& inst);
-    void S_SUBB_U32(const GcnInst& inst);
-    void S_ADD_I32(const GcnInst& inst);
-    void S_SUB_I32(const GcnInst& inst);
-    void S_ADDC_U32(const GcnInst& inst);
-    void S_MIN_U32(bool is_signed, const GcnInst& inst);
-    void S_MAX_U32(bool is_signed, const GcnInst& inst);
-    void S_CSELECT_B32(const GcnInst& inst);
-    void S_CSELECT_B64(const GcnInst& inst);
-    void S_AND_B32(NegateMode negate, const GcnInst& inst);
-    void S_AND_B64(NegateMode negate, const GcnInst& inst);
-    void S_OR_B32(const GcnInst& inst);
-    void S_OR_B64(NegateMode negate, bool is_xor, const GcnInst& inst);
-    void S_XOR_B32(const GcnInst& inst);
-    void S_LSHL_B32(const GcnInst& inst);
-    void S_LSHL_B64(const GcnInst& inst);
-    void S_LSHR_B32(const GcnInst& inst);
-    void S_ASHR_I32(const GcnInst& inst);
-    void S_ASHR_I64(const GcnInst& inst);
-    void S_BFM_B32(const GcnInst& inst);
-    void S_MUL_I32(const GcnInst& inst);
-    void S_BFE(const GcnInst& inst, bool is_signed);
-    void S_BFE_I32(const GcnInst& inst);
-    void S_ABSDIFF_I32(const GcnInst& inst);
-    void S_NOT_B32(const GcnInst& inst);
-
-    // SOPK
-    void S_MOVK(const GcnInst& inst, bool is_conditional);
-    void S_CMPK(ConditionOp cond, bool is_signed, const GcnInst& inst);
-    void S_ADDK_I32(const GcnInst& inst);
-    void S_MULK_I32(const GcnInst& inst);
-
-    // SOP1
-    void S_MOV(const GcnInst& inst);
-    void S_MOV_B64(const GcnInst& inst);
-    void S_NOT_B64(const GcnInst& inst);
-    void S_BREV_B32(const GcnInst& inst);
-    void S_BCNT1_I32_B32(const GcnInst& inst);
-    void S_BCNT1_I32_B64(const GcnInst& inst);
-    void S_FF1_I32_B32(const GcnInst& inst);
-    void S_FF1_I32_B64(const GcnInst& inst);
-    void S_FLBIT_I32_B32(const GcnInst& inst);
-    void S_FLBIT_I32_B64(const GcnInst& inst);
-    void S_BITSET_B32(const GcnInst& inst, u32 bit_value);
-    void S_BITSET_B64(const GcnInst& inst, u32 bit_value);
-    void S_GETREG_B32(const GcnInst& inst);
-    void S_GETPC_B64(const GcnInst& inst);
-    void S_SAVEEXEC_B64(NegateMode negate, bool is_or, const GcnInst& inst);
-    void S_ABS_I32(const GcnInst& inst);
-
-    // SOPC
-    void S_CMP(ConditionOp cond, bool is_signed, const GcnInst& inst);
-    void S_BITCMP(bool compare_mode, u32 bits, const GcnInst& inst);
-
-    // SOPP
-    void S_BARRIER();
-    void S_SENDMSG(const GcnInst& inst);
-
-    // Scalar Memory
-    // SMRD
-    void S_LOAD_DWORD(int num_dwords, const GcnInst& inst);
-    void S_BUFFER_LOAD_DWORD(int num_dwords, const GcnInst& inst);
-    void S_MEMTIME(const GcnInst& inst);
 
     // Vector ALU
     // VOP2
@@ -367,21 +288,55 @@ public:
     void IMAGE_GET_LOD(const GcnInst& inst);
 
 private:
+    // Operands (gcn_operands.c), with the types the C++ holds their users to
     template <typename T = IR::U32>
-    [[nodiscard]] T GetSrc(const InstOperand& operand);
-    template <typename T = IR::U32, bool is_signed = false>
-    [[nodiscard]] T GetSrc16(const InstOperand& operand);
+    [[nodiscard]] T GetSrc(const InstOperand& operand) {
+        return FromC<T>(gcn_source(&core, &operand, T::ValueType));
+    }
     template <typename T = IR::U64>
-    [[nodiscard]] T GetSrc64(const InstOperand& operand);
-    [[nodiscard]] IR::F32 GetSrcMix(const InstOperand& operand);
+    [[nodiscard]] T GetSrc64(const InstOperand& operand) {
+        return FromC<T>(gcn_source(&core, &operand, T::ValueType));
+    }
     template <typename T = IR::U32, bool is_signed = false>
-    [[nodiscard]] pk_type<T> GetSrcPk(const InstOperand& operand);
-    void SetDst(const InstOperand& operand, const IR::U32F32& value);
+    [[nodiscard]] T GetSrc16(const InstOperand& operand) {
+        if constexpr (Common::IsSame<T, IR::F32>) {
+            return FromC<T>(gcn_source_half(&core, &operand));
+        } else {
+            return FromC<T>(gcn_source_int16(&core, &operand, is_signed));
+        }
+    }
+    [[nodiscard]] IR::F32 GetSrcMix(const InstOperand& operand) {
+        return FromC<IR::F32>(gcn_source_mixed(&core, &operand));
+    }
+    template <typename T = IR::U32, bool is_signed = false>
+    [[nodiscard]] pk_type<T> GetSrcPk(const InstOperand& operand) {
+        ir_value_t numbers[2];
+        if constexpr (Common::IsSame<T, IR::F32>) {
+            gcn_source_half_pair(&core, &operand, numbers);
+        } else {
+            gcn_source_int16_pair(&core, &operand, is_signed, numbers);
+        }
+        return {FromC<T>(numbers[0]), FromC<T>(numbers[1])};
+    }
+    void SetDst(const InstOperand& operand, const IR::U32F32& value) {
+        gcn_store(&core, &operand, value.ToC());
+    }
+    void SetDst64(const InstOperand& operand, const IR::U64F64& value) {
+        gcn_store(&core, &operand, value.ToC());
+    }
     template <bool is_signed = false>
-    void SetDst16(const InstOperand& operand, const IR::U32F32& value);
-    void SetDst64(const InstOperand& operand, const IR::U64F64& value_raw);
+    void SetDst16(const InstOperand& operand, const IR::U32F32& value) {
+        gcn_store_16(&core, &operand, value.ToC(), is_signed);
+    }
     template <typename T = IR::U32, bool is_signed = false>
-    void SetDstPk(const InstOperand& operand, const pk_type<T>& value);
+    void SetDstPk(const InstOperand& operand, const pk_type<T>& value) {
+        const ir_value_t numbers[2]{value.first.ToC(), value.second.ToC()};
+        gcn_store_16_pair(&core, &operand, numbers, is_signed);
+    }
+    template <typename T>
+    static T FromC(ir_value_t value) noexcept {
+        return T{IR::Value{value}, IR::KnownType{}};
+    }
 
     // Vector ALU Helpers
     IR::U32 GetCarryIn(const GcnInst& inst);
@@ -400,6 +355,7 @@ private:
 
 private:
     IR::IREmitter ir;
+    gcn_translator_t core{}; ///< what the C code goes by: the same place as ir's
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
@@ -408,7 +364,6 @@ private:
     std::array<IR::Attribute, MaxInterpVgpr> vgpr_to_interp{};
     FetchShaderData fetch_data{};
     bool opcode_missing = false;
-    u32 pc{};
 };
 
 } // namespace Shader::Gcn

@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first part of the shader translator is C89: how operands are read and results stored (`gcn_operands.c`), and all of the scalar unit's instructions, loads and flow control (`gcn_scalar.c`). Three C++ files are gone, and the opcodes are one list (`gcn_opcodes.h`) that C and C++ share, instead of 17 enums of 2,400 lines. 1,500 made-up shaders in 19 setups come out as before but for what is below, and every scalar instruction is run next to a plain console with random registers. Not run with a game yet.
+  - An integer of 16 bits is read with one instruction where there were up to seven (a word taken apart into two floats and back, then cut again), and two are stored with one.
+  - 24 scalar instructions that made a shader fail are there: `S_ORN2_B32`, `S_NOR_B32`, `S_XNOR_B32`, `S_LSHR_B64`, `S_BFM_B64`, `S_BFE_U64`, `S_BFE_I64`, `S_CMOV_B32`, `S_CMOV_B64`, both `S_FF0_I32` and `S_BCNT0_I32`, `S_FLBIT_I32`, `S_FLBIT_I32_I64`, `S_SEXT_I32_I8`, `S_SEXT_I32_I16`, `S_BREV_B64` and the six `S_*_SAVEEXEC_B64` that were not.
+  - `S_CMPK_*_U32` compared with a signed constant: 0x8000 and above were taken for numbers near 4 billion.
+  - `S_SENDMSG` with a vertex and the end of a primitive in one message ended the emulator.
+  - A double clamped to 0 to 1 by a shader without `DX10_CLAMP` ended the emulator.
+  Shaders kept from earlier versions are made again once.
 - GCC refused the fetch shader's attributes (`fetch_shader.h`), a cast that clang takes: the core did not build with it. All 586 files are taken by MSYS2's GCC 16.2.
 - The part that makes the shader recompiler's instructions is C89 (`ir_make.c`), and so are its dumps (`ir_text.c`, `ir_names.c`) and the way to the DXIL translator (`dxil_flatten.c`). `ir_emitter.h` keeps the types the C++ around it is held to; nine C++ files are gone. 1,500 made-up shaders in 19 setups come out as before, and 600 as DXIL, byte for byte. Not run with a game yet.
   - Direct3D 12: a shader is translated with next to no allocations (one, where there were 235) and in about 15% less time. The program was numbered with two hash tables, and every array of it was new and zeroed for each shader.
