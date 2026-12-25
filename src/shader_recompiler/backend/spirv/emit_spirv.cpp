@@ -122,40 +122,12 @@ void InvokeOpcode(EmitContext& ctx, IR::Inst* inst) {
     }
 }
 
-/// The instructions on the shader's buffers, images, attributes and shared memory; all others are
-/// spirv_write_inst's
+/// What is written here: the attributes, and what a shader begins and ends with
 // clang-format off
 #define EMITTED_HERE(X) \
-    X(ReadConst) X(ReadConstBuffer) X(SharedAtomicIAdd32) X(SharedAtomicIAdd64) \
-    X(SharedAtomicISub32) X(SharedAtomicISub64) X(SharedAtomicSMin32) X(SharedAtomicSMin64) \
-    X(SharedAtomicUMin32) X(SharedAtomicUMin64) X(SharedAtomicSMax32) X(SharedAtomicSMax64) \
-    X(SharedAtomicUMax32) X(SharedAtomicUMax64) X(SharedAtomicInc32) X(SharedAtomicInc64) \
-    X(SharedAtomicDec32) X(SharedAtomicDec64) X(SharedAtomicAnd32) X(SharedAtomicAnd64) \
-    X(SharedAtomicOr32) X(SharedAtomicOr64) X(SharedAtomicXor32) X(SharedAtomicXor64) \
-    X(SharedAtomicCmpSwap32) X(SharedAtomicCmpSwap64) X(GetUserData) X(GetScalarRegister) \
-    X(SetScalarRegister) X(GetVectorRegister) X(SetVectorRegister) X(GetVirtualRegister) \
-    X(SetVirtualRegister) X(GetGotoVariable) X(SetGotoVariable) X(GetAttribute) X(GetAttributeU1) \
-    X(GetAttributeU32) X(SetAttribute) X(GetPatch) X(SetPatch) X(GetTessGenericAttribute) \
-    X(SetTcsGenericAttribute) X(ReadTcsGenericOuputAttribute) X(LoadBufferU8) X(LoadBufferU16) \
-    X(LoadBufferU32) X(LoadBufferU32x2) X(LoadBufferU32x3) X(LoadBufferU32x4) X(LoadBufferU64) \
-    X(LoadBufferF32) X(LoadBufferF32x2) X(LoadBufferF32x3) X(LoadBufferF32x4) \
-    X(LoadBufferFormatF32) X(StoreBufferU8) X(StoreBufferU16) X(StoreBufferU32) \
-    X(StoreBufferU32x2) X(StoreBufferU32x3) X(StoreBufferU32x4) X(StoreBufferU64) \
-    X(StoreBufferF32) X(StoreBufferF32x2) X(StoreBufferF32x3) X(StoreBufferF32x4) \
-    X(StoreBufferFormatF32) X(BufferAtomicIAdd32) X(BufferAtomicIAdd64) X(BufferAtomicISub32) \
-    X(BufferAtomicSMin32) X(BufferAtomicSMin64) X(BufferAtomicUMin32) X(BufferAtomicUMin64) \
-    X(BufferAtomicFMin32) X(BufferAtomicSMax32) X(BufferAtomicSMax64) X(BufferAtomicUMax32) \
-    X(BufferAtomicUMax64) X(BufferAtomicFMax32) X(BufferAtomicInc32) X(BufferAtomicDec32) \
-    X(BufferAtomicAnd32) X(BufferAtomicOr32) X(BufferAtomicXor32) X(BufferAtomicSwap32) \
-    X(BufferAtomicCmpSwap32) X(BufferAtomicFCmpSwap32) X(ImageHandle) X(ImageSampleRaw) \
-    X(ImageSampleImplicitLod) X(ImageSampleExplicitLod) X(ImageSampleDrefImplicitLod) \
-    X(ImageSampleDrefExplicitLod) X(ImageGather) X(ImageGatherDref) X(ImageQueryDimensions) \
-    X(ImageQueryLod) X(ImageGradient) X(ImageRead) X(ImageWrite) X(ImageAtomicIAdd32) \
-    X(ImageAtomicSMin32) X(ImageAtomicUMin32) X(ImageAtomicSMax32) X(ImageAtomicUMax32) \
-    X(ImageAtomicFMax32) X(ImageAtomicFMin32) X(ImageAtomicInc32) X(ImageAtomicDec32) \
-    X(ImageAtomicAnd32) X(ImageAtomicOr32) X(ImageAtomicXor32) X(ImageAtomicExchange32) \
-    X(ImageAtomicCmpSwap32) X(CubeFaceIndex) X(CubeFaceCoordS) X(CubeFaceCoordT) \
-    X(CubeFaceMajorAxis) X(DataAppend) X(DataConsume) X(Prologue) X(Epilogue)
+    X(GetAttribute) X(GetAttributeU1) X(GetAttributeU32) X(SetAttribute) X(GetPatch) X(SetPatch) \
+    X(GetTessGenericAttribute) X(SetTcsGenericAttribute) X(ReadTcsGenericOuputAttribute) \
+    X(Prologue) X(Epilogue)
 // clang-format on
 
 /// spirv_writer_t's write_other
@@ -248,6 +220,11 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
         if (profile.supports_image_load_store_lod) {
             spv_AddExtension(&ctx.m, "SPV_AMD_shader_image_load_store_lod");
             spv_AddCapability(&ctx.m, u32(SpvCapabilityImageReadWriteLodAMD));
+        }
+    }
+    for (const spirv_image_t& image : ctx.image_table) {
+        if (image.is_storage && image.view_type == u32(AmdGpu::ImageType::Color2DMsaa)) {
+            spv_AddCapability(&ctx.m, u32(SpvCapabilityStorageImageMultisample));
         }
     }
     if (info.has_image_gather) {

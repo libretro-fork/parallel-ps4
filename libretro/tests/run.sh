@@ -154,7 +154,9 @@ for san in address,undefined thread; do
     build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -fno-omit-frame-pointer \
         -fsanitize=$san -Isrc -isystem $L/include -isystem externals/spirv-headers/include \
         libretro/tests/spirv_code_test.c src/shader_recompiler/backend/spirv/spirv_code.c \
+        src/shader_recompiler/backend/spirv/spirv_image.c \
         src/shader_recompiler/backend/spirv/spirv_inst.c \
+        src/shader_recompiler/backend/spirv/spirv_memory.c \
         src/shader_recompiler/backend/spirv/spirv_types.c \
         src/shader_recompiler/backend/spirv/spv_module.c src/shader_recompiler/ir/ir_inst.c \
         src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \

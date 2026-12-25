@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The second half of the SPIR-V backend is C89: buffers and every atomic (`spirv_memory.c`), images (`spirv_image.c`). `emit_spirv_atomic.cpp` and `emit_spirv_image.cpp` are gone; still C++ are attributes, what a shader begins and ends with, and the declarations. 1,500 made-up shaders in 22 setups come out byte for byte as before but for what is below, and the test runs the memory instructions in its interpreter and has `spirv-val` look at each image instruction. Not run with a game yet.
+  - Vulkan: atomics on an image whose format is not one unsigned integer were SPIR-V that Vulkan does not allow. An image of 32 bits a texel is now bound as its bits for them.
+  - Vulkan: the least and greatest of floats on images and buffers was asked of drivers that do not have it. It is done on the bits there.
+  - Vulkan: a sample that leaves its level to the hardware was written as such outside of pixel shaders, where there is nothing to work it out from. It reads the first level now, with its bias if it has one.
+  - Vulkan: a shader that writes a multisampled image did not name the capability for it.
+  - Vulkan: a buffer that is only read or written as floats did not get the offset it is bound with.
+  - On AMD drivers, cube instructions did not name the extension they are from.
+  Shaders kept from earlier versions are made again once.
 - The first half of the SPIR-V backend is C89: the types and constants (`spirv_types.c`), the way through a shader's blocks, loops and phis (`spirv_code.c`), and every instruction that needs only its operands (`spirv_inst.c`), most of them one line of a table. Eleven C++ files with some 320 functions are gone. What goes to buffers, images, attributes and atomics is still C++. 1,500 made-up shaders in 18 setups, and each instruction by itself in six, come out byte for byte as before but for what is below; a new test runs what is written in a small interpreter and has `spirv-val` look at every instruction. Not run with a game yet.
   - Vulkan: a shader that writes one lane of a vector register (`V_WRITELANE_B32`) and later uses the register as such got 0 in all lanes.
   - Vulkan: `S_BITSET0_B64` and `S_BITSET1_B64` were SPIR-V that Vulkan does not allow.

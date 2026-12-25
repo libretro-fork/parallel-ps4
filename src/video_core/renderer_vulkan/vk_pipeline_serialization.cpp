@@ -14,9 +14,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion =
-    33u; // 33: one lane written, bits put into 64
-static constexpr u32 ShaderMetaVersion = 10u; // 10: gcn_fetch_t
+static constexpr u32 ShaderBinaryVersion = 34u; // 34: atomics on images of floats
+static constexpr u32 ShaderMetaVersion = 11u;   // 11: is_atomic_on_bits
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 

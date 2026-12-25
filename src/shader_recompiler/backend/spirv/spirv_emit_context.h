@@ -176,44 +176,6 @@ public:
         return label;
     }
 
-    template <typename Fallback>
-    Id EmitDwordMemoryRead(Id address, Fallback&& fallback) {
-        const Id available_label = spv_OpLabel(&m);
-        const Id fallback_label = spv_OpLabel(&m);
-        const Id merge_label = spv_OpLabel(&m);
-
-        const Id addr = spv_OpFunctionCall(&m, U64, get_bda_pointer, &address, 1);
-        const Id is_available = spv_OpINotEqual(&m, U1[1], addr, u64_zero_value);
-        spv_OpSelectionMerge(&m, merge_label, u32(SpvSelectionControlMaskNone));
-        spv_OpBranchConditional(&m, is_available, available_label, fallback_label);
-
-        // Available
-        AddLabel(available_label);
-        const Id addr_ptr = spv_OpConvertUToPtr(&m, physical_pointer_type_u32, addr);
-        const Id result = spv_OpLoadAligned(&m, U32[1], addr_ptr, 4u);
-        spv_OpBranch(&m, merge_label);
-
-        // Fallback
-        AddLabel(fallback_label);
-        const Id fallback_result = fallback();
-        spv_OpBranch(&m, merge_label);
-
-        // Merge
-        AddLabel(merge_label);
-        const Id final_result = spv_OpPhi(
-            &m, U32[1], Words<4>{{fallback_result, fallback_label, result, available_label}}.v, 4);
-        return final_result;
-    }
-
-    Id EmitFlatbufferLoad(Id flatbuf_offset) {
-        const BufferDefinition& flatbuf_buffer{buffers[flatbuf_index]};
-        ASSERT(flatbuf_buffer.binding >= 0 && flatbuf_buffer.buffer_type == BufferType::Flatbuf);
-        const BufferSpv& flatbuf_alias = flatbuf_buffer.aliases[u32(PointerType::U32)];
-        const Id ptr{spv_OpAccessChain2(&m, flatbuf_alias.pointer_type, flatbuf_alias.id,
-                                        u32_zero_value, flatbuf_offset)};
-        return spv_OpLoad(&m, U32[1], ptr);
-    }
-
     /// A vertex shader that keeps where its vertices landed (spv_positions.h)
     bool StoresPositions() const {
         return hw_stage == HwStage::Vertex && sw_stage == SwStage::Vertex &&
@@ -288,9 +250,6 @@ public:
     Id local_invocation_index{};
     Id invocation_id{};
     Id subgroup_lt_mask{};
-    Id image_u32{};
-    Id image_s32{};
-    Id image_f32{};
 
     Id bary_coord{};
     Id bary_coord_smooth{};
@@ -300,74 +259,16 @@ public:
     Id bary_coord_nopersp{};
     Id bary_coord_nopersp_sample{};
 
-    struct TextureDefinition {
-        const VectorIds* data_types;
-        Id id;
-        Id sampled_type;
-        Id image_type;
-        AmdGpu::ImageType view_type;
-        bool is_integer = false;
-        bool is_storage = false;
-        MipStorageFallbackMode mip_fallback_mode{};
-    };
-
-    enum class PointerType : u32 {
-        U8,
-        U16,
-        U32,
-        F32,
-        U64,
-        F64,
-        NumAlias,
-    };
-
-    enum class PointerSize : u32 {
-        B8,
-        B16,
-        B32,
-        B64,
-        NumClass,
-    };
-
-    struct BufferSpv {
-        Id id;
-        Id pointer_type;
-    };
-
-    struct BufferDefinition {
-        u32 binding;
-        BufferType buffer_type;
-        Id offsets[u32(PointerSize::NumClass)];
-        BufferSpv aliases[u32(PointerType::NumAlias)];
-
-        BufferSpv& Alias(PointerType alias) {
-            return aliases[u32(alias)];
-        }
-        const BufferSpv& Alias(PointerType alias) const {
-            return aliases[u32(alias)];
-        }
-
-        Id& Offset(PointerSize size) {
-            return offsets[u32(size)];
-        }
-        const Id& Offset(PointerSize size) const {
-            return offsets[u32(size)];
-        }
-    };
-
     Bindings& binding;
     Common::SmallVector<Id, 16> buf_type_ids;
-    Common::SmallVector<BufferDefinition, 16> buffers;
-    Common::SmallVector<TextureDefinition, 8> images;
-    Common::SmallVector<Id, 4> samplers;
+    // The C code's tables (spirv_writer_t): all there before any code is written
+    Common::SmallVector<spirv_buffer_t, 16> buffer_table;
+    Common::SmallVector<spirv_image_t, 8> image_table;
+    Common::SmallVector<Id, 4> sampler_table;
 
-    size_t flatbuf_index{};
     size_t bda_pagetable_index{};
     size_t fault_buffer_index{};
     Id physical_pointer_type_u32;
-
-    Id sampler_type{};
-    Id sampler_pointer_type{};
 
     struct SpirvAttribute {
         union {
@@ -389,9 +290,6 @@ public:
 
     Id get_bda_pointer{};
 
-    Id read_const{};
-    Id read_const_dynamic{};
-
 private:
     void DefineArithmeticTypes();
     void DefineInterfaces();
@@ -407,8 +305,8 @@ private:
     SpirvAttribute GetAttributeInfo(AmdGpu::NumberFormat fmt, Id id, u32 num_components,
                                     bool output, bool loaded = false, bool array = false);
 
-    BufferSpv DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
-                           BufferType buffer_type, Id data_type);
+    void DefineBuffer(spirv_buffer_t& buffer, spirv_word_kind kind, bool is_written,
+                      bool is_coherent, u32 elem_shift, BufferType buffer_type, Id data_type);
 
     /// Shared memory as words of 2 << @width bytes, none when the shader does not use it as such
     void DefineSharedMemoryOf(u32 width, IR::Type type, Id element_type, const char* name,
@@ -418,9 +316,7 @@ private:
 
     Id DefineGetBdaPointer();
 
-    Id DefineReadConst(bool dynamic);
-
-    Id GetBufferSize(u32 sharp_idx);
+    Id DefineReadConst();
 };
 
 } // namespace Shader::Backend::SPIRV

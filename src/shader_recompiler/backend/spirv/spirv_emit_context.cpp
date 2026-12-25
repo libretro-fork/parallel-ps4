@@ -11,6 +11,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/microinstruction.h"
+#include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/runtime_info.h"
 
 #include "common/small_vector.h"
@@ -68,6 +69,11 @@ EmitContext::EmitContext(spv_module_t& module, const Profile& profile_,
     has_three_operand = profile.supports_trinary_minmax;
     has_clock = profile.supports_shader_subgroup_clock;
     is_hull = sw_stage == SwStage::TessellationControl;
+    is_pixel = sw_stage == SwStage::Fragment;
+    has_buffer_float_extremes = profile.supports_buffer_fp32_atomic_min_max;
+    has_image_float_extremes = profile.supports_image_fp32_atomic_min_max;
+    has_storage_levels = profile.supports_image_load_store_lod;
+    has_cube_faces = profile.supports_native_cube_calc;
     ASSERT_MSG(spv_module_reset(&m, 4096), "SPIR-V module: out of memory");
     if (info.uses_dma || StoresPositions()) {
         spv_SetMemoryModel(&m, u32(SpvAddressingModelPhysicalStorageBuffer64),
@@ -163,39 +169,15 @@ EmitContext::SpirvAttribute EmitContext::GetAttributeInfo(AmdGpu::NumberFormat f
     UNREACHABLE_MSG("Invalid attribute type %s", AmdGpu::NameOf(fmt));
 }
 
-Id EmitContext::GetBufferSize(const u32 sharp_idx) {
-    // Can this be done with memory access? Like we do now with ReadConst
-    Shader::Backend::SPIRV::EmitContext::BufferDefinition const& srt_flatbuf =
-        buffers[flatbuf_index];
-    ASSERT(srt_flatbuf.buffer_type == BufferType::Flatbuf);
-    const EmitContext::BufferSpv& srt_flatbuf_alias = srt_flatbuf.Alias(PointerType::U32);
-    const Id id = srt_flatbuf_alias.id;
-    const Id pointer_type = srt_flatbuf_alias.pointer_type;
-
-    const uint32_t rsrc1{spv_OpLoad(
-        &m, U32[1],
-        spv_OpAccessChain2(&m, pointer_type, id, u32_zero_value, ConstU32(sharp_idx + 1)))};
-    const uint32_t rsrc2{spv_OpLoad(
-        &m, U32[1],
-        spv_OpAccessChain2(&m, pointer_type, id, u32_zero_value, ConstU32(sharp_idx + 2)))};
-
-    const uint32_t stride{spv_OpBitFieldUExtract(&m, U32[1], rsrc1, ConstU32(16u), ConstU32(14u))};
-    const uint32_t num_records{rsrc2};
-
-    const uint32_t stride_zero{spv_OpIEqual(&m, U1[1], stride, u32_zero_value)};
-    const uint32_t stride_size{spv_OpIMul(&m, U32[1], num_records, stride)};
-    return spv_OpSelect(&m, U32[1], stride_zero, num_records, stride_size);
-}
-
 void EmitContext::DefineBufferProperties() {
     if (!profile.needs_buffer_offsets) {
         return;
     }
-    for (u32 i = 0; i < buffers.size(); i++) {
-        Shader::Backend::SPIRV::EmitContext::BufferDefinition& buffer = buffers[i];
-        Shader::BufferResource const& desc = info.buffers[i];
+    for (u32 i = 0; i < buffer_table.size(); i++) {
+        spirv_buffer_t& buffer = buffer_table[i];
+        const IR::Type used_types = info.buffers[i].used_types;
         const u32 binding = buffer.binding;
-        if (buffer.buffer_type != BufferType::Guest) {
+        if (static_cast<BufferType>(buffer.buffer_kind) != BufferType::Guest) {
             continue;
         }
 
@@ -207,27 +189,24 @@ void EmitContext::DefineBufferProperties() {
                                push_data_block, ConstU32(half), ConstU32(comp))};
         const Id value{spv_OpLoad(&m, U32[1], ptr)};
 
-        const Id buf_offset{
+        const Id in_bytes{
             spv_OpBitFieldUExtract(&m, U32[1], value, ConstU32(offset), ConstU32(8U))};
-        NameFmt(&m, buf_offset, "buf%u_off", binding);
-        buffer.Offset(PointerSize::B8) = buf_offset;
-
-        if (True(desc.used_types & IR::Type::U16)) {
-            const Id buf_word_offset{spv_OpShiftRightLogical(&m, U32[1], buf_offset, ConstU32(1U))};
-            NameFmt(&m, buf_word_offset, "buf%u_word_off", binding);
-            buffer.Offset(PointerSize::B16) = buf_word_offset;
+        NameFmt(&m, in_bytes, "buf%u_off", binding);
+        buffer.offsets[SPIRV_WORD_U8] = in_bytes;
+        if (True(used_types & IR::Type::U16)) {
+            buffer.offsets[SPIRV_WORD_U16] =
+                NameFmt(&m, spv_OpShiftRightLogical(&m, U32[1], in_bytes, ConstU32(1U)),
+                        "buf%u_word_off", binding);
         }
-        if (True(desc.used_types & IR::Type::U32)) {
-            const Id buf_dword_offset{
-                spv_OpShiftRightLogical(&m, U32[1], buf_offset, ConstU32(2U))};
-            NameFmt(&m, buf_dword_offset, "buf%u_dword_off", binding);
-            buffer.Offset(PointerSize::B32) = buf_dword_offset;
+        if (True(used_types & (IR::Type::U32 | IR::Type::F32))) {
+            buffer.offsets[SPIRV_WORD_U32] = buffer.offsets[SPIRV_WORD_F32] =
+                NameFmt(&m, spv_OpShiftRightLogical(&m, U32[1], in_bytes, ConstU32(2U)),
+                        "buf%u_dword_off", binding);
         }
-        if (True(desc.used_types & IR::Type::U64)) {
-            const Id buf_qword_offset{
-                spv_OpShiftRightLogical(&m, U32[1], buf_offset, ConstU32(3U))};
-            NameFmt(&m, buf_qword_offset, "buf%u_qword_off", binding);
-            buffer.Offset(PointerSize::B64) = buf_qword_offset;
+        if (True(used_types & IR::Type::U64)) {
+            buffer.offsets[SPIRV_WORD_U64] =
+                NameFmt(&m, spv_OpShiftRightLogical(&m, U32[1], in_bytes, ConstU32(3U)),
+                        "buf%u_qword_off", binding);
         }
     }
 }
@@ -786,8 +765,9 @@ void EmitContext::DefinePushDataBlock() {
     interfaces.push_back(push_data_block);
 }
 
-EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
-                                                 BufferType buffer_type, Id data_type) {
+void EmitContext::DefineBuffer(spirv_buffer_t& buffer, spirv_word_kind kind, bool is_written,
+                               bool is_coherent, u32 elem_shift, BufferType buffer_type,
+                               Id data_type) {
     // Define array type.
     const Id record_array_type{spv_TypeRuntimeArray(&m, data_type)};
     // Define block struct type. Don't perform decorations twice on the same Id.
@@ -841,8 +821,9 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
         break;
     }
     interfaces.push_back(id);
-    return {id, pointer_type};
-};
+    buffer.variables[kind] = id;
+    buffer.pointer_types[kind] = pointer_type;
+}
 
 void EmitContext::DefineBuffers() {
     for (Shader::BufferResource const& desc : info.buffers) {
@@ -854,38 +835,32 @@ void EmitContext::DefineBuffers() {
 
         // Set indexes for special buffers.
         if (desc.buffer_type == BufferType::Flatbuf) {
-            flatbuf_index = buffers.size();
+            user_data_buffer = static_cast<u32>(buffer_table.size());
         } else if (desc.buffer_type == BufferType::BdaPagetable) {
-            bda_pagetable_index = buffers.size();
+            bda_pagetable_index = buffer_table.size();
         } else if (desc.buffer_type == BufferType::FaultBuffer) {
-            fault_buffer_index = buffers.size();
+            fault_buffer_index = buffer_table.size();
         }
 
         // Define aliases depending on the shader usage.
-        Shader::Backend::SPIRV::EmitContext::BufferDefinition& spv_buffer =
-            buffers.emplace_back(binding.buffer++, desc.buffer_type);
-        if (True(desc.used_types & IR::Type::U64)) {
-            spv_buffer.Alias(PointerType::U64) =
-                DefineBuffer(desc.is_written, is_coherent, 3, desc.buffer_type, U64);
-        }
-        if (True(desc.used_types & IR::Type::U32)) {
-            spv_buffer.Alias(PointerType::U32) =
-                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, U32[1]);
-        }
-        if (True(desc.used_types & IR::Type::F32)) {
-            spv_buffer.Alias(PointerType::F32) =
-                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, F32[1]);
-        }
-        if (True(desc.used_types & IR::Type::U16)) {
-            spv_buffer.Alias(PointerType::U16) =
-                DefineBuffer(desc.is_written, is_coherent, 1, desc.buffer_type, U16);
-        }
-        if (True(desc.used_types & IR::Type::U8)) {
-            spv_buffer.Alias(PointerType::U8) =
-                DefineBuffer(desc.is_written, is_coherent, 0, desc.buffer_type, U8);
-        }
+        spirv_buffer_t buffer{};
+        buffer.binding = binding.buffer++;
+        buffer.buffer_kind = static_cast<u32>(desc.buffer_type);
+        const auto define = [&](IR::Type used_as, spirv_word_kind kind, u32 elem_shift, Id type) {
+            if (True(desc.used_types & used_as)) {
+                DefineBuffer(buffer, kind, desc.is_written, is_coherent, elem_shift,
+                             desc.buffer_type, type);
+            }
+        };
+        define(IR::Type::U64, SPIRV_WORD_U64, 3, U64);
+        define(IR::Type::U32, SPIRV_WORD_U32, 2, U32[1]);
+        define(IR::Type::F32, SPIRV_WORD_F32, 2, F32[1]);
+        define(IR::Type::U16, SPIRV_WORD_U16, 1, U16);
+        define(IR::Type::U8, SPIRV_WORD_U8, 0, U8);
+        buffer_table.push_back(buffer);
         ++binding.unified;
     }
+    buffers = buffer_table.data();
 }
 
 u32 GetFormat(const AmdGpu::Image& image) {
@@ -967,7 +942,9 @@ u32 GetFormat(const AmdGpu::Image& image) {
 
 Id ImageType(EmitContext& ctx, const ImageResource& desc, Id sampled_type) {
     const AmdGpu::Image image = desc.GetSharp(ctx.info);
-    const u32 format = desc.is_atomic ? GetFormat(image) : SpvImageFormatUnknown;
+    const u32 format = desc.IsRaw(image) ? u32(SpvImageFormatR32ui)
+                       : desc.is_atomic  ? GetFormat(image)
+                                         : u32(SpvImageFormatUnknown);
     const AmdGpu::ImageType type = image.GetViewType(desc.is_array);
     const u32 sampled = desc.is_written ? 2 : 1;
     switch (type) {
@@ -992,15 +969,35 @@ Id ImageType(EmitContext& ctx, const ImageResource& desc, Id sampled_type) {
     UNREACHABLE_MSG("Invalid texture type %s", AmdGpu::NameOf(type));
 }
 
+/// SPIRV_TYPE_* of an image's texels
+static u32 TexelPlace(AmdGpu::NumberFormat fmt) {
+    switch (GetNumberClass(fmt)) {
+    case AmdGpu::NumberClass::Float:
+        return SPIRV_TYPE_F32;
+    case AmdGpu::NumberClass::Sint:
+        return SPIRV_TYPE_S32;
+    case AmdGpu::NumberClass::Uint:
+        return SPIRV_TYPE_U32;
+    default:
+        break;
+    }
+    UNREACHABLE_MSG("Invalid attribute type %s", AmdGpu::NameOf(fmt));
+}
+
+static_assert(u32(AmdGpu::ImageType::Color1D) == IR_IMAGE_1D &&
+              u32(AmdGpu::ImageType::Color1DArray) == IR_IMAGE_1D_ARRAY &&
+              u32(AmdGpu::ImageType::Color2DMsaa) == IR_IMAGE_2D_MSAA &&
+              u32(AmdGpu::ImageType::Cube) == IR_IMAGE_CUBE);
+
 void EmitContext::DefineImagesAndSamplers() {
     for (Shader::ImageResource const& image_desc : info.images) {
         const AmdGpu::Image sharp = image_desc.GetSharp(info);
         const AmdGpu::NumberFormat nfmt = sharp.GetNumberFmt();
-        const bool is_integer = AmdGpu::IsInteger(nfmt);
+        const bool is_raw = image_desc.IsRaw(sharp);
         const bool is_storage = image_desc.is_written;
         const MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
-        const VectorIds& data_types = GetAttributeType(*this, nfmt);
-        const Id sampled_type = data_types[1];
+        const u32 texel_place = is_raw ? u32(SPIRV_TYPE_U32) : TexelPlace(nfmt);
+        const Id sampled_type = type_ids[texel_place];
         const Id image_type{ImageType(*this, image_desc, sampled_type)};
 
         const u32 num_bindings = image_desc.NumBindings(info);
@@ -1016,42 +1013,44 @@ void EmitContext::DefineImagesAndSamplers() {
         spv_Decorate1(&m, id, u32(SpvDecorationBinding), u32(binding.unified));
         binding.unified += num_bindings;
         spv_Decorate1(&m, id, u32(SpvDecorationDescriptorSet), 0U);
-        NameFmt(&m, id, "%s_%s%zu", Shader::NameOf(hw_stage), "img", images.size());
-        images.push_back({
-            .data_types = &data_types,
-            .id = id,
-            .sampled_type = is_storage ? sampled_type : spv_TypeSampledImage(&m, image_type),
+        NameFmt(&m, id, "%s_%s%zu", Shader::NameOf(hw_stage), "img", image_table.size());
+        image_table.push_back(spirv_image_t{
+            .variable = id,
             .image_type = image_type,
-            .view_type = sharp.GetViewType(image_desc.is_array),
-            .is_integer = is_integer,
+            .sampled_type = is_storage ? sampled_type : spv_TypeSampledImage(&m, image_type),
+            .view_type = static_cast<u32>(sharp.GetViewType(image_desc.is_array)),
+            .texel_place = texel_place,
             .is_storage = is_storage,
-            .mip_fallback_mode = mip_fallback_mode,
+            .is_raw = is_raw && nfmt == AmdGpu::NumberFormat::Float,
+            .has_level_views = mip_fallback_mode == MipStorageFallbackMode::DynamicIndex,
         });
         interfaces.push_back(id);
     }
+    images = image_table.data();
     bool any_atomic = false;
     for (const ImageResource& image : info.images) {
         any_atomic |= image.is_atomic;
     }
     if (any_atomic) {
-        image_u32 = spv_TypePointer(&m, u32(SpvStorageClassImage), U32[1]);
-        image_s32 = spv_TypePointer(&m, u32(SpvStorageClassImage), S32[1]);
-        image_f32 = spv_TypePointer(&m, u32(SpvStorageClassImage), F32[1]);
+        texel_u32_pointer = spv_TypePointer(&m, u32(SpvStorageClassImage), U32[1]);
+        texel_f32_pointer = spv_TypePointer(&m, u32(SpvStorageClassImage), F32[1]);
     }
     if (info.samplers.empty()) {
         return;
     }
     sampler_type = spv_TypeSampler(&m);
-    sampler_pointer_type = spv_TypePointer(&m, u32(SpvStorageClassUniformConstant), sampler_type);
+    const Id sampler_pointer_type =
+        spv_TypePointer(&m, u32(SpvStorageClassUniformConstant), sampler_type);
     for (Shader::SamplerResource const& samp_desc : info.samplers) {
         const Id id{spv_AddGlobalVariable(&m, sampler_pointer_type,
                                           u32(SpvStorageClassUniformConstant), 0)};
         spv_Decorate1(&m, id, u32(SpvDecorationBinding), u32(binding.unified++));
         spv_Decorate1(&m, id, u32(SpvDecorationDescriptorSet), 0U);
-        NameFmt(&m, id, "%s_%s%zu", Shader::NameOf(hw_stage), "samp", samplers.size());
-        samplers.push_back(id);
+        NameFmt(&m, id, "%s_%s%zu", Shader::NameOf(hw_stage), "samp", sampler_table.size());
+        sampler_table.push_back(id);
         interfaces.push_back(id);
     }
+    samplers = sampler_table.data();
 }
 
 void EmitContext::DefineSharedMemory() {
@@ -1238,11 +1237,8 @@ Id EmitContext::DefineGetBdaPointer() {
     // Get page BDA
     const uint32_t page{spv_OpShiftRightLogical(&m, U64, address, caching_pagebits)};
     const uint32_t page32{spv_OpUConvert(&m, U32[1], page)};
-    Shader::Backend::SPIRV::EmitContext::BufferDefinition const& bda_buffer{
-        buffers[bda_pagetable_index]};
-    const EmitContext::BufferSpv& bda_buffer_alias = bda_buffer.Alias(PointerType::U64);
-    const Id bda_buffer_id = bda_buffer_alias.id;
-    const Id bda_pointer_type = bda_buffer_alias.pointer_type;
+    const Id bda_buffer_id = buffer_table[bda_pagetable_index].variables[SPIRV_WORD_U64];
+    const Id bda_pointer_type = buffer_table[bda_pagetable_index].pointer_types[SPIRV_WORD_U64];
     const uint32_t bda_ptr{
         spv_OpAccessChain2(&m, bda_pointer_type, bda_buffer_id, u32_zero_value, page32)};
     const uint32_t bda{spv_OpLoad(&m, U64, bda_ptr)};
@@ -1254,11 +1250,8 @@ Id EmitContext::DefineGetBdaPointer() {
 
     // First time acces, mark as fault
     AddLabel(fault_label);
-    Shader::Backend::SPIRV::EmitContext::BufferDefinition const& fault_buffer{
-        buffers[fault_buffer_index]};
-    const EmitContext::BufferSpv& fault_buffer_alias = fault_buffer.Alias(PointerType::U32);
-    const Id fault_buffer_id = fault_buffer_alias.id;
-    const Id fault_pointer_type = fault_buffer_alias.pointer_type;
+    const Id fault_buffer_id = buffer_table[fault_buffer_index].variables[SPIRV_WORD_U32];
+    const Id fault_pointer_type = buffer_table[fault_buffer_index].pointer_types[SPIRV_WORD_U32];
     const uint32_t page_div32{spv_OpShiftRightLogical(&m, U32[1], page32, ConstU32(5U))};
     const uint32_t page_mod32{spv_OpBitwiseAnd(&m, U32[1], page32, ConstU32(31U))};
     const uint32_t page_mask{spv_OpShiftLeftLogical(&m, U32[1], u32_one_value, page_mod32)};
@@ -1292,33 +1285,35 @@ Id EmitContext::DefineGetBdaPointer() {
     return func;
 }
 
-Id EmitContext::DefineReadConst(bool dynamic) {
-    const uint32_t func_type{
-        !dynamic ? spv_TypeFunction(&m, U32[1], Words<3>{{U32[2], U32[1], U32[1]}}.v, 3)
-                 : spv_TypeFunction(&m, U32[1], Words<2>{{U32[2], U32[1]}}.v, 2)};
-    const uint32_t func{spv_OpFunction(&m, U32[1], u32(SpvFunctionControlMaskNone), func_type)};
-    const uint32_t base{spv_OpFunctionParameter(&m, U32[2])};
-    const uint32_t offset{spv_OpFunctionParameter(&m, U32[1])};
-    const uint32_t flatbuf_offset{!dynamic ? spv_OpFunctionParameter(&m, U32[1]) : Id{}};
-    spv_Name(&m, func, dynamic ? "read_const_dynamic" : "read_const");
-    AddLabel();
+/// A word of the game's memory: (the address, a word's place from there). What the GPU does not
+/// have of it is 0 and noted for the next time (DefineGetBdaPointer).
+Id EmitContext::DefineReadConst() {
+    const Id func_type{spv_TypeFunction(&m, U32[1], Words<2>{{U32[2], U32[1]}}.v, 2)};
+    const Id func{spv_OpFunction(&m, U32[1], u32(SpvFunctionControlMaskNone), func_type)};
+    const Id base{spv_OpFunctionParameter(&m, U32[2])};
+    const Id offset{spv_OpFunctionParameter(&m, U32[1])};
+    spv_Name(&m, func, "read_const_dynamic");
+    const Id entry_label{AddLabel()};
 
-    const uint32_t base_lo{spv_OpUConvert(&m, U64, spv_OpCompositeExtract1(&m, U32[1], base, 0))};
-    const uint32_t base_hi{spv_OpUConvert(&m, U64, spv_OpCompositeExtract1(&m, U32[1], base, 1))};
-    const uint32_t base_shift{spv_OpShiftLeftLogical(&m, U64, base_hi, ConstU32(32U))};
-    const uint32_t base_addr{spv_OpBitwiseOr(&m, U64, base_lo, base_shift)};
-    const uint32_t offset_bytes{spv_OpShiftLeftLogical(&m, U32[1], offset, ConstU32(2U))};
-    const uint32_t addr{spv_OpIAdd(&m, U64, base_addr, spv_OpUConvert(&m, U64, offset_bytes))};
+    const Id offset_bytes{spv_OpShiftLeftLogical(&m, U32[1], offset, ConstU32(2U))};
+    const Id place{
+        spv_OpIAdd(&m, U64, spv_OpBitcast(&m, U64, base), spv_OpUConvert(&m, U64, offset_bytes))};
+    const Id addr{spv_OpFunctionCall(&m, U64, get_bda_pointer, &place, 1)};
+    const Id is_available{spv_OpINotEqual(&m, U1[1], addr, u64_zero_value)};
+    const Id available_label{spv_OpLabel(&m)};
+    const Id merge_label{spv_OpLabel(&m)};
+    spv_OpSelectionMerge(&m, merge_label, u32(SpvSelectionControlMaskNone));
+    spv_OpBranchConditional(&m, is_available, available_label, merge_label);
 
-    const unsigned int result = EmitDwordMemoryRead(addr, [&]() {
-        if (dynamic) {
-            return u32_zero_value;
-        } else {
-            return EmitFlatbufferLoad(flatbuf_offset);
-        }
-    });
+    AddLabel(available_label);
+    const Id pointer{spv_OpConvertUToPtr(&m, physical_pointer_type_u32, addr)};
+    const Id word{spv_OpLoadAligned(&m, U32[1], pointer, 4u)};
+    spv_OpBranch(&m, merge_label);
 
-    spv_OpReturnValue(&m, result);
+    AddLabel(merge_label);
+    spv_OpReturnValue(
+        &m,
+        spv_OpPhi(&m, U32[1], Words<4>{{u32_zero_value, entry_label, word, available_label}}.v, 4));
     spv_OpFunctionEnd(&m);
     return func;
 }
@@ -1336,14 +1331,10 @@ void EmitContext::DefineFunctions() {
         get_bda_pointer = DefineGetBdaPointer();
     }
 
-    if (True(info.readconst_types & Info::ReadConstType::Immediate)) {
-        LOG_DEBUG(Render_Recompiler, "Shader 0x%" PRIx64 " uses immediate ReadConst",
-                  info.pgm_hash);
-        read_const = DefineReadConst(false);
-    }
+    // Where in the game's memory a word is that the user data's buffer has is known: that is read
     if (True(info.readconst_types & Info::ReadConstType::Dynamic)) {
         LOG_DEBUG(Render_Recompiler, "Shader 0x%" PRIx64 " uses dynamic ReadConst", info.pgm_hash);
-        read_const_dynamic = DefineReadConst(true);
+        read_const_function = DefineReadConst();
     }
 }
 

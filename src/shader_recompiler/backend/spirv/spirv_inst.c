@@ -794,13 +794,10 @@ static uint32_t write_others(spirv_writer_t* writer, const ir_inst_t* inst, uint
     }
 }
 
-/* Of buffers, images, attributes and atomics, whose operands may be no values. (They are asked
- * for one after another, so those of the hardware's registers are among them too: none is left.) */
+/* Of attributes, whose operands may be no values. (They are asked for one after another, so those
+ * of the hardware's registers are among them too: none is left.) */
 static int is_callers(uint32_t op) {
-    return IN(op, ReadConst, ReadConstBuffer) ||
-           IN(op, SharedAtomicIAdd32, ReadTcsGenericOuputAttribute) || IN(op, GetScc, SetM0) ||
-           IN(op, LoadBufferU8, BufferAtomicFCmpSwap32) || IN(op, ImageHandle, CubeFaceMajorAxis) ||
-           IN(op, DataAppend, DataConsume);
+    return IN(op, GetScalarRegister, ReadTcsGenericOuputAttribute) || IN(op, GetScc, SetM0);
 }
 
 int spirv_write_inst(spirv_writer_t* writer, ir_inst_t* inst) {
@@ -839,6 +836,14 @@ int spirv_write_inst(spirv_writer_t* writer, ir_inst_t* inst) {
             inst->definition = shuffle(writer, inst, type);
         }
         return 1;
+    }
+    if (IN(op, ReadConst, ReadConstBuffer) || IN(op, SharedAtomicIAdd32, GetUserData) ||
+        IN(op, LoadBufferU8, BufferAtomicFCmpSwap32)) {
+        return spirv_write_memory(writer, inst);
+    }
+    if (IN(op, ImageHandle, CubeFaceMajorAxis)) {
+        return IN(op, ImageAtomicIAdd32, ImageAtomicCmpSwap32) ? spirv_write_memory(writer, inst)
+                                                               : spirv_write_image(writer, inst);
     }
     if (is_callers(op)) {
         return 0;

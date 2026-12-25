@@ -131,12 +131,21 @@ struct ImageResource {
     SharpFetch<AmdGpu::Image> sharp_fetch{};
     bool is_depth{};
     bool is_atomic{};
+    /// Atomics take its texels as whole numbers, or as floats the host has no atomics for
+    bool is_atomic_on_bits{};
     bool is_array{};
     bool is_written{};
     bool is_r128{};
     u8 constant_mip_index{};
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
+
+    /// The host has the bits of the texels of @image, this one's T#, as whole numbers, in the view
+    /// it binds (ImageViewInfo) as in the shader: atomics have to be of the view's own type, and
+    /// the console's care for no format
+    constexpr bool IsRaw(const AmdGpu::Image& image) const noexcept {
+        return is_atomic_on_bits && AmdGpu::NumBitsPerBlock(image.GetDataFmt()) == 32;
+    }
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
         AmdGpu::Image image{};

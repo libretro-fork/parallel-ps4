@@ -79,6 +79,7 @@ public:
         })};
         Shader::ImageResource& image = image_resources[index];
         image.is_atomic |= desc.is_atomic;
+        image.is_atomic_on_bits |= desc.is_atomic_on_bits;
         image.is_written |= desc.is_written;
         return index;
     }
@@ -219,10 +220,15 @@ void BindImage(ir_resource_t& resource, Info& info, Descriptors& descriptors,
     IR::TextureInstInfo flags;
     flags.raw = static_cast<u32>(inst->flags);
     const bool is_written = (resource.access & IR_ACCESS_WRITES) != 0;
+    const bool is_atomic = (resource.access & IR_ACCESS_ATOMIC) != 0;
+    const bool is_float_atomic = inst->op == u32(IR::Opcode::ImageAtomicFMin32) ||
+                                 inst->op == u32(IR::Opcode::ImageAtomicFMax32);
     ImageResource image_res = {
         .sharp_fetch = FindSharp<AmdGpu::Image>(sharp),
         .is_depth = bool(flags.is_depth),
-        .is_atomic = (resource.access & IR_ACCESS_ATOMIC) != 0,
+        .is_atomic = is_atomic,
+        .is_atomic_on_bits =
+            is_atomic && !(is_float_atomic && profile.supports_image_fp32_atomic_min_max),
         .is_array = bool(flags.is_array),
         .is_written = is_written,
         .is_r128 = bool(flags.is_r128),
