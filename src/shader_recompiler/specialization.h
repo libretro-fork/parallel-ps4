@@ -63,6 +63,10 @@ struct StageSpecialization {
     StageSpecialization(const RuntimeInfo& runtime_info_, const Gcn::FetchShaderData* fetch,
                         const gcn_stage_key_t& key_)
         : runtime_info{runtime_info_} {
+        if (runtime_info.hw_stage == HwStage::Geometry) {
+            // Lent by the draw or the compile. Its hash stays
+            runtime_info.hw.gs.vs_copy = {};
+        }
         if (fetch) {
             fetch_shader_data = *fetch;
         }

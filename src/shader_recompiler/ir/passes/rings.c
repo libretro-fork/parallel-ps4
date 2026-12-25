@@ -179,7 +179,9 @@ static const char* lower_output(ir_inst_t* inst, const ir_geometry_info_t* info)
     start = word_bytes ? offset / word_bytes * word_bytes % ring_bytes : 0;
     word = gcn_copy_shader_find(info->copy, start * 16);
     if (!word) {
-        return "An output the copy shader has not";
+        /* Nobody reads it from the ring again */
+        ir_inst_replace_op(inst, DXIL_IR_OP_Void, 0);
+        return NULL;
     }
     if (word->attribute >= IR_ATTRIBUTE_POSITION_0 &&
         word->attribute < IR_ATTRIBUTE_POSITION_0 + 4) {

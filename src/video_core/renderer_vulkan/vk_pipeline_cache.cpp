@@ -62,6 +62,8 @@ struct PipelineCache::CompileJob {
     /// reads (common/backing_lend.h). Empty until it is put together, by that thread.
     std::span<const u32> code_lent;
     std::vector<u32> code_joined;
+    /// A geometry shader's copy shader, copied at the draw: runtime has it from here
+    std::vector<u32> copy_shader;
     VAddr code_info{};
     u64 code_hash{};
     u32 code_crc{};
@@ -1869,6 +1871,12 @@ PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_s
     job->hash = params.hash;
     job->perm_idx = perm_idx;
     job->runtime = runtime_info;
+    if (hw_stage == HwStage::Geometry) {
+        // The game may have put something else there by the time the compiler thread reads it
+        std::span<const u32>& copy = job->runtime.hw.gs.vs_copy;
+        job->copy_shader.assign(copy.begin(), copy.end());
+        copy = job->copy_shader;
+    }
     job->start = binding;
     return job;
 }

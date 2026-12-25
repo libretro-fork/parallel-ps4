@@ -65,7 +65,16 @@ void Semaphore::Wait(u64 tick) {
     wait_info.pSemaphores = &semaphore;
     wait_info.pValues = &tick;
 
-    while (vkWaitSemaphores(device, &wait_info, WAIT_TIMEOUT) != VK_SUCCESS) {
+    for (;;) {
+        const VkResult result = vkWaitSemaphores(device, &wait_info, WAIT_TIMEOUT);
+        if (result == VK_SUCCESS) {
+            break;
+        }
+        if (result == VK_ERROR_DEVICE_LOST) {
+            // Every wait gives this at once from now on, and none ever ends
+            instance.ReportDeviceLost();
+        }
+        ASSERT_MSG(result != VK_ERROR_DEVICE_LOST, "Device lost while waiting for the GPU");
     }
     Refresh();
 }

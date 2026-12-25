@@ -452,9 +452,18 @@ static void LowerRings(IR::Program& program, const RuntimeInfo& runtime_info) {
     case HwStage::Geometry: {
         const HwGeometryRuntimeInfo& gs = runtime_info.hw.gs;
         gcn_copy_shader_t copy;
-        ASSERT_MSG(gcn_copy_shader_parse(&copy, gs.vs_copy.data(), gs.vs_copy.size()),
-                   "The copy shader of geometry shader 0x%" PRIx64 " cannot be read",
-                   info.pgm_hash);
+        if (!gcn_copy_shader_parse(&copy, gs.vs_copy.data(), gs.vs_copy.size())) {
+            LOG_ERROR(Render_Recompiler,
+                      "Geometry shader 0x%" PRIx64 " draws nothing: 0x%" PRIx64
+                      ", %zu words from 0x%x on, is no copy shader",
+                      info.pgm_hash, gs.vs_copy_hash, gs.vs_copy.size(),
+                      gs.vs_copy.empty() ? 0u : gs.vs_copy[0]);
+        } else if (copy.unknown_count) {
+            LOG_ERROR(Render_Recompiler,
+                      "Geometry shader 0x%" PRIx64 " lacks %u outputs: copy shader 0x%" PRIx64
+                      " loads them from an offset that is not known (0x%x)",
+                      info.pgm_hash, copy.unknown_count, gs.vs_copy_hash, copy.unknown_code);
+        }
         info.gs_num_params = copy.parameter_count;
         u32 vertex_words = gs.out_vertex_data_size;
         if (copy.load_count > vertex_words) {

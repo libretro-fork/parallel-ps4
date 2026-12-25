@@ -30,9 +30,11 @@ typedef struct gcn_copy_shader {
     uint32_t parameter_count; /* up to the last that is exported */
     uint32_t vertex_count;    /* how many the ring has room for, 0 if one word does not tell */
     uint32_t load_count;
+    uint32_t unknown_count; /* loads from where it cannot be told: they are in no word, */
+    uint32_t unknown_code;  /* and the first of them */
 } gcn_copy_shader_t;
 
-/* Finds what the @word_count words of @code copy. 0 if it is no copy shader this can read. */
+/* Finds what the @word_count words of @code copy. 0 if that is no copy shader. */
 int gcn_copy_shader_parse(gcn_copy_shader_t* shader, const uint32_t* code, size_t word_count);
 
 /* The word at @ring_offset, or NULL */

@@ -478,25 +478,33 @@ static uint32_t make_copy_shader(uint32_t* code, uint32_t vertex_count, uint32_t
     for (i = 0; i < word_count; i++) {
         const uint32_t offset = i * vertex_count * 64;
         const uint32_t high = offset & ~0xFFFu;
+        /* A register, VCC or M0 */
+        static const uint8_t registers[4] = {2, 106, 107, 124};
+        const uint32_t to = registers[next_random(4)];
         uint32_t scalar = 128;
 
         if (high) {
-            scalar = 2;
-            switch (next_random(4)) {
+            scalar = to;
+            switch (next_random(5)) {
             case 0: /* s_movk_i32, and s_addk_i32 */
-                code[count++] = 0xB0000000u | 2u << 16 | (high >> 1);
-                code[count++] = 0xB0000000u | 15u << 23 | 2u << 16 | (high >> 1);
+                code[count++] = 0xB0000000u | to << 16 | (high >> 1);
+                code[count++] = 0xB0000000u | 15u << 23 | to << 16 | (high >> 1);
                 break;
             case 1: /* s_mov_b32 of a literal */
-                code[count++] = 0xBE800000u | 2u << 16 | 3u << 8 | 255;
+                code[count++] = 0xBE800000u | to << 16 | 3u << 8 | 255;
                 code[count++] = high;
                 break;
             case 2: /* s_mov_b32 and s_lshl_b32 of constants */
                 code[count++] = 0xBE800000u | 3u << 16 | 3u << 8 | (128 + (high >> 12));
-                code[count++] = s_op2(30, 2, 3, 128 + 12);
+                code[count++] = s_op2(30, to, 3, 128 + 12);
+                break;
+            case 3: /* two added, one of them there before */
+                code[count++] = 0xBE800000u | to << 16 | 3u << 8 | 255;
+                code[count++] = high - 64;
+                code[count++] = s_op2(next_random(2) ? 0 : 2, to, to, 128 + 64);
                 break;
             default: /* s_lshl_b32 of constants */
-                code[count++] = s_op2(30, 2, 128 + (high >> 12), 128 + 12);
+                code[count++] = s_op2(30, to, 128 + (high >> 12), 128 + 12);
             }
         }
         code[count++] = 0xE0000000u | 12u << 18 | 1u << 12 | (offset & 0xFFF);
@@ -539,6 +547,20 @@ static void test_copy_shader(void) {
         }
         check(!gcn_copy_shader_find(&shader, 4), "a word that is not there", round);
     }
+    /* A load from an offset that comes from elsewhere is left out, the rest is read */
+    code[0] = 0xBEEB03FFu;
+    code[1] = 16;
+    code[2] = 0xE0000000u | 12u << 18 | 1u << 12;
+    code[3] = 128u << 24 | 1u << 8;
+    code[4] = 0xE0000000u | 12u << 18 | 1u << 12;
+    code[5] = 9u << 24 | 2u << 8;
+    code[6] = 0xF8000000u | IR_ATTRIBUTE_POSITION_0 << 4 | 3u;
+    code[7] = 1u | 2u << 8;
+    code[8] = 0xBF810000u;
+    check(gcn_copy_shader_parse(&shader, code, 9) && shader.unknown_count == 1 &&
+              shader.unknown_code == code[5] && shader.word_count == 1 &&
+              gcn_copy_shader_find(&shader, 0),
+          "a load from nobody knows where", 0);
     code[0] = 0;
     check(!gcn_copy_shader_parse(&shader, code, 1), "no copy shader", 0);
 }
@@ -624,6 +646,14 @@ static void test_rings(void) {
                   "a geometry shader's output", word * 10 + vertex);
         }
     }
+    /* An output nobody reads from the ring is let go of */
+    begin();
+    store_ring(20 * 4 * 3, 50, RING);
+    geometry.vertex_words = 40;
+    check(!ir_lower_geometry_rings(blocks, 1, &geometry) &&
+              count_of(DXIL_IR_OP_SetAttribute) == 0 && count_of(DXIL_IR_OP_StoreBufferU32) == 0,
+          "an output the copy shader has not", 0);
+    geometry.vertex_words = 10;
     /* The components of the second position */
     begin();
     check(ir_export_position(at_end(), IR_ATTRIBUTE_POSITION_0 + 1, 0, ir_value_u32(0), outputs) &&

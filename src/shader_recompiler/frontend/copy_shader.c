@@ -17,6 +17,9 @@
 static uint32_t operand_value(const gcn_operand_t* operand, const uint32_t* scalars) {
     switch (operand->field) {
     case GCN_FIELD_SGPR:
+    case GCN_FIELD_VCC_LO:
+    case GCN_FIELD_VCC_HI:
+    case GCN_FIELD_M0:
         return operand->code < REGISTERS ? scalars[operand->code] : UNKNOWN;
     case GCN_FIELD_ZERO:
         return 0;
@@ -91,6 +94,18 @@ int gcn_copy_shader_parse(gcn_copy_shader_t* shader, const uint32_t* code, size_
             }
             set_scalar(scalars, &inst.dst[0], a);
             break;
+        case GCN_S_ADD_U32:
+        case GCN_S_ADD_I32:
+        case GCN_S_OR_B32:
+            a = operand_value(&inst.src[0], scalars);
+            b = operand_value(&inst.src[1], scalars);
+            if (a == UNKNOWN || b == UNKNOWN) {
+                a = UNKNOWN;
+            } else {
+                a = inst.opcode == GCN_S_OR_B32 ? a | b : a + b;
+            }
+            set_scalar(scalars, &inst.dst[0], a);
+            break;
         case GCN_S_MOVK_I32:
             set_scalar(scalars, &inst.dst[0], (uint32_t)(int32_t)(int16_t)(word & 0xFFFF));
             break;
@@ -105,10 +120,13 @@ int gcn_copy_shader_parse(gcn_copy_shader_t* shader, const uint32_t* code, size_
             break;
         case GCN_BUFFER_LOAD_DWORD:
             a = operand_value(&inst.src[3], scalars);
-            if (a == UNKNOWN || inst.src[1].code >= REGISTERS) {
-                return 0;
+            if (inst.src[1].code >= REGISTERS) {
+                break;
             }
-            offsets[inst.src[1].code] = a + (word & 0xFFF);
+            if (a == UNKNOWN && shader->unknown_count++ == 0) {
+                shader->unknown_code = code[-1];
+            }
+            offsets[inst.src[1].code] = a == UNKNOWN ? UNKNOWN : a + (word & 0xFFF);
             shader->load_count++;
             break;
         case GCN_EXP:
