@@ -15,19 +15,17 @@
 
 #ifdef __cplusplus
 /* The same members, as the enums the translator switches on */
-#include "shader_recompiler/frontend/instruction.h"
+#include "shader_recompiler/frontend/opcodes.h"
 typedef Shader::Gcn::Opcode gcn_opcode_t;
 typedef Shader::Gcn::InstEncoding gcn_encoding_t;
 typedef Shader::Gcn::InstCategory gcn_category_t;
 typedef Shader::Gcn::OperandField gcn_field_t;
-typedef Shader::Gcn::InstControl gcn_control_t;
 #else
 #include <stdint.h>
 typedef uint16_t gcn_opcode_t;
 typedef uint8_t gcn_encoding_t;
 typedef uint8_t gcn_category_t;
 typedef uint16_t gcn_field_t;
-typedef uint64_t gcn_control_t;
 #endif
 
 RETRO_BEGIN_DECLS
@@ -52,7 +50,7 @@ typedef struct gcn_operand {
 } gcn_operand_t;
 
 typedef struct gcn_inst {
-    gcn_control_t control; /* the instruction's first two words (the second 0 if it has one) */
+    uint64_t control; /* the instruction's first two words (the second 0 if it has one) */
     gcn_operand_t src[GCN_MAX_SRC];
     gcn_operand_t dst[GCN_MAX_DST];
     gcn_opcode_t opcode;

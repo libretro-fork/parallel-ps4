@@ -4,7 +4,6 @@
 #pragma once
 
 #include <span>
-#include <unordered_map>
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
@@ -32,29 +31,8 @@ enum class ConditionOp : u32 {
     U,
 };
 
-enum class AtomicOp : u32 {
-    Swap,
-    CmpSwap,
-    Add,
-    Sub,
-    Smin,
-    Umin,
-    Smax,
-    Umax,
-    And,
-    Or,
-    Xor,
-    Inc,
-    Dec,
-    FCmpSwap,
-    Fmin,
-    Fmax,
-};
-
 template <typename T>
 using pk_type = std::pair<T, T>;
-
-static constexpr size_t MaxInterpVgpr = 16;
 
 class Translator {
 public:
@@ -67,17 +45,11 @@ public:
     // Instruction categories
     void EmitPrologue(IR::Block* first_block);
     void EmitFetch(const GcnInst& inst);
-    void EmitExport(const GcnInst& inst);
     void EmitVectorAlu(const GcnInst& inst);
-    void EmitVectorInterpolation(const GcnInst& inst);
-    void EmitDataShare(const GcnInst& inst);
-    void EmitVectorMemory(const GcnInst& inst);
 
     // Vector ALU
     // VOP2
     void V_CNDMASK_B32(const GcnInst& inst);
-    void V_READLANE_B32(const GcnInst& inst);
-    void V_WRITELANE_B32(const GcnInst& inst);
     void V_ADD_F32(const GcnInst& inst);
     void V_ADD_F64(const GcnInst& inst);
     void V_SUB_F32(const GcnInst& inst);
@@ -123,7 +95,6 @@ public:
 
     // VOP1
     void V_MOV(const GcnInst& inst);
-    void V_READFIRSTLANE_B32(const GcnInst& inst);
     void V_CVT_I32_F64(const GcnInst& inst);
     void V_CVT_F64_I32(const GcnInst& inst);
     void V_CVT_F64_U32(const GcnInst& inst);
@@ -251,42 +222,6 @@ public:
     void V_MAD_MIXLO_F16(const GcnInst& inst);
     void V_MAD_MIXHI_F16(const GcnInst& inst);
 
-    // Vector interpolation
-    // VINTRP
-    void V_INTERP_P1_F32(const GcnInst& inst);
-    void V_INTERP_P2_F32(const GcnInst& inst);
-    void V_INTERP_MOV_F32(const GcnInst& inst);
-
-    // Data share
-    // DS
-    template <typename T = IR::U32>
-    void DS_OP(const GcnInst& inst, AtomicOp op, bool rtn);
-    void DS_WRITE(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
-    void DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride64, const GcnInst& inst);
-    void DS_SWIZZLE_B32(const GcnInst& inst);
-    void DS_APPEND(const GcnInst& inst);
-    void DS_CONSUME(const GcnInst& inst);
-    void DS_CMPST(int bit_size, bool rtn, const GcnInst& inst);
-
-    // Buffer Memory
-    // MUBUF / MTBUF
-    void BUFFER_LOAD(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed, const GcnInst& inst,
-                     u32 scalar_width = 32, bool is_signed = false);
-    void BUFFER_STORE(u32 num_dwords, bool is_inst_typed, bool is_buffer_typed, const GcnInst& inst,
-                      u32 scalar_width = 32);
-    template <typename T = IR::U32>
-    void BUFFER_ATOMIC(AtomicOp op, const GcnInst& inst);
-
-    // Image Memory
-    // MIMG
-    void IMAGE_LOAD(bool has_mip, const GcnInst& inst);
-    void IMAGE_STORE(bool has_mip, const GcnInst& inst);
-    void IMAGE_GET_RESINFO(const GcnInst& inst);
-    void IMAGE_ATOMIC(AtomicOp op, const GcnInst& inst);
-    void IMAGE_SAMPLE(const GcnInst& inst);
-    void IMAGE_GATHER(const GcnInst& inst);
-    void IMAGE_GET_LOD(const GcnInst& inst);
-
 private:
     // Operands (gcn_operands.c), with the types the C++ holds their users to
     template <typename T = IR::U32>
@@ -346,22 +281,16 @@ private:
     IR::U32 VMovRelSHelper(u32 src_vgprno, const IR::U32 m0);
     void VMovRelDHelper(u32 dst_vgprno, const IR::U32 src_val, const IR::U32 m0);
 
-    void ExportPosition(IR::Attribute attribute, u32 comp, const IR::F32& value);
-    void ExportRenderTarget(const GcnInst& inst);
-    void ExportDepth(const GcnInst& inst);
     void LogMissingOpcode(const GcnInst& inst);
-
-    IR::VectorReg GetScratchVgpr(u32 offset);
 
 private:
     IR::IREmitter ir;
     gcn_translator_t core{}; ///< what the C code goes by: the same place as ir's
+    gcn_pixel_stage_t pixel{};
+    gcn_spilled_t spilled{};
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
-    u32 next_vgpr_num;
-    std::unordered_map<u32, IR::VectorReg> vgpr_map;
-    std::array<IR::Attribute, MaxInterpVgpr> vgpr_to_interp{};
     FetchShaderData fetch_data{};
     bool opcode_missing = false;
 };

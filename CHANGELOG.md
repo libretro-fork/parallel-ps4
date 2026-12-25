@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The shader translator is C89 but for the vector unit's arithmetic, the fetch shader and what a shader begins with: shared memory and lanes (`gcn_data_share.c`), buffers and images (`gcn_memory.c`), exports and inputs (`gcn_export.c`). Four C++ files are gone, and some 85 functions of `ir_emitter.h` that nothing called any more. 1,500 made-up shaders in 19 setups come out as before but for what is below; each instruction is also run next to what the manual says of it, with every access noted. Not run with a game yet.
+  - Instructions that made a shader fail are there: on shared memory all atomics of 32 and 64 bits that give back what was there and all of 64 bits that do not, reads of 8 bits and of signed 16, and reads and writes of 96 and 128 bits (these ended the emulator). `BUFFER_ATOMIC_SUB`, `BUFFER_ATOMIC_ADD_X2`, `IMAGE_ATOMIC_SUB`. Samples that compare with a level or a bias (`IMAGE_SAMPLE_C_L`, `IMAGE_SAMPLE_C_B`), and `IMAGE_GATHER4_L_O` and `IMAGE_GATHER4_C_L_O`.
+  - An atomic on 64 bits of a buffer that gives back what was there ended the emulator.
+  - A pixel shader that has all 256 vector registers and puts more into its local memory had them put over its first ones. It stops with a message now.
+  - `DS_SWIZZLE_B32` on masks takes two instructions to work out the lane where it took five.
+  - Offsets of 0 are not added, and a sample's empty address words are made once.
+  Shaders kept from earlier versions are made again once.
 - The first part of the shader translator is C89: how operands are read and results stored (`gcn_operands.c`), and all of the scalar unit's instructions, loads and flow control (`gcn_scalar.c`). Three C++ files are gone, and the opcodes are one list (`gcn_opcodes.h`) that C and C++ share, instead of 17 enums of 2,400 lines. 1,500 made-up shaders in 19 setups come out as before but for what is below, and every scalar instruction is run next to a plain console with random registers. Not run with a game yet.
   - An integer of 16 bits is read with one instruction where there were up to seven (a word taken apart into two floats and back, then cut again), and two are stored with one.
   - 24 scalar instructions that made a shader fail are there: `S_ORN2_B32`, `S_NOR_B32`, `S_XNOR_B32`, `S_LSHR_B64`, `S_BFM_B64`, `S_BFE_U64`, `S_BFE_I64`, `S_CMOV_B32`, `S_CMOV_B64`, both `S_FF0_I32` and `S_BCNT0_I32`, `S_FLBIT_I32`, `S_FLBIT_I32_I64`, `S_SEXT_I32_I8`, `S_SEXT_I32_I16`, `S_BREV_B64` and the six `S_*_SAVEEXEC_B64` that were not.

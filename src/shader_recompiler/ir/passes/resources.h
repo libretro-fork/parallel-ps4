@@ -173,6 +173,9 @@ int ir_lower_buffer_format(ir_inst_t* inst, const ir_format_t* format);
 #define IR_BUFFER_INST_OFFSET(flags) ((uint32_t)((flags) >> 2) & 0xFFFu)
 #define IR_BUFFER_SYSTEM_COHERENT ((uint64_t)1 << 14)
 #define IR_BUFFER_GLOBALLY_COHERENT ((uint64_t)1 << 15)
+#define IR_BUFFER_TYPED ((uint64_t)1 << 16)
+#define IR_BUFFER_INST_DATA_FORMAT 17   /* where the instruction's own format starts: 4 bits, */
+#define IR_BUFFER_INST_NUMBER_FORMAT 21 /* and 3 */
 #define IR_BUFFER_SHARP_SOURCE ((uint64_t)1 << 24)
 #define IR_BUFFER_FLAT_OFFSET(flags) ((uint32_t)((flags) >> 48))
 #define IR_BUFFER_FLAT_OFFSET_MASK ((uint64_t)0xFFFF << 48)
@@ -184,9 +187,12 @@ int ir_lower_buffer_format(ir_inst_t* inst, const ir_format_t* format);
 #define IR_TEXTURE_FORCE_LEVEL_0 0x0008u
 #define IR_TEXTURE_HAS_LOD 0x0010u
 #define IR_TEXTURE_HAS_OFFSET 0x0020u
+#define IR_TEXTURE_GATHER_COMPONENT 6 /* where its two bits start */
 #define IR_TEXTURE_HAS_DERIVATIVES 0x0100u
+#define IR_TEXTURE_IS_ARRAY 0x0200u
 #define IR_TEXTURE_IS_UNNORMALIZED 0x0400u
 #define IR_TEXTURE_IS_GATHER 0x0800u
+#define IR_TEXTURE_IS_R128 0x1000u
 #define IR_TEXTURE_IS_LEVEL_QUERY 0x2000u
 
 /* AmdGpu::ImageType's numbers */

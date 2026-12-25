@@ -15,7 +15,7 @@
 
 const float gcn_omod_scale[4] = {0.0f, 2.0f, 4.0f, 0.5f};
 
-/* What of an image instruction's name its opcode stands for, as MimgModifier flags: Lod 1,
+/* What of an image instruction's name its opcode stands for, as flags: Lod 1,
  * LodBias 2, LodClamp 4, Derivative 8, CoarseDerivative 0x10, Level0 0x20, Pcf 0x40,
  * Offset 0x80. From opcode 32 on; those before (loads, stores, atomics) have none */
 static const uint8_t gcn_mimg_modifiers[80] = {
@@ -374,7 +374,7 @@ const uint32_t* gcn_decode(const uint32_t* code, const uint32_t* end, gcn_inst_t
         gcn_set_operand(&out->src[2], GCN_FIELD_SGPR, GCN_BITS(second, 20, 16));
         gcn_set_operand(&out->src[3], GCN_FIELD_SGPR, GCN_BITS(second, 25, 21));
         gcn_set_vector(&out->dst[0], GCN_BITS(second, 15, 8));
-        /* InstControlMIMG::mod, over bits that are of no more use */
+        /* The modifiers, over bits that are of no more use */
         out->control = (word & 0x03FFFFFFu) |
                        (uint64_t)(op >= 32 && op < 112 ? gcn_mimg_modifiers[op - 32] : 0) << 26;
         break;

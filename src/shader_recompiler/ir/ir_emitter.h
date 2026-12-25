@@ -58,12 +58,6 @@ public:
     [[nodiscard]] F32 FromFormat(const F32& number, AmdGpu::NumberConversion conversion) {
         return F32{FromC(ir_convert_read(place, ToC(number), static_cast<u32>(conversion)))};
     }
-    [[nodiscard]] F32 ToFormat(const F32& number, AmdGpu::NumberConversion conversion) {
-        const ir_value_t written =
-            ir_convert_write(place, ToC(number), static_cast<u32>(conversion));
-        ASSERT_MSG(written.value_type != IR_VALUE_NONE, "Nothing is written as sRGB by a shader");
-        return F32{FromC(written)};
-    }
 
     template <typename Dest, typename Source>
     [[nodiscard]] Dest BitCast(const Source& value) {
@@ -99,36 +93,11 @@ public:
         }
     }
 
-    template <typename T = U32>
-    [[nodiscard]] T SharedAtomicInc(const U32& address, bool is_gds) {
-        return Make<T>(Common::IsSame<T, U32> ? Opcode::SharedAtomicInc32
-                                              : Opcode::SharedAtomicInc64,
-                       Flags{is_gds}, address);
-    }
-    template <typename T = U32>
-    [[nodiscard]] T SharedAtomicDec(const U32& address, bool is_gds) {
-        return Make<T>(Common::IsSame<T, U32> ? Opcode::SharedAtomicDec32
-                                              : Opcode::SharedAtomicDec64,
-                       Flags{is_gds}, address);
-    }
-
     U1 ConditionRef(const U1& value) {
         return Make<U1>(Opcode::ConditionRef, value);
     }
     void Prologue() {
         Make(Opcode::Prologue);
-    }
-    void Discard() {
-        Make(Opcode::Discard);
-    }
-    void Discard(const U1& cond) {
-        Make(Opcode::DiscardCond, cond);
-    }
-    void Barrier() {
-        Make(Opcode::Barrier);
-    }
-    void DeviceMemoryBarrier() {
-        Make(Opcode::DeviceMemoryBarrier);
     }
     [[nodiscard]] U32 GetUserData(ScalarReg reg) {
         return Make<U32>(Opcode::GetUserData, reg);
@@ -142,9 +111,6 @@ public:
     [[nodiscard]] U1 Condition(IR::Condition cond) {
         return U1{FromC(ir_make_branch_taken(Place(), static_cast<u32>(cond)))};
     }
-    [[nodiscard]] U1 GetScc() {
-        return Make<U1>(Opcode::GetScc);
-    }
     [[nodiscard]] U1 GetExec() {
         return Make<U1>(Opcode::GetExec);
     }
@@ -157,9 +123,6 @@ public:
     [[nodiscard]] U32 GetM0() {
         return Make<U32>(Opcode::GetM0);
     }
-    void SetScc(const U1& value) {
-        Make(Opcode::SetScc, value);
-    }
     void SetExec(const U1& value) {
         Make(Opcode::SetExec, value);
     }
@@ -168,9 +131,6 @@ public:
     }
     void SetVccHi(const U32& value) {
         Make(Opcode::SetVccHi, value);
-    }
-    void SetM0(const U32& value) {
-        Make(Opcode::SetM0, value);
     }
     [[nodiscard]] F32 GetAttribute(Attribute attribute, u32 comp = 0, u32 index = 0) {
         return Make<F32>(Opcode::GetAttribute, attribute, Imm32(comp), Imm32(index));
@@ -181,193 +141,8 @@ public:
     [[nodiscard]] U32 GetAttributeU32(Attribute attribute, u32 comp = 0) {
         return Make<U32>(Opcode::GetAttributeU32, attribute, Imm32(comp));
     }
-    void SetAttribute(Attribute attribute, const F32& value, u32 comp = 0) {
-        Make(Opcode::SetAttribute, attribute, value, Imm32(comp));
-    }
-    [[nodiscard]] U32 GetPcLo(const U32& pc) {
-        return Make<U32>(Opcode::GetPcLo, pc);
-    }
-    [[nodiscard]] Value LoadShared(int bit_size, bool is_signed, const U32& offset,
-                                   bool is_gds = false) {
-        if (bit_size == 16) {
-            return Make(Opcode::LoadSharedU16, Flags{is_gds}, offset);
-        }
-        return Make(bit_size == 64 ? Opcode::LoadSharedU64 : Opcode::LoadSharedU32, Flags{is_gds},
-                    offset);
-    }
-    void WriteShared(int bit_size, const Value& value, const U32& offset, bool is_gds = false) {
-        if (bit_size == 16) {
-            Make(Opcode::WriteSharedU16, Flags{is_gds}, offset, value);
-        } else {
-            Make(bit_size == 64 ? Opcode::WriteSharedU64 : Opcode::WriteSharedU32, Flags{is_gds},
-                 offset, value);
-        }
-    }
-    [[nodiscard]] U32U64 SharedAtomicIAdd(const U32& address, const U32U64& data, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicIAdd32, Opcode::SharedAtomicIAdd64, Flags{is_gds},
-                             address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicIMin(const U32& address, const U32U64& data, bool is_signed,
-                                          bool is_gds) {
-        return Sized<U32U64>(is_signed ? Opcode::SharedAtomicSMin32 : Opcode::SharedAtomicUMin32,
-                             is_signed ? Opcode::SharedAtomicSMin64 : Opcode::SharedAtomicUMin64,
-                             Flags{is_gds}, address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicIMax(const U32& address, const U32U64& data, bool is_signed,
-                                          bool is_gds) {
-        return Sized<U32U64>(is_signed ? Opcode::SharedAtomicSMax32 : Opcode::SharedAtomicUMax32,
-                             is_signed ? Opcode::SharedAtomicSMax64 : Opcode::SharedAtomicUMax64,
-                             Flags{is_gds}, address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicAnd(const U32& address, const U32U64& data, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicAnd32, Opcode::SharedAtomicAnd64, Flags{is_gds},
-                             address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicOr(const U32& address, const U32U64& data, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicOr32, Opcode::SharedAtomicOr64, Flags{is_gds},
-                             address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicXor(const U32& address, const U32U64& data, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicXor32, Opcode::SharedAtomicXor64, Flags{is_gds},
-                             address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicISub(const U32& address, const U32U64& data, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicISub32, Opcode::SharedAtomicISub64, Flags{is_gds},
-                             address, data);
-    }
-    [[nodiscard]] U32U64 SharedAtomicCmpSwap(const U32& address, const U32U64& value,
-                                             const U32U64& cmp_value, bool is_gds) {
-        return Sized<U32U64>(Opcode::SharedAtomicCmpSwap32, Opcode::SharedAtomicCmpSwap64,
-                             Flags{is_gds}, address, value, cmp_value);
-    }
-    [[nodiscard]] U32 ReadConst(const Value& base, const U32& offset) {
-        return Make<U32>(Opcode::ReadConst, base, offset);
-    }
-    [[nodiscard]] U32 ReadConstBuffer(const Value& handle, const U32& index, BufferInstInfo info) {
-        return Make<U32>(Opcode::ReadConstBuffer, Flags{info}, handle, index);
-    }
-    [[nodiscard]] U8 LoadBufferU8(const Value& handle, const Value& address, BufferInstInfo info) {
-        return Make<U8>(Opcode::LoadBufferU8, Flags{info}, handle, address);
-    }
-    [[nodiscard]] U16 LoadBufferU16(const Value& handle, const Value& address,
-                                    BufferInstInfo info) {
-        return Make<U16>(Opcode::LoadBufferU16, Flags{info}, handle, address);
-    }
-    [[nodiscard]] Value LoadBufferU32(int num_dwords, const Value& handle, const Value& address,
-                                      BufferInstInfo info) {
-        return Row(Opcode::LoadBufferU32, num_dwords, Flags{info}, handle, address);
-    }
-    [[nodiscard]] Value LoadBufferFormat(const Value& handle, const Value& address,
-                                         BufferInstInfo info) {
-        return Make(Opcode::LoadBufferFormatF32, Flags{info}, handle, address);
-    }
-    void StoreBufferU8(const Value& handle, const Value& address, const U8& data,
-                       BufferInstInfo info) {
-        Make(Opcode::StoreBufferU8, Flags{info}, handle, address, data);
-    }
-    void StoreBufferU16(const Value& handle, const Value& address, const U16& data,
-                        BufferInstInfo info) {
-        Make(Opcode::StoreBufferU16, Flags{info}, handle, address, data);
-    }
-    void StoreBufferU32(int num_dwords, const Value& handle, const Value& address,
-                        const Value& data, BufferInstInfo info) {
-        Row(Opcode::StoreBufferU32, num_dwords, Flags{info}, handle, address, data);
-    }
-    void StoreBufferFormat(const Value& handle, const Value& address, const Value& data,
-                           BufferInstInfo info) {
-        Make(Opcode::StoreBufferFormatF32, Flags{info}, handle, address, data);
-    }
-    [[nodiscard]] Value BufferAtomicIAdd(const Value& handle, const Value& address,
-                                         const Value& value, BufferInstInfo info) {
-        return Sized<Value>(Opcode::BufferAtomicIAdd32, Opcode::BufferAtomicIAdd64, Flags{info},
-                            handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicIMin(const Value& handle, const Value& address,
-                                         const Value& value, bool is_signed, BufferInstInfo info) {
-        return Sized<Value>(is_signed ? Opcode::BufferAtomicSMin32 : Opcode::BufferAtomicUMin32,
-                            is_signed ? Opcode::BufferAtomicSMin64 : Opcode::BufferAtomicUMin64,
-                            Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicFMin(const Value& handle, const Value& address,
-                                         const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicFMin32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicIMax(const Value& handle, const Value& address,
-                                         const Value& value, bool is_signed, BufferInstInfo info) {
-        return Sized<Value>(is_signed ? Opcode::BufferAtomicSMax32 : Opcode::BufferAtomicUMax32,
-                            is_signed ? Opcode::BufferAtomicSMax64 : Opcode::BufferAtomicUMax64,
-                            Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicFMax(const Value& handle, const Value& address,
-                                         const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicFMax32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicInc(const Value& handle, const Value& address,
-                                        BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicInc32, Flags{info}, handle, address);
-    }
-    [[nodiscard]] Value BufferAtomicDec(const Value& handle, const Value& address,
-                                        BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicDec32, Flags{info}, handle, address);
-    }
-    [[nodiscard]] Value BufferAtomicAnd(const Value& handle, const Value& address,
-                                        const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicAnd32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicOr(const Value& handle, const Value& address,
-                                       const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicOr32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicXor(const Value& handle, const Value& address,
-                                        const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicXor32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicSwap(const Value& handle, const Value& address,
-                                         const Value& value, BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicSwap32, Flags{info}, handle, address, value);
-    }
-    [[nodiscard]] Value BufferAtomicCmpSwap(const Value& handle, const Value& address,
-                                            const Value& vdata, const Value& cmp_value,
-                                            BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicCmpSwap32, Flags{info}, handle, address, vdata, cmp_value);
-    }
-    [[nodiscard]] Value BufferAtomicFCmpSwap(const Value& handle, const Value& address,
-                                             const Value& vdata, const Value& cmp_value,
-                                             BufferInstInfo info) {
-        return Make(Opcode::BufferAtomicFCmpSwap32, Flags{info}, handle, address, vdata, cmp_value);
-    }
-    [[nodiscard]] U32 DataAppend(const U32& gds_dw_offset) {
-        return Make<U32>(Opcode::DataAppend, gds_dw_offset, GetExec());
-    }
-    [[nodiscard]] U32 DataConsume(const U32& gds_dw_offset) {
-        return Make<U32>(Opcode::DataConsume, gds_dw_offset, GetExec());
-    }
-    [[nodiscard]] U32 LaneId() {
-        return Make<U32>(Opcode::LaneId);
-    }
-    [[nodiscard]] U32 QuadBroadcast(const U32& value, const U32& index) {
-        return Make<U32>(Opcode::QuadBroadcast, value, index);
-    }
-    [[nodiscard]] U32 Shuffle(const U32& value, const U32& index) {
-        return Make<U32>(Opcode::Shuffle, value, index);
-    }
-    [[nodiscard]] U32 ShuffleXor(const U32& value, const U32& mask) {
-        return Make<U32>(Opcode::ShuffleXor, value, mask);
-    }
-    [[nodiscard]] U32 ReadFirstLane(const U32& value) {
-        return Make<U32>(Opcode::ReadFirstLane, value);
-    }
-    [[nodiscard]] U32 ReadLane(const U32& value, const U32& lane) {
-        return Make<U32>(Opcode::ReadLane, value, lane);
-    }
-    [[nodiscard]] U32 WriteLane(const U32& value, const U32& write_value, const U32& lane) {
-        return Make<U32>(Opcode::WriteLane, value, write_value, lane);
-    }
     [[nodiscard]] U64 Ballot(const U1& bit) {
         return Make<U64>(Opcode::Ballot, bit);
-    }
-    [[nodiscard]] U32 BallotFindLsb(const U64& mask) {
-        return Make<U32>(Opcode::BallotFindLsb, mask);
     }
     [[nodiscard]] U1 InverseBallot(const U64& mask) {
         return Make<U1>(Opcode::InverseBallot, mask);
@@ -408,12 +183,6 @@ public:
     [[nodiscard]] Value UnpackUint2x32(const U64& value) {
         return Make<Value>(Opcode::UnpackUint2x32, value);
     }
-    [[nodiscard]] F64 PackDouble2x32(const Value& vector) {
-        return Make<F64>(Opcode::PackDouble2x32, vector);
-    }
-    [[nodiscard]] Value UnpackDouble2x32(const F64& value) {
-        return Make<Value>(Opcode::UnpackDouble2x32, value);
-    }
     [[nodiscard]] U32 Pack2x16(AmdGpu::NumberFormat number_format, const Value& vector) {
         return U32{
             FromC(ir_make_pack_16_16(Place(), static_cast<u32>(number_format), ToC(vector)))};
@@ -426,12 +195,6 @@ public:
     }
     [[nodiscard]] F32F64 FPFma(const F32F64& a, const F32F64& b, const F32F64& c) {
         return Sized<F32F64>(Opcode::FPFma32, Opcode::FPFma64, a, b, c);
-    }
-    [[nodiscard]] F32F64 FPAbs(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPAbs32, Opcode::FPAbs64, value);
-    }
-    [[nodiscard]] F32F64 FPNeg(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPNeg32, Opcode::FPNeg64, value);
     }
     [[nodiscard]] F32 FPCos(const F32& value) {
         return Make<F32>(Opcode::FPCos, value);
@@ -456,9 +219,6 @@ public:
     }
     [[nodiscard]] F32 FPSqrt(const F32& value) {
         return Make<F32>(Opcode::FPSqrt, value);
-    }
-    [[nodiscard]] F32F64 FPSaturate(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPSaturate32, Opcode::FPSaturate64, value);
     }
     [[nodiscard]] F32F64 FPClamp(const F32F64& value, const F32F64& min_value,
                                  const F32F64& max_value) {
@@ -552,9 +312,6 @@ public:
     [[nodiscard]] U32 IDiv(const U32& a, const U32& b, bool is_signed = false) {
         return Make<U32>(is_signed ? Opcode::SDiv32 : Opcode::UDiv32, a, b);
     }
-    [[nodiscard]] U32U64 INeg(const U32U64& value) {
-        return Sized<U32U64>(Opcode::INeg32, Opcode::INeg64, value);
-    }
     [[nodiscard]] U32 IAbs(const U32& value) {
         return Make<U32>(Opcode::IAbs32, value);
     }
@@ -640,9 +397,6 @@ public:
     [[nodiscard]] U32 IMedTri(const U32& a, const U32& b, const U32& c, bool is_signed) {
         return Make<U32>(is_signed ? Opcode::SMedTri32 : Opcode::UMedTri32, a, b, c);
     }
-    [[nodiscard]] U32 SClamp(const U32& value, const U32& min, const U32& max) {
-        return Make<U32>(Opcode::SClamp32, value, min, max);
-    }
     [[nodiscard]] U1 ILessThan(const U32U64& lhs, const U32U64& rhs, bool is_signed) {
         return Sized<U1>(is_signed ? Opcode::SLessThan32 : Opcode::ULessThan32,
                          is_signed ? Opcode::SLessThan64 : Opcode::ULessThan64, lhs, rhs);
@@ -672,9 +426,6 @@ public:
     [[nodiscard]] U1 LogicalAnd(const U1& a, const U1& b) {
         return Make<U1>(Opcode::LogicalAnd, a, b);
     }
-    [[nodiscard]] U1 LogicalNot(const U1& value) {
-        return Make<U1>(Opcode::LogicalNot, value);
-    }
     [[nodiscard]] U32U64 ConvertFToS(size_t bitsize, const F32F64& value) {
         return U32U64{
             FromC(ir_make_float_to_int(Place(), static_cast<u32>(bitsize), 1, ToC(value)))};
@@ -698,94 +449,9 @@ public:
         return U8U16U32U64{
             FromC(ir_make_int_resized(Place(), static_cast<u32>(result_bitsize), 0, ToC(value)))};
     }
-    [[nodiscard]] U8U16U32U64 SConvert(size_t result_bitsize, const U8U16U32U64& value) {
-        return U8U16U32U64{
-            FromC(ir_make_int_resized(Place(), static_cast<u32>(result_bitsize), 1, ToC(value)))};
-    }
     [[nodiscard]] F16F32F64 FPConvert(size_t result_bitsize, const F16F32F64& value) {
         return F16F32F64{
             FromC(ir_make_float_resized(Place(), static_cast<u32>(result_bitsize), ToC(value)))};
-    }
-    [[nodiscard]] Value ImageAtomicIAdd(const Value& handle, const Value& coords,
-                                        const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicIAdd32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicUMin(const Value& handle, const Value& coords,
-                                        const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicUMin32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicIMin(const Value& handle, const Value& coords,
-                                        const Value& value, bool is_signed, TextureInstInfo info) {
-        return Make(is_signed ? Opcode::ImageAtomicSMin32 : Opcode::ImageAtomicUMin32, Flags{info},
-                    handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicUMax(const Value& handle, const Value& coords,
-                                        const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicUMax32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicFMax(const Value& handle, const Value& coords,
-                                        const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicFMax32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicFMin(const Value& handle, const Value& coords,
-                                        const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicFMin32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicIMax(const Value& handle, const Value& coords,
-                                        const Value& value, bool is_signed, TextureInstInfo info) {
-        return Make(is_signed ? Opcode::ImageAtomicSMax32 : Opcode::ImageAtomicUMax32, Flags{info},
-                    handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicInc(const Value& handle, const Value& coords, const Value& value,
-                                       TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicInc32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicDec(const Value& handle, const Value& coords, const Value& value,
-                                       TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicDec32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicAnd(const Value& handle, const Value& coords, const Value& value,
-                                       TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicAnd32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicOr(const Value& handle, const Value& coords, const Value& value,
-                                      TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicOr32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicXor(const Value& handle, const Value& coords, const Value& value,
-                                       TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicXor32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicExchange(const Value& handle, const Value& coords,
-                                            const Value& value, TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicExchange32, Flags{info}, handle, coords, value);
-    }
-    [[nodiscard]] Value ImageAtomicCmpSwap(const Value& handle, const Value& coords,
-                                           const Value& value, const Value& cmp_value,
-                                           TextureInstInfo info) {
-        return Make(Opcode::ImageAtomicCmpSwap32, Flags{info}, handle, coords, value, cmp_value);
-    }
-    [[nodiscard]] Value ImageHandle(const Value& tsharp_low, const Value& tsharp_high) {
-        return Make(Opcode::ImageHandle, tsharp_low, tsharp_high);
-    }
-    [[nodiscard]] Value ImageSampleRaw(const Value& image_handle, const Value& sampler_handle,
-                                       const Value& address1, const Value& address2,
-                                       const Value& address3, const Value& address4,
-                                       TextureInstInfo info) {
-        return Make(Opcode::ImageSampleRaw, Flags{info}, image_handle, sampler_handle, address1,
-                    address2, address3, address4);
-    }
-    [[nodiscard]] Value ImageQueryDimension(const Value& handle, const U32& lod,
-                                            const U1& skip_mips, TextureInstInfo info) {
-        return Make(Opcode::ImageQueryDimensions, Flags{info}, handle, lod, skip_mips);
-    }
-    [[nodiscard]] Value ImageRead(const Value& handle, const Value& coords, const U32& lod,
-                                  const U32& multisampling, TextureInstInfo info) {
-        return Make(Opcode::ImageRead, Flags{info}, handle, coords, lod, multisampling);
-    }
-    void ImageWrite(const Value& handle, const Value& coords, const U32& lod,
-                    const U32& multisampling, const Value& color, TextureInstInfo info) {
-        Make(Opcode::ImageWrite, Flags{info}, handle, coords, lod, multisampling, color);
     }
     [[nodiscard]] F32 CubeFaceIndex(const Value& x, const Value& y, const Value& z) {
         return Make<F32>(Opcode::CubeFaceIndex, x, y, z);
@@ -798,15 +464,6 @@ public:
     }
     [[nodiscard]] F32 CubeFaceMajorAxis(const Value& x, const Value& y, const Value& z) {
         return Make<F32>(Opcode::CubeFaceMajorAxis, x, y, z);
-    }
-    void EmitVertex() {
-        Make(Opcode::EmitVertex);
-    }
-    void EmitPrimitive() {
-        Make(Opcode::EmitPrimitive);
-    }
-    [[nodiscard]] U64 Memtime() {
-        return Make<U64>(Opcode::Memtime);
     }
 
     // Debug print maps to SPIRV's NonSemantic DebugPrintf instruction
@@ -906,13 +563,6 @@ private:
         const ir_value_t operands[]{ToC(Value{args})...};
         return Known<T>(FromC(ir_make_sized(place, static_cast<u32>(op), static_cast<u32>(wide_op),
                                             flags, operands, sizeof...(args))));
-    }
-
-    template <typename F, typename... Args>
-    Value Row(Opcode op, u32 numbers, Flags<F> flags, const Args&... args) {
-        const ir_value_t operands[]{ToC(Value{args})...};
-        return FromC(ir_make_row(place, static_cast<u32>(op), numbers, flags.Raw(), operands,
-                                 sizeof...(args)));
     }
 };
 

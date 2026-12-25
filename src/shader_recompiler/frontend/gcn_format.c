@@ -1989,8 +1989,8 @@ static const uint8_t gcn_ds_formats[] = {
     NONE,
     NONE,
     NONE,
-    /* 222 */ NONE, /* DS_WRITE_B96 */
-    /* 223 */ NONE, /* DS_WRITE_B128 */
+    /* 222 */ F(SHARE, 3), /* DS_WRITE_B96 */
+    /* 223 */ F(SHARE, 3), /* DS_WRITE_B128 */
     /* 224 */ NONE,
     NONE,
     NONE,
@@ -2020,9 +2020,9 @@ static const uint8_t gcn_ds_formats[] = {
     NONE,
     NONE,
     NONE,
-    /* 253 */ NONE, /* DS_CONDXCHG32_RTN_B128 */
-    /* 254 */ NONE, /* DS_READ_B96 */
-    /* 255 */ NONE, /* DS_READ_B128 */
+    /* 253 */ NONE,        /* DS_CONDXCHG32_RTN_B128 */
+    /* 254 */ F(SHARE, 3), /* DS_READ_B96 */
+    /* 255 */ F(SHARE, 3), /* DS_READ_B128 */
 };
 
 static const uint8_t gcn_exp_formats[] = {

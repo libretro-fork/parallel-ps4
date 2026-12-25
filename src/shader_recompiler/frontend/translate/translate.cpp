@@ -74,13 +74,87 @@ static s8 UdRegFromShOffset(u16 sgpr_offset, HwStage hw_stage) {
     return -1;
 }
 
+/// How the host is to interpolate by a register that has @attribute
+static void SetQualifiers(uint8_t* qualifiers, IR::Attribute attribute) {
+    switch (attribute) {
+    case IR::Attribute::BaryCoordNoPersp:
+    case IR::Attribute::BaryCoordNoPerspCentroid:
+    case IR::Attribute::BaryCoordNoPerspSample:
+        qualifiers[0] = GCN_QUALIFIER_NO_PERSPECTIVE;
+        break;
+    default:
+        qualifiers[0] = GCN_QUALIFIER_SMOOTH;
+        break;
+    }
+    switch (attribute) {
+    case IR::Attribute::BaryCoordNoPerspCentroid:
+    case IR::Attribute::BaryCoordSmoothCentroid:
+        qualifiers[1] = GCN_QUALIFIER_CENTROID;
+        break;
+    case IR::Attribute::BaryCoordNoPerspSample:
+    case IR::Attribute::BaryCoordSmoothSample:
+        qualifiers[1] = GCN_QUALIFIER_SAMPLE;
+        break;
+    default:
+        qualifiers[1] = GCN_QUALIFIER_NONE;
+        break;
+    }
+}
+
+/// Whether a host whose GPU rounds floats up on the way to @target needs them a little less
+static bool RoundsUp(const Profile& profile, const PsColorBuffer& target) {
+    using enum AmdGpu::NumberFormat;
+    using enum AmdGpu::DataFormat;
+    return profile.needs_unorm_fixup &&
+           (target.num_format == Unorm || target.num_format == Snorm ||
+            target.num_format == Srgb) &&
+           (target.data_format == Format8 || target.data_format == Format8_8 ||
+            target.data_format == Format8_8_8_8);
+}
+
+static_assert(sizeof(HwFragmentRuntimeInfo::PsInput) == sizeof(uint16_t) &&
+              sizeof(Info::Interpolation) == 2);
+static_assert(GCN_QUALIFIER_SMOOTH == u32(Qualifier::Smooth) &&
+              GCN_QUALIFIER_SAMPLE == u32(Qualifier::Sample) &&
+              GCN_COLOR_TARGETS == MaxColorBuffers);
+
 Translator::Translator(Info& info_, const RuntimeInfo& runtime_info_, const Profile& profile_)
-    : info{info_}, runtime_info{runtime_info_}, profile{profile_},
-      next_vgpr_num{runtime_info.props.num_allocated_vgprs} {
+    : info{info_}, runtime_info{runtime_info_}, profile{profile_} {
     core.clamps_nan = runtime_info.props.dx10_clamp;
+    core.position_outputs = reinterpret_cast<const uint8_t*>(runtime_info.hw.vs.outputs.data());
+    core.is_before_tessellation =
+        info.sw_stage == SwStage::Vertex && runtime_info.sw.vs.tess_emulated_primitive;
+    if (info.hw_stage != HwStage::Fragment) {
+        return;
+    }
+    const HwFragmentRuntimeInfo& fs = runtime_info.hw.fs;
+    for (u32 i = 0; i < MaxColorBuffers; i++) {
+        const PsColorBuffer& target = fs.color_buffers[i];
+        gcn_color_target_t& out = pixel.targets[i];
+        out.export_format = static_cast<u8>(target.export_format);
+        out.number_conversion = static_cast<u8>(target.num_conversion);
+        out.rounds_up = RoundsUp(profile, target);
+        for (u32 comp = 0; comp < 4; comp++) {
+            out.component_from[comp] = static_cast<u8>(target.swizzle.Map(comp));
+        }
+    }
+    pixel.depth_format = static_cast<u32>(fs.z_export_format);
+    pixel.depth_mask = fs.mrtz_mask;
+    pixel.has_dual_source = fs.dual_source_blending;
+    pixel.reads_vertices = profile.supports_amd_shader_explicit_vertex_parameter ||
+                           profile.supports_fragment_shader_barycentric;
+    pixel.is_by_hand = profile.needs_manual_interpolation;
+    pixel.inputs = reinterpret_cast<const uint16_t*>(fs.inputs.data());
+    pixel.input_qualifiers = reinterpret_cast<uint8_t(*)[2]>(info.fs_interpolation.data());
+    pixel.target_mask = &info.mrt_mask;
     IterateBarycentrics(runtime_info, [this](u32 vreg, IR::Attribute attrib, u32) {
-        vgpr_to_interp[vreg] = attrib;
+        SetQualifiers(pixel.register_qualifiers[vreg], attrib);
     });
+    // The field has 8 bits, and all 256 registers are 0 in it
+    spilled.next_register =
+        runtime_info.props.num_allocated_vgprs ? runtime_info.props.num_allocated_vgprs : 256;
+    core.pixel = &pixel;
+    core.spilled = &spilled;
 }
 
 void Translator::EmitPrologue(IR::Block* first_block) {
@@ -339,16 +413,6 @@ void Translator::EmitPrologue(IR::Block* first_block) {
     }
 }
 
-IR::VectorReg Translator::GetScratchVgpr(u32 offset) {
-    const auto [it, is_new] = vgpr_map.try_emplace(offset);
-    if (is_new) {
-        ASSERT_MSG(next_vgpr_num < 256, "Out of VGPRs");
-        const IR::VectorReg new_vgpr = static_cast<IR::VectorReg>(next_vgpr_num++);
-        it->second = new_vgpr;
-    }
-    return it->second;
-}
-
 /// The fetch shader's code, its first @num_dwords words, by way of the memory behind the game's
 /// address: this runs on the compiler thread, which must not wait for a page the GPU has written
 /// (common/backing_lend.h). What is not there reads as zeros.
@@ -467,26 +531,24 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
 }
 
 void Translator::TranslateInstruction(const GcnInst& inst) {
-    // Emit instructions for each category.
+    int is_known = 1;
     switch (inst.category) {
     case InstCategory::DataShare:
-        EmitDataShare(inst);
+        is_known = gcn_translate_data_share(&core, &inst);
         break;
     case InstCategory::VectorInterpolation:
-        EmitVectorInterpolation(inst);
+        is_known = gcn_translate_interpolation(&core, &inst);
         break;
     case InstCategory::VectorMemory:
-        EmitVectorMemory(inst);
+        is_known = gcn_translate_memory(&core, &inst);
         break;
     case InstCategory::Export:
-        EmitExport(inst);
+        is_known = gcn_translate_export(&core, &inst);
         break;
     case InstCategory::ScalarMemory:
     case InstCategory::FlowControl:
     case InstCategory::ScalarALU:
-        if (!gcn_translate_scalar(&core, &inst)) {
-            LogMissingOpcode(inst);
-        }
+        is_known = gcn_translate_scalar(&core, &inst);
         break;
     case InstCategory::VectorALU:
         EmitVectorAlu(inst);
@@ -495,6 +557,9 @@ void Translator::TranslateInstruction(const GcnInst& inst) {
         break;
     default:
         UNREACHABLE();
+    }
+    if (!is_known) {
+        LogMissingOpcode(inst);
     }
 }
 

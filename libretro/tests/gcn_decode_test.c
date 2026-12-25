@@ -131,7 +131,7 @@ static void test_decode_all(void) {
         }
     }
     refused = 0;
-    check_sum(0x36c333b0u, "decoding");
+    check_sum(0x7495ab75u, "decoding");
 }
 
 static void test_decode_some(void) {

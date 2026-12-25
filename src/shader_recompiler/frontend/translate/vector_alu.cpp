@@ -15,9 +15,10 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_CNDMASK_B32:
         return V_CNDMASK_B32(inst);
     case Opcode::V_READLANE_B32:
-        return V_READLANE_B32(inst);
     case Opcode::V_WRITELANE_B32:
-        return V_WRITELANE_B32(inst);
+    case Opcode::V_READFIRSTLANE_B32:
+        gcn_translate_lane(&core, &inst);
+        return;
     case Opcode::V_ADD_F32:
         return V_ADD_F32(inst);
     case Opcode::V_SUB_F32:
@@ -116,8 +117,6 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         // VOP1
     case Opcode::V_MOV_B32:
         return V_MOV(inst);
-    case Opcode::V_READFIRSTLANE_B32:
-        return V_READFIRSTLANE_B32(inst);
     case Opcode::V_CVT_I32_F64:
         return V_CVT_I32_F64(inst);
     case Opcode::V_CVT_F64_I32:

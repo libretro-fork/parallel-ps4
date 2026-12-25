@@ -12,10 +12,64 @@
 
 RETRO_BEGIN_DECLS
 
+/* A pixel shader's inputs, HwFragmentRuntimeInfo::PsInput's bits */
+#define GCN_INPUT_IS_DEFAULT 0x20u
+#define GCN_INPUT_IS_FLAT 0x40u
+#define GCN_INPUT_DEFAULT_VALUE(input) ((uint32_t)(input) >> 7 & 3u)
+
+/* Qualifier's numbers: how the host is to interpolate an input */
+enum gcn_qualifier {
+    GCN_QUALIFIER_NONE,
+    GCN_QUALIFIER_SMOOTH,
+    GCN_QUALIFIER_NO_PERSPECTIVE,
+    GCN_QUALIFIER_PER_VERTEX,
+    GCN_QUALIFIER_FLAT,
+    GCN_QUALIFIER_CENTROID,
+    GCN_QUALIFIER_SAMPLE
+};
+
+/* A render target as a pixel shader's exports are made for it */
+typedef struct gcn_color_target {
+    uint8_t export_format;     /* AmdGpu::ShaderExportFormat */
+    uint8_t number_conversion; /* AmdGpu::NumberConversion */
+    uint8_t rounds_up;         /* the host does, where it should round to the nearest */
+    uint8_t component_from[4]; /* the export's component each of the target's is */
+} gcn_color_target_t;
+
+#define GCN_COLOR_TARGETS 8
+#define GCN_BARYCENTRIC_REGISTERS 16
+
+/* What the translation of a pixel shader goes by */
+typedef struct gcn_pixel_stage {
+    gcn_color_target_t targets[GCN_COLOR_TARGETS];
+    uint32_t depth_format;  /* AmdGpu::ShaderExportFormat */
+    uint32_t depth_mask;    /* the components of a depth export that are looked at */
+    int has_dual_source;    /* target 1 is target 0's second source */
+    int reads_vertices;     /* the host gives an input's value at each of the three vertices */
+    int is_by_hand;         /* and has to have it interpolated by the shader */
+    const uint16_t* inputs; /* GCN_INPUT_* of each of the 32 */
+    /* By vector register, how it interpolates: the two qualifiers, or GCN_QUALIFIER_NONE twice */
+    uint8_t register_qualifiers[GCN_BARYCENTRIC_REGISTERS][2];
+    /* What comes of it: each input's two qualifiers, and the targets exported to, a bit each */
+    uint8_t (*input_qualifiers)[2];
+    uint8_t* target_mask;
+} gcn_pixel_stage_t;
+
+/* The registers that stand for a pixel shader's local memory, which the console puts registers
+ * into that do not fit: one for each 256 bytes, or 0 */
+typedef struct gcn_spilled {
+    uint32_t next_register; /* that the shader has not itself */
+    uint8_t registers[256];
+} gcn_spilled_t;
+
 typedef struct gcn_translator {
-    ir_place_t place;      /* where the instructions made go */
-    uint32_t next_address; /* in the code, of the instruction after the one translated */
-    uint32_t clamps_nan;   /* what is clamped is 0 where it is no number (DX10_CLAMP) */
+    ir_place_t place;                /* where the instructions made go */
+    uint32_t next_address;           /* in the code, of the instruction after the one translated */
+    uint32_t clamps_nan;             /* what is clamped is 0 where it is no number (DX10_CLAMP) */
+    const gcn_pixel_stage_t* pixel;  /* of a pixel shader, and */
+    gcn_spilled_t* spilled;          /* this too. NULL for any other. */
+    const uint8_t* position_outputs; /* ir_export_position's */
+    int is_before_tessellation;      /* a vertex shader the host tessellates after */
 } gcn_translator_t;
 
 /* --- Operands (gcn_operands.c). One an instruction cannot have stops the emulator. --- */
@@ -54,6 +108,18 @@ void gcn_store_16_pair(const gcn_translator_t* translator, const gcn_operand_t* 
 /* Those of the scalar unit: arithmetic, loads and what steers the program (gcn_scalar.c) */
 int gcn_translate_scalar(const gcn_translator_t* translator, const gcn_inst_t* inst);
 
+/* Those on the memory a workgroup shares and all of the GPU does, and swizzles of the lanes; and
+ * V_READLANE_B32, V_READFIRSTLANE_B32 and V_WRITELANE_B32 (gcn_data_share.c) */
+int gcn_translate_data_share(const gcn_translator_t* translator, const gcn_inst_t* inst);
+int gcn_translate_lane(const gcn_translator_t* translator, const gcn_inst_t* inst);
+
+/* Buffers and images (gcn_memory.c) */
+int gcn_translate_memory(const gcn_translator_t* translator, const gcn_inst_t* inst);
+
+/* What goes on to the next stage, and what comes from the one before (gcn_export.c) */
+int gcn_translate_export(const gcn_translator_t* translator, const gcn_inst_t* inst);
+int gcn_translate_interpolation(const gcn_translator_t* translator, const gcn_inst_t* inst);
+
 /* --- */
 
 static INLINE ir_value_t gcn_scalar_register(const gcn_translator_t* translator, uint32_t number) {
@@ -76,6 +142,24 @@ static INLINE void gcn_set_vector_register(const gcn_translator_t* translator, u
                                            ir_value_t value) {
     ir_make_2(translator->place, DXIL_IR_OP_SetVectorRegister,
               ir_value(IR_VALUE_VECTOR_REG, number), ir_make_bits(translator->place, value));
+}
+
+/* A vector register's float */
+static INLINE ir_value_t gcn_vector_float(const gcn_translator_t* translator, uint32_t number) {
+    return ir_make_1(translator->place, DXIL_IR_OP_BitCastF32U32,
+                     gcn_vector_register(translator, number));
+}
+
+/* @count scalar registers from @number on, as a vector */
+static INLINE ir_value_t gcn_scalar_vector(const gcn_translator_t* translator, uint32_t number,
+                                           uint32_t count) {
+    ir_value_t words[4];
+    uint32_t i;
+
+    for (i = 0; i < count; i++) {
+        words[i] = gcn_scalar_register(translator, number + i);
+    }
+    return ir_make_vector(translator->place, words, count);
 }
 
 RETRO_END_DECLS

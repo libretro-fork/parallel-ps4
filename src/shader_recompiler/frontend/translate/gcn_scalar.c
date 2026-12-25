@@ -646,7 +646,6 @@ static int translate_smrd(const gcn_translator_t* translator, const gcn_inst_t* 
     const uint32_t field = (uint32_t)inst->control & 0xFFu;
     const int is_buffer = inst->opcode >= GCN_S_BUFFER_LOAD_DWORD;
     const uint32_t from = inst->src[0].code * 2;
-    ir_value_t words[4];
     ir_value_t offset;
     ir_value_t base;
     uint32_t i;
@@ -668,10 +667,7 @@ static int translate_smrd(const gcn_translator_t* translator, const gcn_inst_t* 
         offset = ir_make_2(place, DXIL_IR_OP_ShiftRightLogical32,
                            gcn_scalar_register(translator, field), ir_value_u32(2));
     }
-    for (i = 0; i < (is_buffer ? 4u : 2u); i++) {
-        words[i] = gcn_scalar_register(translator, from + i);
-    }
-    base = ir_make_vector(place, words, i);
+    base = gcn_scalar_vector(translator, from, is_buffer ? 4 : 2);
     for (i = 0; i < 1u << (inst->opcode - (is_buffer ? GCN_S_BUFFER_LOAD_DWORD : GCN_S_LOAD_DWORD));
          i++) {
         const ir_value_t at = offset.value_type == IR_VALUE_U32

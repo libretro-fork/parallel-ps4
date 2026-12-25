@@ -91,19 +91,4 @@ enum class OperandField : u16 {
     Undefined = GCN_FIELD_NONE,
 };
 
-enum class MimgModifier : u32 {
-    Lod,              /// LOD is used instead of TA computed LOD.
-    LodBias,          /// Add this BIAS to the LOD TA computes.
-    LodClamp,         /// Clamp the LOD to be no larger than this value.
-    Derivative,       /// Send dx/dv, dx/dy, etc. slopes to TA for it to used in LOD computation.
-    CoarseDerivative, /// Send dx/dv, dx/dy, etc. slopes to TA for it to used in LOD computation.
-    Level0,           /// Force use of MIP level 0.
-    Pcf,              /// Percentage closer filtering.
-    Offset            /// Send X, Y, Z integer offsets (packed into 1 Dword) to offset XYZ address.
-};
-using MimgModifierFlags = Common::Flags<MimgModifier>;
-
-enum class ImageResComponent : u32 { Width, Height, Depth, MipCount };
-using ImageResFlags = Common::Flags<ImageResComponent>;
-
 } // namespace Shader::Gcn
