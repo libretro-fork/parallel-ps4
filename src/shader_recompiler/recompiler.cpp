@@ -3,13 +3,19 @@
 
 #include <bit>
 
+#include "common/io_file.h"
 #include "common/logging/classes.h"
+#include "common/path_util.h"
+#include "common/string_util.h"
 #include "core/emulator_settings.h"
+#include "core/memory.h"
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
+#include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
 #include "shader_recompiler/frontend/gcn_syntax.h"
-#include "shader_recompiler/frontend/translate/translate.h"
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
+#include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
@@ -17,14 +23,211 @@
 
 namespace Shader {
 
-static_assert(static_cast<u32>(IR::Condition::False) == GCN_COND_FALSE &&
-              static_cast<u32>(IR::Condition::True) == GCN_COND_TRUE &&
-              static_cast<u32>(IR::Condition::Scc0) == GCN_COND_SCC0 &&
-              static_cast<u32>(IR::Condition::Scc1) == GCN_COND_SCC1 &&
-              static_cast<u32>(IR::Condition::Vccz) == GCN_COND_VCCZ &&
-              static_cast<u32>(IR::Condition::Vccnz) == GCN_COND_VCCNZ &&
-              static_cast<u32>(IR::Condition::Execz) == GCN_COND_EXECZ &&
-              static_cast<u32>(IR::Condition::Execnz) == GCN_COND_EXECNZ);
+static_assert(u32(SwStage::Fragment) == GCN_STAGE_PIXEL &&
+              u32(SwStage::TessellationControl) == GCN_STAGE_HULL &&
+              u32(SwStage::TessellationEval) == GCN_STAGE_DOMAIN &&
+              u32(SwStage::Vertex) == GCN_STAGE_VERTEX &&
+              u32(SwStage::Geometry) == GCN_STAGE_GEOMETRY &&
+              u32(SwStage::Compute) == GCN_STAGE_COMPUTE);
+static_assert(u32(IR::Attribute::Param0) == IR_ATTRIBUTE_PARAMETER_0 &&
+              u32(IR::Attribute::VertexId) == IR_ATTRIBUTE_VERTEX_ID &&
+              u32(IR::Attribute::PrimitiveId) == IR_ATTRIBUTE_PRIMITIVE_ID &&
+              u32(IR::Attribute::InstanceId) == IR_ATTRIBUTE_INSTANCE_ID &&
+              u32(IR::Attribute::IsFrontFace) == IR_ATTRIBUTE_IS_FRONT_FACE &&
+              u32(IR::Attribute::WorkgroupId) == IR_ATTRIBUTE_WORKGROUP_ID &&
+              u32(IR::Attribute::LocalInvocationId) == IR_ATTRIBUTE_LOCAL_INVOCATION_ID &&
+              u32(IR::Attribute::FragCoord) == IR_ATTRIBUTE_PIXEL_PLACE &&
+              u32(IR::Attribute::BaryCoordNoPersp) == IR_ATTRIBUTE_BARYCENTRIC_NO_PERSPECTIVE &&
+              u32(IR::Attribute::BaryCoordSmooth) == IR_ATTRIBUTE_BARYCENTRIC_SMOOTH &&
+              u32(IR::Attribute::BaryCoordPullModel) == IR_ATTRIBUTE_BARYCENTRIC_PULL_MODEL &&
+              u32(IR::Attribute::TessellationEvaluationPointU) == IR_ATTRIBUTE_TESS_POINT_U &&
+              u32(IR::Attribute::PackedHullInvocationInfo) == IR_ATTRIBUTE_PACKED_HULL_INVOCATION &&
+              u32(IR::Attribute::OffChipLdsBase) == IR_ATTRIBUTE_OFF_CHIP_BASE &&
+              u32(IR::Attribute::TessFactorsBufferBase) == IR_ATTRIBUTE_TESS_FACTORS_BASE &&
+              u32(IR::Attribute::SampleMask) == IR_ATTRIBUTE_SAMPLE_MASK &&
+              u32(IR::Attribute::PackedAncillary) == IR_ATTRIBUTE_PACKED_ANCILLARY &&
+              u32(IR::Attribute::BaseVertex) == IR_ATTRIBUTE_BASE_VERTEX &&
+              u32(IR::Attribute::BaseInstance) == IR_ATTRIBUTE_BASE_INSTANCE &&
+              u32(IR::Attribute::IsHelperInvocation) == IR_ATTRIBUTE_IS_HELPER);
+static_assert(u32(AmdGpu::PrimitiveType::TriangleStrip) == 6 &&
+              u32(AmdGpu::PrimitiveType::AdjTriangleStrip) == 13 &&
+              u32(AmdGpu::PrimitiveType::RectList) == 17);
+static_assert(sizeof(AmdGpu::PsInput) == sizeof(u32) &&
+              sizeof(HwFragmentRuntimeInfo::PsInput) == sizeof(uint16_t) &&
+              sizeof(Info::Interpolation) == 2);
+static_assert(GCN_QUALIFIER_SMOOTH == u32(Qualifier::Smooth) &&
+              GCN_QUALIFIER_SAMPLE == u32(Qualifier::Sample) &&
+              GCN_COLOR_TARGETS == MaxColorBuffers);
+
+/// Whether a host whose GPU rounds floats up on the way to @target needs them a little less
+static bool RoundsUp(const Profile& profile, const PsColorBuffer& target) {
+    using enum AmdGpu::NumberFormat;
+    using enum AmdGpu::DataFormat;
+    return profile.needs_unorm_fixup &&
+           (target.num_format == Unorm || target.num_format == Snorm ||
+            target.num_format == Srgb) &&
+           (target.data_format == Format8 || target.data_format == Format8_8 ||
+            target.data_format == Format8_8_8_8);
+}
+
+/// What the translation of a pixel shader goes by
+static void DescribePixelStage(gcn_pixel_stage_t& pixel, Info& info,
+                               const HwFragmentRuntimeInfo& fs, const Profile& profile) {
+    for (u32 i = 0; i < MaxColorBuffers; i++) {
+        const PsColorBuffer& target = fs.color_buffers[i];
+        gcn_color_target_t& out = pixel.targets[i];
+        out.export_format = static_cast<u8>(target.export_format);
+        out.number_conversion = static_cast<u8>(target.num_conversion);
+        out.rounds_up = RoundsUp(profile, target);
+        for (u32 comp = 0; comp < 4; comp++) {
+            out.component_from[comp] = static_cast<u8>(target.swizzle.Map(comp));
+        }
+    }
+    pixel.depth_format = static_cast<u32>(fs.z_export_format);
+    pixel.depth_mask = fs.mrtz_mask;
+    pixel.has_dual_source = fs.dual_source_blending;
+    pixel.reads_vertices = profile.supports_amd_shader_explicit_vertex_parameter ||
+                           profile.supports_fragment_shader_barycentric;
+    pixel.is_by_hand = profile.needs_manual_interpolation;
+    pixel.inputs = reinterpret_cast<const uint16_t*>(fs.inputs.data());
+    pixel.input_qualifiers = reinterpret_cast<uint8_t(*)[2]>(info.fs_interpolation.data());
+    pixel.target_mask = &info.mrt_mask;
+    gcn_describe_pixel(&pixel, std::bit_cast<u32>(fs.addr_flags));
+}
+
+/// Which user data an indirect draw's first vertex or instance goes to, by the register of the
+/// console's it is written to
+static u32 UserRegister(u16 sgpr_offset, HwStage hw_stage) {
+    static constexpr std::array indirect_sgpr_offsets{0u, 0x4cu, 0u, 0xccu, 0u, 0x14cu};
+    if (!sgpr_offset) {
+        return GCN_NO_REGISTER;
+    }
+    const u32 ud_reg = sgpr_offset - indirect_sgpr_offsets[u32(hw_stage)];
+    ASSERT_MSG(ud_reg < 16, "Out of bounds indirect SGPR copy");
+    return ud_reg;
+}
+
+/// What is in the registers as the program starts
+static gcn_start_t DescribeStart(const Info& info, const RuntimeInfo& runtime_info,
+                                 const Profile& profile, const gcn_fetch_t* fetch) {
+    gcn_start_t start{};
+    start.start_stage = static_cast<u32>(info.sw_stage);
+    start.user_data_count = runtime_info.props.num_user_data;
+    start.input_count = runtime_info.props.num_input_vgprs;
+    switch (info.sw_stage) {
+    case SwStage::Vertex: {
+        const auto& vs = runtime_info.sw.vs;
+        start.is_local = info.hw_stage == HwStage::Local;
+        start.is_indirect = vs.is_indirect;
+        start.counts_from_draw = profile.numbers_from_draw_start;
+        start.vertex_register = UserRegister(vs.vertex_sgpr_offset, info.hw_stage);
+        start.instance_register = UserRegister(vs.instance_sgpr_offset, info.hw_stage);
+        start.step_rates[0] = vs.step_rate_0;
+        start.step_rates[1] = vs.step_rate_1;
+        start.fetch = fetch;
+        break;
+    }
+    case SwStage::Fragment: {
+        const HwFragmentRuntimeInfo& fs = runtime_info.hw.fs;
+        start.pixel_registers = std::bit_cast<u32>(fs.addr_flags);
+        start.pixel_enabled = std::bit_cast<u32>(fs.en_flags);
+        start.sample_count = fs.num_samples;
+        start.front_is_bits = fs.front_face_all_bits;
+        break;
+    }
+    case SwStage::TessellationControl:
+        start.has_off_chip = runtime_info.sw.tcs.offchip_lds_enable;
+        break;
+    case SwStage::Geometry:
+        start.primitive_type = static_cast<u32>(runtime_info.hw.gs.in_primitive);
+        break;
+    case SwStage::Compute:
+        for (u32 i = 0; i < 3; i++) {
+            start.group_registers[i] = runtime_info.hw.cs.tgid_enable[i];
+        }
+        break;
+    default:
+        break;
+    }
+    return start;
+}
+
+/// The fetch shader's code, its first @num_dwords words, by way of the memory behind the game's
+/// address: this runs on the compiler thread, which must not wait for a page the GPU has written
+/// (common/backing_lend.h). What is not there reads as zeros.
+static void ReadFetchShaderCode(const Info& info, u32 sgpr_base, u32* out, size_t num_dwords) {
+    Core::Memory::Instance()->CopySparseMemory(
+        reinterpret_cast<VAddr>(Gcn::GetFetchShaderCode(info, sgpr_base)),
+        reinterpret_cast<u8*>(out), num_dwords * sizeof(u32));
+}
+
+static void DumpFetchShader(const Info& info, const gcn_fetch_t& fetch) {
+    using namespace Common::FS;
+    const std::filesystem::path dump_dir = GetUserPath(PathType::ShaderDir) / "dumps";
+    if (!Common::FS::Exists(dump_dir)) {
+        Common::FS::CreateDirectories(dump_dir);
+    }
+    const std::string filename =
+        Common::StringFromFormat("vs_0x%016" PRIx64 ".fetch.bin", info.pgm_hash);
+    const Common::FS::IOFile file = IOFile{dump_dir / filename, FileAccessMode::Create};
+    u32 code[GCN_FETCH_WORDS_MAX];
+    ReadFetchShaderCode(info, info.fetch_shader_sgpr_base, code, GCN_FETCH_WORDS_MAX);
+    file.WriteRaw<u8>(code, std::min<size_t>(fetch.size, sizeof(code)));
+}
+
+/// The fetch shader's own code in place of its call, its loads as the shader's own: for finding
+/// faults
+static void InlineFetchShader(gcn_translator_t& translator, const Info& info, u32 sgpr_base) {
+    u32 code[GCN_FETCH_WORDS_MAX];
+    ReadFetchShaderCode(info, sgpr_base, code, GCN_FETCH_WORDS_MAX);
+    const u32* const end = code + GCN_FETCH_WORDS_MAX;
+    gcn_inst_t inst;
+    for (const u32* next = code; next != end;) {
+        next = gcn_decode(next, end, &inst);
+        if (inst.opcode == Gcn::Opcode::S_SETPC_B64) {
+            // Assume we're swapping back to the main shader.
+            break;
+        }
+        gcn_translate_inst(&translator, &inst);
+    }
+}
+
+/// A call of the fetch shader, whose address is in @sgpr_base. Gives what it does, where that is
+/// known by itself: parsed into @storage, if a snapshot does not have it.
+static const Gcn::FetchShaderData* TranslateFetchShader(gcn_translator_t& translator, Info& info,
+                                                        u32 sgpr_base,
+                                                        Gcn::FetchShaderData& storage) {
+    ASSERT(info.hw_stage == HwStage::Vertex || info.hw_stage == HwStage::Export ||
+           info.hw_stage == HwStage::Local);
+    if (emu_settings_get_inline_fetch_shader()) {
+        InlineFetchShader(translator, info, sgpr_base);
+        return nullptr;
+    }
+    info.has_fetch_shader = true;
+    info.fetch_shader_sgpr_base = sgpr_base;
+    if (info.snapshot && info.snapshot->discover_only) {
+        // Where the fetch shader is, for the drawing thread to parse: nothing more is wanted
+        return nullptr;
+    }
+    const Gcn::FetchShaderData* const fetch = Gcn::FindFetchShader(info, storage);
+    ASSERT(fetch);
+    if (emu_settings_get_dump_shaders()) {
+        DumpFetchShader(info, *fetch);
+    }
+
+    // The V# of each attribute says how many components it has, and of which kind
+    gcn_vertex_format_t formats[GCN_FETCH_ATTRIBUTES_MAX];
+    for (u32 i = 0; i < fetch->num_attributes; i++) {
+        const AmdGpu::Buffer buffer = fetch->Attributes()[i].GetSharp(info);
+        const AmdGpu::CompMapping swizzle = buffer.DstSelect();
+        formats[i].number_conversion = static_cast<u32>(buffer.GetNumberConversion());
+        for (u32 comp = 0; comp < 4; comp++) {
+            formats[i].selectors[comp] = static_cast<u8>(swizzle.array[comp]);
+        }
+    }
+    gcn_translate_fetch(&translator, fetch, formats);
+    return fetch;
+}
 
 /// The blocks @first_block leads to, each after those it leads to
 static IR::BlockList PostOrder(ir_block_t* first_block) {
@@ -39,23 +242,51 @@ static IR::BlockList PostOrder(ir_block_t* first_block) {
 
 void EmitControlFlowGraph(IR::Program& program, Pools& pools, RuntimeInfo& runtime_info,
                           const Profile& profile) {
-    Gcn::Translator translator{program.info, runtime_info, profile};
+    Info& info = program.info;
+    Gcn::FetchShaderData storage;
+    const Gcn::FetchShaderData* fetch = nullptr;
+    gcn_pixel_stage_t pixel{};
+    gcn_spilled_t spilled{};
+    gcn_translator_t translator{};
+    translator.clamps_nan = runtime_info.props.dx10_clamp;
+    // The field has 8 bits, and all 256 registers are 0 in it
+    translator.vector_count =
+        runtime_info.props.num_allocated_vgprs ? runtime_info.props.num_allocated_vgprs : 256;
+    translator.has_float16 = profile.support_float16;
+    translator.position_outputs = reinterpret_cast<const u8*>(runtime_info.hw.vs.outputs.data());
+    translator.is_before_tessellation =
+        info.sw_stage == SwStage::Vertex && runtime_info.sw.vs.tess_emulated_primitive;
+    if (info.hw_stage == HwStage::Fragment) {
+        DescribePixelStage(pixel, info, runtime_info.hw.fs, profile);
+        spilled.next_register = translator.vector_count;
+        translator.pixel = &pixel;
+        translator.spilled = &spilled;
+    }
+
     ir_inst_pool_t* const pool = pools.inst_pool.Pool();
     auto** const blocks = static_cast<ir_block_t**>(
         ir_inst_pool_take(pool, pools.gcn_cfg.num_blocks * sizeof(ir_block_t*)));
     u32 num_blocks = 0;
     for (gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
-        const u32 start = block->begin_index;
-        const u32 size = block->end_index - start + 1;
+        const gcn_inst_t* const insts = pools.gcn_insts.insts + block->begin_index;
+        const size_t count = block->end_index - block->begin_index + 1;
         block->ir_block = ir_block_new(pool);
-        translator.Translate(static_cast<IR::Block*>(block->ir_block), block->begin,
-                             static_cast<IR::Condition>(block->cond),
-                             {pools.gcn_insts.insts + start, size});
+        gcn_begin_block(&translator, block->ir_block, block->begin);
+        for (size_t done = 0; done < count; done++) {
+            done += gcn_translate_code(&translator, insts + done, count - done);
+            if (done < count) {
+                translator.next_address += insts[done].length;
+                fetch = TranslateFetchShader(translator, info, insts[done].src[0].code, storage);
+            }
+        }
+        gcn_end_block(&translator, block->cond);
         blocks[num_blocks++] = block->ir_block;
     }
     program.blocks = IR::CppBlocks(blocks, num_blocks);
-    translator.EmitPrologue(program.blocks.front());
-    ASSERT_MSG(!program.info.translation_failed, "Shader translation has failed");
+    const gcn_start_t start = DescribeStart(info, runtime_info, profile, fetch);
+    gcn_translate_start(&translator, blocks[0], &start);
+    info.translation_failed |= translator.has_failed != 0;
+    ASSERT_MSG(!info.translation_failed, "Shader translation has failed");
     for (const gcn_block_t* block = pools.gcn_cfg.first; block; block = block->next) {
         if (block->branch_true) {
             ir_block_add_next(block->ir_block, block->branch_true->ir_block);

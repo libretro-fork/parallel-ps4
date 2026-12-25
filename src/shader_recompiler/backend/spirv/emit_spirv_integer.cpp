@@ -249,7 +249,7 @@ Id EmitFindUMsb64(EmitContext& ctx, Id value) {
     const Id lo_msb{spv_OpFindUMsb(&ctx.m, ctx.U32[1], lo)};
     const Id found_hi{spv_OpINotEqual(&ctx.m, ctx.U1[1], hi_msb, ctx.ConstU32(u32(-1)))};
     const Id shifted_hi{spv_OpIAdd(&ctx.m, ctx.U32[1], hi_msb, ctx.ConstU32(32u))};
-    // value == 0 case is checked in IREmitter
+    // value == 0 case is checked where it is made
     return spv_OpSelect(&ctx.m, ctx.U32[1], found_hi, shifted_hi, lo_msb);
 }
 

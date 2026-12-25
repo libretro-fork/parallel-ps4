@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The shader translator is C89 to the end: what is in the registers as a shader of each stage begins, the fetch shader and the way through the code (`gcn_program.c`). `translate.cpp`, `translate.h`, `ir_emitter.h` and `condition.h` are gone; what looks into the game's memory and the settings for it is in `recompiler.cpp`. 1,500 made-up shaders in 19 setups come out as before but for the first point below, and 20,000 random starts are run next to a plain console. Not run with a game yet.
+  - Direct3D 12: the vertex shader of an indirect draw no longer asks for the buffer with the draw's first vertex and instance if it does not read it. All of them did.
+  - What a draw's fetch shader does is lent to those that compile for it, where each made a copy, and is parsed to where it is kept.
+  - An instance's number is not divided by a step rate of 1.
 - The vector unit's arithmetic is C89 (`gcn_vector.c`, half the lines): with it all instructions of the console's are translated by C. What is left in C++ of the shader translator is what a shader begins with and the fetch shader. 98 functions of `ir_emitter.h` that nothing calls any more are gone. 1,500 made-up shaders in 19 setups come out as before but for what is below, and all 427 instructions are run next to a plain console with random registers, in their short and their long form. Not run with a game yet.
   - All comparisons are there. 83 of 212 were: a shader with `V_CMP_NLG_F32`, `V_CMP_O_F32`, `V_CMPX_*_F64`, `V_CMPX_LT_U64`, one of the `V_CMPS` ones or one of 16 bits, for some, failed.
   - And 19 other instructions: `V_SAD_U8`, `V_SAD_HI_U8`, `V_SAD_U16`, `V_MUL_HI_I32_I24`, `V_MUL_HI_U32_U24`, `V_CEIL_F64`, `V_RNDNE_F64`, `V_RSQ_F64`, `V_EXP_LEGACY_F32`, `V_LOG_LEGACY_F32`, and nine on 16 bits.

@@ -22,7 +22,7 @@
 
 #define NUM_SCALAR 104
 #define NUM_VECTOR 24
-#define MAX_INSTS 256
+#define MAX_INSTS 512
 #define NEXT_ADDRESS 0x1234u
 
 typedef struct state {

@@ -6,7 +6,7 @@
 
 /* Instructions made where which one it is goes by its operands' types, by a format or by a
  * number: ir_make_1 and the like (ir_block.h) make one that is known. What there is no
- * instruction for stops the emulator. The C++ has all of them as IR::IREmitter. */
+ * instruction for stops the emulator. */
 
 #include "shader_recompiler/ir/ir_block.h"
 

@@ -8,6 +8,7 @@
 
 #include "shader_recompiler/backend/dxil/dxil_ir_opcodes.h"
 #include "shader_recompiler/frontend/gcn_decode.h"
+#include "shader_recompiler/frontend/gcn_fetch.h"
 #include "shader_recompiler/ir/ir_make.h"
 
 RETRO_BEGIN_DECLS
@@ -71,6 +72,7 @@ typedef struct gcn_translator {
     const uint8_t* position_outputs; /* ir_export_position's */
     uint32_t vector_count;           /* how many vector registers the shader has */
     int has_float16;                 /* the host works with floats of 16 bits */
+    int has_failed;                  /* there was an instruction without a translation */
     int is_before_tessellation;      /* a vertex shader the host tessellates after */
 } gcn_translator_t;
 
@@ -124,6 +126,74 @@ int gcn_translate_memory(const gcn_translator_t* translator, const gcn_inst_t* i
 /* What goes on to the next stage, and what comes from the one before (gcn_export.c) */
 int gcn_translate_export(const gcn_translator_t* translator, const gcn_inst_t* inst);
 int gcn_translate_interpolation(const gcn_translator_t* translator, const gcn_inst_t* inst);
+
+/* --- A program (gcn_program.c) --- */
+
+/* SwStage's numbers */
+enum gcn_stage {
+    GCN_STAGE_PIXEL,
+    GCN_STAGE_HULL,
+    GCN_STAGE_DOMAIN,
+    GCN_STAGE_VERTEX,
+    GCN_STAGE_GEOMETRY,
+    GCN_STAGE_COMPUTE
+};
+
+#define GCN_NO_REGISTER 0xFFFFFFFFu
+
+/* What the console has put into registers before a program runs, by its stage */
+typedef struct gcn_start {
+    uint32_t start_stage;
+    uint32_t user_data_count; /* scalar registers from the first on */
+    uint32_t input_count;     /* a vertex shader's vector registers after the vertex's number */
+
+    int is_local;               /* a vertex shader for a hull shader */
+    int is_indirect;            /* the draw's first vertex and instance are the GPU's to read */
+    int counts_from_draw;       /* the host's numbers count from the draw's first */
+    uint32_t vertex_register;   /* the user data that has the draw's first vertex, and instance, */
+    uint32_t instance_register; /* or GCN_NO_REGISTER */
+    uint32_t step_rates[2];
+    const gcn_fetch_t* fetch; /* what gcn_translate_fetch was given, or NULL */
+
+    uint32_t pixel_registers; /* SPI_PS_INPUT_ADDR: which inputs have registers, */
+    uint32_t pixel_enabled;   /* SPI_PS_INPUT_ENA: and which of those are filled */
+    uint32_t sample_count;
+    int front_is_bits; /* a pixel's side is all bits or none, and not 1.0 or -1.0 */
+
+    int has_off_chip;           /* hull */
+    uint32_t primitive_type;    /* geometry: AmdGpu::PrimitiveType of what comes in */
+    uint8_t group_registers[3]; /* compute: whether each of the workgroup's numbers has one */
+} gcn_start_t;
+
+/* How an attribute's elements are made of what the host reads */
+typedef struct gcn_vertex_format {
+    uint32_t number_conversion; /* AmdGpu::NumberConversion */
+    uint8_t selectors[4];       /* IR_SELECT_* */
+} gcn_vertex_format_t;
+
+/* Fills the qualifiers of the registers a pixel shader has by SPI_PS_INPUT_ADDR */
+void gcn_describe_pixel(gcn_pixel_stage_t* pixel, uint32_t registers);
+
+/* One instruction, whichever it is. One there is no translation of is logged, and noted. */
+void gcn_translate_inst(gcn_translator_t* translator, const gcn_inst_t* inst);
+
+/* What follows is made at the start of @block, of the code at @address */
+void gcn_begin_block(gcn_translator_t* translator, ir_block_t* block, uint32_t address);
+
+/* The instructions of a block, up to the call of a fetch shader (S_SWAPPC_B64) or the end. Gives
+ * how many there were, without that. */
+size_t gcn_translate_code(gcn_translator_t* translator, const gcn_inst_t* insts, size_t count);
+
+/* Notes in the block whether the branch at its end is taken: GCN_COND_* */
+void gcn_end_block(const gcn_translator_t* translator, uint32_t condition);
+
+/* What a fetch shader does: @formats of each of its attributes */
+void gcn_translate_fetch(const gcn_translator_t* translator, const gcn_fetch_t* fetch,
+                         const gcn_vertex_format_t* formats);
+
+/* The registers' contents, before all else of the program's first block. After the rest: what a
+ * fetch shader reads is known then. */
+void gcn_translate_start(gcn_translator_t* translator, ir_block_t* first, const gcn_start_t* start);
 
 /* --- */
 

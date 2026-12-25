@@ -832,6 +832,16 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/ir_make.c src/shader_recompiler/ir/ir_names.c \
         src/common/enum_names.c $L/compat/compat_strl.c -o "$OUT/$name" -lm
     "$OUT/$name"
+    # What a program begins with at every stage, its fetch shader, and which unit does what
+    name=gcn_program_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -Wno-unused-function -fno-omit-frame-pointer -fsanitize=$san -Isrc \
+        -isystem libretro/libretro-common/include libretro/tests/gcn_program_test.c \
+        src/shader_recompiler/frontend/translate/gcn_program.c \
+        src/shader_recompiler/ir/ir_inst.c src/shader_recompiler/ir/ir_block.c \
+        src/shader_recompiler/ir/ir_make.c src/shader_recompiler/ir/ir_names.c \
+        src/common/enum_names.c $L/compat/compat_strl.c -o "$OUT/$name" -lm
+    "$OUT/$name"
     # What shaders do with memory, images, exports and inputs, each access noted
     name=gcn_memory_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

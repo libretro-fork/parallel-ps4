@@ -94,7 +94,14 @@ struct StageSpecialization {
     StageSpecialization(const Info& info_, RuntimeInfo runtime_info_, const Profile& profile_,
                         Backend::Bindings start_)
         : info{&info_}, runtime_info{runtime_info_}, start{start_} {
-        if (info_.sw_stage == SwStage::Vertex && Gcn::ParseFetchShader(info_, fetch_shader_data)) {
+        const Gcn::FetchShaderData* const fetch =
+            info_.sw_stage == SwStage::Vertex ? Gcn::FindFetchShader(info_, fetch_shader_data)
+                                              : nullptr;
+        if (fetch) {
+            if (fetch != &fetch_shader_data) {
+                // The snapshot's: this outlives it
+                fetch_shader_data = *fetch;
+            }
             // Specialize shader on VS input number types to follow spec.
             ForEachSharp(vs_attribs, fetch_shader_data.Attributes(),
                          [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {

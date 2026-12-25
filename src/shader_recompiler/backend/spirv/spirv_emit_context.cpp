@@ -350,13 +350,14 @@ void EmitContext::DefineInputs() {
             base_instance = DefineVariable(U32[1], SpvBuiltInBaseInstance, SpvStorageClassInput);
         }
 
-        Shader::Gcn::FetchShaderData fetch_shader;
-        if (!Gcn::ParseFetchShader(info, fetch_shader)) {
+        Gcn::FetchShaderData storage;
+        const Gcn::FetchShaderData* const fetch_shader = Gcn::FindFetchShader(info, storage);
+        if (!fetch_shader) {
             break;
         }
         static_assert(GCN_FETCH_ATTRIBUTES_MAX <= IR::NumParams);
-        for (u32 semantic = 0; semantic < fetch_shader.num_attributes; ++semantic) {
-            Shader::Gcn::VertexAttribute const& attrib = fetch_shader.Attributes()[semantic];
+        for (u32 semantic = 0; semantic < fetch_shader->num_attributes; ++semantic) {
+            Shader::Gcn::VertexAttribute const& attrib = fetch_shader->Attributes()[semantic];
             const AmdGpu::Buffer sharp = attrib.GetSharp(info);
             const Id type{GetAttributeType(*this, sharp.GetNumberFmt())[4]};
             Id id{DefineInput(type, semantic)};

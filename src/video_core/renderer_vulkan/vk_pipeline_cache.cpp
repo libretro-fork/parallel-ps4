@@ -80,7 +80,6 @@ struct PipelineCache::CompileJob {
     Shader::GuestSnapshot snapshot{};
     std::vector<u32> snap_flat;
     Shader::Gcn::FetchShaderData snap_fetch{};
-    bool has_snap_fetch{};
     Common::SmallVector<Shader::SnapshotRead, 40> snap_reads; // attributes and the tess V#
     Shader::TessellationDataConstantBuffer snap_tess{};
     /// The walker the snapshot was taken with (WalkerId): a translation that makes another (it
@@ -1199,18 +1198,17 @@ bool PipelineCache::CodeUnchanged(const CompileJob& job) {
 void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     job.snap_flat = info.flattened_ud_buf;
     job.snap_walker = WalkerId(info.srt_walker_code);
-    if (info.has_fetch_shader) {
-        Shader::Gcn::FetchShaderData fetch;
-        if (Shader::Gcn::ParseFetchShader(info, fetch)) {
-            for (const Shader::Gcn::VertexAttribute& attrib : fetch.Attributes()) {
-                job.snap_reads.push_back(
-                    {attrib.sgpr_base, attrib.dword_offset,
-                     info.ReadUdReg<std::array<u32, 4>>(attrib.sgpr_base, attrib.dword_offset)});
-            }
-            job.snap_fetch = fetch;
-            job.has_snap_fetch = true;
+    // Parsed into the job, which has to keep it
+    DEBUG_ASSERT(!info.snapshot);
+    const auto* const fetch = Shader::Gcn::FindFetchShader(info, job.snap_fetch);
+    if (fetch) {
+        for (const Shader::Gcn::VertexAttribute& attrib : fetch->Attributes()) {
+            job.snap_reads.push_back(
+                {attrib.sgpr_base, attrib.dword_offset,
+                 info.ReadUdReg<std::array<u32, 4>>(attrib.sgpr_base, attrib.dword_offset)});
         }
     }
+    job.snapshot.fetch = fetch;
     if (info.tess_consts_dword_offset >= 0) {
         const u32 ptr = static_cast<u32>(info.tess_consts_ptr_base);
         const u32 offset = static_cast<u32>(info.tess_consts_dword_offset);
@@ -1219,7 +1217,6 @@ void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
         job.snapshot.tess = &job.snap_tess;
     }
     job.snapshot.flat = job.snap_flat;
-    job.snapshot.fetch = job.has_snap_fetch ? &job.snap_fetch : nullptr;
     job.snapshot.reads = {job.snap_reads.data(), job.snap_reads.size()};
 }
 

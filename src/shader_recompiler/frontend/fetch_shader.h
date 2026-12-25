@@ -66,6 +66,8 @@ struct FetchShaderData : gcn_fetch_t {
 
 const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base);
 
-bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data);
+/// What the shader's fetch shader does, or null if it has none. With a snapshot (GuestSnapshot)
+/// that is the snapshot's own, lent as long as that is there; else it is parsed into @storage.
+const FetchShaderData* FindFetchShader(const Info& info, FetchShaderData& storage);
 
 } // namespace Shader::Gcn
