@@ -4,8 +4,6 @@
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/backend/spirv/spv_positions.h"
-#include "shader_recompiler/ir/debug_print.h"
-#include "shader_recompiler/ir/microinstruction.h"
 
 namespace Shader::Backend::SPIRV {
 
@@ -83,51 +81,6 @@ void EmitEpilogue(EmitContext& ctx) {
     if (ctx.StoresPositions()) {
         spv_positions_store(&ctx.m, ctx.push_data_block, ctx.positions_member, ctx.vertex_index,
                             ctx.instance_id, ctx.output_position);
-    }
-}
-
-void EmitDiscard(EmitContext& ctx) {
-    spv_OpDemoteToHelperInvocationEXT(&ctx.m);
-}
-
-void EmitDiscardCond(EmitContext& ctx, Id condition) {
-    const Id kill_label{spv_OpLabel(&ctx.m)};
-    const Id merge_label{spv_OpLabel(&ctx.m)};
-    spv_OpSelectionMerge(&ctx.m, merge_label, u32(SpvSelectionControlMaskNone));
-    spv_OpBranchConditional(&ctx.m, condition, kill_label, merge_label);
-    ctx.AddLabel(kill_label);
-    spv_OpDemoteToHelperInvocationEXT(&ctx.m);
-    spv_OpBranch(&ctx.m, merge_label);
-    ctx.AddLabel(merge_label);
-}
-
-void EmitEmitVertex(EmitContext& ctx) {
-    spv_OpEmitVertex(&ctx.m);
-}
-
-void EmitEmitPrimitive(EmitContext& ctx) {
-    spv_OpEndPrimitive(&ctx.m);
-}
-
-void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
-    UNREACHABLE_MSG("Geometry streams");
-}
-
-void EmitEndPrimitive(EmitContext& ctx, const IR::Value& stream) {
-    UNREACHABLE_MSG("Geometry streams");
-}
-
-void EmitDebugPrint(EmitContext& ctx, IR::Inst* inst, Id fmt, Id arg0, Id arg1, Id arg2, Id arg3) {
-    IR::DebugPrintFlags flags = inst->Flags<IR::DebugPrintFlags>();
-    const Id fmt_args[IR::DEBUGPRINT_NUM_FORMAT_ARGS] = {arg0, arg1, arg2, arg3};
-    spv_OpDebugPrintf(&ctx.m, fmt, fmt_args, u32(flags.num_args));
-}
-
-Id EmitMemtime(EmitContext& ctx) {
-    if (ctx.profile.supports_shader_subgroup_clock) {
-        return spv_OpReadClockKHR(&ctx.m, ctx.U64, ctx.ConstU32(u32(SpvScopeSubgroup)));
-    } else {
-        return spv_Constant64(&ctx.m, ctx.U64, u64(1U));
     }
 }
 

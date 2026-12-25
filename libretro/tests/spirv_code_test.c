@@ -1,0 +1,939 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* The recompiler's instructions as SPIR-V (spirv_inst.c, spirv_code.c). Those that take more
+ * than one instruction there are written for random operands, and what was written is run by a
+ * small interpreter next to plain C. Then every instruction by itself in one module, and a
+ * program with an if, loops and phis, both looked at by spirv-val where it is installed. */
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common/c_bridge.h"
+#include "shader_recompiler/backend/spirv/spirv_writer.h"
+#include "shader_recompiler/ir/ir_make.h"
+#include "shader_recompiler/ir/ir_names.h"
+
+#define IDS_MAX 4096
+#define LANE 37u
+
+typedef struct value {
+    uint64_t v[4];
+} value_t;
+
+static spv_module_t module;
+static spirv_writer_t writer;
+static ir_inst_pool_t pool;
+static ir_block_t* block;
+static ir_place_t place;
+static value_t values[IDS_MAX];
+static uint32_t counts[IDS_MAX]; /* how many elements each value has, or 0 for one */
+static uint32_t types[IDS_MAX];  /* where in the types' words each is made */
+static uint32_t random_state = 99;
+static int failures;
+static uint32_t written_elsewhere;
+
+void c_unreachable(const char* file, int line, const char* func, const char* msg) {
+    printf("spirv_code_test: %s:%d: %s: %s\n", file, line, func, msg);
+    exit(1);
+}
+
+void c_assert_fail(const char* file, int line, const char* func, const char* msg) {
+    c_unreachable(file, line, func, msg);
+}
+
+static uint32_t next_random(void) {
+    random_state ^= random_state << 13;
+    random_state ^= random_state >> 17;
+    random_state ^= random_state << 5;
+    return random_state * 0x9E3779B1u ^ random_state >> 15;
+}
+
+static uint32_t interesting(void) {
+    const uint32_t word = next_random();
+
+    switch (next_random() % 8) {
+    case 0:
+        return 0;
+    case 1:
+        return 0xFFFFFFFFu;
+    case 2:
+        return 1u << (word & 31);
+    case 3:
+        return word & 63;
+    case 4:
+        return 0x7FFFFFFFu + (word & 3);
+    default:
+        return word;
+    }
+}
+
+static float float_of(uint64_t bits) {
+    const uint32_t word = (uint32_t)bits;
+    float number;
+
+    memcpy(&number, &word, 4);
+    return number;
+}
+
+static uint32_t bits_of(float number) {
+    uint32_t bits;
+
+    memcpy(&bits, &number, 4);
+    return number == number ? bits : 0x7FC00000u;
+}
+
+static float random_float(void) {
+    static const float numbers[8] = {0.0f, 1.0f, -1.0f, 0.5f, 2.0f, -3.25f, 0.1f, 1e10f};
+
+    return next_random() % 9 == 0 ? float_of(0x7FC00000u)
+           : next_random() & 1    ? numbers[next_random() & 7]
+                                  : (float)(int32_t)next_random() / 1.6e9f;
+}
+
+/* --- What was written, run --- */
+
+static const uint32_t* type_at(uint32_t id) {
+    return module.sec[SPV_SEC_TYPES].v + types[id];
+}
+
+/* How wide the elements of a type are, and how many it has */
+static uint32_t width_of(uint32_t type) {
+    const uint32_t* const words = type_at(type);
+
+    switch (words[0] & 0xFFFF) {
+    case SpvOpTypeBool:
+        return 1;
+    case SpvOpTypeVector:
+        return width_of(words[2]);
+    case SpvOpTypeStruct:
+        return 32;
+    default:
+        return words[2];
+    }
+}
+
+static uint32_t count_of(uint32_t type) {
+    const uint32_t* const words = type_at(type);
+
+    return (words[0] & 0xFFFF) == SpvOpTypeVector ? words[3] : 1;
+}
+
+static void read_types(void) {
+    const uint32_t* const words = module.sec[SPV_SEC_TYPES].v;
+    uint32_t at;
+    uint32_t i;
+
+    for (at = 0; at < module.sec[SPV_SEC_TYPES].n; at += words[at] >> 16) {
+        const uint32_t* const inst = &words[at];
+
+        switch (inst[0] & 0xFFFF) {
+        case SpvOpConstant:
+            values[inst[2]].v[0] = inst[3] | ((inst[0] >> 16) > 4 ? (uint64_t)inst[4] << 32 : 0);
+            break;
+        case SpvOpConstantTrue:
+        case SpvOpConstantFalse:
+            values[inst[2]].v[0] = (inst[0] & 0xFFFF) == SpvOpConstantTrue;
+            break;
+        case SpvOpConstantComposite:
+            for (i = 3; i < inst[0] >> 16; i++) {
+                values[inst[2]].v[i - 3] = values[inst[i]].v[0];
+            }
+            break;
+        default:
+            types[inst[1]] = at;
+            break;
+        }
+    }
+}
+
+static int highest_bit(uint32_t value) {
+    int at = 31;
+
+    while (at >= 0 && !(value >> at & 1)) {
+        at--;
+    }
+    return at;
+}
+
+static int lowest_bit(uint32_t value) {
+    int at = 0;
+
+    while (at < 32 && !(value >> at & 1)) {
+        at++;
+    }
+    return at < 32 ? at : -1;
+}
+
+static float round_even(float number) {
+    const float down = (float)floor(number);
+
+    return number - down < 0.5f   ? down
+           : number - down > 0.5f ? down + 1
+                                  : (float)(2 * floor((down + 1) / 2));
+}
+
+static uint64_t field_of(uint32_t value, uint32_t first, uint32_t width, int is_signed) {
+    const uint32_t field = width == 32 ? value : value >> first & ((1u << width) - 1);
+
+    return is_signed && field >> (width - 1) & 1 ? field | ~((1u << width) - 1) : field;
+}
+
+static uint64_t run_glsl(uint32_t which, uint64_t a, uint64_t b, uint64_t c) {
+    const float fa = float_of(a);
+    const float fb = float_of(b);
+    const uint32_t ua = (uint32_t)a;
+    const uint32_t ub = (uint32_t)b;
+
+    switch (which) {
+    case GLSLstd450UMin:
+        return ua < ub ? ua : ub;
+    case GLSLstd450UMax:
+        return ua > ub ? ua : ub;
+    case GLSLstd450SMin:
+        return (int32_t)ua < (int32_t)ub ? ua : ub;
+    case GLSLstd450SMax:
+        return (int32_t)ua > (int32_t)ub ? ua : ub;
+    case GLSLstd450UClamp:
+        return run_glsl(GLSLstd450UMin, run_glsl(GLSLstd450UMax, a, b, 0), c, 0);
+    case GLSLstd450SClamp:
+        return run_glsl(GLSLstd450SMin, run_glsl(GLSLstd450SMax, a, b, 0), c, 0);
+    case GLSLstd450FindUMsb:
+        return (uint32_t)highest_bit(ua);
+    case GLSLstd450FindILsb:
+        return (uint32_t)lowest_bit(ua);
+    case GLSLstd450NMin:
+    case GLSLstd450FMin:
+        return bits_of(fa != fa ? fb : fb != fb ? fa : fa < fb ? fa : fb);
+    case GLSLstd450NMax:
+    case GLSLstd450FMax:
+        return bits_of(fa != fa ? fb : fb != fb ? fa : fa > fb ? fa : fb);
+    case GLSLstd450NClamp:
+    case GLSLstd450FClamp:
+        return run_glsl(GLSLstd450NMin, run_glsl(GLSLstd450NMax, a, b, 0), c, 0);
+    case GLSLstd450RoundEven:
+        return bits_of(round_even(fa));
+    case GLSLstd450Sin:
+        return bits_of((float)sin(fa));
+    case GLSLstd450Cos:
+        return bits_of((float)cos(fa));
+    default:
+        printf("spirv_code_test: %u of GLSL.std.450 was written\n", which);
+        exit(1);
+    }
+}
+
+/* One element of an instruction that goes by elements */
+static uint64_t run_element(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    switch (op) {
+    case SpvOpIAdd:
+        return a + b;
+    case SpvOpISub:
+        return a - b;
+    case SpvOpBitwiseAnd:
+        return a & b;
+    case SpvOpBitwiseOr:
+        return a | b;
+    case SpvOpNot:
+        return ~a;
+    case SpvOpShiftLeftLogical:
+        return a << b;
+    case SpvOpLogicalOr:
+        return a | b;
+    case SpvOpIEqual:
+        return a == b;
+    case SpvOpINotEqual:
+        return a != b;
+    case SpvOpIsNan:
+        return float_of(a) != float_of(a);
+    case SpvOpSelect:
+        return a ? b : c;
+    case SpvOpBitCount: {
+        uint32_t count = 0;
+
+        for (; a; a &= a - 1) {
+            count++;
+        }
+        return count;
+    }
+    case SpvOpBitFieldSExtract:
+    case SpvOpBitFieldUExtract:
+        return field_of((uint32_t)a, (uint32_t)b, (uint32_t)c, op == SpvOpBitFieldSExtract);
+    case SpvOpBitFieldInsert: {
+        const uint64_t mask = (((uint64_t)1 << d) - 1) << c;
+
+        return (a & ~mask) | (b << c & mask);
+    }
+    case SpvOpFMul:
+        return bits_of(float_of(a) * float_of(b));
+    case SpvOpFDiv:
+        return bits_of(float_of(a) / float_of(b));
+    case SpvOpConvertFToU:
+        return (uint32_t)float_of(a);
+    case SpvOpConvertFToS:
+        return (uint32_t)(int32_t)float_of(a);
+    case SpvOpConvertUToF:
+        return bits_of((float)(uint32_t)a);
+    case SpvOpConvertSToF:
+        return bits_of((float)(int32_t)(uint32_t)a);
+    default:
+        printf("spirv_code_test: opcode %u was written\n", op);
+        exit(1);
+    }
+}
+
+static void bitcast(value_t* out, uint32_t type, const value_t* from, uint32_t from_count) {
+    if (width_of(type) == 64) {
+        out->v[0] = (uint32_t)from->v[0] | from->v[1] << 32;
+    } else if (count_of(type) == 2 && from_count == 1) {
+        out->v[0] = (uint32_t)from->v[0];
+        out->v[1] = from->v[0] >> 32;
+    } else {
+        *out = *from;
+    }
+}
+
+/* Runs the code there is, a run of instructions without a branch */
+static void run(void) {
+    const uint32_t* const words = module.sec[SPV_SEC_CODE].v;
+    uint32_t at;
+    uint32_t i;
+    uint32_t k;
+
+    read_types();
+    for (at = module.gap; at < module.sec[SPV_SEC_CODE].n; at += words[at] >> 16) {
+        const uint32_t* const inst = &words[at];
+        const uint32_t length = inst[0] >> 16;
+        const uint32_t op = inst[0] & 0xFFFF;
+        const uint32_t* const x = &inst[3];
+        value_t out;
+
+        memset(&out, 0, sizeof(out));
+        switch (op) {
+        case SpvOpCompositeExtract:
+            out.v[0] = values[x[0]].v[x[1]];
+            break;
+        case SpvOpCompositeConstruct:
+            for (i = 3, k = 0; i < length; i++) {
+                uint32_t n;
+
+                for (n = 0; n < (counts[inst[i]] ? counts[inst[i]] : 1); n++) {
+                    out.v[k++] = values[inst[i]].v[n];
+                }
+            }
+            break;
+        case SpvOpBitcast:
+            bitcast(&out, inst[1], &values[x[0]], counts[x[0]] ? counts[x[0]] : 1);
+            break;
+        case SpvOpLoad:
+            out.v[0] = LANE;
+            break;
+        case SpvOpUMulExtended: {
+            const uint64_t product = values[x[0]].v[0] * values[x[1]].v[0];
+
+            out.v[0] = (uint32_t)product;
+            out.v[1] = product >> 32;
+            break;
+        }
+        case SpvOpSMulExtended: {
+            const int64_t product =
+                (int64_t)(int32_t)values[x[0]].v[0] * (int32_t)values[x[1]].v[0];
+
+            out.v[0] = (uint32_t)product;
+            out.v[1] = (uint32_t)((uint64_t)product >> 32);
+            break;
+        }
+        default:
+            for (k = 0; k < count_of(inst[1]); k++) {
+                uint64_t part[4] = {0, 0, 0, 0};
+                const uint32_t first = op == SpvOpExtInst ? 5 : 3;
+
+                for (i = first; i < length && i < first + 4; i++) {
+                    part[i - first] = values[inst[i]].v[k];
+                }
+                out.v[k] = op == SpvOpExtInst ? run_glsl(x[1], part[0], part[1], part[2])
+                                              : run_element(op, part[0], part[1], part[2], part[3]);
+            }
+            break;
+        }
+        if (width_of(inst[1]) == 32) {
+            for (k = 0; k < 4; k++) {
+                out.v[k] &= 0xFFFFFFFFu;
+            }
+        }
+        counts[inst[2]] = count_of(inst[1]);
+        values[inst[2]] = out;
+    }
+}
+
+static void other(spirv_writer_t* by, ir_inst_t* inst) {
+    (void)by;
+    (void)inst;
+    written_elsewhere++;
+}
+
+static void start(void) {
+    if (!spv_module_reset(&module, 256)) {
+        exit(1);
+    }
+    ir_inst_pool_reset(&pool);
+    block = ir_block_new(&pool);
+    place.block = block;
+    place.before = &block->inst_list;
+    memset(&writer, 0, sizeof(writer));
+    memset(counts, 0, sizeof(counts));
+    writer.spv = &module;
+    writer.write_other = other;
+    spirv_define_types(&writer, 1, 1);
+    writer.lane_variable = spv_AddGlobalVariable(
+        &module, spv_TypePointer(&module, SpvStorageClassInput, writer.type_ids[SPIRV_TYPE_U32]),
+        SpvStorageClassInput, 0);
+}
+
+/* An operand that is no constant: a value the interpreter is given */
+static ir_value_t given(uint32_t type, const uint64_t* bits, uint32_t count) {
+    const ir_value_t value = ir_make_0(place, type);
+    ir_inst_t* const inst = ir_value_inst(value);
+    uint32_t i;
+
+    inst->definition = spv_module_id(&module);
+    counts[inst->definition] = count;
+    for (i = 0; i < count; i++) {
+        values[inst->definition].v[i] = bits[i];
+    }
+    return value;
+}
+
+/* --- Instructions of more than one --- */
+
+static uint64_t plain(uint32_t op, const uint64_t* x, uint64_t* out) {
+    static const uint8_t widths[3][4] = {{16, 16, 0, 0}, {8, 8, 8, 8}, {10, 10, 10, 2}};
+    const uint32_t a = (uint32_t)x[0];
+    const uint32_t b = (uint32_t)x[1];
+    const uint32_t c = (uint32_t)x[2];
+    const float fa = float_of(a);
+    const float fb = float_of(b);
+    const float fc = float_of(c);
+    const uint8_t* fields = widths[2];
+    uint32_t word = 0;
+    uint32_t at = 0;
+    uint32_t i;
+
+    switch (op) {
+    case DXIL_IR_OP_SelectU32:
+        return a ? b : c;
+    case DXIL_IR_OP_SMinTri32:
+        return run_glsl(GLSLstd450SMin, run_glsl(GLSLstd450SMin, a, b, 0), c, 0);
+    case DXIL_IR_OP_UMaxTri32:
+        return run_glsl(GLSLstd450UMax, run_glsl(GLSLstd450UMax, a, b, 0), c, 0);
+    case DXIL_IR_OP_UMedTri32:
+        return a > b ? (b > c ? b : a > c ? c : a) : (a > c ? a : b > c ? c : b);
+    case DXIL_IR_OP_SMedTri32: {
+        const int32_t ia = (int32_t)a;
+        const int32_t ib = (int32_t)b;
+        const int32_t ic = (int32_t)c;
+
+        return ia > ib ? (ib > ic ? b : ia > ic ? c : a) : (ia > ic ? a : ib > ic ? c : b);
+    }
+    case DXIL_IR_OP_FPMedTri32:
+        if (fa != fa || fb != fb || fc != fc) {
+            return run_glsl(GLSLstd450NMin, run_glsl(GLSLstd450NMin, a, b, 0), c, 0);
+        }
+        return bits_of(fa > fb ? (fb > fc   ? fb
+                                  : fa > fc ? fc
+                                            : fa)
+                               : (fa > fc   ? fa
+                                  : fb > fc ? fc
+                                            : fb));
+    case DXIL_IR_OP_FPMinTri32:
+        return run_glsl(GLSLstd450NMin, run_glsl(GLSLstd450NMin, a, b, 0), c, 0);
+    case DXIL_IR_OP_SClamp32: /* (the bounds are in order) */
+        return (int32_t)a<(int32_t)b ? b : (int32_t)a>(int32_t) c ? c : a;
+    case DXIL_IR_OP_UClamp32:
+        return a < b ? b : a > c ? c : a;
+    case DXIL_IR_OP_FPSaturate32:
+        return bits_of(fa > 0 ? fa < 1 ? fa : 1.0f : 0.0f);
+    case DXIL_IR_OP_FPClamp32:
+        return bits_of(fa > fb ? fa < fc ? fa : fc : fb);
+    case DXIL_IR_OP_FPRecip32:
+        return bits_of(1 / fa);
+    case DXIL_IR_OP_UMulHi:
+        return (uint64_t)a * b >> 32;
+    case DXIL_IR_OP_SMulHi:
+        return (uint32_t)((uint64_t)((int64_t)(int32_t)a * (int32_t)b) >> 32);
+    case DXIL_IR_OP_BitCount64:
+        for (i = 0; i < 64; i++) {
+            word += (uint32_t)(x[0] >> i) & 1;
+        }
+        return word;
+    case DXIL_IR_OP_FindUMsb64:
+        for (i = 64; i-- && !(x[0] >> i & 1);) {
+        }
+        return i;
+    case DXIL_IR_OP_FindILsb64:
+        for (i = 0; i < 64 && !(x[0] >> i & 1); i++) {
+        }
+        return i < 64 ? i : 0xFFFFFFFFu;
+    case DXIL_IR_OP_BitFieldInsert64:
+        for (i = 0; i < 64; i++) {
+            const int is_put = i >= x[2] && i < x[2] + x[3];
+
+            out[0] |= ((is_put ? x[1] >> (i - x[2]) : x[0] >> i) & 1) << i;
+        }
+        return out[0];
+    case DXIL_IR_OP_WriteLane:
+        return c == LANE ? b : a;
+    case DXIL_IR_OP_PackUint2x16:
+    case DXIL_IR_OP_PackUint4x8:
+    case DXIL_IR_OP_PackSint2_10_10_10:
+        fields = widths[op == DXIL_IR_OP_PackUint2x16 ? 0 : op == DXIL_IR_OP_PackUint4x8 ? 1 : 2];
+        for (i = 0; i < 4 && fields[i]; at += fields[i++]) {
+            word |= ((uint32_t)x[i] & ((1u << fields[i]) - 1)) << at;
+        }
+        return word;
+    case DXIL_IR_OP_UnpackSint2x16:
+    case DXIL_IR_OP_UnpackUint4x8:
+    case DXIL_IR_OP_UnpackSint2_10_10_10:
+        fields = widths[op == DXIL_IR_OP_UnpackSint2x16  ? 0
+                        : op == DXIL_IR_OP_UnpackUint4x8 ? 1
+                                                         : 2];
+        for (i = 0; i < 4 && fields[i]; at += fields[i++]) {
+            out[i] = field_of(a, at, fields[i], op != DXIL_IR_OP_UnpackUint4x8);
+        }
+        return out[0];
+    case DXIL_IR_OP_PackUnorm2_10_10_10:
+    case DXIL_IR_OP_PackSnorm2_10_10_10:
+        for (i = 0; i < 4; at += fields[i++]) {
+            const int is_signed = op == DXIL_IR_OP_PackSnorm2_10_10_10;
+            const float most = (float)((1 << (fields[i] - is_signed)) - 1);
+            const float number = float_of(x[i]);
+            const float cut = number > (is_signed ? -1.0f : 0.0f) ? number < 1 ? number : 1.0f
+                              : is_signed                         ? -1.0f
+                                                                  : 0.0f;
+
+            word |= ((uint32_t)(int32_t)round_even(cut * most) & ((1u << fields[i]) - 1)) << at;
+        }
+        return word;
+    default: /* UnpackUnorm2_10_10_10, UnpackSnorm2_10_10_10 */
+        for (i = 0; i < 4; at += fields[i++]) {
+            const int is_signed = op == DXIL_IR_OP_UnpackSnorm2_10_10_10;
+            const float most = (float)((1 << (fields[i] - is_signed)) - 1);
+            const uint32_t field = (uint32_t)field_of(a, at, fields[i], is_signed);
+
+            out[i] = bits_of((is_signed ? (float)(int32_t)field : (float)field) / most);
+        }
+        return out[0];
+    }
+}
+
+/* Which instruction gives a value of this type, for its result's type alone */
+static uint32_t giver_of(uint32_t type) {
+    switch (type) {
+    case IR_VALUE_U1:
+        return DXIL_IR_OP_UndefU1;
+    case IR_VALUE_U64:
+        return DXIL_IR_OP_UndefU64;
+    case IR_VALUE_F32:
+        return DXIL_IR_OP_UndefF32;
+    case IR_VALUE_F32X2:
+        return DXIL_IR_OP_UnpackHalf2x16;
+    case IR_VALUE_F32X4:
+        return DXIL_IR_OP_UnpackUnorm4x8;
+    default:
+        return DXIL_IR_OP_UndefU32;
+    }
+}
+
+static void test_values(void) {
+    static const uint16_t ops[] = {DXIL_IR_OP_SelectU32,
+                                   DXIL_IR_OP_SMinTri32,
+                                   DXIL_IR_OP_UMaxTri32,
+                                   DXIL_IR_OP_UMedTri32,
+                                   DXIL_IR_OP_SMedTri32,
+                                   DXIL_IR_OP_FPMedTri32,
+                                   DXIL_IR_OP_FPMinTri32,
+                                   DXIL_IR_OP_SClamp32,
+                                   DXIL_IR_OP_UClamp32,
+                                   DXIL_IR_OP_FPSaturate32,
+                                   DXIL_IR_OP_FPClamp32,
+                                   DXIL_IR_OP_FPRecip32,
+                                   DXIL_IR_OP_UMulHi,
+                                   DXIL_IR_OP_SMulHi,
+                                   DXIL_IR_OP_BitCount64,
+                                   DXIL_IR_OP_FindUMsb64,
+                                   DXIL_IR_OP_FindILsb64,
+                                   DXIL_IR_OP_BitFieldInsert64,
+                                   DXIL_IR_OP_WriteLane,
+                                   DXIL_IR_OP_PackUint2x16,
+                                   DXIL_IR_OP_PackUint4x8,
+                                   DXIL_IR_OP_PackSint2_10_10_10,
+                                   DXIL_IR_OP_UnpackSint2x16,
+                                   DXIL_IR_OP_UnpackUint4x8,
+                                   DXIL_IR_OP_UnpackSint2_10_10_10,
+                                   DXIL_IR_OP_PackUnorm2_10_10_10,
+                                   DXIL_IR_OP_PackSnorm2_10_10_10,
+                                   DXIL_IR_OP_UnpackUnorm2_10_10_10,
+                                   DXIL_IR_OP_UnpackSnorm2_10_10_10};
+    const uint32_t op_count = sizeof(ops) / sizeof(ops[0]);
+    uint32_t round;
+    uint32_t i;
+    uint32_t k;
+
+    for (round = 0; round < op_count * 400; round++) {
+        const uint32_t op = ops[round % op_count];
+        const uint32_t arg_count = ir_op_operand_count(op);
+        ir_value_t args[4];
+        uint64_t x[4] = {0, 0, 0, 0};
+        uint64_t want[4] = {0, 0, 0, 0};
+        ir_inst_t* inst;
+
+        start();
+        writer.has_broken_clamp = next_random() & 1;
+        for (i = 0; i < 4; i++) {
+            const uint32_t type = ir_op_operand_type(op, i < arg_count ? i : 0);
+
+            x[i] = type & (IR_VALUE_F32 | IR_VALUE_F32X4) ? bits_of(random_float())
+                   : type == IR_VALUE_U64 ? interesting() | (uint64_t)interesting() << 32
+                                          : interesting() & (type == IR_VALUE_U1 ? 1 : 0xFFFFFFFFu);
+        }
+        if (op == DXIL_IR_OP_PackSint2_10_10_10) {
+            for (i = 0; i < 4; i++) {
+                x[i] = interesting();
+            }
+        } else if (op == DXIL_IR_OP_SClamp32 || op == DXIL_IR_OP_UClamp32) {
+            const uint32_t least = op == DXIL_IR_OP_SClamp32 ? GLSLstd450SMin : GLSLstd450UMin;
+            const uint64_t low = run_glsl(least, x[1], x[2], 0);
+
+            x[2] = low == x[1] ? x[2] : x[1];
+            x[1] = low;
+        } else if (op == DXIL_IR_OP_FPClamp32) {
+            x[1] = bits_of(-0.5f);
+            x[2] = bits_of(1.5f);
+        } else if (op == DXIL_IR_OP_BitFieldInsert64) {
+            x[3] = next_random() % 40;
+            x[2] = next_random() % (64 - x[3]);
+        } else if (op == DXIL_IR_OP_WriteLane && next_random() & 1) {
+            x[2] = LANE;
+        }
+        for (i = 0; i < arg_count; i++) {
+            const uint32_t type = ir_op_operand_type(op, i);
+            const int is_vector = (type & (IR_VALUE_F32X2 | IR_VALUE_F32X4)) != 0;
+
+            args[i] = is_vector || next_random() & 1
+                          ? given(giver_of(type), &x[i], is_vector ? 4 : 1)
+                          : ir_value(type, x[i]);
+        }
+        inst = ir_value_inst(ir_make(place, op, 0, args, arg_count));
+        if (!spirv_write_inst(&writer, inst)) {
+            printf("spirv_code_test: %s was not written\n", ir_op_name(op));
+            failures++;
+            continue;
+        }
+        run();
+        want[0] = plain(op, x, want);
+        for (k = 0; k < 4; k++) {
+            if (values[inst->definition].v[k] != want[k]) {
+                if (failures++ < 12) {
+                    printf("spirv_code_test: %s of %08x%08x %08x %08x: element %u is %08x, not "
+                           "%08x\n",
+                           ir_op_name(op), (unsigned)(x[0] >> 32), (unsigned)x[0], (unsigned)x[1],
+                           (unsigned)x[2], k, (unsigned)values[inst->definition].v[k],
+                           (unsigned)want[k]);
+                }
+                break;
+            }
+        }
+    }
+}
+
+/* --- Whole modules --- */
+
+static void save(const char* folder, const char* name, const uint32_t* interfaces, uint32_t count,
+                 uint32_t main_function) {
+    char text[512];
+    size_t length;
+    const uint32_t* words;
+    FILE* file;
+
+    spv_AddExecutionMode3(&module, main_function, SpvExecutionModeLocalSize, 1, 1, 1);
+    spv_AddEntryPoint(&module, SpvExecutionModelGLCompute, main_function, "main", interfaces,
+                      count);
+    words = spv_module_finish(&module, 0x00010300, 0, &length);
+    sprintf(text, "%.200s/%s.spv", folder, name);
+    file = fopen(text, "wb");
+    if (!file || !words || fwrite(words, 4, length, file) != length) {
+        printf("spirv_code_test: %s could not be written\n", text);
+        exit(1);
+    }
+    fclose(file);
+    sprintf(text,
+            "! command -v spirv-val >/dev/null || spirv-val --target-env vulkan1.1 %.200s/%s.spv",
+            folder, name);
+    if (system(text)) {
+        printf("spirv_code_test: %s is not valid\n", name);
+        failures++;
+    }
+}
+
+static uint32_t begin_module(void) {
+    static const uint32_t caps[] = {SpvCapabilityShader,
+                                    SpvCapabilityInt8,
+                                    SpvCapabilityInt16,
+                                    SpvCapabilityInt64,
+                                    SpvCapabilityFloat16,
+                                    SpvCapabilityFloat64,
+                                    SpvCapabilityGroupNonUniform,
+                                    SpvCapabilityGroupNonUniformBallot,
+                                    SpvCapabilityGroupNonUniformQuad,
+                                    SpvCapabilityGroupNonUniformShuffle,
+                                    SpvCapabilityGroupNonUniformVote,
+                                    SpvCapabilityShaderClockKHR,
+                                    SpvCapabilityDemoteToHelperInvocation};
+    uint32_t i;
+
+    start();
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        spv_AddCapability(&module, caps[i]);
+    }
+    spv_AddExtension(&module, "SPV_KHR_shader_clock");
+    spv_AddExtension(&module, "SPV_EXT_demote_to_helper_invocation");
+    spv_SetMemoryModel(&module, SpvAddressingModelLogical, SpvMemoryModelGLSL450);
+    spv_Decorate1(&module, writer.lane_variable, SpvDecorationBuiltIn,
+                  SpvBuiltInSubgroupLocalInvocationId);
+    writer.has_clock = 1;
+    return spv_OpFunction(&module, writer.type_ids[SPIRV_TYPE_VOID], 0,
+                          spv_TypeFunction0(&module, writer.type_ids[SPIRV_TYPE_VOID]));
+}
+
+static ir_value_t operand_of(uint32_t type, uint32_t number) {
+    switch (type) {
+    case IR_VALUE_U1:
+    case IR_VALUE_U8:
+    case IR_VALUE_U16:
+    case IR_VALUE_U32:
+    case IR_VALUE_U64:
+        return ir_value(type, number & 1);
+    case IR_VALUE_F16:
+        return ir_value(type, 0x3C00);
+    case IR_VALUE_F32:
+        return ir_value(type, 0x3F800000u);
+    case IR_VALUE_F64:
+        return ir_value(type, (uint64_t)0x3FF00000u << 32);
+    case IR_VALUE_U32X2:
+        return ir_make_0(place, DXIL_IR_OP_UndefU32x2);
+    case IR_VALUE_U32X3:
+        return ir_make_0(place, DXIL_IR_OP_UndefU32x3);
+    case IR_VALUE_U32X4:
+        return ir_make_0(place, DXIL_IR_OP_UndefU32x4);
+    case IR_VALUE_F32X2:
+        return ir_make_1(place, DXIL_IR_OP_UnpackHalf2x16, ir_value_u32(1));
+    case IR_VALUE_F32X4:
+        return ir_make_1(place, DXIL_IR_OP_UnpackUnorm4x8, ir_value_u32(1));
+    default: {
+        const ir_value_t one = ir_value(IR_VALUE_F32, 0x3F800000u);
+
+        return ir_make_3(place, DXIL_IR_OP_CompositeConstructF32x3, one, one, one);
+    }
+    }
+}
+
+/* Those that go to what the caller has, or that a pass before leaves none of */
+static int is_elsewhere(uint32_t op) {
+    const char* const name = ir_op_name(op);
+
+    switch (op) {
+    case DXIL_IR_OP_Phi:
+    case DXIL_IR_OP_Prologue:
+    case DXIL_IR_OP_Epilogue:
+    case DXIL_IR_OP_ReadConst:
+    case DXIL_IR_OP_ReadConstBuffer:
+    case DXIL_IR_OP_DataAppend:
+    case DXIL_IR_OP_DataConsume:
+    case DXIL_IR_OP_FPCmpClass32:
+    case DXIL_IR_OP_MaskedBitCount32:
+    case DXIL_IR_OP_WarpId:
+        return 1;
+    default:
+        return (op >= DXIL_IR_OP_SharedAtomicIAdd32 && op <= DXIL_IR_OP_SetM0 &&
+                op != DXIL_IR_OP_GetPcLo) ||
+               !strncmp(name, "LoadBuffer", 10) || !strncmp(name, "StoreBuffer", 11) ||
+               !strncmp(name, "BufferAtomic", 12) || !strncmp(name, "Image", 5) ||
+               !strncmp(name, "CubeFace", 8);
+    }
+}
+
+/* Those a compute shader cannot have, those of shared memory (spirv_shared_pointer's are the
+ * caller's), and small floats and texts, which take the caller's functions and strings */
+static int is_left_out(uint32_t op) {
+    return op == DXIL_IR_OP_Discard || op == DXIL_IR_OP_DiscardCond ||
+           op == DXIL_IR_OP_EmitVertex || op == DXIL_IR_OP_EmitPrimitive ||
+           (op >= DXIL_IR_OP_LoadSharedU16 && op <= DXIL_IR_OP_WriteSharedU64) ||
+           op == DXIL_IR_OP_PackUfloat10_11_11 || op == DXIL_IR_OP_UnpackUfloat10_11_11 ||
+           op == DXIL_IR_OP_DebugPrint;
+}
+
+static void test_all(const char* folder) {
+#define COUNT(name, result) +1
+    const uint32_t op_count = 0 DXIL_IR_OPCODES(COUNT);
+#undef COUNT
+    const uint32_t main_function = begin_module();
+    static ir_syntax_node_t nodes[2];
+    uint32_t elsewhere = 0;
+    uint32_t op;
+    uint32_t i;
+
+    for (op = 0; op < op_count; op++) {
+        const uint32_t arg_count = ir_op_operand_count(op);
+        ir_value_t args[6];
+
+        if (is_left_out(op) || op == DXIL_IR_OP_Phi) {
+            continue;
+        }
+        if (is_elsewhere(op)) {
+            ir_block_insert(block, &block->inst_list, op, 0);
+            elsewhere++;
+            continue;
+        }
+        for (i = 0; i < arg_count; i++) {
+            args[i] = operand_of(ir_op_operand_type(op, i), i);
+        }
+        ir_make(place, op, 0, args, arg_count);
+    }
+    nodes[0].type = DXIL_IR_NODE_BLOCK;
+    nodes[0].data.block = block;
+    nodes[1].type = DXIL_IR_NODE_RETURN;
+    written_elsewhere = 0;
+    spirv_write_code(&writer, nodes, 2, &block, 1);
+    spv_OpFunctionEnd(&module);
+    if (written_elsewhere != elsewhere) {
+        printf("spirv_code_test: %u instructions are the caller's, not %u\n", written_elsewhere,
+               elsewhere);
+        failures++;
+    }
+    save(folder, "all_instructions", &writer.lane_variable, 1, main_function);
+}
+
+/* i = 0; do { if (i & 1) {} i++ } while (i < limit), and the limit is a constant, or comes from
+ * memory: only then the passes are counted */
+static void test_loop(const char* folder, int from_memory) {
+    enum { ENTRY, HEADER, BODY, THEN, AFTER, CONTINUE, EXIT, BLOCKS };
+    static ir_syntax_node_t nodes[14];
+    const uint32_t main_function = begin_module();
+    ir_block_t* blocks[BLOCKS];
+    uint32_t interfaces[2];
+    ir_value_t limit = ir_value_u32(8);
+    ir_value_t next;
+    ir_value_t is_odd;
+    ir_value_t goes_on;
+    ir_inst_t* index;
+    ir_inst_t* sum;
+    uint32_t n = 0;
+    uint32_t i;
+
+    blocks[0] = block;
+    for (i = 1; i < BLOCKS; i++) {
+        blocks[i] = ir_block_new(&pool);
+    }
+    if (from_memory) {
+        limit = ir_make_1(place, DXIL_IR_OP_LoadSharedU32, ir_value_u32(0));
+        writer.shared_pointers[1] =
+            spv_TypePointer(&module, SpvStorageClassWorkgroup, writer.type_ids[SPIRV_TYPE_U32]);
+        writer.shared_variables[1] = spv_AddGlobalVariable(
+            &module,
+            spv_TypePointer(&module, SpvStorageClassWorkgroup,
+                            spv_TypeArray(&module, writer.type_ids[SPIRV_TYPE_U32],
+                                          spirv_constant_u32(&writer, 4))),
+            SpvStorageClassWorkgroup, 0);
+        /* By way of something else */
+        limit = ir_make_2(place, DXIL_IR_OP_IAdd32, limit, ir_value_u32(1));
+    }
+    place.block = blocks[HEADER];
+    place.before = &blocks[HEADER]->inst_list;
+    index = ir_block_insert(blocks[HEADER], place.before, DXIL_IR_OP_Phi, 0);
+    index->flags = IR_VALUE_U32;
+    place.block = blocks[BODY];
+    place.before = &blocks[BODY]->inst_list;
+    is_odd =
+        ir_make_2(place, DXIL_IR_OP_INotEqual32,
+                  ir_make_2(place, DXIL_IR_OP_BitwiseAnd32, ir_value_of(index), ir_value_u32(1)),
+                  ir_value_u32(0));
+    is_odd = ir_make_1(place, DXIL_IR_OP_ConditionRef, is_odd);
+    place.block = blocks[AFTER];
+    place.before = &blocks[AFTER]->inst_list;
+    sum = ir_block_insert(blocks[AFTER], place.before, DXIL_IR_OP_Phi, 0);
+    sum->flags = IR_VALUE_U32;
+    ir_inst_add_phi_arg(sum, blocks[BODY], IR_VALUE_U32, 3);
+    ir_inst_add_phi_arg(sum, blocks[THEN], IR_VALUE_INST, (uint64_t)(uintptr_t)index);
+    next = ir_make_2(place, DXIL_IR_OP_IAdd32, ir_value_of(index), ir_value_u32(1));
+    goes_on = ir_make_2(place, DXIL_IR_OP_ULessThan32, next, limit);
+    goes_on = ir_make_1(place, DXIL_IR_OP_ConditionRef, goes_on);
+    ir_inst_add_phi_arg(index, blocks[ENTRY], IR_VALUE_U32, 0);
+    ir_inst_add_phi_arg(index, blocks[CONTINUE], next.value_type, next.value_bits);
+
+    memset(nodes, 0, sizeof(nodes));
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[ENTRY];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[HEADER];
+    nodes[n].type = DXIL_IR_NODE_LOOP;
+    nodes[n].data.loop.body = blocks[BODY];
+    nodes[n].data.loop.continue_block = blocks[CONTINUE];
+    nodes[n++].data.loop.merge = blocks[EXIT];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[BODY];
+    nodes[n].type = DXIL_IR_NODE_IF;
+    nodes[n].data.if_node.cond = is_odd;
+    nodes[n].data.if_node.body = blocks[THEN];
+    nodes[n++].data.if_node.merge = blocks[AFTER];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[THEN];
+    nodes[n].type = DXIL_IR_NODE_END_IF;
+    nodes[n++].data.end_if.merge = blocks[AFTER];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[AFTER];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[CONTINUE];
+    nodes[n].type = DXIL_IR_NODE_REPEAT;
+    nodes[n].data.repeat.cond = goes_on;
+    nodes[n].data.repeat.loop_header = blocks[HEADER];
+    nodes[n++].data.repeat.merge = blocks[EXIT];
+    nodes[n].type = DXIL_IR_NODE_BLOCK;
+    nodes[n++].data.block = blocks[EXIT];
+    nodes[n++].type = DXIL_IR_NODE_RETURN;
+    spirv_write_code(&writer, nodes, n, blocks, BLOCKS);
+    spv_OpFunctionEnd(&module);
+    if ((writer.loop_counter != 0) != from_memory) {
+        printf("spirv_code_test: a loop %s memory has %s counter\n", from_memory ? "on" : "without",
+               from_memory ? "no" : "a");
+        failures++;
+    }
+    if (blocks[HEADER]->block_last_label != blocks[HEADER]->block_definition ||
+        !index->definition || !sum->definition) {
+        printf("spirv_code_test: a block's last label, or a phi's id\n");
+        failures++;
+    }
+    interfaces[0] = writer.lane_variable;
+    interfaces[1] = writer.loop_counter;
+    save(folder, from_memory ? "loop_on_memory" : "loop", interfaces, 1, main_function);
+}
+
+int main(int argc, char** argv) {
+    const char* const folder = argc > 1 ? argv[1] : ".";
+
+    spv_module_init(&module, spv_module_heap_grow, NULL);
+    test_values();
+    test_all(folder);
+    test_loop(folder, 0);
+    test_loop(folder, 1);
+    spv_module_free(&module);
+    ir_inst_pool_free(&pool);
+    if (failures) {
+        printf("spirv_code_test: %d failed\n", failures);
+        return 1;
+    }
+    printf("spirv_code_test: ok\n");
+    return 0;
+}

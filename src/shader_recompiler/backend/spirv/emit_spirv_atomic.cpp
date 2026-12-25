@@ -24,9 +24,7 @@ AtomicScope AtomicArgs(EmitContext& ctx) {
 
 Id SharedAtomicU32(EmitContext& ctx, Id offset, Id value,
                    Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id, Id)) {
-    const Id shift_id{ctx.ConstU32(2U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u32, ctx.shared_memory_u32, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 1, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -35,9 +33,7 @@ Id SharedAtomicU32(EmitContext& ctx, Id offset, Id value,
 
 Id SharedAtomicU32IncDec(EmitContext& ctx, Id offset,
                          Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id)) {
-    const Id shift_id{ctx.ConstU32(2U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u32, ctx.shared_memory_u32, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 1, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -46,9 +42,7 @@ Id SharedAtomicU32IncDec(EmitContext& ctx, Id offset,
 
 Id SharedAtomicU64(EmitContext& ctx, Id offset, Id value,
                    Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id, Id)) {
-    const Id shift_id{ctx.ConstU32(3U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u64, ctx.shared_memory_u64, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 2, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -57,9 +51,7 @@ Id SharedAtomicU64(EmitContext& ctx, Id offset, Id value,
 
 Id SharedAtomicU64IncDec(EmitContext& ctx, Id offset,
                          Id (*atomic_func)(spv_module_t*, Id, Id, Id, Id)) {
-    const Id shift_id{ctx.ConstU32(3U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u64, ctx.shared_memory_u64, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 2, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -67,9 +59,7 @@ Id SharedAtomicU64IncDec(EmitContext& ctx, Id offset,
 }
 
 Id SharedAtomicU32CmpSwap(EmitContext& ctx, Id offset, Id value, Id cmp_value) {
-    const Id shift_id{ctx.ConstU32(2U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u32, ctx.shared_memory_u32, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 1, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -78,9 +68,7 @@ Id SharedAtomicU32CmpSwap(EmitContext& ctx, Id offset, Id value, Id cmp_value) {
 }
 
 Id SharedAtomicU64CmpSwap(EmitContext& ctx, Id offset, Id value, Id cmp_value) {
-    const Id shift_id{ctx.ConstU32(3U)};
-    const Id index{spv_OpShiftRightLogical(&ctx.m, ctx.U32[1], offset, shift_id)};
-    const Id pointer{ctx.EmitSharedMemoryAccess(ctx.shared_u64, ctx.shared_memory_u64, index)};
+    const Id pointer{spirv_shared_pointer(&ctx, 2, offset)};
     const AtomicScope atomic_args = AtomicArgs(ctx);
     const Id scope = atomic_args.scope;
     const Id semantics = atomic_args.semantics;
@@ -249,11 +237,11 @@ Id AtomicF32MinMaxFallback(EmitContext& ctx, Id value, NegFn&& emit_neg, NonNegF
     spv_OpSelectionMerge(&ctx.m, merge_label, u32(SpvSelectionControlMaskNone));
     spv_OpBranchConditional(&ctx.m, sign_bit_set, neg_label, non_neg_label);
     ctx.AddLabel(neg_label);
-    const Id neg_result = EmitBitCastF32U32(ctx, emit_neg(u32_value));
+    const Id neg_result = spv_OpBitcast(&ctx.m, ctx.F32[1], emit_neg(u32_value));
     const Id neg_end = ctx.last_label;
     spv_OpBranch(&ctx.m, merge_label);
     ctx.AddLabel(non_neg_label);
-    const Id non_neg_result = EmitBitCastF32U32(ctx, emit_non_neg(u32_value));
+    const Id non_neg_result = spv_OpBitcast(&ctx.m, ctx.F32[1], emit_non_neg(u32_value));
     const Id non_neg_end = ctx.last_label;
     spv_OpBranch(&ctx.m, merge_label);
     ctx.AddLabel(merge_label);

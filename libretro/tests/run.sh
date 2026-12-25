@@ -148,6 +148,19 @@ for san in address,undefined thread; do
         libretro/tests/spv_module_test.c src/shader_recompiler/backend/spirv/spv_module.c \
         -o "$OUT/$name"
     "$OUT/$name" "$OUT"
+    # The recompiler's instructions as SPIR-V, run by an interpreter, and whole programs of them
+    # for spirv-val
+    name=spirv_code_test-$(echo $san | tr , -)
+    build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -fno-omit-frame-pointer \
+        -fsanitize=$san -Isrc -isystem $L/include -isystem externals/spirv-headers/include \
+        libretro/tests/spirv_code_test.c src/shader_recompiler/backend/spirv/spirv_code.c \
+        src/shader_recompiler/backend/spirv/spirv_inst.c \
+        src/shader_recompiler/backend/spirv/spirv_types.c \
+        src/shader_recompiler/backend/spirv/spv_module.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \
+        src/shader_recompiler/ir/ir_names.c src/common/enum_names.c $L/compat/compat_strl.c \
+        -o "$OUT/$name" -lm
+    "$OUT/$name" "$OUT"
     # DXIL: the bitstream writer and the container, its layout and its digest
     name=dxil_container_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

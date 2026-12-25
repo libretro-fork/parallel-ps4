@@ -28,6 +28,7 @@ struct ir_block {
     uint32_t post_order_index;
     uint32_t visit_mark;             /* the last walk that was here (ir_inst_pool_new_mark) */
     uint32_t block_definition;       /* a backend's name for it */
+    uint32_t block_last_label;       /* that of the last block it became there */
     ir_block_t* immediate_dominator; /* ir_dominators */
     ir_value_t branch_cond;          /* what the branch at its end asks, until the blocks are
                                         joined up as ifs and loops (gcn_syntax.h) */

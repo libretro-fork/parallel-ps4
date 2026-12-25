@@ -58,10 +58,16 @@ static constexpr u32 NumVertices(AmdGpu::PrimitiveType type) {
 
 EmitContext::EmitContext(spv_module_t& module, const Profile& profile_,
                          const RuntimeInfo& runtime_info_, Info& info_, Bindings& binding_)
-    : m{module}, info{info_}, runtime_info{runtime_info_}, profile{profile_},
+    : spirv_writer_t{}, m{module}, info{info_}, runtime_info{runtime_info_}, profile{profile_},
       hw_stage{info.hw_stage}, sw_stage{info.sw_stage}, binding{binding_} {
-    // A shader has a few dozen blocks; the table grows for more
-    u64_map_init(&first_to_last_label_map, sizeof(Id), 64);
+    spv = &module;
+    // Pre-rasterization stages keep each step, so position math stays the same across pipelines
+    is_contracted =
+        profile.fast_shader_math && (sw_stage == SwStage::Fragment || sw_stage == SwStage::Compute);
+    has_broken_clamp = profile.has_broken_spirv_clamp;
+    has_three_operand = profile.supports_trinary_minmax;
+    has_clock = profile.supports_shader_subgroup_clock;
+    is_hull = sw_stage == SwStage::TessellationControl;
     ASSERT_MSG(spv_module_reset(&m, 4096), "SPIR-V module: out of memory");
     if (info.uses_dma || StoresPositions()) {
         spv_SetMemoryModel(&m, u32(SpvAddressingModelPhysicalStorageBuffer64),
@@ -82,78 +88,27 @@ EmitContext::EmitContext(spv_module_t& module, const Profile& profile_,
     DefineFunctions();
 }
 
-EmitContext::~EmitContext() {
-    u64_map_free(&first_to_last_label_map);
-}
-
-Id EmitContext::Def(const IR::Value& value) {
-    if (!value.IsImmediate()) {
-        return value.Inst()->Definition<Id>();
-    }
-    switch (value.Type()) {
-    case IR::Type::Void:
-        return Id{};
-    case IR::Type::U1:
-        return value.U1() ? true_value : false_value;
-    case IR::Type::U32:
-        return ConstU32(value.U32());
-    case IR::Type::U64:
-        return spv_Constant64(&m, U64, u64(value.U64()));
-    case IR::Type::F32:
-        return ConstF32(value.F32());
-    case IR::Type::F64:
-        return spv_ConstantF64(&m, F64[1], f64(value.F64()));
-    case IR::Type::StringLiteral:
-        return spv_String(&m, value.StringLiteral());
-    default:
-        UNREACHABLE_MSG("Immediate type %s", Shader::IR::NameOf(value.Type()).c_str());
-    }
-}
-
 void EmitContext::DefineArithmeticTypes() {
-    void_id = spv_Name(&m, spv_TypeVoid(&m), "void_id");
-    U1[1] = spv_Name(&m, spv_TypeBool(&m), "bool_id");
-    U8 = spv_Name(&m, spv_TypeUInt(&m, 8), "u8_id");
-    S8 = spv_Name(&m, spv_TypeSInt(&m, 8), "i8_id");
-    U16 = spv_Name(&m, spv_TypeUInt(&m, 16), "u16_id");
-    S16 = spv_Name(&m, spv_TypeSInt(&m, 16), "i16_id");
-    if (info.uses_fp16) {
-        F16[1] = spv_Name(&m, spv_TypeFloat(&m, 16), "f16_id");
-    }
-    if (info.uses_fp64) {
-        F64[1] = spv_Name(&m, spv_TypeFloat(&m, 64), "f64_id");
-    }
-    F32[1] = spv_Name(&m, spv_TypeFloat(&m, 32), "f32_id");
-    S32[1] = spv_Name(&m, spv_TypeSInt(&m, 32), "i32_id");
-    U32[1] = spv_Name(&m, spv_TypeUInt(&m, 32), "u32_id");
-    U64 = spv_Name(&m, spv_TypeUInt(&m, 64), "u64_id");
-
+    spirv_define_types(this, info.uses_fp16, info.uses_fp64);
+    void_id = type_ids[SPIRV_TYPE_VOID];
+    U1[1] = type_ids[SPIRV_TYPE_U1];
+    U8 = type_ids[SPIRV_TYPE_U8];
+    U16 = type_ids[SPIRV_TYPE_U16];
+    U64 = type_ids[SPIRV_TYPE_U64];
+    F32[1] = type_ids[SPIRV_TYPE_F32];
+    F64[1] = type_ids[SPIRV_TYPE_F64];
+    S32[1] = type_ids[SPIRV_TYPE_S32];
+    U32[1] = type_ids[SPIRV_TYPE_U32];
     for (u32 i = 2; i <= 4; i++) {
-        if (info.uses_fp16) {
-            F16[i] = NameFmt(&m, spv_TypeVector(&m, F16[1], u32(i)), "f16vec%u_id", i);
-        }
-        if (info.uses_fp64) {
-            F64[i] = NameFmt(&m, spv_TypeVector(&m, F64[1], u32(i)), "f64vec%u_id", i);
-        }
-        F32[i] = NameFmt(&m, spv_TypeVector(&m, F32[1], u32(i)), "f32vec%u_id", i);
-        S32[i] = NameFmt(&m, spv_TypeVector(&m, S32[1], u32(i)), "i32vec%u_id", i);
-        U32[i] = NameFmt(&m, spv_TypeVector(&m, U32[1], u32(i)), "u32vec%u_id", i);
-        U1[i] = NameFmt(&m, spv_TypeVector(&m, U1[1], u32(i)), "bvec%u_id", i);
+        F32[i] = type_ids[SPIRV_TYPE_F32X2 + i - 2];
+        S32[i] = type_ids[SPIRV_TYPE_S32X2 + i - 2];
+        U32[i] = type_ids[SPIRV_TYPE_U32X2 + i - 2];
     }
-
-    true_value = spv_ConstantTrue(&m, U1[1]);
-    false_value = spv_ConstantFalse(&m, U1[1]);
-    u8_one_value = spv_Constant32(&m, U8, u32(1U));
-    u8_zero_value = spv_Constant32(&m, U8, u32(0U));
-    u16_zero_value = spv_Constant32(&m, U16, u32(0U));
     u32_one_value = ConstU32(1U);
-    u32_zero_value = ConstU32(0U);
-    f32_one_value = ConstF32(1.f);
-    f32_zero_value = ConstF32(0.f);
-    u64_one_value = spv_Constant64(&m, U64, u64(1ULL));
-    u64_zero_value = spv_Constant64(&m, U64, u64(0ULL));
-
-    pi_x2 = ConstF32(2.0f * 3.14159265358979323846f);
+    u32_zero_value = zero_u32_id;
+    f32_one_value = one_f32_id;
+    f32_zero_value = zero_f32_id;
+    u64_zero_value = spv_Constant64(&m, U64, 0);
 
     input_f32 = spv_Name(&m, spv_TypePointer(&m, u32(SpvStorageClassInput), F32[1]), "input_f32");
     input_u32 = spv_Name(&m, spv_TypePointer(&m, u32(SpvStorageClassInput), U32[1]), "input_u32");
@@ -166,16 +121,6 @@ void EmitContext::DefineArithmeticTypes() {
     output_s32 =
         spv_Name(&m, spv_TypePointer(&m, u32(SpvStorageClassOutput), S32[1]), "output_s32");
 
-    full_result_i32x2 =
-        spv_Name(&m, spv_TypeStruct(&m, Words<2>{{S32[1], S32[1]}}.v, 2), "full_result_i32x2");
-    full_result_u32x2 =
-        spv_Name(&m, spv_TypeStruct(&m, Words<2>{{U32[1], U32[1]}}.v, 2), "full_result_u32x2");
-    frexp_result_f32 =
-        spv_Name(&m, spv_TypeStruct(&m, Words<2>{{F32[1], S32[1]}}.v, 2), "frexp_result_f32");
-    if (info.uses_fp64) {
-        frexp_result_f64 =
-            spv_Name(&m, spv_TypeStruct(&m, Words<2>{{F64[1], S32[1]}}.v, 2), "frexp_result_f64");
-    }
     if (info.uses_dma) {
         physical_pointer_type_u32 =
             spv_TypePointer(&m, u32(SpvStorageClassPhysicalStorageBuffer), U32[1]);
@@ -326,11 +271,11 @@ void EmitContext::DefineWorkgroupIndex() {
 
 void EmitContext::DefineInputs() {
     if (info.uses_lane_id) {
-        subgroup_local_invocation_id =
+        lane_variable =
             DefineVariable(U32[1], SpvBuiltInSubgroupLocalInvocationId, SpvStorageClassInput);
         // Flat is for fragment inputs only (VUID-StandaloneSpirv-Flat-06202)
         if (hw_stage == HwStage::Fragment) {
-            spv_Decorate0(&m, subgroup_local_invocation_id, u32(SpvDecorationFlat));
+            spv_Decorate0(&m, lane_variable, u32(SpvDecorationFlat));
         }
     }
     if (info.loads.GetAny(IR::Attribute::SubgroupLtMask)) {
@@ -1110,62 +1055,42 @@ void EmitContext::DefineImagesAndSamplers() {
 }
 
 void EmitContext::DefineSharedMemory() {
-    const int num_types = static_cast<int>(Common::PopCount(static_cast<u32>(info.shared_types)));
-    if (num_types == 0) {
+    if (info.shared_types == IR::Type::Void) {
         return;
     }
     ASSERT(info.hw_stage == HwStage::Compute);
-    const u32 shared_memory_size =
-        runtime_info.hw.cs.shared_memory_size + info.shared_memory_scratch_size;
-
-    DefineSharedMemoryType(IR::Type::U16, U16, 2u, "shared_mem_u16", shared_memory_size, num_types,
-                           &shared_memory_u16, &shared_u16, &shared_memory_u16_type);
-    DefineSharedMemoryType(IR::Type::U32, U32[1], 4u, "shared_mem_u32", shared_memory_size,
-                           num_types, &shared_memory_u32, &shared_u32, &shared_memory_u32_type);
-    DefineSharedMemoryType(IR::Type::U64, U64, 8u, "shared_mem_u64", shared_memory_size, num_types,
-                           &shared_memory_u64, &shared_u64, &shared_memory_u64_type);
+    is_shared_aliased = Common::PopCount(static_cast<u32>(info.shared_types)) > 1;
+    const u32 size = runtime_info.hw.cs.shared_memory_size + info.shared_memory_scratch_size;
+    DefineSharedMemoryOf(0, IR::Type::U16, U16, "shared_mem_u16", size);
+    DefineSharedMemoryOf(1, IR::Type::U32, U32[1], "shared_mem_u32", size);
+    DefineSharedMemoryOf(2, IR::Type::U64, U64, "shared_mem_u64", size);
 }
 
-void EmitContext::DefineSharedMemoryType(IR::Type type, Id element_type, u32 element_size,
-                                         const char* name, u32 shared_memory_size, int num_types,
-                                         Id* out_variable, Id* out_element_pointer,
-                                         Id* out_pointer) {
+void EmitContext::DefineSharedMemoryOf(u32 width, IR::Type type, Id element_type, const char* name,
+                                       u32 shared_memory_size) {
     if (False(info.shared_types & type)) {
-        // Skip unused shared memory types.
-        *out_variable = Id{};
-        *out_element_pointer = Id{};
-        *out_pointer = Id{};
         return;
     }
-
-    const u32 num_elements{Common::DivCeil(shared_memory_size, element_size)};
-    const Id array_type{spv_TypeArray(&m, element_type, ConstU32(num_elements))};
-
-    const unsigned int mem_type = [&] {
-        if (num_types > 1) {
-            const Id struct_type{spv_TypeStruct1(&m, array_type)};
-            spv_Decorate0(&m, struct_type, u32(SpvDecorationBlock));
-            spv_MemberDecorate1(&m, struct_type, 0u, u32(SpvDecorationOffset), 0u);
-            return struct_type;
-        } else {
-            return array_type;
-        }
-    }();
-
-    const Id pointer = spv_TypePointer(&m, u32(SpvStorageClassWorkgroup), mem_type);
-    const Id element_pointer = spv_TypePointer(&m, u32(SpvStorageClassWorkgroup), element_type);
-    const Id variable = spv_AddGlobalVariable(&m, pointer, u32(SpvStorageClassWorkgroup), 0);
+    const u32 element_size = 2U << width;
+    const Id array_type{spv_TypeArray(&m, element_type,
+                                      ConstU32(Common::DivCeil(shared_memory_size, element_size)))};
+    Id memory_type = array_type;
+    if (is_shared_aliased) {
+        memory_type = spv_TypeStruct1(&m, array_type);
+        spv_Decorate0(&m, memory_type, u32(SpvDecorationBlock));
+        spv_MemberDecorate1(&m, memory_type, 0u, u32(SpvDecorationOffset), 0u);
+        spv_Decorate1(&m, array_type, u32(SpvDecorationArrayStride), element_size);
+    }
+    const Id variable =
+        spv_AddGlobalVariable(&m, spv_TypePointer(&m, u32(SpvStorageClassWorkgroup), memory_type),
+                              u32(SpvStorageClassWorkgroup), 0);
     spv_Name(&m, variable, name);
     interfaces.push_back(variable);
-
-    if (num_types > 1) {
-        spv_Decorate1(&m, array_type, u32(SpvDecorationArrayStride), u32(element_size));
+    if (is_shared_aliased) {
         spv_Decorate0(&m, variable, u32(SpvDecorationAliased));
     }
-
-    *out_variable = variable;
-    *out_element_pointer = element_pointer;
-    *out_pointer = pointer;
+    shared_variables[width] = variable;
+    shared_pointers[width] = spv_TypePointer(&m, u32(SpvStorageClassWorkgroup), element_type);
 }
 
 Id EmitContext::DefineFloat32ToUfloatM5(u32 mantissa_bits, const char* name) {
@@ -1400,12 +1325,12 @@ Id EmitContext::DefineReadConst(bool dynamic) {
 
 void EmitContext::DefineFunctions() {
     if (info.uses_pack_10_11_11) {
-        f32_to_uf11 = DefineFloat32ToUfloatM5(6, "f32_to_uf11");
-        f32_to_uf10 = DefineFloat32ToUfloatM5(5, "f32_to_uf10");
+        pack_uf11_function = DefineFloat32ToUfloatM5(6, "f32_to_uf11");
+        pack_uf10_function = DefineFloat32ToUfloatM5(5, "f32_to_uf10");
     }
     if (info.uses_unpack_10_11_11) {
-        uf11_to_f32 = DefineUfloatM5ToFloat32(6, "uf11_to_f32");
-        uf10_to_f32 = DefineUfloatM5ToFloat32(5, "uf10_to_f32");
+        unpack_uf11_function = DefineUfloatM5ToFloat32(6, "uf11_to_f32");
+        unpack_uf10_function = DefineUfloatM5ToFloat32(5, "uf10_to_f32");
     }
     if (info.uses_dma) {
         get_bda_pointer = DefineGetBdaPointer();

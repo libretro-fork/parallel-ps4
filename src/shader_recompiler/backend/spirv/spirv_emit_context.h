@@ -7,8 +7,7 @@
 #include "common/concepts.h"
 #include "common/small_vector.h"
 #include "common/string_util.h"
-#include "common/u64_map.h"
-#include "shader_recompiler/backend/spirv/spv_ops.h"
+#include "shader_recompiler/backend/spirv/spirv_writer.h"
 
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/info.h"
@@ -64,17 +63,19 @@ struct VectorIds {
     Id ids[4];
 };
 
-class EmitContext final {
+/// What the C code writes with (spirv_writer.h), and the shader's buffers, images and attributes
+class EmitContext final : public spirv_writer_t {
 public:
     spv_module_t& m; ///< The module written (spv_module.h), the caller's and reused: first
 
     explicit EmitContext(spv_module_t& module, const Profile& profile,
                          const RuntimeInfo& runtime_info, Info& info, Bindings& binding);
-    ~EmitContext();
     EmitContext(const EmitContext&) = delete;
     EmitContext& operator=(const EmitContext&) = delete;
 
-    Id Def(const IR::Value& value);
+    Id Def(const IR::Value& value) {
+        return spirv_value(this, static_cast<u32>(value.Kind()), value.Bits());
+    }
 
     void DefineBufferProperties();
     void DefineAmdPerVertexAttribs();
@@ -167,13 +168,12 @@ public:
     }
 
     inline Id AddLabel() {
-        last_label = spv_AddLabel0(&m);
-        return last_label;
+        return AddLabel(spv_OpLabel(&m));
     }
 
     inline Id AddLabel(Id label) {
-        last_label = spv_AddLabel(&m, label);
-        return last_label;
+        spirv_begin_block(this, label);
+        return label;
     }
 
     template <typename Fallback>
@@ -205,14 +205,6 @@ public:
         return final_result;
     }
 
-    Id EmitSharedMemoryAccess(const Id result_type, const Id shared_mem, const Id index) {
-        if (Common::PopCount(static_cast<u32>(info.shared_types)) > 1) {
-            return spv_OpAccessChain2(&m, result_type, shared_mem, u32_zero_value, index);
-        }
-        // Workgroup layout struct omitted.
-        return spv_OpAccessChain1(&m, result_type, shared_mem, index);
-    }
-
     Id EmitFlatbufferLoad(Id flatbuf_offset) {
         const BufferDefinition& flatbuf_buffer{buffers[flatbuf_index]};
         ASSERT(flatbuf_buffer.binding >= 0 && flatbuf_buffer.buffer_type == BufferType::Flatbuf);
@@ -234,43 +226,21 @@ public:
     HwStage hw_stage;
     SwStage sw_stage{};
 
-    Id last_label{};
-
     Id void_id{};
     Id U8{};
-    Id S8{};
     Id U16{};
-    Id S16{};
     Id U64{};
-    VectorIds F16{};
     VectorIds F32{};
     VectorIds F64{};
     VectorIds S32{};
     VectorIds U32{};
     VectorIds U1{};
 
-    Id full_result_i32x2;
-    Id full_result_u32x2;
-    Id frexp_result_f32;
-    Id frexp_result_f64;
-
-    Id pi_x2;
-
-    Id true_value{};
-    Id false_value{};
-    Id u8_one_value{};
-    Id u8_zero_value{};
-    Id u16_zero_value{};
     Id u32_one_value{};
     Id u32_zero_value{};
     Id f32_one_value{};
     Id f32_zero_value{};
-    Id u64_one_value{};
     Id u64_zero_value{};
-
-    Id shared_u16{};
-    Id shared_u32{};
-    Id shared_u64{};
 
     Id input_u32{};
     Id input_f32{};
@@ -317,19 +287,10 @@ public:
     Id local_invocation_id{};
     Id local_invocation_index{};
     Id invocation_id{};
-    Id subgroup_local_invocation_id{};
     Id subgroup_lt_mask{};
     Id image_u32{};
     Id image_s32{};
     Id image_f32{};
-
-    Id shared_memory_u16{};
-    Id shared_memory_u32{};
-    Id shared_memory_u64{};
-
-    Id shared_memory_u16_type{};
-    Id shared_memory_u32_type{};
-    Id shared_memory_u64_type{};
 
     Id bary_coord{};
     Id bary_coord_smooth{};
@@ -399,8 +360,6 @@ public:
     Common::SmallVector<BufferDefinition, 16> buffers;
     Common::SmallVector<TextureDefinition, 8> images;
     Common::SmallVector<Id, 4> samplers;
-    /// The label a block ends in, by the label it starts with: Id values
-    u64_map_t first_to_last_label_map{};
 
     size_t flatbuf_index{};
     size_t bda_pagetable_index{};
@@ -428,11 +387,6 @@ public:
     SpirvAttribute output_params[IR::NumParams]{};
     SpirvAttribute frag_outputs[IR::NumRenderTargets]{};
 
-    Id uf11_to_f32{};
-    Id f32_to_uf11{};
-    Id uf10_to_f32{};
-    Id f32_to_uf10{};
-
     Id get_bda_pointer{};
 
     Id read_const{};
@@ -456,11 +410,9 @@ private:
     BufferSpv DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
                            BufferType buffer_type, Id data_type);
 
-    /// The shared memory variable of elements of @type, and its pointer types: none when the
-    /// shader uses no shared memory of that type
-    void DefineSharedMemoryType(IR::Type type, Id element_type, u32 element_size, const char* name,
-                                u32 shared_memory_size, int num_types, Id* out_variable,
-                                Id* out_element_pointer, Id* out_pointer);
+    /// Shared memory as words of 2 << @width bytes, none when the shader does not use it as such
+    void DefineSharedMemoryOf(u32 width, IR::Type type, Id element_type, const char* name,
+                              u32 shared_memory_size);
     Id DefineFloat32ToUfloatM5(u32 mantissa_bits, const char* name);
     Id DefineUfloatM5ToFloat32(u32 mantissa_bits, const char* name);
 

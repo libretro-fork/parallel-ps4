@@ -139,7 +139,6 @@ static uint32_t inst_usage(const ir_inst_t* inst, ir_usage_t* usage) {
         return IR_USES_SHUFFLE;
     case DXIL_IR_OP_ReadLane:
     case DXIL_IR_OP_ReadFirstLane:
-    case DXIL_IR_OP_WriteLane:
         return IR_USES_BALLOT;
     case DXIL_IR_OP_DataAppend:
     case DXIL_IR_OP_DataConsume:
@@ -148,6 +147,7 @@ static uint32_t inst_usage(const ir_inst_t* inst, ir_usage_t* usage) {
     case DXIL_IR_OP_BallotFindLsb:
         return IR_USES_BALLOT | IR_USES_LANE_ID;
     case DXIL_IR_OP_LaneId:
+    case DXIL_IR_OP_WriteLane:
         return IR_USES_LANE_ID;
     case DXIL_IR_OP_Discard:
     case DXIL_IR_OP_DiscardCond:

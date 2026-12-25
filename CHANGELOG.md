@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first half of the SPIR-V backend is C89: the types and constants (`spirv_types.c`), the way through a shader's blocks, loops and phis (`spirv_code.c`), and every instruction that needs only its operands (`spirv_inst.c`), most of them one line of a table. Eleven C++ files with some 320 functions are gone. What goes to buffers, images, attributes and atomics is still C++. 1,500 made-up shaders in 18 setups, and each instruction by itself in six, come out byte for byte as before but for what is below; a new test runs what is written in a small interpreter and has `spirv-val` look at every instruction. Not run with a game yet.
+  - Vulkan: a shader that writes one lane of a vector register (`V_WRITELANE_B32`) and later uses the register as such got 0 in all lanes.
+  - Vulkan: `S_BITSET0_B64` and `S_BITSET1_B64` were SPIR-V that Vulkan does not allow.
+  - On AMD drivers with the instructions for the least, middle and greatest of three, the shader did not name the extension they are from.
+  - `R10G10B10A2` numbers are no longer made floats of the same bits and whole numbers again between two steps, and types nothing uses are not in every shader any more.
+  - Three hash tables for each shader are marks and a number in what is there already.
+  Shaders kept from earlier versions are made again once.
 - The shader translator is C89 to the end: what is in the registers as a shader of each stage begins, the fetch shader and the way through the code (`gcn_program.c`). `translate.cpp`, `translate.h`, `ir_emitter.h` and `condition.h` are gone; what looks into the game's memory and the settings for it is in `recompiler.cpp`. 1,500 made-up shaders in 19 setups come out as before but for the first point below, and 20,000 random starts are run next to a plain console. Not run with a game yet.
   - Direct3D 12: the vertex shader of an indirect draw no longer asks for the buffer with the draw's first vertex and instance if it does not read it. All of them did.
   - What a draw's fetch shader does is lent to those that compile for it, where each made a copy, and is parsed to where it is kept.

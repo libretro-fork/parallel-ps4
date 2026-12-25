@@ -45,7 +45,8 @@ enum ir_value_type {
     IR_VALUE_U32X4 = 1 << 16,
     IR_VALUE_F32X2 = 1 << 20,
     IR_VALUE_F32X3 = 1 << 21,
-    IR_VALUE_F32X4 = 1 << 22
+    IR_VALUE_F32X4 = 1 << 22,
+    IR_VALUE_STRING = 1 << 26 /* its address */
 };
 
 /* Which register a phi stands for (ir_inst_t's reg_tag[0]): IR::RegType's numbers. Those before

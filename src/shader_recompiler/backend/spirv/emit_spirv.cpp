@@ -12,7 +12,6 @@
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/backend/spirv/spv_positions.h"
-#include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/runtime_info.h"
 
@@ -123,232 +122,70 @@ void InvokeOpcode(EmitContext& ctx, IR::Inst* inst) {
     }
 }
 
-void EmitInst(EmitContext& ctx, IR::Inst* inst) {
+/// The instructions on the shader's buffers, images, attributes and shared memory; all others are
+/// spirv_write_inst's
+// clang-format off
+#define EMITTED_HERE(X) \
+    X(ReadConst) X(ReadConstBuffer) X(SharedAtomicIAdd32) X(SharedAtomicIAdd64) \
+    X(SharedAtomicISub32) X(SharedAtomicISub64) X(SharedAtomicSMin32) X(SharedAtomicSMin64) \
+    X(SharedAtomicUMin32) X(SharedAtomicUMin64) X(SharedAtomicSMax32) X(SharedAtomicSMax64) \
+    X(SharedAtomicUMax32) X(SharedAtomicUMax64) X(SharedAtomicInc32) X(SharedAtomicInc64) \
+    X(SharedAtomicDec32) X(SharedAtomicDec64) X(SharedAtomicAnd32) X(SharedAtomicAnd64) \
+    X(SharedAtomicOr32) X(SharedAtomicOr64) X(SharedAtomicXor32) X(SharedAtomicXor64) \
+    X(SharedAtomicCmpSwap32) X(SharedAtomicCmpSwap64) X(GetUserData) X(GetScalarRegister) \
+    X(SetScalarRegister) X(GetVectorRegister) X(SetVectorRegister) X(GetVirtualRegister) \
+    X(SetVirtualRegister) X(GetGotoVariable) X(SetGotoVariable) X(GetAttribute) X(GetAttributeU1) \
+    X(GetAttributeU32) X(SetAttribute) X(GetPatch) X(SetPatch) X(GetTessGenericAttribute) \
+    X(SetTcsGenericAttribute) X(ReadTcsGenericOuputAttribute) X(LoadBufferU8) X(LoadBufferU16) \
+    X(LoadBufferU32) X(LoadBufferU32x2) X(LoadBufferU32x3) X(LoadBufferU32x4) X(LoadBufferU64) \
+    X(LoadBufferF32) X(LoadBufferF32x2) X(LoadBufferF32x3) X(LoadBufferF32x4) \
+    X(LoadBufferFormatF32) X(StoreBufferU8) X(StoreBufferU16) X(StoreBufferU32) \
+    X(StoreBufferU32x2) X(StoreBufferU32x3) X(StoreBufferU32x4) X(StoreBufferU64) \
+    X(StoreBufferF32) X(StoreBufferF32x2) X(StoreBufferF32x3) X(StoreBufferF32x4) \
+    X(StoreBufferFormatF32) X(BufferAtomicIAdd32) X(BufferAtomicIAdd64) X(BufferAtomicISub32) \
+    X(BufferAtomicSMin32) X(BufferAtomicSMin64) X(BufferAtomicUMin32) X(BufferAtomicUMin64) \
+    X(BufferAtomicFMin32) X(BufferAtomicSMax32) X(BufferAtomicSMax64) X(BufferAtomicUMax32) \
+    X(BufferAtomicUMax64) X(BufferAtomicFMax32) X(BufferAtomicInc32) X(BufferAtomicDec32) \
+    X(BufferAtomicAnd32) X(BufferAtomicOr32) X(BufferAtomicXor32) X(BufferAtomicSwap32) \
+    X(BufferAtomicCmpSwap32) X(BufferAtomicFCmpSwap32) X(ImageHandle) X(ImageSampleRaw) \
+    X(ImageSampleImplicitLod) X(ImageSampleExplicitLod) X(ImageSampleDrefImplicitLod) \
+    X(ImageSampleDrefExplicitLod) X(ImageGather) X(ImageGatherDref) X(ImageQueryDimensions) \
+    X(ImageQueryLod) X(ImageGradient) X(ImageRead) X(ImageWrite) X(ImageAtomicIAdd32) \
+    X(ImageAtomicSMin32) X(ImageAtomicUMin32) X(ImageAtomicSMax32) X(ImageAtomicUMax32) \
+    X(ImageAtomicFMax32) X(ImageAtomicFMin32) X(ImageAtomicInc32) X(ImageAtomicDec32) \
+    X(ImageAtomicAnd32) X(ImageAtomicOr32) X(ImageAtomicXor32) X(ImageAtomicExchange32) \
+    X(ImageAtomicCmpSwap32) X(CubeFaceIndex) X(CubeFaceCoordS) X(CubeFaceCoordT) \
+    X(CubeFaceMajorAxis) X(DataAppend) X(DataConsume) X(Prologue) X(Epilogue)
+// clang-format on
+
+/// spirv_writer_t's write_other
+void EmitInst(spirv_writer_t* writer, ir_inst_t* c_inst) {
+    EmitContext& ctx = *static_cast<EmitContext*>(writer);
+    IR::Inst* const inst = reinterpret_cast<IR::Inst*>(c_inst);
     switch (inst->GetOpcode()) {
-#define OPCODE(name, result_type, ...)                                                             \
+#define X(name)                                                                                    \
     case IR::Opcode::name:                                                                         \
         return InvokeOpcode<decltype(&Emit##name), &Emit##name, IR::NumArgsOf(IR::Opcode::name)>(  \
             ctx, inst);
-#include "shader_recompiler/ir/opcodes.inc"
-#undef OPCODE
+        EMITTED_HERE(X)
+#undef X
+    default:
+        break;
     }
     UNREACHABLE_MSG("Invalid opcode %s", Shader::IR::NameOf(inst->GetOpcode()));
-}
-
-Id TypeId(const EmitContext& ctx, IR::Type type) {
-    switch (type) {
-    case IR::Type::U1:
-        return ctx.U1[1];
-    case IR::Type::U8:
-        return ctx.U8;
-    case IR::Type::U16:
-        return ctx.U16;
-    case IR::Type::U32:
-        return ctx.U32[1];
-    case IR::Type::U32x2:
-        return ctx.U32[2];
-    case IR::Type::U32x3:
-        return ctx.U32[3];
-    case IR::Type::U32x4:
-        return ctx.U32[4];
-    case IR::Type::F32:
-        return ctx.F32[1];
-    case IR::Type::F32x2:
-        return ctx.F32[2];
-    case IR::Type::F32x3:
-        return ctx.F32[3];
-    case IR::Type::F32x4:
-        return ctx.F32[4];
-    case IR::Type::U64:
-        return ctx.U64;
-    case IR::Type::F64:
-        return ctx.F64[1];
-    default:
-        UNREACHABLE_MSG("Phi node type %s", Shader::IR::NameOf(type).c_str());
-    }
-}
-
-// The most loop passes one run of a shader may make, over all the loops it is counted in. A game's
-// loop often ends on a value read from memory; fed stale data it can go round billions of times,
-// which ends in a GPU timeout and a lost device. Real content stays far below this, so cutting the
-// loops short spoils one frame at worst instead of ending the session.
-static constexpr u32 LoopPassBudget = 1U << 18;
-
-// What a shader reads from memory, or what the command buffer gave it
-static bool ReadsMemory(IR::Opcode op) {
-    using IR::Opcode;
-    const u32 o = static_cast<u32>(op);
-    const auto in = [o](Opcode first, Opcode last) {
-        return o >= static_cast<u32>(first) && o <= static_cast<u32>(last);
-    };
-    return op == Opcode::ReadConst || op == Opcode::ReadConstBuffer || op == Opcode::GetUserData ||
-           op == Opcode::GetAttribute || op == Opcode::GetTessGenericAttribute ||
-           op == Opcode::ReadTcsGenericOuputAttribute || op == Opcode::DataAppend ||
-           op == Opcode::DataConsume || in(Opcode::LoadSharedU16, Opcode::SharedAtomicCmpSwap64) ||
-           in(Opcode::LoadBufferU8, Opcode::LoadBufferFormatF32) ||
-           in(Opcode::BufferAtomicIAdd32, Opcode::BufferAtomicFCmpSwap32) ||
-           in(Opcode::ImageSampleRaw, Opcode::ImageAtomicCmpSwap32);
-}
-
-// Whether a loop's exit depends on something read from memory, which stale data can make go
-// round for ever. A loop that only counts, like a blur's fixed number of taps, is left as it is:
-// the budget's counter and extra exit would keep the driver from unrolling it.
-static bool ExitReadsMemory(const IR::U1& cond, u64_map_t& visited,
-                            Common::SmallVector<const IR::Inst*, 64>& stack) {
-    if (cond.IsImmediate()) {
-        return false;
-    }
-    u64_map_clear(&visited);
-    stack.clear();
-    stack.push_back(cond.Inst());
-    (void)u64_map_insert(&visited, reinterpret_cast<u64>(cond.Inst()), nullptr);
-    while (!stack.empty()) {
-        const IR::Inst* inst = stack.back();
-        stack.pop_back();
-        if (ReadsMemory(inst->GetOpcode())) {
-            return true;
-        }
-        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
-            const IR::Inst* arg_inst = inst->Arg(arg).TryInst();
-            bool inserted = false;
-            if (arg_inst != nullptr) {
-                (void)u64_map_insert(&visited, reinterpret_cast<u64>(arg_inst), &inserted);
-                if (inserted) {
-                    stack.push_back(arg_inst);
-                }
-            }
-        }
-    }
-    return false;
-}
-
-void Traverse(EmitContext& ctx, const IR::Program& program) {
-    // The loops that get the budget, by their merge block
-    u64_map_t budgeted;
-    u64_map_init(&budgeted, sizeof(u8), 8);
-    {
-        u64_map_t visited;
-        u64_map_init(&visited, sizeof(u8), 64);
-        Common::SmallVector<const IR::Inst*, 64> stack;
-        for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
-            const IR::Block* merge = nullptr;
-            const IR::U1* cond = nullptr;
-            if (node.type == IR::AbstractSyntaxNode::Type::Repeat) {
-                merge = node.data.repeat.merge;
-                cond = &node.data.repeat.cond;
-            } else if (node.type == IR::AbstractSyntaxNode::Type::Break) {
-                merge = node.data.break_node.merge;
-                cond = &node.data.break_node.cond;
-            }
-            if (merge != nullptr && !u64_map_find(&budgeted, reinterpret_cast<u64>(merge)) &&
-                ExitReadsMemory(*cond, visited, stack)) {
-                (void)u64_map_insert(&budgeted, reinterpret_cast<u64>(merge), nullptr);
-            }
-        }
-        u64_map_free(&visited);
-    }
-    const auto is_budgeted = [&budgeted](const IR::Block* merge) {
-        return u64_map_find(&budgeted, reinterpret_cast<u64>(merge)) != nullptr;
-    };
-
-    Id loop_counter{};
-    const auto get_loop_counter = [&] {
-        if (loop_counter == 0) {
-            const Id ptr_type{spv_TypePointer(&ctx.m, u32(SpvStorageClassPrivate), ctx.U32[1])};
-            loop_counter = spv_AddGlobalVariable(&ctx.m, ptr_type, u32(SpvStorageClassPrivate),
-                                                 ctx.u32_zero_value);
-            ctx.interfaces.push_back(loop_counter);
-        }
-        return loop_counter;
-    };
-
-    IR::Block* current_block{};
-    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
-        switch (node.type) {
-        case IR::AbstractSyntaxNode::Type::Block: {
-            const Id label{node.data.block->Definition<Id>()};
-            if (current_block) {
-                spv_OpBranch(&ctx.m, label);
-            }
-            current_block = node.data.block;
-            ctx.AddLabel(label);
-            for (IR::Inst& inst : node.data.block->Instructions()) {
-                EmitInst(ctx, &inst);
-            }
-            *static_cast<Id*>(u64_map_insert(&ctx.first_to_last_label_map, label, nullptr)) =
-                ctx.last_label;
-            break;
-        }
-        case IR::AbstractSyntaxNode::Type::If: {
-            const Id if_label{node.data.if_node.body->Definition<Id>()};
-            const Id endif_label{node.data.if_node.merge->Definition<Id>()};
-            spv_OpSelectionMerge(&ctx.m, endif_label, u32(SpvSelectionControlMaskNone));
-            spv_OpBranchConditional(&ctx.m, ctx.Def(node.data.if_node.cond), if_label, endif_label);
-            break;
-        }
-        case IR::AbstractSyntaxNode::Type::Loop: {
-            const Id body_label{node.data.loop.body->Definition<Id>()};
-            const Id continue_label{node.data.loop.continue_block->Definition<Id>()};
-            const Id endloop_label{node.data.loop.merge->Definition<Id>()};
-
-            if (is_budgeted(node.data.loop.merge)) {
-                // The header runs once a pass
-                const Id counter{get_loop_counter()};
-                const Id count{spv_OpLoad(&ctx.m, ctx.U32[1], counter)};
-                spv_OpStore(&ctx.m, counter,
-                            spv_OpIAdd(&ctx.m, ctx.U32[1], count, ctx.ConstU32(1U)));
-            }
-            spv_OpLoopMerge(&ctx.m, endloop_label, continue_label, u32(SpvLoopControlMaskNone));
-            spv_OpBranch(&ctx.m, body_label);
-            break;
-        }
-        case IR::AbstractSyntaxNode::Type::Break: {
-            const Id break_label{node.data.break_node.merge->Definition<Id>()};
-            const Id skip_label{node.data.break_node.skip->Definition<Id>()};
-            spv_OpBranchConditional(&ctx.m, ctx.Def(node.data.break_node.cond), break_label,
-                                    skip_label);
-            break;
-        }
-        case IR::AbstractSyntaxNode::Type::EndIf:
-            if (current_block) {
-                spv_OpBranch(&ctx.m, node.data.end_if.merge->Definition<Id>());
-            }
-            break;
-        case IR::AbstractSyntaxNode::Type::Repeat: {
-            Id cond{ctx.Def(node.data.repeat.cond)};
-            const Id loop_header_label{node.data.repeat.loop_header->Definition<Id>()};
-            const Id merge_label{node.data.repeat.merge->Definition<Id>()};
-            if (is_budgeted(node.data.repeat.merge)) {
-                const Id count{spv_OpLoad(&ctx.m, ctx.U32[1], get_loop_counter())};
-                const Id within{
-                    spv_OpULessThan(&ctx.m, ctx.U1[1], count, ctx.ConstU32(LoopPassBudget))};
-                cond = spv_OpLogicalAnd(&ctx.m, ctx.U1[1], cond, within);
-            }
-            spv_OpBranchConditional(&ctx.m, cond, loop_header_label, merge_label);
-            break;
-        }
-        case IR::AbstractSyntaxNode::Type::Return:
-            spv_OpReturn(&ctx.m);
-            break;
-        case IR::AbstractSyntaxNode::Type::Unreachable:
-            spv_OpUnreachable(&ctx.m);
-            break;
-        }
-        if (node.type != IR::AbstractSyntaxNode::Type::Block) {
-            current_block = nullptr;
-        }
-    }
-    u64_map_free(&budgeted);
 }
 
 Id DefineMain(EmitContext& ctx, const IR::Program& program) {
     const Id void_function{spv_TypeFunction0(&ctx.m, ctx.void_id)};
     const Id main{
         spv_OpFunction(&ctx.m, ctx.void_id, u32(SpvFunctionControlMaskNone), void_function)};
-    for (IR::Block* const block : program.blocks) {
-        block->SetDefinition(spv_OpLabel(&ctx.m));
+    ctx.write_other = EmitInst;
+    spirv_write_code(&ctx, IR::CNodes(program.syntax_list),
+                     static_cast<u32>(program.syntax_list.size()), IR::CBlocks(program.blocks),
+                     static_cast<u32>(program.blocks.size()));
+    if (ctx.loop_counter != 0) {
+        ctx.interfaces.push_back(ctx.loop_counter);
     }
-    Traverse(ctx, program);
     spv_OpFunctionEnd(&ctx.m);
     return main;
 }
@@ -841,35 +678,6 @@ void SetupFloatMode(EmitContext& ctx, const Profile& profile, const RuntimeInfo&
     SetupInfNanPreserveMode(ctx, profile, runtime_info, main_func);
 }
 
-// What the deferred OpPhis' values are taken from, in the order they were written
-struct PhiPatch {
-    const IR::Program& program;
-    EmitContext& ctx;
-    IR::Block::const_iterator inst;
-    size_t block_index;
-};
-
-void PatchPhiArg(void* arg_ctx, u32 phi_arg, u32 first_parent, u32* value_out, u32* parent_out) {
-    PhiPatch& p = *static_cast<PhiPatch*>(arg_ctx);
-    if (phi_arg == 0) {
-        ++p.inst;
-        while (p.inst == p.program.blocks[p.block_index]->end() ||
-               p.inst->GetOpcode() != IR::Opcode::Phi) {
-            ++p.block_index;
-            p.inst = p.program.blocks[p.block_index]->begin();
-        }
-    }
-    ASSERT(p.inst != p.program.blocks[p.block_index]->end());
-    *value_out = p.ctx.Def(p.inst->Arg(phi_arg));
-    const Id* const last =
-        static_cast<const Id*>(u64_map_find(&p.ctx.first_to_last_label_map, first_parent));
-    *parent_out = last ? *last : 0;
-}
-
-void PatchPhiNodes(const IR::Program& program, EmitContext& ctx) {
-    PhiPatch patch{program, ctx, program.blocks.front()->begin(), 0};
-    spv_module_patch_phis(&ctx.m, PatchPhiArg, &patch);
-}
 } // Anonymous namespace
 
 Common::Span<const u32> EmitSPIRV(spv_module_t& module, const Profile& profile,
@@ -882,82 +690,7 @@ Common::Span<const u32> EmitSPIRV(spv_module_t& module, const Profile& profile,
     DefineEntryPoint(program.info, runtime_info, ctx, main);
     SetupCapabilities(program.info, profile, runtime_info, ctx);
     SetupFloatMode(ctx, profile, runtime_info, main);
-    PatchPhiNodes(program, ctx);
     return ModuleWords(&ctx.m, profile.supported_spirv);
-}
-
-Id EmitPhi(EmitContext& ctx, IR::Inst* inst) {
-    const size_t num_args{inst->NumArgs()};
-    Common::SmallVector<Id, 32> blocks;
-    blocks.reserve(num_args);
-    for (size_t index = 0; index < num_args; ++index) {
-        blocks.push_back(inst->PhiBlock(index)->Definition<Id>());
-    }
-    // The type of a phi instruction is stored in its flags
-    const Id result_type{TypeId(ctx, inst->Flags<IR::Type>())};
-    return spv_DeferredOpPhi(&ctx.m, result_type, blocks.data(), u32(blocks.size()));
-}
-
-void EmitVoid(EmitContext&) {}
-
-Id EmitConditionRef(EmitContext& ctx, const IR::Value& value) {
-    const Id id{ctx.Def(value)};
-    ASSERT_MSG((id != 0), "Forward identity declaration");
-    return id;
-}
-
-Id EmitGetPcLo(EmitContext& ctx, const IR::Value& value) {
-    const Id id{ctx.Def(value)};
-    ASSERT_MSG((id != 0), "Forward identity declaration");
-    return id;
-}
-
-void EmitGetScc(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitGetExec(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitGetVcc(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitGetVccLo(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitGetVccHi(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitGetM0(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetScc(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetExec(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetVcc(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetVccLo(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetVccHi(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
-}
-
-void EmitSetM0(EmitContext& ctx) {
-    UNREACHABLE_MSG("Unreachable instruction");
 }
 
 } // namespace Shader::Backend::SPIRV
