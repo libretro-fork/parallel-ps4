@@ -372,8 +372,8 @@ static void test_walkers(srt_program_t* program, uint8_t* mem) {
 #define KEEPERS 4
 
 static srt_walkers_t walkers;
-static uint32_t kept_memory[1 << 16];
-static const void* kept_by[KEEPERS][KEPT_MAX];
+static uint64_t kept_memory[1 << 15];
+static const srt_walker_t* kept_by[KEEPERS][KEPT_MAX];
 
 static size_t made_up_walker(unsigned index, uint8_t* bytes) {
     const size_t size = 20 + index % 90;
@@ -387,7 +387,7 @@ static size_t made_up_walker(unsigned index, uint8_t* bytes) {
 }
 
 static void keep_all(void* data) {
-    const void** const kept = (const void**)data;
+    const srt_walker_t** const kept = (const srt_walker_t**)data;
     unsigned i;
 
     for (i = 0; i < KEPT_MAX; i++) {
@@ -407,7 +407,7 @@ static void test_store(void) {
 
     for (round = 0; round < 50; round++) {
         memset(kept_memory, 0, sizeof(kept_memory));
-        srt_walkers_init(&walkers, kept_memory, sizeof(kept_memory));
+        srt_walkers_init(&walkers, kept_memory, sizeof(kept_memory), 0);
         for (k = 0; k < KEEPERS; k++) {
             threads[k] = sthread_create(keep_all, (void*)kept_by[k]);
         }
@@ -416,9 +416,11 @@ static void test_store(void) {
         }
         for (i = 0; i < KEPT_MAX; i++) {
             const size_t size = made_up_walker(i, bytes);
-            const void* const kept = kept_by[0][i];
-            if (!kept || !srt_walkers_contain(&walkers, kept) || ((size_t)kept & 7) ||
-                memcmp(kept, bytes, size) != 0) {
+            const srt_walker_t* const kept = kept_by[0][i];
+            if (!kept || !srt_walkers_contain(&walkers, kept->walker_code) ||
+                ((size_t)kept->walker_code & 15) || kept->walker_size != size ||
+                memcmp(kept->walker_code, bytes, size) != 0 ||
+                memcmp(kept->walker_made, bytes, size) != 0) {
                 fail("a walker was not kept", (int)i);
                 return;
             }
@@ -428,21 +430,27 @@ static void test_store(void) {
                 }
             }
         }
-        /* One changed since is another */
+        /* One changed since is still that one, and has what it was made as */
         i = (unsigned)round;
-        ((uint8_t*)(uintptr_t)kept_by[0][i])[5] ^= 0xFF;
+        ((uint8_t*)(uintptr_t)kept_by[0][i]->walker_code)[5] ^= 0xFF;
         k = (unsigned)made_up_walker(i, bytes);
-        if (srt_walkers_keep(&walkers, bytes, k) == kept_by[0][i]) {
-            fail("a changed walker was given", (int)i);
+        if (srt_walkers_keep(&walkers, bytes, k) != kept_by[0][i] ||
+            memcmp(kept_by[0][i]->walker_made, bytes, k) != 0) {
+            fail("a changed walker was lost", (int)i);
+        }
+        if (srt_walker_is_same(kept_by[0][i], kept_by[0][i + 1]) ||
+            srt_walker_is_same(kept_by[0][i], NULL) || !srt_walker_is_same(NULL, NULL) ||
+            !srt_walker_is_same(kept_by[0][i], kept_by[1][i])) {
+            fail("which walkers are the same", (int)i);
         }
     }
     /* Full: none, however often it is asked, and what was kept is still found */
-    srt_walkers_init(&walkers, kept_memory, 1024);
+    srt_walkers_init(&walkers, kept_memory, 2048, 0);
     for (i = 0; i < KEPT_MAX; i++) {
         const size_t size = made_up_walker(i, bytes);
-        const uint8_t* const kept = (const uint8_t*)srt_walkers_keep(&walkers, bytes, size);
+        const srt_walker_t* const kept = srt_walkers_keep(&walkers, bytes, size);
         kept_by[0][i] = kept;
-        if (kept && kept + size > (const uint8_t*)kept_memory + 1024) {
+        if (kept && (const uint8_t*)kept->walker_code + size > (const uint8_t*)kept_memory + 2048) {
             fail("a walker is past the end", (int)i);
         }
     }
@@ -458,6 +466,127 @@ static void test_store(void) {
         fail("what memory is the walkers'", 0);
     }
 }
+
+/* What a walker with steps is kept as, and that made-up bytes are none */
+static void test_store_steps(void) {
+    static const uint32_t table[8] = {11, 22, 33, 44, 55, 66, 77, 88};
+    const srt_walker_t* kept;
+    uint8_t bytes[64];
+    uint32_t out[4];
+    x64_code_t code;
+
+    memset(kept_memory, 0, sizeof(kept_memory));
+    srt_walkers_init(&walkers, kept_memory, sizeof(kept_memory), 1);
+    x64_init(&code, bytes, sizeof(bytes));
+    x64_mov_rm(&code, 32, X64_R10, x64_m(X64_RDI, 12));
+    x64_mov_mr(&code, 32, x64_m(X64_RSI, 4), X64_R10);
+    x64_ret(&code);
+    kept = srt_walkers_keep(&walkers, bytes, code.size);
+    if (!kept || memcmp(kept->walker_made, bytes, code.size) != 0 ||
+        srt_walkers_keep(&walkers, bytes, code.size) != kept) {
+        fail("a walker with steps was not kept", 0);
+        return;
+    }
+    memset(out, 0, sizeof(out));
+    srt_steps_run((const srt_step_t*)kept->walker_code, table, out, zeroes);
+    if (out[0] || out[1] != 44 || out[2]) {
+        fail("the steps of a kept walker", (int)out[1]);
+    }
+    if (srt_walkers_keep(&walkers, table, sizeof(table))) {
+        fail("what is no walker was kept", 0);
+    }
+}
+
+#if defined(__x86_64__) && defined(__linux__)
+static int skipped;
+static int changed;
+static int firsts;
+
+static void on_walker_fault(int sig, siginfo_t* info, void* context) {
+    greg_t* const registers = ((ucontext_t*)context)->uc_mcontext.gregs;
+    srt_fault_t fault;
+
+    (void)sig;
+    (void)info;
+    switch (srt_walkers_fault(&walkers, (uint8_t*)registers[REG_RIP], &fault)) {
+    case SRT_FAULT_SKIP:
+        skipped++;
+        firsts += fault.is_first;
+        registers[REG_RIP] += fault.length;
+        if (fault.target == SRT_FAULT_XMM0) {
+            memset(&((ucontext_t*)context)->uc_mcontext.fpregs->_xmm[0], 0, 16);
+        } else {
+            registers[fault.target == SRT_FAULT_RDI ? REG_RDI : REG_R10] = 0;
+        }
+        break;
+    case SRT_FAULT_CHANGED:
+        changed++;
+        break;
+    default:
+        _exit(1);
+    }
+}
+
+/* A walker whose tables come and go: what is read is there again as soon as they are, until it
+ * was bad too often */
+static void test_faults(void) {
+    static uint32_t table[8] = {11, 22, 33, 44, 55, 66, 77, 88};
+    static uint32_t root[4];
+    const srt_walker_t* kept;
+    uint8_t* const mem = make_code(1 << 16);
+    const uint64_t good = (uint64_t)(uintptr_t)table;
+    const uint64_t bad = 0x7000000000000ull; /* no address at all */
+    struct sigaction action;
+    struct sigaction before;
+    uint8_t bytes[64];
+    uint32_t out[8];
+    x64_code_t code;
+    int i;
+
+    if (!mem) {
+        return;
+    }
+    x64_init(&code, bytes, sizeof(bytes));
+    x64_mov_rm(&code, 64, X64_RDI, x64_m(X64_RDI, 0));
+    x64_vmovups_rm(&code, 0, 0, x64_m(X64_RDI, 16));
+    x64_vmovups_mr(&code, 0, x64_m(X64_RSI, 0), 0);
+    x64_mov_rm(&code, 32, X64_R10, x64_m(X64_RDI, 4));
+    x64_mov_mr(&code, 32, x64_m(X64_RSI, 16), X64_R10);
+    x64_ret(&code);
+    srt_walkers_init(&walkers, mem, 1 << 16, 0);
+    kept = srt_walkers_keep(&walkers, bytes, code.size);
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = on_walker_fault;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &action, &before);
+    for (i = 0; i < SRT_FAULTS_SKIPPED + 40; i++) {
+        const int is_for_good = i >= SRT_FAULTS_SKIPPED;
+
+        memcpy(root, &bad, sizeof(bad));
+        memset(out, 0xEE, sizeof(out));
+        run_native_to(kept->walker_code, root, out);
+        if (out[0] || out[1] || out[2] || out[3] || out[4] || out[5] != 0xEEEEEEEEu) {
+            fail("a bad pointer's table is not 0", i);
+            break;
+        }
+        memcpy(root, &good, sizeof(good));
+        run_native_to(kept->walker_code, root, out);
+        if (out[0] != (is_for_good ? 0u : 55u) || out[3] != (is_for_good ? 0u : 88u) ||
+            out[4] != (is_for_good ? 0u : 22u)) {
+            fail("a good table after a bad one", i);
+            break;
+        }
+    }
+    sigaction(SIGSEGV, &before, NULL);
+    if (skipped != 2 * SRT_FAULTS_SKIPPED || changed != 2 || firsts != 2) {
+        fail("how often a read is skipped", skipped);
+    }
+    if (memcmp(kept->walker_made, bytes, code.size) != 0) {
+        fail("what a walker was made as is lost", 0);
+    }
+    munmap(mem, 1 << 16);
+}
+#endif
 
 /* A read through a bad pointer made one of 0, for each kind there is */
 static void test_read_zero(void) {
@@ -745,9 +874,10 @@ int main(void) {
     test_store();
     srt_program_free(&program);
     test_long(&program);
+    test_store_steps();
     test_read_zero();
     test_not_decoded();
-#if defined(__aarch64__) && defined(__linux__)
+#if (defined(__aarch64__) || defined(__x86_64__)) && defined(__linux__)
     test_faults();
 #endif
     srt_program_free(&program);

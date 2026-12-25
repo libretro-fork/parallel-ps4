@@ -21,19 +21,41 @@ RETRO_BEGIN_DECLS
 
 #define SRT_WALKERS_MAX 16384u /* a power of two */
 
+typedef struct srt_walker {
+    uint64_t walker_hash;
+    size_t walker_size;
+    const uint8_t* walker_made; /* the x86-64 code as it was made: what a cache keeps */
+    const void* walker_code;    /* what is run: a copy of it that srt_walkers_fault may change,
+                                   or its steps */
+} srt_walker_t;
+
+/* What a walker does about reads through a bad pointer, for one instruction that has them */
+typedef struct srt_faults {
+    retro_atomic_ptr_t fault_code;
+    retro_atomic_int_t fault_count;
+} srt_faults_t;
+
+#define SRT_FAULTS_MAX 256u /* a power of two */
+
 typedef struct srt_walkers {
     unsigned char* walker_memory;
     size_t walker_memory_size;
     retro_atomic_size_t walker_memory_used;
+    int has_steps;
     retro_atomic_ptr_t walker_slots[SRT_WALKERS_MAX];
+    srt_faults_t walker_faults[SRT_FAULTS_MAX];
 } srt_walkers_t;
 
-/* Empties @walkers, whose walkers will lie in @memory, 16-aligned, zeroed and theirs for good */
-void srt_walkers_init(srt_walkers_t* walkers, void* memory, size_t memory_size);
+/* Empties @walkers, whose walkers will lie in @memory, 16-aligned, zeroed and theirs for good.
+ * @has_steps: they are run by srt_steps_run */
+void srt_walkers_init(srt_walkers_t* walkers, void* memory, size_t memory_size, int has_steps);
 
 /* The walker that is these @size bytes: one kept before, or a copy of them. NULL if there is no
- * room. One whose code was changed since (a fault handler's doing) is not that walker. */
-const void* srt_walkers_keep(srt_walkers_t* walkers, const void* bytes, size_t size);
+ * room, or they are no walker (which only those with steps find out). */
+const srt_walker_t* srt_walkers_keep(srt_walkers_t* walkers, const void* bytes, size_t size);
+
+/* Whether they are the same, or both none */
+int srt_walker_is_same(const srt_walker_t* walker, const srt_walker_t* other);
 
 /* Whether @address is in the memory walkers were kept in */
 int srt_walkers_contain(srt_walkers_t* walkers, const void* address);
@@ -43,6 +65,26 @@ int srt_walkers_contain(srt_walkers_t* walkers, const void* address);
  * from @code again. Another thread may be at the same instruction, or have come here first. 0 if
  * no walker reads a table so. */
 int srt_walker_read_zero(uint8_t* code);
+
+/* What the handler of a walker's fault is to do */
+enum srt_fault_action {
+    SRT_FAULT_REFUSED, /* it is none of a walker's */
+    SRT_FAULT_SKIP,    /* go on behind the instruction, with 0 for what it reads */
+    SRT_FAULT_CHANGED  /* go on at the instruction, which reads 0 now (srt_walker_read_zero) */
+};
+enum srt_fault_target { SRT_FAULT_RDI, SRT_FAULT_R10, SRT_FAULT_XMM0 };
+typedef struct srt_fault {
+    enum srt_fault_target target; /* the register read into */
+    uint32_t length;              /* of the instruction */
+    int is_first;                 /* this instruction never faulted before */
+} srt_fault_t;
+
+/* So often an instruction's bad pointers are taken for ones of the moment */
+#define SRT_FAULTS_SKIPPED 256
+
+/* The game's pointer to a table is bad, as walker code at @code found out. That may be so for one
+ * draw only: the read is skipped. One that goes on having them is changed. From any thread. */
+enum srt_fault_action srt_walkers_fault(srt_walkers_t* walkers, uint8_t* code, srt_fault_t* fault);
 
 /* --- Without x86-64 --- */
 

@@ -807,6 +807,23 @@ for san in address,undefined thread; do
         src/common/x64_emit.c src/common/x64_decode.c $L/encodings/encoding_xxh3.c $L/rthreads/rthreads.c \
         $L/features/features_cpu.c -o "$OUT/$name" -lpthread
     "$OUT/$name"
+    # The pass around it, on a small program, with the walkers all shaders share
+    name=flatten_user_data_test-$(echo $san | tr , -)
+    build $CC -std=gnu89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -Isrc \
+        -isystem libretro/libretro-common/include libretro/tests/flatten_user_data_test.c \
+        src/shader_recompiler/ir/passes/flatten_user_data.c \
+        src/shader_recompiler/ir/passes/user_data.c src/shader_recompiler/ir/passes/srt_program.c \
+        src/shader_recompiler/ir/passes/srt_walkers.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_make.c \
+        src/shader_recompiler/ir/ir_names.c \
+        src/common/run_once.c src/common/x64_emit.c src/common/x64_decode.c \
+        $L/encodings/encoding_xxh3.c $L/encodings/encoding_utf.c $L/rthreads/rthreads.c \
+        $L/rthreads/retro_eventcount.c $L/features/features_cpu.c $L/streams/file_stream.c \
+        $L/vfs/vfs_implementation.c $L/file/file_path.c $L/file/file_path_io.c \
+        $L/string/stdstring.c $L/string/rstrtod.c $L/time/rtime.c $L/compat/compat_strl.c \
+        $L/compat/compat_strcasestr.c $L/compat/fopen_utf8.c -o "$OUT/$name" -lpthread -lm
+    "$OUT/$name" "$OUT/walker.txt"
     # The structurizer: shaders run as their graph and as the ifs and loops made of it
     name=gcn_structure_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

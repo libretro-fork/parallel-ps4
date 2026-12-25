@@ -34,12 +34,6 @@ namespace Vulkan {
 
 // What the compiler thread is handed, and gives back. Made when a draw finds something
 // missing, which is when a compile would have allocated anyway.
-// An SRT walker's machine code by its hash, its length the seed: what a job compares a walker
-// against, where it kept a copy of the code for that alone
-static u64 WalkerId(const std::vector<u8>& code) {
-    return xxh3_64(code.data(), code.size(), code.size());
-}
-
 enum class PipelineCache::JobKind : u8 {
     Discover,    // a shader not seen before: its walker (Shader::GuestSnapshot)
     Program,     // its translation, permutation 0
@@ -82,9 +76,9 @@ struct PipelineCache::CompileJob {
     Shader::Gcn::FetchShaderData snap_fetch{};
     Common::SmallVector<Shader::SnapshotRead, 40> snap_reads; // attributes and the tess V#
     Shader::TessellationDataConstantBuffer snap_tess{};
-    /// The walker the snapshot was taken with (WalkerId): a translation that makes another (it
-    /// should not) was made from a flat buffer of another layout, and is not used
-    u64 snap_walker{};
+    /// The walker the snapshot was taken with (shared, so lent): a translation that makes another
+    /// (it should not) was made from a flat buffer of another layout, and is not used
+    const srt_walker_t* snap_walker{};
     bool stale{};
     /// Discover: the translation went on to the end (GuestSnapshot::finished), and the job has
     /// made the program as a Program job does
@@ -103,7 +97,7 @@ struct PipelineCache::CompileJob {
     ShaderModuleHandle module{};
 
     // Check: what the cache kept, and what the translation made
-    u64 kept_walker{}; // WalkerId
+    const srt_walker_t* kept_walker{};
     u32 kept_flatbuf_dw{};
     u32 kept_resources[4]{};
     bool kept_dma{};
@@ -502,6 +496,7 @@ PipelineCache::PipelineCache(const ShaderFrontDevice& device, const Shader::Prof
 }
 
 void PipelineCache::StartFront() {
+    Shader::HandleWalkerFaults();
     // Sized for a large game's shaders and pipelines, so they seldom grow mid-game
     ptr_table_init(&program_cache, 4096);
     ptr_table_init(&compute_pipelines, 1024);
@@ -1197,7 +1192,7 @@ bool PipelineCache::CodeUnchanged(const CompileJob& job) {
 
 void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     job.snap_flat = info.flattened_ud_buf;
-    job.snap_walker = WalkerId(info.srt_walker_code);
+    job.snap_walker = info.walker;
     // Parsed into the job, which has to keep it
     DEBUG_ASSERT(!info.snapshot);
     const auto* const fetch = Shader::Gcn::FindFetchShader(info, job.snap_fetch);
@@ -1342,8 +1337,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
                                   CompileJob::Kind::Check, perm_idx, program);
         CaptureSnapshot(*job, info);
         job->start = start;
-        job->kept_walker = WalkerId(info.srt_walker_code);
-        job->kept_flatbuf_dw = info.srt_info.flattened_bufsize_dw;
+        job->kept_walker = info.walker;
+        job->kept_flatbuf_dw = info.flat_words;
         job->kept_resources[0] = static_cast<u32>(info.buffers.size());
         job->kept_resources[1] = static_cast<u32>(info.images.size());
         job->kept_resources[2] = static_cast<u32>(info.samplers.size());
@@ -1475,7 +1470,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         const ShaderModuleHandle module = CompileModule(info, job.runtime, code, 0, binding);
         Shader::StageSpecialization spec = Shader::SpecializationOf(info, job.runtime, job.start);
         info.snapshot = nullptr;
-        job.stale = WalkerId(info.srt_walker_code) != job.snap_walker;
+        job.stale = !srt_walker_is_same(info.walker, job.snap_walker);
         if (job.stale) {
             // Its flat buffer was of another layout: thrown away, the walker it made kept
             front.drop_module(front.ctx, module);
@@ -1493,7 +1488,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         Shader::Backend::Bindings binding = job.start;
         job.module = CompileModule(new_info, job.runtime, code, job.perm_idx, binding);
         new_info.snapshot = nullptr;
-        if (WalkerId(new_info.srt_walker_code) != job.snap_walker) {
+        if (!srt_walker_is_same(new_info.walker, job.snap_walker)) {
             LOG_WARNING(Render_Vulkan,
                         "%s shader 0x%" PRIx64 " permutation %zu: another SRT walker",
                         Shader::NameOf(job.hw_stage), job.hash, job.perm_idx);
@@ -1535,8 +1530,8 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
                       front.is_packed(front.ctx, fresh_module, kept_spv.data(), kept_spv.size())
                 : !kept_spv.empty() && kept_spv.size() == spv.size_bytes() &&
                       memcmp(kept_spv.data(), spv.data(), kept_spv.size()) == 0;
-        job.same_walker = WalkerId(job.fresh.srt_walker_code) == job.kept_walker &&
-                          job.fresh.srt_info.flattened_bufsize_dw == job.kept_flatbuf_dw;
+        job.same_walker = srt_walker_is_same(job.fresh.walker, job.kept_walker) &&
+                          job.fresh.flat_words == job.kept_flatbuf_dw;
         job.same_resources = job.kept_resources[0] == static_cast<u32>(job.fresh.buffers.size()) &&
                              job.kept_resources[1] == static_cast<u32>(job.fresh.images.size()) &&
                              job.kept_resources[2] == static_cast<u32>(job.fresh.samplers.size()) &&

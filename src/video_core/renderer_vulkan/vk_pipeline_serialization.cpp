@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
-static constexpr u32 ShaderMetaVersion = 13u;   // 13: the stage key
+static constexpr u32 ShaderMetaVersion = 14u;   // 14: walkers
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -537,11 +537,12 @@ void Info::Serialize(Serialization::Archive& ar) const {
 
     info.Write(this, sizeof(InfoPersistent));
     info.Write(flattened_ud_buf);
-    // The walker as it was made, not as the fault handler may have rewritten it since
-    info.Write(&srt_info, sizeof(srt_info));
-    ASSERT(srt_walker_code.size() == srt_info.walker_func_size);
-    if (srt_info.walker_func_size) {
-        info.Write(srt_walker_code.data(), srt_walker_code.size());
+    // The walker as it was made, not as a fault may have changed it since
+    const size_t walker_size = walker ? walker->walker_size : 0;
+    info.Write(flat_words);
+    info.Write(walker_size);
+    if (walker) {
+        info.Write(walker->walker_made, walker_size);
     }
     InfoExtras(InfoFieldWriter{info}, *this);
 }
@@ -551,13 +552,21 @@ bool Info::Deserialize(Serialization::Archive& ar) {
 
     info.Read(this, sizeof(Shader::InfoPersistent));
     info.Read(flattened_ud_buf);
-    info.Read(&srt_info, sizeof(srt_info));
-    srt_info.walker_func = nullptr;
-    srt_walker_code.clear();
-    if (srt_info.walker_func_size) {
-        srt_walker_code.assign(ar.ReadPtr(), ar.ReadPtr() + srt_info.walker_func_size);
-        srt_info.walker_func = RegisterWalkerCode(ar.ReadPtr(), srt_info.walker_func_size);
-        ar.Advance(srt_info.walker_func_size);
+    size_t walker_size{};
+    info.Read(flat_words);
+    info.Read(walker_size);
+    walker = nullptr;
+    if (flat_words < NUM_USER_DATA_REGS || flat_words > flattened_ud_buf.size()) {
+        return false;
+    }
+    if (walker_size) {
+        // Looked up where it lies in the file
+        const u8* const made = ar.ReadPtr();
+        ar.Advance(walker_size);
+        walker = srt_shared_walker(made, walker_size);
+        if (!walker) {
+            return false;
+        }
     }
     InfoExtras(InfoFieldReader{info}, *this);
     return true;

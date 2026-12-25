@@ -3,6 +3,7 @@
 
 #include "shader_recompiler/ir/passes/srt_walkers.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <encodings/xxh3.h>
@@ -13,21 +14,22 @@
 /* How many places a walker may be at from the one its hash gives */
 #define WALKER_PROBES 32u
 
-/* Before each walker */
-typedef struct walker_head {
-    uint64_t walker_hash;
-    uint64_t walker_size;
-} walker_head_t;
+#define ALIGNED(size) (((size) + WALKER_ALIGNMENT - 1) & ~(size_t)(WALKER_ALIGNMENT - 1))
 
-void srt_walkers_init(srt_walkers_t* walkers, void* memory, size_t memory_size) {
+void srt_walkers_init(srt_walkers_t* walkers, void* memory, size_t memory_size, int has_steps) {
     size_t i;
 
     walkers->walker_memory = (unsigned char*)memory;
     /* srt_walker_read_zero writes a few bytes more than it changes */
     walkers->walker_memory_size = memory_size - WALKER_ALIGNMENT;
+    walkers->has_steps = has_steps;
     retro_atomic_size_init(&walkers->walker_memory_used, 0);
     for (i = 0; i < SRT_WALKERS_MAX; i++) {
         retro_atomic_ptr_init(&walkers->walker_slots[i], NULL);
+    }
+    for (i = 0; i < SRT_FAULTS_MAX; i++) {
+        retro_atomic_ptr_init(&walkers->walker_faults[i].fault_code, NULL);
+        retro_atomic_int_init(&walkers->walker_faults[i].fault_count, 0);
     }
 }
 
@@ -37,12 +39,21 @@ int srt_walkers_contain(srt_walkers_t* walkers, const void* address) {
     return (uintptr_t)address >= start && (uintptr_t)address < start + walkers->walker_memory_size;
 }
 
-/* A copy of the walker in memory of its own */
-static walker_head_t* copy_walker(srt_walkers_t* walkers, const void* bytes, size_t size,
-                                  uint64_t hash) {
-    const size_t taken =
-        (sizeof(walker_head_t) + size + WALKER_ALIGNMENT - 1) & ~(size_t)(WALKER_ALIGNMENT - 1);
-    walker_head_t* head;
+int srt_walker_is_same(const srt_walker_t* walker, const srt_walker_t* other) {
+    return walker == other ||
+           (walker && other && walker->walker_hash == other->walker_hash &&
+            walker->walker_size == other->walker_size &&
+            memcmp(walker->walker_made, other->walker_made, walker->walker_size) == 0);
+}
+
+/* A walker of these bytes that runs @code, in memory of its own */
+static srt_walker_t* write_walker(srt_walkers_t* walkers, const void* bytes, size_t size,
+                                  uint64_t hash, const void* code, size_t code_size) {
+    const size_t made_at = ALIGNED(sizeof(srt_walker_t));
+    const size_t code_at = made_at + ALIGNED(size);
+    const size_t taken = code_at + ALIGNED(code_size);
+    srt_walker_t* walker;
+    unsigned char* memory;
     size_t at;
 
     /* Checked first, so that walkers there is no room for do not add up past what a size holds */
@@ -54,21 +65,47 @@ static walker_head_t* copy_walker(srt_walkers_t* walkers, const void* bytes, siz
     if (at + taken > walkers->walker_memory_size) {
         return NULL;
     }
-    head = (walker_head_t*)(void*)(walkers->walker_memory + at);
-    head->walker_hash = hash;
-    head->walker_size = size;
-    memcpy(head + 1, bytes, size);
-    return head;
+    memory = walkers->walker_memory + at;
+    memcpy(memory + made_at, bytes, size);
+    memcpy(memory + code_at, code, code_size);
+    walker = (srt_walker_t*)(void*)memory;
+    walker->walker_hash = hash;
+    walker->walker_size = size;
+    walker->walker_made = memory + made_at;
+    walker->walker_code = memory + code_at;
+    return walker;
 }
 
-const void* srt_walkers_keep(srt_walkers_t* walkers, const void* bytes, size_t size) {
+static srt_walker_t* copy_walker(srt_walkers_t* walkers, const void* bytes, size_t size,
+                                 uint64_t hash) {
+    srt_walker_t* walker = NULL;
+    srt_step_t* steps;
+    size_t count;
+
+    if (!walkers->has_steps) {
+        return write_walker(walkers, bytes, size, hash, bytes, size);
+    }
+    steps = (srt_step_t*)malloc(size * sizeof(*steps));
+    count = steps ? srt_steps_decode((const uint8_t*)bytes, size, steps, size) : 0;
+    if (count) {
+        walker = write_walker(walkers, bytes, size, hash, steps, count * sizeof(*steps));
+    }
+    free(steps);
+    return walker;
+}
+
+const srt_walker_t* srt_walkers_keep(srt_walkers_t* walkers, const void* bytes, size_t size) {
     const uint64_t hash = xxh3_64(bytes, size, 0);
-    walker_head_t* own = NULL;
+    srt_walker_t* own = NULL;
+    srt_walker_t looked_for;
     uint32_t i;
 
+    looked_for.walker_hash = hash;
+    looked_for.walker_size = size;
+    looked_for.walker_made = (const uint8_t*)bytes;
     for (i = 0; i < WALKER_PROBES; i++) {
         retro_atomic_ptr_t* const slot = &walkers->walker_slots[(hash + i) % SRT_WALKERS_MAX];
-        const walker_head_t* kept = (const walker_head_t*)retro_atomic_load_acquire_ptr(slot);
+        const srt_walker_t* kept = (const srt_walker_t*)retro_atomic_load_acquire_ptr(slot);
 
         if (!kept) {
             if (!own) {
@@ -78,21 +115,74 @@ const void* srt_walkers_keep(srt_walkers_t* walkers, const void* bytes, size_t s
                 }
             }
             if (retro_atomic_cas_ptr(slot, NULL, own)) {
-                return own + 1;
+                return own;
             }
             /* Another thread's came first: perhaps the same */
-            kept = (const walker_head_t*)retro_atomic_load_acquire_ptr(slot);
+            kept = (const srt_walker_t*)retro_atomic_load_acquire_ptr(slot);
         }
-        if (kept->walker_hash == hash && kept->walker_size == size &&
-            memcmp(kept + 1, bytes, size) == 0) {
-            return kept + 1;
+        if (srt_walker_is_same(kept, &looked_for)) {
+            return kept;
         }
     }
     /* Too many alike: a copy nobody else finds */
-    if (!own) {
-        own = copy_walker(walkers, bytes, size, hash);
+    return own ? own : copy_walker(walkers, bytes, size, hash);
+}
+
+/* How often the instruction at @code faulted, with this time; 0: it is not counted */
+static int count_fault(srt_walkers_t* walkers, uint8_t* code) {
+    const size_t first = ((uintptr_t)code * 2654435761u) >> 8;
+    size_t i;
+
+    for (i = 0; i < SRT_FAULTS_MAX; i++) {
+        srt_faults_t* const faults = &walkers->walker_faults[(first + i) % SRT_FAULTS_MAX];
+        void* const counted = retro_atomic_load_acquire_ptr(&faults->fault_code);
+
+        if (counted == code ||
+            (!counted && (retro_atomic_cas_ptr(&faults->fault_code, NULL, code) ||
+                          retro_atomic_load_acquire_ptr(&faults->fault_code) == code))) {
+            return retro_atomic_fetch_add_int(&faults->fault_count, 1) + 1;
+        }
     }
-    return own ? own + 1 : NULL;
+    return 0;
+}
+
+enum srt_fault_action srt_walkers_fault(srt_walkers_t* walkers, uint8_t* code, srt_fault_t* fault) {
+    x64_insn_t inst;
+    x64_operand_t operands[X64_MAX_OPERANDS];
+    int count;
+
+    memset(fault, 0, sizeof(*fault));
+    if (!srt_walkers_contain(walkers, code)) {
+        return SRT_FAULT_REFUSED;
+    }
+    count = count_fault(walkers, code);
+    fault->is_first = count == 1;
+    if (count == 0 || count > SRT_FAULTS_SKIPPED) {
+        return srt_walker_read_zero(code) ? SRT_FAULT_CHANGED : SRT_FAULT_REFUSED;
+    }
+    fault->length = x64_decode(code, 15, &inst);
+    if (fault->length) {
+        x64_operands(&inst, operands);
+        if ((inst.mnemonic == X64_MN_MOV || inst.mnemonic == X64_MN_VMOVUPS) &&
+            operands[0].type == X64_OPERAND_REGISTER && operands[1].type == X64_OPERAND_MEMORY) {
+            switch (operands[0].reg) {
+            case X64_REG_RDI:
+                fault->target = SRT_FAULT_RDI;
+                return SRT_FAULT_SKIP;
+            case X64_REG_R10:
+            case X64_REG_R10D:
+                fault->target = SRT_FAULT_R10;
+                return SRT_FAULT_SKIP;
+            case X64_REG_XMM0:
+                fault->target = SRT_FAULT_XMM0;
+                return SRT_FAULT_SKIP;
+            default:
+                break;
+            }
+        }
+    }
+    /* Another thread, one fault behind, may have changed it by now */
+    return srt_walker_read_zero(code) ? SRT_FAULT_CHANGED : SRT_FAULT_REFUSED;
 }
 
 int srt_walker_read_zero(uint8_t* code) {

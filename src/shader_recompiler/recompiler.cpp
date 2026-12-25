@@ -2,13 +2,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <bit>
+#include <cstring>
+#include <file/file_path.h>
 
+#include "common/arch.h"
+#include "common/c_bridge.h"
 #include "common/io_file.h"
 #include "common/logging/classes.h"
 #include "common/path_util.h"
+#include "common/signal_context.h"
 #include "common/string_util.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "core/signals.h"
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/gcn_cfg.h"
@@ -20,6 +26,10 @@
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
+
+#if defined(__aarch64__) && defined(__linux__)
+#include <ucontext.h>
+#endif
 
 namespace Shader {
 
@@ -501,6 +511,66 @@ static void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime
                          vs.user_clip_plane_mask, binding);
 }
 
+#if defined(ARCH_X86_64) || defined(__linux__)
+static bool WalkerFault(void* context, void* fault_address) {
+    void* const code = Common::GetRip(context);
+    srt_fault_t fault;
+    const srt_fault_action action = srt_shared_walkers_fault(code, &fault);
+    if (action == SRT_FAULT_REFUSED) {
+        return false;
+    }
+#ifdef ARCH_X86_64
+    if (action == SRT_FAULT_SKIP) {
+        Common::SkipRead(context,
+                         fault.target == SRT_FAULT_RDI   ? Common::WalkerRegister::Rdi
+                         : fault.target == SRT_FAULT_R10 ? Common::WalkerRegister::R10
+                                                         : Common::WalkerRegister::Xmm0,
+                         fault.length);
+    }
+    if (fault.is_first || action == SRT_FAULT_CHANGED) {
+        LOG_WARNING(Render_Recompiler, "SRT walker at %p: a bad pointer (%p) reads as 0%s", code,
+                    fault_address, action == SRT_FAULT_CHANGED ? " from now on" : "");
+    }
+#else
+    auto& machine = static_cast<ucontext_t*>(context)->uc_mcontext;
+    machine.regs[0] = 0;
+    machine.pc = machine.regs[30];
+#endif
+    return true;
+}
+#endif
+
+void HandleWalkerFaults() {
+    srt_shared_walkers_setup([] {
+#if defined(ARCH_X86_64) || defined(__linux__)
+        // Called after the memory invalidation handler
+        Core::Signals::Instance()->RegisterAccessViolationHandler(WalkerFault, 1);
+#endif
+    });
+}
+
+/// What the shader reads through its user data, read ahead of it into the flat buffer
+static void FlattenUserData(IR::Program& program, srt_program_t& srt) {
+    Info& info = program.info;
+    const char* const wrong = ir_flatten_user_data(
+        IR::CBlocks(program.post_order_blocks), static_cast<u32>(program.post_order_blocks.size()),
+        &srt, NUM_USER_DATA_REGS, &info.walker, &info.flat_words);
+    ASSERT_MSG(!wrong, "%s (shader 0x%" PRIx64 ")", wrong, info.pgm_hash);
+    if (info.walker && emu_settings_get_dump_shaders()) {
+        char path[4096];
+        const size_t length = c_get_user_path(C_USER_PATH_SHADER, path, sizeof(path));
+        if (length + 64 < sizeof(path)) {
+            strcpy(path + length, "/dumps");
+            path_mkdir(path);
+            snprintf(path + length, sizeof(path) - length,
+                     "/dumps/%s_0x%016" PRIx64 ".srtprogram.txt", NameOf(info.hw_stage),
+                     info.pgm_hash);
+            srt_walker_dump(info.walker, path);
+        }
+    }
+    info.RefreshFlatBuf();
+}
+
 /// Gives the resources ir_discover_resources found their bindings
 static void BindResources(Info& info, ir_resource_t* uses, const Profile& profile) {
     gcn_resources_t resources = info.Resources();
@@ -602,16 +672,15 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     ir_resource_t* const resources =
         ir_discover_resources(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()));
-    Shader::Optimization::FlattenExtendedUserdataPass(program, pools.srt);
+    FlattenUserData(program, pools.srt);
     if (info.snapshot && info.snapshot->discover_only) {
         // The walker is made: all a discovery is for (GuestSnapshot), unless the shader reads
         // nothing a snapshot would hold beyond the user data the discovery already has. Then
         // the flat buffer is that user data whichever draw it came from, and the rest of the
         // translation is as one from a snapshot would be: it goes on from here.
-        const bool reads_beyond_user_data = info.srt_info.walker_func || info.has_fetch_shader ||
-                                            info.sw_stage == SwStage::TessellationControl ||
-                                            info.sw_stage == SwStage::TessellationEval ||
-                                            info.tess_consts_dword_offset >= 0;
+        const bool reads_beyond_user_data =
+            info.walker || info.has_fetch_shader || info.sw_stage == SwStage::TessellationControl ||
+            info.sw_stage == SwStage::TessellationEval || info.tess_consts_dword_offset >= 0;
         if (!info.snapshot->finished || reads_beyond_user_data) {
             return program;
         }

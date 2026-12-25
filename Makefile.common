@@ -168,8 +168,6 @@ CORE_SOURCES_CXX += $(addprefix src/,emulator.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/backend/spirv/,emit_spirv.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/frontend/,fetch_shader.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/,program.cpp)
-CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/ir/passes/,\
-	flatten_extended_userdata_pass.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shader_recompiler/,recompiler.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shadnet/,client.cpp server_probe.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/amdgpu/,liverpool.cpp pixel_format.cpp regs.cpp \
@@ -244,7 +242,7 @@ CORE_SOURCES_C += $(addprefix src/core/libraries/,companion/companion_httpd.c \
 	videodec/vdecsw.c videodec/video_utils.c videodec/videodec.c videodec/videodec2.c)
 CORE_SOURCES_C += $(addprefix src/shader_recompiler/ir/,ir_block.c ir_inst.c ir_make.c \
 	ir_names.c ir_text.c \
-	passes/bind_resources.c passes/clipping.c passes/dead_code.c passes/fold_constants.c passes/formats.c \
+	passes/bind_resources.c passes/clipping.c passes/dead_code.c passes/flatten_user_data.c passes/fold_constants.c passes/formats.c \
 	passes/inverse_ballot.c passes/lanes.c passes/lower_ops.c passes/phi_simplification.c \
 	passes/resource_args.c passes/resources.c passes/rings.c passes/shared_memory.c \
 	passes/srt_program.c passes/srt_walkers.c passes/ssa_registers.c \

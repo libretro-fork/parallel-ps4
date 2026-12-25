@@ -6,7 +6,7 @@
 
 /* The buffers, images and samplers a program uses. The console's instructions are given the
  * words of a descriptor; the host's a binding. ir_discover_resources finds where those words
- * come from. Once each has its place in the flat buffer (flatten_extended_userdata_pass) the
+ * come from. Once each has its place in the flat buffer (flatten_user_data.h) the
  * descriptors can be read, and ir_patch_* make of each instruction one the host has, for what
  * its descriptor says. */
 

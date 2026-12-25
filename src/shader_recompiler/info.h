@@ -14,7 +14,7 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/frontend/tessellation.h"
 #include "shader_recompiler/ir/attribute.h"
-#include "shader_recompiler/ir/passes/srt.h"
+#include "shader_recompiler/ir/passes/flatten_user_data.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/ir/type.h"
 #include "shader_recompiler/params.h"
@@ -159,10 +159,9 @@ struct Info : InfoPersistent {
 
     std::span<const u32> user_data;
     std::vector<u32> flattened_ud_buf;
-    PersistentSrtInfo srt_info;
-    /// The SRT walker's code as it was made (srt_info.walker_func runs a copy that the fault
-    /// handler may have rewritten since): what the pipeline cache keeps
-    std::vector<u8> srt_walker_code;
+    /// What fills it at a draw from the tables the user data points to, or null: lent for good
+    const srt_walker_t* walker = nullptr;
+    u32 flat_words = NUM_USER_DATA_REGS; ///< of flattened_ud_buf
 
     AttributeFlags loads{};
     AttributeFlags stores{};
@@ -288,7 +287,7 @@ struct Info : InfoPersistent {
     }
 
     void RefreshFlatBuf() {
-        flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+        flattened_ud_buf.resize(flat_words);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (snapshot) {
@@ -299,13 +298,8 @@ struct Info : InfoPersistent {
             }
             return;
         }
-        if (srt_info.walker_func) {
-#if defined(__aarch64__) && defined(__linux__)
-            RunSrtWalker(srt_info.walker_func, user_data.data(), flattened_ud_buf.data(),
-                         SrtZeroes());
-#else
-            srt_info.walker_func(user_data.data(), flattened_ud_buf.data(), SrtZeroes());
-#endif
+        if (walker) {
+            srt_walker_run(walker, user_data.data(), flattened_ud_buf.data());
         }
     }
 

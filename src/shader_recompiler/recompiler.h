@@ -49,6 +49,10 @@ struct Pools {
     }
 };
 
+/// Has what a walker (srt_walkers.h) reads through a bad pointer of the game's be 0: before the
+/// first shader is translated or taken from the cache
+void HandleWalkerFaults();
+
 [[nodiscard]] IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools,
                                            Info& info, RuntimeInfo& runtime_info,
                                            const Profile& profile);

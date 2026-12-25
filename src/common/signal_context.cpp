@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <string.h>
+
 #include "common/arch.h"
 #include "common/signal_context.h"
 
@@ -54,6 +56,48 @@ void* GetRip(void* ctx) {
     return (void*)((ucontext_t*)ctx)->uc_mcontext.pc;
 #else
 #error "Unsupported architecture"
+#endif
+}
+
+void SkipRead(void* ctx, WalkerRegister reg, u64 length) {
+#ifdef ARCH_X86_64
+#if defined(_WIN32)
+    auto& machine = *((EXCEPTION_POINTERS*)ctx)->ContextRecord;
+    auto& rip = machine.Rip;
+    auto& rdi = machine.Rdi;
+    auto& r10 = machine.R10;
+    void* const xmm0 = &machine.Xmm0;
+#elif defined(__APPLE__)
+    auto& machine = *((ucontext_t*)ctx)->uc_mcontext;
+    auto& rip = machine.__ss.__rip;
+    auto& rdi = machine.__ss.__rdi;
+    auto& r10 = machine.__ss.__r10;
+    void* const xmm0 = &machine.__fs.__fpu_xmm0;
+#elif defined(__FreeBSD__)
+    auto& machine = ((ucontext_t*)ctx)->uc_mcontext;
+    auto& rip = machine.mc_rip;
+    auto& rdi = machine.mc_rdi;
+    auto& r10 = machine.mc_r10;
+    void* const xmm0 = &((struct savefpu*)&machine.mc_fpstate[0])->sv_xmm[0];
+#else
+    auto& machine = ((ucontext_t*)ctx)->uc_mcontext;
+    auto& rip = machine.gregs[REG_RIP];
+    auto& rdi = machine.gregs[REG_RDI];
+    auto& r10 = machine.gregs[REG_R10];
+    void* const xmm0 = &machine.fpregs->_xmm[0];
+#endif
+    switch (reg) {
+    case WalkerRegister::Rdi:
+        rdi = 0;
+        break;
+    case WalkerRegister::R10:
+        r10 = 0;
+        break;
+    case WalkerRegister::Xmm0:
+        memset(xmm0, 0, 16);
+        break;
+    }
+    rip += length;
 #endif
 }
 

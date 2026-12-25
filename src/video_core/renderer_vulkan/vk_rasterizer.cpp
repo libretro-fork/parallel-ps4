@@ -3659,8 +3659,8 @@ bool Rasterizer::PipePickReadMemory(const Pipeline& pipeline) {
     const u32 num_stages = pipeline.GetStages(&stages);
     for (u32 i = 0; i < num_stages; ++i) {
         const Shader::Info* const info = stages[i];
-        if (info && (info->srt_info.walker_func || info->has_fetch_shader ||
-                     info->tess_consts_dword_offset >= 0)) {
+        if (info &&
+            (info->walker || info->has_fetch_shader || info->tess_consts_dword_offset >= 0)) {
             return true;
         }
     }

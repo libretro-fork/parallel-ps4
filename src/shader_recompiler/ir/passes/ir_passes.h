@@ -5,6 +5,7 @@
 
 #include <vector>
 #include "shader_recompiler/ir/basic_block.h"
+#include "shader_recompiler/ir/passes/flatten_user_data.h"
 #include "shader_recompiler/ir/passes/fold_constants.h"
 #include "shader_recompiler/ir/passes/lower.h"
 #include "shader_recompiler/ir/passes/resources.h"
@@ -58,6 +59,5 @@ inline void ConstantPropagationPass(IR::BlockList& post_order_blocks) {
         ir_fold_constants((*it)->Instructions().Root());
     }
 }
-void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt);
 
 } // namespace Shader::Optimization

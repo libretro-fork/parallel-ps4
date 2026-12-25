@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Having a shader's tables read ahead of its draws is C89 whole: `flatten_user_data.c` in place of `flatten_extended_userdata_pass.cpp`. 1,000 to 1,500 made-up shaders in more than 30 setups come out the same as before, and new tests run the pass on a small program and walkers whose tables come and go. Not run with a game yet.
+  - Where a game's pointer to a table was bad once, the shader read 0 from that table for the rest of the session, also when the pointer was good again. It reads 0 at that draw only now. An instruction that has met bad pointers 256 times is changed for good as before, as each costs an exception.
+  - Each program held a copy of its walker's code, and each compile of a variant worked out the hash of it once or twice. All share the one there is, and which one it is says enough.
+  - A walker changed so was not found again by the next variant of its shader: that got another copy, which ran into the same pointer.
+  - A kept shader with a walker the core has no room for, or that is none, is made again and no longer ends the emulator.
+  Shaders kept from earlier versions are made again once.
 - What a shader's descriptors say, the bindings it gives them and the choice of its permutation at each draw are C89: `gcn_sharp.h`, `bind_resources.c` (in place of `resource_patching_pass.cpp`) and `stage_key.c`. 1,500 made-up shaders in more than 30 setups come out the same as before. A new test turns over each bit of each kind of descriptor and looks whether other code is asked for exactly where code depends on it. Not run with a game yet.
   - Each stage of each draw had a description of 2 KiB put together to look its code up with, on the heap from 17 buffers or images on, and the vertex shader's fetch shader was parsed again. It is one word for each resource now, in memory that is there, and the fetch shader is compared with those the shader had before. That takes half the time (98 ns for 194 with 12 resources and 5 attributes, 232 for 448 with 30).
   - Fewer shaders are compiled in the middle of a game: the stride of a buffer that is read without an index, the format of one whose instructions bring their own, all of a constant buffer's descriptor but its address, and whether an image is sRGB where nothing asks for that no longer ask for another permutation.
