@@ -68,6 +68,13 @@ D3D12_CPU_DESCRIPTOR_HANDLE d3d12_output_images_target(const d3d12_output_images
 void d3d12_output_images_blank(const d3d12_output_images_t* images,
                                ID3D12GraphicsCommandList* list, const float* rgba);
 
+/* The same in two steps, for what is drawn between them: the image is cleared to @rgba and is
+ * the list's target, and then it is in the common state again. */
+void d3d12_output_images_open(const d3d12_output_images_t* images, ID3D12GraphicsCommandList* list,
+                              const float* rgba);
+void d3d12_output_images_close(const d3d12_output_images_t* images,
+                               ID3D12GraphicsCommandList* list);
+
 /* Records the copy of a picture into the image taken, after a blank: @picture is @width by
  * @height, of the images' format and in the state to be copied from. What does not fit is
  * cut off; where it is smaller the rest stays blank. Leaves the image in the common state. */

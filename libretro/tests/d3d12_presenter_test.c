@@ -366,7 +366,51 @@ static int shown_halves(const uint8_t* left, const uint8_t* right) {
     return 1;
 }
 
+/* The same picture in an image @width by @height: in its own shape, as large as fits, with black
+ * around it. Pixels beside an edge are of both sides. */
+static int shown_scaled(const uint8_t* left, const uint8_t* right, uint32_t width,
+                        uint32_t height) {
+    static const uint8_t black[3] = {0, 0, 0};
+    const uint32_t fit_width = width * 40u > height * 100u ? height * 100u / 40u : width;
+    const uint32_t fit_height = width * 40u > height * 100u ? height : width * 40u / 100u;
+    const uint32_t x0 = (width - fit_width) / 2u;
+    const uint32_t y0 = (height - fit_height) / 2u;
+    uint32_t x;
+    uint32_t y;
+    if (!shown_pixels || shown_size[0] != width || shown_size[1] != height) {
+        return 0;
+    }
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            const uint8_t* const pixel = shown_pixels + ((size_t)y * width + x) * 4u;
+            const int is_out = x < x0 || x >= x0 + fit_width || y < y0 || y >= y0 + fit_height;
+            const int from_middle = (int)(x - x0) - (int)(fit_width / 2u);
+            const uint8_t* const wanted = is_out ? black : from_middle < 0 ? left : right;
+            if (!is_out && from_middle >= -2 && from_middle <= 2) {
+                continue;
+            }
+            if (abs((int)pixel[0] - wanted[0]) > 1 || abs((int)pixel[1] - wanted[1]) > 1 ||
+                abs((int)pixel[2] - wanted[2]) > 1) {
+                printf("d3d12_presenter_test: %u by %u: pixel %u,%u is %u %u %u\n", width, height,
+                       x, y, pixel[0], pixel[1], pixel[2]);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* How wide the frame is drawn, 0 for as wide as it is */
+static uint32_t render_width_now;
+
+static uint32_t host_render_width(uint32_t frame_width) {
+    check(frame_width == 100, "how wide the game's frame is");
+    return render_width_now;
+}
+
 static void run_drawing(void) {
+    static const uint32_t sizes[6][3] = {{50, 20, 0},  {200, 80, 0}, {100, 100, 0},
+                                         {240, 80, 0}, {50, 20, 50}, {200, 80, 75}};
     /* One half linear is 188 as sRGB stores it, and is shown as it is stored */
     static const uint8_t drawn[3] = {0, 188, 255};
     static const uint8_t cleared[3] = {255, 0, 0};
@@ -374,6 +418,7 @@ static void run_drawing(void) {
     struct BufferAttributeGroup group;
     gpu_presenter_t* presenter;
     gpu_rasterizer_t* rasterizer;
+    struct videoout_frame* frame;
     char progress[256];
     unsigned i;
     drawing.draws_start = host_draws_start;
@@ -387,6 +432,7 @@ static void run_drawing(void) {
     drawing.memory_changes = host_memory_changes;
     drawing.memory_is_mapped = host_memory_is_mapped;
     drawing.memory_touches_mapped = host_memory_touches_mapped;
+    drawing.render_width = host_render_width;
     game_size_new = 0;
     presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
     if (!presenter) {
@@ -444,6 +490,22 @@ static void run_drawing(void) {
     gpu_presenter_present(presenter,
                           gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
     check(shown_halves(drawn, cleared), "cleared and drawn again");
+    /* The frontend's image is of another size, as the Resolution option has it, and the frame
+     * drawn at that size or another */
+    for (i = 0; i < 6; i++) {
+        unsigned n;
+        render_width_now = sizes[i][2];
+        game_size[0] = sizes[i][0];
+        game_size[1] = sizes[i][1];
+        game_size_new = 1;
+        for (n = 0; n < 3; n++) {
+            gpu_rasterizer_draw(rasterizer, 0, 0);
+            frame = gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0);
+            gpu_presenter_present(presenter, frame, 0, 1);
+        }
+        check(shown_scaled(drawn, cleared, sizes[i][0], sizes[i][1]),
+              "a picture scaled to the frontend's image");
+    }
     /* The game's memory: the core is told of it, and a write to what is the GPU's is served */
     gpu_rasterizer_register_memory(rasterizer, 0x100000, 0x10000);
     gpu_rasterizer_map_memory(rasterizer, 0x100000, 0x10000);

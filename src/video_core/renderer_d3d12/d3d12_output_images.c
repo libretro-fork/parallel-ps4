@@ -187,15 +187,25 @@ static void d3d12_output_images_transition(ID3D12GraphicsCommandList* list,
     ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
 }
 
+void d3d12_output_images_open(const d3d12_output_images_t* images, ID3D12GraphicsCommandList* list,
+                              const float* rgba) {
+    const D3D12_CPU_DESCRIPTOR_HANDLE target = d3d12_output_images_target(images);
+    d3d12_output_images_transition(list, images->images[images->index], D3D12_RESOURCE_STATE_COMMON,
+                                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(list, target, rgba, 0, NULL);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &target, FALSE, NULL);
+}
+
+void d3d12_output_images_close(const d3d12_output_images_t* images,
+                               ID3D12GraphicsCommandList* list) {
+    d3d12_output_images_transition(list, images->images[images->index],
+                                   D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+}
+
 void d3d12_output_images_blank(const d3d12_output_images_t* images,
                                ID3D12GraphicsCommandList* list, const float* rgba) {
-    ID3D12Resource* const image = images->images[images->index];
-    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COMMON,
-                                   D3D12_RESOURCE_STATE_RENDER_TARGET);
-    ID3D12GraphicsCommandList_ClearRenderTargetView(
-        list, d3d12_output_images_target(images), rgba, 0, NULL);
-    d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                   D3D12_RESOURCE_STATE_COMMON);
+    d3d12_output_images_open(images, list, rgba);
+    d3d12_output_images_close(images, list);
 }
 
 void d3d12_output_images_copy(const d3d12_output_images_t* images, ID3D12GraphicsCommandList* list,
