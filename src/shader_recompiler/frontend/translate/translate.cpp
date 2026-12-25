@@ -121,6 +121,10 @@ static_assert(GCN_QUALIFIER_SMOOTH == u32(Qualifier::Smooth) &&
 Translator::Translator(Info& info_, const RuntimeInfo& runtime_info_, const Profile& profile_)
     : info{info_}, runtime_info{runtime_info_}, profile{profile_} {
     core.clamps_nan = runtime_info.props.dx10_clamp;
+    // The field has 8 bits, and all 256 registers are 0 in it
+    core.vector_count =
+        runtime_info.props.num_allocated_vgprs ? runtime_info.props.num_allocated_vgprs : 256;
+    core.has_float16 = profile.support_float16;
     core.position_outputs = reinterpret_cast<const uint8_t*>(runtime_info.hw.vs.outputs.data());
     core.is_before_tessellation =
         info.sw_stage == SwStage::Vertex && runtime_info.sw.vs.tess_emulated_primitive;
@@ -150,9 +154,7 @@ Translator::Translator(Info& info_, const RuntimeInfo& runtime_info_, const Prof
     IterateBarycentrics(runtime_info, [this](u32 vreg, IR::Attribute attrib, u32) {
         SetQualifiers(pixel.register_qualifiers[vreg], attrib);
     });
-    // The field has 8 bits, and all 256 registers are 0 in it
-    spilled.next_register =
-        runtime_info.props.num_allocated_vgprs ? runtime_info.props.num_allocated_vgprs : 256;
+    spilled.next_register = core.vector_count;
     core.pixel = &pixel;
     core.spilled = &spilled;
 }
@@ -551,7 +553,7 @@ void Translator::TranslateInstruction(const GcnInst& inst) {
         is_known = gcn_translate_scalar(&core, &inst);
         break;
     case InstCategory::VectorALU:
-        EmitVectorAlu(inst);
+        is_known = gcn_translate_vector(&core, &inst);
         break;
     case InstCategory::DebugProfile:
         break;

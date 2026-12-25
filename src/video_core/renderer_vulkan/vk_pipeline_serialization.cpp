@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion =
-    31u; // 31: more instructions on shared memory, buffers and images
+    32u; // 32: all comparisons, and more of the vector unit
 static constexpr u32 ShaderMetaVersion = 10u; // 10: gcn_fetch_t
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization

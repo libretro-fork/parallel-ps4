@@ -44,15 +44,6 @@ public:
     [[nodiscard]] static F32 Imm32(f32 value) {
         return Known<F32>(Value{value});
     }
-    [[nodiscard]] static U64 Imm64(u64 value) {
-        return Known<U64>(Value{value});
-    }
-    [[nodiscard]] static U64 Imm64(s64 value) {
-        return Known<U64>(Value{static_cast<u64>(value)});
-    }
-    [[nodiscard]] static F64 Imm64(f64 value) {
-        return Known<F64>(Value{value});
-    }
 
     /// @number of a format the host does not have, as the shader reads it, and as it is written
     [[nodiscard]] F32 FromFormat(const F32& number, AmdGpu::NumberConversion conversion) {
@@ -111,26 +102,8 @@ public:
     [[nodiscard]] U1 Condition(IR::Condition cond) {
         return U1{FromC(ir_make_branch_taken(Place(), static_cast<u32>(cond)))};
     }
-    [[nodiscard]] U1 GetExec() {
-        return Make<U1>(Opcode::GetExec);
-    }
-    [[nodiscard]] U32 GetVccLo() {
-        return Make<U32>(Opcode::GetVccLo);
-    }
-    [[nodiscard]] U32 GetVccHi() {
-        return Make<U32>(Opcode::GetVccHi);
-    }
-    [[nodiscard]] U32 GetM0() {
-        return Make<U32>(Opcode::GetM0);
-    }
     void SetExec(const U1& value) {
         Make(Opcode::SetExec, value);
-    }
-    void SetVccLo(const U32& value) {
-        Make(Opcode::SetVccLo, value);
-    }
-    void SetVccHi(const U32& value) {
-        Make(Opcode::SetVccHi, value);
     }
     [[nodiscard]] F32 GetAttribute(Attribute attribute, u32 comp = 0, u32 index = 0) {
         return Make<F32>(Opcode::GetAttribute, attribute, Imm32(comp), Imm32(index));
@@ -141,161 +114,12 @@ public:
     [[nodiscard]] U32 GetAttributeU32(Attribute attribute, u32 comp = 0) {
         return Make<U32>(Opcode::GetAttributeU32, attribute, Imm32(comp));
     }
-    [[nodiscard]] U64 Ballot(const U1& bit) {
-        return Make<U64>(Opcode::Ballot, bit);
-    }
-    [[nodiscard]] U1 InverseBallot(const U64& mask) {
-        return Make<U1>(Opcode::InverseBallot, mask);
-    }
-    [[nodiscard]] F32F64 FPAdd(const F32F64& a, const F32F64& b) {
-        return Sized<F32F64>(Opcode::FPAdd32, Opcode::FPAdd64, a, b);
-    }
-    [[nodiscard]] F32F64 FPSub(const F32F64& a, const F32F64& b) {
-        return Sized<F32F64>(Opcode::FPSub32, static_cast<Opcode>(IR_OP_NONE), a, b);
-    }
-    [[nodiscard]] Value CompositeConstruct(std::span<const Value> elements) {
-        return FromC(
-            ir_make_vector(Place(), ToC(elements.data()), static_cast<u32>(elements.size())));
-    }
-    [[nodiscard]] Value CompositeConstruct(const Value& e1, const Value& e2) {
-        const Value elements[]{e1, e2};
-        return CompositeConstruct(elements);
-    }
-    [[nodiscard]] Value CompositeConstruct(const Value& e1, const Value& e2, const Value& e3) {
-        const Value elements[]{e1, e2, e3};
-        return CompositeConstruct(elements);
-    }
-    [[nodiscard]] Value CompositeConstruct(const Value& e1, const Value& e2, const Value& e3,
-                                           const Value& e4) {
-        const Value elements[]{e1, e2, e3, e4};
-        return CompositeConstruct(elements);
-    }
-    [[nodiscard]] Value CompositeExtract(const Value& vector, size_t element) {
-        return FromC(ir_make_extract(Place(), ToC(vector), static_cast<u32>(element)));
-    }
     [[nodiscard]] Value Select(const U1& condition, const Value& true_value,
                                const Value& false_value) {
         return FromC(ir_make_select(Place(), ToC(condition), ToC(true_value), ToC(false_value)));
     }
-    [[nodiscard]] U64 PackUint2x32(const Value& vector) {
-        return Make<U64>(Opcode::PackUint2x32, vector);
-    }
-    [[nodiscard]] Value UnpackUint2x32(const U64& value) {
-        return Make<Value>(Opcode::UnpackUint2x32, value);
-    }
-    [[nodiscard]] U32 Pack2x16(AmdGpu::NumberFormat number_format, const Value& vector) {
-        return U32{
-            FromC(ir_make_pack_16_16(Place(), static_cast<u32>(number_format), ToC(vector)))};
-    }
-    [[nodiscard]] Value Unpack2x16(AmdGpu::NumberFormat number_format, const U32& value) {
-        return FromC(ir_make_unpack_16_16(Place(), static_cast<u32>(number_format), ToC(value)));
-    }
-    [[nodiscard]] F32F64 FPMul(const F32F64& a, const F32F64& b) {
-        return Sized<F32F64>(Opcode::FPMul32, Opcode::FPMul64, a, b);
-    }
-    [[nodiscard]] F32F64 FPFma(const F32F64& a, const F32F64& b, const F32F64& c) {
-        return Sized<F32F64>(Opcode::FPFma32, Opcode::FPFma64, a, b, c);
-    }
-    [[nodiscard]] F32 FPCos(const F32& value) {
-        return Make<F32>(Opcode::FPCos, value);
-    }
-    [[nodiscard]] F32 FPSin(const F32& value) {
-        return Make<F32>(Opcode::FPSin, value);
-    }
-    [[nodiscard]] F32 FPExp2(const F32& value) {
-        return Make<F32>(Opcode::FPExp2, value);
-    }
-    [[nodiscard]] F32 FPLdexp(const F32& value, const U32& exp) {
-        return Make<F32>(Opcode::FPLdexp, value, exp);
-    }
-    [[nodiscard]] F32 FPLog2(const F32& value) {
-        return Make<F32>(Opcode::FPLog2, value);
-    }
     [[nodiscard]] F32F64 FPRecip(const F32F64& value) {
         return Sized<F32F64>(Opcode::FPRecip32, Opcode::FPRecip64, value);
-    }
-    [[nodiscard]] F32F64 FPRecipSqrt(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPRecipSqrt32, Opcode::FPRecipSqrt64, value);
-    }
-    [[nodiscard]] F32 FPSqrt(const F32& value) {
-        return Make<F32>(Opcode::FPSqrt, value);
-    }
-    [[nodiscard]] F32F64 FPClamp(const F32F64& value, const F32F64& min_value,
-                                 const F32F64& max_value) {
-        return Sized<F32F64>(Opcode::FPClamp32, Opcode::FPClamp64, value, min_value, max_value);
-    }
-    [[nodiscard]] F32F64 FPRoundEven(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPRoundEven32, Opcode::FPRoundEven64, value);
-    }
-    [[nodiscard]] F32F64 FPFloor(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPFloor32, Opcode::FPFloor64, value);
-    }
-    [[nodiscard]] F32F64 FPCeil(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPCeil32, Opcode::FPCeil64, value);
-    }
-    [[nodiscard]] F32F64 FPTrunc(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPTrunc32, Opcode::FPTrunc64, value);
-    }
-    [[nodiscard]] F32F64 FPFract(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPFract32, Opcode::FPFract64, value);
-    }
-    [[nodiscard]] F32F64 FPFrexpSig(const F32F64& value) {
-        return Sized<F32F64>(Opcode::FPFrexpSig32, Opcode::FPFrexpSig64, value);
-    }
-    [[nodiscard]] U32 FPFrexpExp(const F32F64& value) {
-        return Sized<U32>(Opcode::FPFrexpExp32, Opcode::FPFrexpExp64, value);
-    }
-    [[nodiscard]] U1 FPEqual(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(ordered ? Opcode::FPOrdEqual32 : Opcode::FPUnordEqual32,
-                         ordered ? Opcode::FPOrdEqual64 : Opcode::FPUnordEqual64, lhs, rhs);
-    }
-    [[nodiscard]] U1 FPNotEqual(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(ordered ? Opcode::FPOrdNotEqual32 : Opcode::FPUnordNotEqual32,
-                         ordered ? Opcode::FPOrdNotEqual64 : Opcode::FPUnordNotEqual64, lhs, rhs);
-    }
-    [[nodiscard]] U1 FPLessThan(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(ordered ? Opcode::FPOrdLessThan32 : Opcode::FPUnordLessThan32,
-                         ordered ? Opcode::FPOrdLessThan64 : Opcode::FPUnordLessThan64, lhs, rhs);
-    }
-    [[nodiscard]] U1 FPGreaterThan(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(ordered ? Opcode::FPOrdGreaterThan32 : Opcode::FPUnordGreaterThan32,
-                         ordered ? Opcode::FPOrdGreaterThan64 : Opcode::FPUnordGreaterThan64, lhs,
-                         rhs);
-    }
-    [[nodiscard]] U1 FPLessThanEqual(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(ordered ? Opcode::FPOrdLessThanEqual32 : Opcode::FPUnordLessThanEqual32,
-                         ordered ? Opcode::FPOrdLessThanEqual64 : Opcode::FPUnordLessThanEqual64,
-                         lhs, rhs);
-    }
-    [[nodiscard]] U1 FPGreaterThanEqual(const F32F64& lhs, const F32F64& rhs, bool ordered = true) {
-        return Sized<U1>(
-            ordered ? Opcode::FPOrdGreaterThanEqual32 : Opcode::FPUnordGreaterThanEqual32,
-            ordered ? Opcode::FPOrdGreaterThanEqual64 : Opcode::FPUnordGreaterThanEqual64, lhs,
-            rhs);
-    }
-    [[nodiscard]] U1 FPIsNan(const F32F64& value) {
-        return Sized<U1>(Opcode::FPIsNan32, Opcode::FPIsNan64, value);
-    }
-    [[nodiscard]] U1 FPIsInf(const F32F64& value) {
-        return Sized<U1>(Opcode::FPIsInf32, Opcode::FPIsInf64, value);
-    }
-    [[nodiscard]] U1 FPCmpClass32(const F32& value, const U32& op) {
-        return Make<U1>(Opcode::FPCmpClass32, value, op);
-    }
-    [[nodiscard]] F32F64 FPMax(const F32F64& lhs, const F32F64& rhs) {
-        return Sized<F32F64>(Opcode::FPMax32, Opcode::FPMax64, lhs, rhs);
-    }
-    [[nodiscard]] F32F64 FPMin(const F32F64& lhs, const F32F64& rhs) {
-        return Sized<F32F64>(Opcode::FPMin32, Opcode::FPMin64, lhs, rhs);
-    }
-    [[nodiscard]] F32F64 FPMinTri(const F32F64& a, const F32F64& b, const F32F64& c) {
-        return Make<F32>(Opcode::FPMinTri32, a, b, c);
-    }
-    [[nodiscard]] F32F64 FPMaxTri(const F32F64& a, const F32F64& b, const F32F64& c) {
-        return Make<F32>(Opcode::FPMaxTri32, a, b, c);
-    }
-    [[nodiscard]] F32F64 FPMedTri(const F32F64& a, const F32F64& b, const F32F64& c) {
-        return Make<F32>(Opcode::FPMedTri32, a, b, c);
     }
     [[nodiscard]] U32U64 IAdd(const U32U64& a, const U32U64& b) {
         return Sized<U32U64>(Opcode::IAdd32, Opcode::IAdd64, a, b);
@@ -303,167 +127,11 @@ public:
     [[nodiscard]] U32U64 ISub(const U32U64& a, const U32U64& b) {
         return Sized<U32U64>(Opcode::ISub32, Opcode::ISub64, a, b);
     }
-    [[nodiscard]] U32 IMulHi(const U32& a, const U32& b, bool is_signed = false) {
-        return Make<U32>(is_signed ? Opcode::SMulHi : Opcode::UMulHi, a, b);
-    }
-    [[nodiscard]] U32U64 IMul(const U32U64& a, const U32U64& b) {
-        return Sized<U32U64>(Opcode::IMul32, Opcode::IMul64, a, b);
-    }
     [[nodiscard]] U32 IDiv(const U32& a, const U32& b, bool is_signed = false) {
         return Make<U32>(is_signed ? Opcode::SDiv32 : Opcode::UDiv32, a, b);
     }
-    [[nodiscard]] U32 IAbs(const U32& value) {
-        return Make<U32>(Opcode::IAbs32, value);
-    }
-    [[nodiscard]] U32U64 ShiftLeftLogical(const U32U64& base, const U32& shift) {
-        return U32U64{FromC(ir_make_shift(Place(), static_cast<u32>(Opcode::ShiftLeftLogical32),
-                                          static_cast<u32>(Opcode::ShiftLeftLogical64), ToC(base),
-                                          ToC(shift)))};
-    }
-    [[nodiscard]] U32U64 ShiftRightLogical(const U32U64& base, const U32& shift) {
-        return U32U64{FromC(ir_make_shift(Place(), static_cast<u32>(Opcode::ShiftRightLogical32),
-                                          static_cast<u32>(Opcode::ShiftRightLogical64), ToC(base),
-                                          ToC(shift)))};
-    }
-    [[nodiscard]] U32U64 ShiftRightArithmetic(const U32U64& base, const U32& shift) {
-        return U32U64{FromC(ir_make_shift(Place(), static_cast<u32>(Opcode::ShiftRightArithmetic32),
-                                          static_cast<u32>(Opcode::ShiftRightArithmetic64),
-                                          ToC(base), ToC(shift)))};
-    }
     [[nodiscard]] U32U64 BitwiseAnd(const U32U64& a, const U32U64& b) {
         return Sized<U32U64>(Opcode::BitwiseAnd32, Opcode::BitwiseAnd64, a, b);
-    }
-    [[nodiscard]] U32U64 BitwiseOr(const U32U64& a, const U32U64& b) {
-        return Sized<U32U64>(Opcode::BitwiseOr32, Opcode::BitwiseOr64, a, b);
-    }
-    [[nodiscard]] U32U64 BitwiseXor(const U32U64& a, const U32U64& b) {
-        return Sized<U32U64>(Opcode::BitwiseXor32, Opcode::BitwiseXor64, a, b);
-    }
-    [[nodiscard]] U32U64 BitFieldInsert(const U32U64& base, const U32U64& insert, const U32& offset,
-                                        const U32& count) {
-        return Sized<U32U64>(Opcode::BitFieldInsert32, Opcode::BitFieldInsert64, base, insert,
-                             offset, count);
-    }
-    [[nodiscard]] U32 BitFieldExtract(const U32& base, const U32& offset, const U32& count,
-                                      bool is_signed = false) {
-        return Make<U32>(is_signed ? Opcode::BitFieldSExtract : Opcode::BitFieldUExtract, base,
-                         offset, count);
-    }
-    [[nodiscard]] U32 BitReverse(const U32& value) {
-        return Make<U32>(Opcode::BitReverse32, value);
-    }
-    [[nodiscard]] U32 BitCount(const U32U64& value) {
-        return Sized<U32>(Opcode::BitCount32, Opcode::BitCount64, value);
-    }
-    [[nodiscard]] U32U64 BitwiseNot(const U32U64& value) {
-        return Sized<U32U64>(Opcode::BitwiseNot32, Opcode::BitwiseNot64, value);
-    }
-    [[nodiscard]] U32 MaskedBitCount(const U32& value, const U32& addend, bool hi) {
-        return Make<U32>(Opcode::MaskedBitCount32, value, addend, Imm1(hi));
-    }
-    [[nodiscard]] U32 FindSMsb(const U32& value) {
-        return Make<U32>(Opcode::FindSMsb32, value);
-    }
-    [[nodiscard]] U32 FindUMsb(const U32U64& value) {
-        return Sized<U32>(Opcode::FindUMsb32, Opcode::FindUMsb64, value);
-    }
-    [[nodiscard]] U32 FindILsb(const U32U64& value) {
-        return Sized<U32>(Opcode::FindILsb32, Opcode::FindILsb64, value);
-    }
-    [[nodiscard]] U32 SMin(const U32& a, const U32& b) {
-        return Make<U32>(Opcode::SMin32, a, b);
-    }
-    [[nodiscard]] U32 UMin(const U32& a, const U32& b) {
-        return Make<U32>(Opcode::UMin32, a, b);
-    }
-    [[nodiscard]] U32 IMin(const U32& a, const U32& b, bool is_signed) {
-        return is_signed ? SMin(a, b) : UMin(a, b);
-    }
-    [[nodiscard]] U32 SMax(const U32& a, const U32& b) {
-        return Make<U32>(Opcode::SMax32, a, b);
-    }
-    [[nodiscard]] U32 UMax(const U32& a, const U32& b) {
-        return Make<U32>(Opcode::UMax32, a, b);
-    }
-    [[nodiscard]] U32 IMax(const U32& a, const U32& b, bool is_signed) {
-        return is_signed ? SMax(a, b) : UMax(a, b);
-    }
-    [[nodiscard]] U32 IMinTri(const U32& a, const U32& b, const U32& c, bool is_signed) {
-        return Make<U32>(is_signed ? Opcode::SMinTri32 : Opcode::UMinTri32, a, b, c);
-    }
-    [[nodiscard]] U32 IMaxTri(const U32& a, const U32& b, const U32& c, bool is_signed) {
-        return Make<U32>(is_signed ? Opcode::SMaxTri32 : Opcode::UMaxTri32, a, b, c);
-    }
-    [[nodiscard]] U32 IMedTri(const U32& a, const U32& b, const U32& c, bool is_signed) {
-        return Make<U32>(is_signed ? Opcode::SMedTri32 : Opcode::UMedTri32, a, b, c);
-    }
-    [[nodiscard]] U1 ILessThan(const U32U64& lhs, const U32U64& rhs, bool is_signed) {
-        return Sized<U1>(is_signed ? Opcode::SLessThan32 : Opcode::ULessThan32,
-                         is_signed ? Opcode::SLessThan64 : Opcode::ULessThan64, lhs, rhs);
-    }
-    [[nodiscard]] U1 IEqual(const U32U64& lhs, const U32U64& rhs) {
-        return Sized<U1>(Opcode::IEqual32, Opcode::IEqual64, lhs, rhs);
-    }
-    [[nodiscard]] U1 ILessThanEqual(const U32U64& lhs, const U32U64& rhs, bool is_signed) {
-        return Sized<U1>(is_signed ? Opcode::SLessThanEqual32 : Opcode::ULessThanEqual32,
-                         is_signed ? Opcode::SLessThanEqual64 : Opcode::ULessThanEqual64, lhs, rhs);
-    }
-    [[nodiscard]] U1 IGreaterThan(const U32U64& lhs, const U32U64& rhs, bool is_signed) {
-        return Sized<U1>(is_signed ? Opcode::SGreaterThan32 : Opcode::UGreaterThan32,
-                         is_signed ? Opcode::SGreaterThan64 : Opcode::UGreaterThan64, lhs, rhs);
-    }
-    [[nodiscard]] U1 INotEqual(const U32U64& lhs, const U32U64& rhs) {
-        return Sized<U1>(Opcode::INotEqual32, Opcode::INotEqual64, lhs, rhs);
-    }
-    [[nodiscard]] U1 IGreaterThanEqual(const U32U64& lhs, const U32U64& rhs, bool is_signed) {
-        return Sized<U1>(is_signed ? Opcode::SGreaterThanEqual32 : Opcode::UGreaterThanEqual32,
-                         is_signed ? Opcode::SGreaterThanEqual64 : Opcode::UGreaterThanEqual64, lhs,
-                         rhs);
-    }
-    [[nodiscard]] U1 LogicalOr(const U1& a, const U1& b) {
-        return Make<U1>(Opcode::LogicalOr, a, b);
-    }
-    [[nodiscard]] U1 LogicalAnd(const U1& a, const U1& b) {
-        return Make<U1>(Opcode::LogicalAnd, a, b);
-    }
-    [[nodiscard]] U32U64 ConvertFToS(size_t bitsize, const F32F64& value) {
-        return U32U64{
-            FromC(ir_make_float_to_int(Place(), static_cast<u32>(bitsize), 1, ToC(value)))};
-    }
-    [[nodiscard]] U32U64 ConvertFToU(size_t bitsize, const F32F64& value) {
-        return U32U64{
-            FromC(ir_make_float_to_int(Place(), static_cast<u32>(bitsize), 0, ToC(value)))};
-    }
-    [[nodiscard]] U32U64 ConvertFToI(size_t bitsize, bool is_signed, const F32F64& value) {
-        return is_signed ? ConvertFToS(bitsize, value) : ConvertFToU(bitsize, value);
-    }
-    [[nodiscard]] F32F64 ConvertSToF(size_t dest_bitsize, size_t src_bitsize, const Value& value) {
-        return F32F64{FromC(ir_make_int_to_float(Place(), static_cast<u32>(dest_bitsize),
-                                                 static_cast<u32>(src_bitsize), 1, ToC(value)))};
-    }
-    [[nodiscard]] F32F64 ConvertUToF(size_t dest_bitsize, size_t src_bitsize, const Value& value) {
-        return F32F64{FromC(ir_make_int_to_float(Place(), static_cast<u32>(dest_bitsize),
-                                                 static_cast<u32>(src_bitsize), 0, ToC(value)))};
-    }
-    [[nodiscard]] U8U16U32U64 UConvert(size_t result_bitsize, const U8U16U32U64& value) {
-        return U8U16U32U64{
-            FromC(ir_make_int_resized(Place(), static_cast<u32>(result_bitsize), 0, ToC(value)))};
-    }
-    [[nodiscard]] F16F32F64 FPConvert(size_t result_bitsize, const F16F32F64& value) {
-        return F16F32F64{
-            FromC(ir_make_float_resized(Place(), static_cast<u32>(result_bitsize), ToC(value)))};
-    }
-    [[nodiscard]] F32 CubeFaceIndex(const Value& x, const Value& y, const Value& z) {
-        return Make<F32>(Opcode::CubeFaceIndex, x, y, z);
-    }
-    [[nodiscard]] F32 CubeFaceCoordS(const Value& x, const Value& y, const Value& z) {
-        return Make<F32>(Opcode::CubeFaceCoordS, x, y, z);
-    }
-    [[nodiscard]] F32 CubeFaceCoordT(const Value& x, const Value& y, const Value& z) {
-        return Make<F32>(Opcode::CubeFaceCoordT, x, y, z);
-    }
-    [[nodiscard]] F32 CubeFaceMajorAxis(const Value& x, const Value& y, const Value& z) {
-        return Make<F32>(Opcode::CubeFaceMajorAxis, x, y, z);
     }
 
     // Debug print maps to SPIRV's NonSemantic DebugPrintf instruction

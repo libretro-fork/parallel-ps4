@@ -132,6 +132,15 @@ static uint64_t wide_bits_of(double number) {
     return bits;
 }
 
+/* What is worked out: where that is no number, always the same one of them */
+static uint32_t number_bits(float number) {
+    return number == number ? bits_of(number) : 0x7FC00000u;
+}
+
+static uint64_t number_wide_bits(double number) {
+    return number == number ? wide_bits_of(number) : (uint64_t)0x7FF80000u << 32;
+}
+
 static uint32_t bits_of_half(uint32_t half) {
     const uint32_t sign = (half & 0x8000u) << 16;
     const uint32_t exponent = half >> 10 & 31;
@@ -164,6 +173,10 @@ static int64_t sign_extend(uint64_t value, unsigned bits) {
 }
 
 static uint64_t field_of(uint64_t value, uint32_t first, uint32_t count, int is_signed) {
+#ifdef FIELDS_ARE_CUT
+    /* As GPUs do it, though SPIR-V does not say so */
+    count = first + count > 32 ? 32 - first : count;
+#endif
     if (first + count > 32) {
         printf(TEST_NAME ": bits %u to %u of a word\n", first, first + count);
         failures++;
@@ -415,8 +428,8 @@ static void run_inst(const ir_inst_t* inst, state_t* state, result_t* out, const
         IS(FPNeg32, a ^ 0x80000000u);
         IS(FPAbs64, x[0].v[0] & ~((uint64_t)1 << 63));
         IS(FPNeg64, x[0].v[0] ^ (uint64_t)1 << 63);
-        IS(FPMul32, bits_of(float_of(a) * float_of(b)));
-        IS(FPMul64, wide_bits_of(double_of(x[0].v[0]) * double_of(x[1].v[0])));
+        IS(FPMul32, number_bits(float_of(a) * float_of(b)));
+        IS(FPMul64, number_wide_bits(double_of(x[0].v[0]) * double_of(x[1].v[0])));
         IS(FPSaturate32, bits_of((float)clamped(float_of(a), 0, 1)));
         IS(FPSaturate64, wide_bits_of(clamped(double_of(x[0].v[0]), 0, 1)));
         /* What a host makes of no number here is its own: the tests do without */

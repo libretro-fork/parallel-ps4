@@ -280,21 +280,17 @@ static ir_value_t count_bits(const gcn_translator_t* translator, const gcn_inst_
     return ir_make_1(translator->place, op, value);
 }
 
-/* How many bits come before the uppermost one, or before the uppermost that is not as the sign:
- * the console counts from the top down, the host from the lowest. -1 if there is none. */
+/* How many bits come before the uppermost one, or before the uppermost that is not as the sign */
 static void leading_bits(const gcn_translator_t* translator, const gcn_inst_t* inst,
                          ir_value_t value) {
     const ir_place_t place = translator->place;
     const int is_wide = ir_value_type_of(value) == IR_VALUE_U64;
-    const ir_value_t none = ir_value_u32(0xFFFFFFFFu);
-    const ir_value_t highest =
-        ir_make_sized(place, DXIL_IR_OP_FindUMsb32, DXIL_IR_OP_FindUMsb64, 0, &value, 1);
-    const ir_value_t count =
-        ir_make_2(place, DXIL_IR_OP_ISub32, ir_value_u32(is_wide ? 63 : 31), highest);
 
     gcn_store(translator, &inst->dst[0],
-              ir_make_select(place, ir_make_2(place, DXIL_IR_OP_INotEqual32, highest, none), count,
-                             none));
+              gcn_from_top(
+                  place,
+                  ir_make_sized(place, DXIL_IR_OP_FindUMsb32, DXIL_IR_OP_FindUMsb64, 0, &value, 1),
+                  is_wide ? 63 : 31));
 }
 
 /* A signed number with the bits that are as its sign made zeroes */

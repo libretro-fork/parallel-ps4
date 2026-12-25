@@ -209,7 +209,7 @@ static void gcn_decode_sdwa(gcn_inst_t* out, uint32_t sdwa) {
     src1->flags = (uint8_t)(GCN_BITS(sdwa, 28, 28) * GCN_OPERAND_NEG |
                             GCN_BITS(sdwa, 29, 29) * GCN_OPERAND_ABS);
     if (out->encoding == GCN_ENC_VOPC) {
-        gcn_set_operand(&out->dst[0], GCN_BITS(sdwa, 15, 15) ? GCN_FIELD_SGPR : GCN_FIELD_VCC_LO,
+        gcn_set_operand(&out->dst[1], GCN_BITS(sdwa, 15, 15) ? GCN_FIELD_SGPR : GCN_FIELD_VCC_LO,
                         GCN_BITS(sdwa, 14, 8));
     } else {
         out->dst[0].flags = (uint8_t)(GCN_BITS(sdwa, 13, 13) * GCN_OPERAND_CLAMP);

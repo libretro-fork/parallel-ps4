@@ -69,6 +69,8 @@ typedef struct gcn_translator {
     const gcn_pixel_stage_t* pixel;  /* of a pixel shader, and */
     gcn_spilled_t* spilled;          /* this too. NULL for any other. */
     const uint8_t* position_outputs; /* ir_export_position's */
+    uint32_t vector_count;           /* how many vector registers the shader has */
+    int has_float16;                 /* the host works with floats of 16 bits */
     int is_before_tessellation;      /* a vertex shader the host tessellates after */
 } gcn_translator_t;
 
@@ -108,6 +110,9 @@ void gcn_store_16_pair(const gcn_translator_t* translator, const gcn_operand_t* 
 /* Those of the scalar unit: arithmetic, loads and what steers the program (gcn_scalar.c) */
 int gcn_translate_scalar(const gcn_translator_t* translator, const gcn_inst_t* inst);
 
+/* Those of the vector unit (gcn_vector.c) */
+int gcn_translate_vector(const gcn_translator_t* translator, const gcn_inst_t* inst);
+
 /* Those on the memory a workgroup shares and all of the GPU does, and swizzles of the lanes; and
  * V_READLANE_B32, V_READFIRSTLANE_B32 and V_WRITELANE_B32 (gcn_data_share.c) */
 int gcn_translate_data_share(const gcn_translator_t* translator, const gcn_inst_t* inst);
@@ -142,6 +147,16 @@ static INLINE void gcn_set_vector_register(const gcn_translator_t* translator, u
                                            ir_value_t value) {
     ir_make_2(translator->place, DXIL_IR_OP_SetVectorRegister,
               ir_value(IR_VALUE_VECTOR_REG, number), ir_make_bits(translator->place, value));
+}
+
+/* What is asked for of the uppermost of some bits, found at @highest: the console counts from bit
+ * @top down, the host from the lowest up. Both say -1 where there is none. */
+static INLINE ir_value_t gcn_from_top(ir_place_t place, ir_value_t highest, uint32_t top) {
+    const ir_value_t none = ir_value_u32(0xFFFFFFFFu);
+    const ir_value_t count = ir_make_2(place, DXIL_IR_OP_ISub32, ir_value_u32(top), highest);
+
+    return ir_make_select(place, ir_make_2(place, DXIL_IR_OP_INotEqual32, highest, none), count,
+                          none);
 }
 
 /* A vector register's float */

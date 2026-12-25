@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The vector unit's arithmetic is C89 (`gcn_vector.c`, half the lines): with it all instructions of the console's are translated by C. What is left in C++ of the shader translator is what a shader begins with and the fetch shader. 98 functions of `ir_emitter.h` that nothing calls any more are gone. 1,500 made-up shaders in 19 setups come out as before but for what is below, and all 427 instructions are run next to a plain console with random registers, in their short and their long form. Not run with a game yet.
+  - All comparisons are there. 83 of 212 were: a shader with `V_CMP_NLG_F32`, `V_CMP_O_F32`, `V_CMPX_*_F64`, `V_CMPX_LT_U64`, one of the `V_CMPS` ones or one of 16 bits, for some, failed.
+  - And 19 other instructions: `V_SAD_U8`, `V_SAD_HI_U8`, `V_SAD_U16`, `V_MUL_HI_I32_I24`, `V_MUL_HI_U32_U24`, `V_CEIL_F64`, `V_RNDNE_F64`, `V_RSQ_F64`, `V_EXP_LEGACY_F32`, `V_LOG_LEGACY_F32`, and nine on 16 bits.
+  - `V_RCP_LEGACY_F32` of 0 gave a zero of either sign: it took the sign from an infinity made a whole number.
+  - `V_MAD_U64_U32` put its carry into VCC, whichever registers the shader named for it.
+  - `V_MADAK_F32` rounded once, where `V_MADMK_F32` and the console round the product and the sum.
+  - `V_MAD_MIXLO_F16` and `V_MAD_MIXHI_F16` did not clamp.
+  - A comparison in the SDWA form that names registers for its result put it into VCC.
+  - `V_MOVREL*` in a shader that has all 256 vector registers read the first and wrote none.
+  - `V_BFI_B32` with a mask of low or high bits is one instruction where it was three, `V_MIN_LEGACY_F32` and `V_MAX_LEGACY_F32` are two for five, and shifts of 64 bits no longer read a second register for how far.
+  Shaders kept from earlier versions are made again once.
 - The shader translator is C89 but for the vector unit's arithmetic, the fetch shader and what a shader begins with: shared memory and lanes (`gcn_data_share.c`), buffers and images (`gcn_memory.c`), exports and inputs (`gcn_export.c`). Four C++ files are gone, and some 85 functions of `ir_emitter.h` that nothing called any more. 1,500 made-up shaders in 19 setups come out as before but for what is below; each instruction is also run next to what the manual says of it, with every access noted. Not run with a game yet.
   - Instructions that made a shader fail are there: on shared memory all atomics of 32 and 64 bits that give back what was there and all of 64 bits that do not, reads of 8 bits and of signed 16, and reads and writes of 96 and 128 bits (these ended the emulator). `BUFFER_ATOMIC_SUB`, `BUFFER_ATOMIC_ADD_X2`, `IMAGE_ATOMIC_SUB`. Samples that compare with a level or a bias (`IMAGE_SAMPLE_C_L`, `IMAGE_SAMPLE_C_B`), and `IMAGE_GATHER4_L_O` and `IMAGE_GATHER4_C_L_O`.
   - An atomic on 64 bits of a buffer that gives back what was there ended the emulator.
