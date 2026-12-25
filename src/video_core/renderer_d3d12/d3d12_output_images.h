@@ -20,10 +20,22 @@ RETRO_BEGIN_DECLS
 #define D3D12_OUTPUT_IMAGES_MAX 6u
 #define D3D12_OUTPUT_IMAGES_OFFSCREEN 3u
 
+/* Beside each picture, for the frontend's temporal upscaler (docs/temporal_upscaler.md): how far
+ * away each pixel is, and the way back to where it was the frame before */
+#define D3D12_OUTPUT_DEPTH 0u
+#define D3D12_OUTPUT_MOTION 1u
+#define D3D12_OUTPUT_INPUTS 2u
+#define D3D12_OUTPUT_DEPTH_FORMAT DXGI_FORMAT_R32_FLOAT
+#define D3D12_OUTPUT_MOTION_FORMAT DXGI_FORMAT_R16G16_FLOAT
+#define D3D12_OUTPUT_IMAGES_ALL (D3D12_OUTPUT_IMAGES_MAX * (1u + D3D12_OUTPUT_INPUTS))
+
 typedef struct d3d12_output_images {
     ID3D12Resource* images[D3D12_OUTPUT_IMAGES_MAX];
     /* A handle to each for another device to open it by; NULL for those not shared */
     HANDLE shared_handles[D3D12_OUTPUT_IMAGES_MAX];
+    int has_inputs; /* the two below are there */
+    ID3D12Resource* inputs[D3D12_OUTPUT_INPUTS][D3D12_OUTPUT_IMAGES_MAX];
+    HANDLE input_handles[D3D12_OUTPUT_INPUTS][D3D12_OUTPUT_IMAGES_MAX];
     ID3D12DescriptorHeap* target_heap;
     uint32_t target_stride;
     DXGI_FORMAT format;
@@ -33,8 +45,8 @@ typedef struct d3d12_output_images {
     uint32_t index; /* the one the frame is drawn into */
     /* The images there were before the last change of size, kept until the GPU is done
      * with what last drew into them */
-    ID3D12Resource* retired[D3D12_OUTPUT_IMAGES_MAX];
-    HANDLE retired_handles[D3D12_OUTPUT_IMAGES_MAX];
+    ID3D12Resource* retired[D3D12_OUTPUT_IMAGES_ALL];
+    HANDLE retired_handles[D3D12_OUTPUT_IMAGES_ALL];
     uint32_t retired_count;
     uint64_t retired_mark;
 } d3d12_output_images_t;
@@ -51,6 +63,10 @@ int d3d12_output_images_init(d3d12_output_images_t* images, d3d12_device_t* devi
 int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
                                uint32_t width, uint32_t height, uint32_t count,
                                DXGI_FORMAT format, int shared);
+
+/* Gives the images just made a depth image and an image of motion vectors each, of their size and
+ * @shared as they are. Returns 0, with none made, when the device cannot. */
+int d3d12_output_images_inputs(d3d12_output_images_t* images, d3d12_device_t* device, int shared);
 
 /* Takes the next image to draw the frame into, and lets go of images replaced that the GPU
  * is done with. */
@@ -81,6 +97,13 @@ void d3d12_output_images_close(const d3d12_output_images_t* images,
 void d3d12_output_images_copy(const d3d12_output_images_t* images,
                               ID3D12GraphicsCommandList* list, ID3D12Resource* picture,
                               uint32_t width, uint32_t height);
+
+/* Records what goes beside the picture in the image taken, when the images have that: @depth and
+ * @motion, of those formats, at least as large and in the state to be copied from. NULL: the
+ * depth is all @far_depth, the motion all nought. Leaves them in the common state. */
+void d3d12_output_images_put_inputs(const d3d12_output_images_t* images,
+                                    ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
+                                    ID3D12Resource* motion, float far_depth);
 
 /* Waits for the GPU and lets everything go. */
 void d3d12_output_images_destroy(d3d12_output_images_t* images, d3d12_device_t* device);

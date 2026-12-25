@@ -43,17 +43,27 @@ struct videoout_frame {
      * frame is drawn. */
     d3d12_image_t picture;
     uint32_t picture_view;
+    int has_picture_view;
     uint32_t game_width; /* the frame's size to the game: the shape it is shown in */
     uint32_t game_height;
+    /* For the frontend's temporal upscaler, as large as the game's depth buffer is drawn: its
+     * depth, and the way back to where each pixel was (D3D12_OUTPUT_DEPTH, _MOTION) */
+    d3d12_image_t inputs[D3D12_OUTPUT_INPUTS];
+    uint32_t input_views[D3D12_OUTPUT_INPUTS];
+    int has_input_views;
+    int has_depth;
+    int has_motion;
+    int is_depth_inverted;
 };
 
 #define D3D12_PRESENTER_PICTURE_READ                                                               \
     ((D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_COPY_SOURCE |                                    \
                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
 
-/* Pictures made for another size stay until the end: the presenting thread may be about to
- * show one. As many changes of size as there are places; then a frame keeps the size it has. */
-#define D3D12_PRESENTER_OLD_PICTURES (D3D12_OUTPUT_IMAGES_MAX * 8u)
+/* Images of a frame made for another size are kept for this many frames: the presenting thread
+ * may be about to show one. Without a place for more a frame keeps the size it has. */
+#define D3D12_PRESENTER_OLD_PICTURES (D3D12_OUTPUT_IMAGES_ALL * 4u)
+#define D3D12_PRESENTER_OLD_FRAMES 64u
 #define D3D12_PRESENTER_PICTURE_FORMAT DXGI_FORMAT_B8G8R8A8_UNORM
 
 #define D3D12_PRESENTER_NOT_SHARED 0
@@ -88,8 +98,13 @@ typedef struct d3d12_presenter {
     d3d12_draw_t draw;
     int drew; /* since the last submission */
     d3d12_descriptor_pool_t picture_views;
-    ID3D12Resource* old_pictures[D3D12_PRESENTER_OLD_PICTURES];
+    struct {
+        ID3D12Resource* resource;
+        uint64_t mark; /* the drawing thread's work with it is done */
+        uint32_t frame;
+    } old_pictures[D3D12_PRESENTER_OLD_PICTURES]; /* the oldest first */
     uint32_t old_picture_count;
+    uint32_t prepared_frames;
     /* What the presenting thread scales a picture with, where the frontend's image is of another
      * size: a view of each frame's, and one sampler. NULL: neither. */
     ID3D12DescriptorHeap* scale_views;
@@ -123,25 +138,36 @@ static void gpu_d3d12_rasterizer_describe_progress(const gpu_rasterizer_t* r, ch
     }
 }
 
-/* The draw of the registers, as presenter->draw has begun to be filled in */
-static void d3d12_presenter_draw(d3d12_presenter_t* presenter, int result) {
+/* The draw of the registers, as presenter->draw has begun to be filled in. Returns what became of
+ * it. */
+static int d3d12_presenter_draw(d3d12_presenter_t* presenter, int result) {
     if (result != D3D12_DRAWN) {
-        d3d12_draws_left_out(presenter->draws, result);
-        return;
+        if (!presenter->draw.stores_positions) {
+            d3d12_draws_left_out(presenter->draws, result);
+        }
+        return result;
     }
-    d3d12_draws_draw(presenter->draws, &presenter->draw);
     presenter->drew = 1;
+    return d3d12_draws_draw(presenter->draws, &presenter->draw);
 }
 
 static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    uint32_t is_without = 0;
+    int result;
     if (!presenter->draws) {
         return;
     }
-    memset(&presenter->draw, 0, sizeof(presenter->draw));
-    d3d12_pipeline_key_init(&presenter->draw.key);
-    d3d12_presenter_draw(presenter, presenter->host->describe_draw(&presenter->draw, is_indexed,
-                                                                   index_offset, 0, 0, 0));
+    do {
+        memset(&presenter->draw, 0, sizeof(presenter->draw));
+        d3d12_pipeline_key_init(&presenter->draw.key);
+        presenter->draw.without_positions = is_without;
+        result = d3d12_presenter_draw(
+            presenter,
+            presenter->host->describe_draw(&presenter->draw, is_indexed, index_offset, 0, 0, 0));
+        /* The shader that stores its positions, or its pipeline, is not there: made without */
+    } while (presenter->draw.stores_positions && result != D3D12_DRAWN &&
+             result != D3D12_DRAW_NOTHING && !is_without++);
 }
 
 static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_indexed,
@@ -658,12 +684,18 @@ static void gpu_d3d12_presenter_destroy(gpu_presenter_t* p) {
         d3d12_draws_destroy(presenter->draws);
         free(presenter->draws);
         for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+            uint32_t kind;
             if (presenter->frames[i].picture.resource) {
                 d3d12_image_destroy(&presenter->frames[i].picture);
             }
+            for (kind = 0; kind < D3D12_OUTPUT_INPUTS; kind++) {
+                if (presenter->frames[i].inputs[kind].resource) {
+                    d3d12_image_destroy(&presenter->frames[i].inputs[kind]);
+                }
+            }
         }
         for (i = 0; i < presenter->old_picture_count; i++) {
-            ID3D12Resource_Release(presenter->old_pictures[i]);
+            ID3D12Resource_Release(presenter->old_pictures[i].resource);
         }
         d3d12_descriptor_pool_destroy(&presenter->picture_views);
         d3d12_presenter_scale_destroy(presenter);
@@ -693,29 +725,49 @@ static struct videoout_frame* d3d12_presenter_frame(d3d12_presenter_t* presenter
     struct videoout_frame* const frame = &presenter->frames[presenter->frame_next];
     presenter->frame_next = (presenter->frame_next + 1u) % D3D12_OUTPUT_IMAGES_MAX;
     frame->has_picture = 0;
+    frame->has_depth = 0;
+    frame->has_motion = 0;
     return frame;
 }
 
-/* The frame's own image, @width by @height, or of the size it has when no more can be made.
- * Returns 0 if there is none to be had. */
-static int d3d12_presenter_picture(d3d12_presenter_t* presenter, struct videoout_frame* frame,
-                                   uint32_t width, uint32_t height) {
+/* Images replaced long enough ago are let go of */
+static void d3d12_presenter_old_pictures(d3d12_presenter_t* presenter) {
+    uint32_t gone = 0;
+    uint32_t i;
+    presenter->prepared_frames++;
+    while (gone < presenter->old_picture_count &&
+           presenter->prepared_frames - presenter->old_pictures[gone].frame >
+               D3D12_PRESENTER_OLD_FRAMES &&
+           d3d12_device_reached(&presenter->draws->device, presenter->old_pictures[gone].mark)) {
+        ID3D12Resource_Release(presenter->old_pictures[gone].resource);
+        gone++;
+    }
+    for (i = gone; gone != 0 && i < presenter->old_picture_count; i++) {
+        presenter->old_pictures[i - gone] = presenter->old_pictures[i];
+    }
+    presenter->old_picture_count -= gone;
+}
+
+/* An image of a frame's own, of @format, @width by @height and with its view at @view_number, or
+ * of the size it has when no more can be made. Returns 0 if there is none to be had. */
+static int d3d12_presenter_image(d3d12_presenter_t* presenter, d3d12_image_t* image,
+                                 uint32_t view_number, uint16_t format, uint32_t width,
+                                 uint32_t height) {
     d3d12_image_desc_t desc;
     d3d12_image_view_desc_t view;
-    if (frame->picture.resource) {
-        if (frame->picture.desc.width == width && frame->picture.desc.height == height) {
+    if (image->resource) {
+        if ((image->desc.width == width && image->desc.height == height) ||
+            presenter->old_picture_count == D3D12_PRESENTER_OLD_PICTURES) {
             return 1;
         }
-        if (presenter->old_picture_count == D3D12_PRESENTER_OLD_PICTURES) {
-            return 1;
-        }
-        presenter->old_pictures[presenter->old_picture_count++] = frame->picture.resource;
-        memset(&frame->picture, 0, sizeof(frame->picture));
-    } else {
-        frame->picture_view = d3d12_descriptor_pool_take(&presenter->picture_views);
+        presenter->old_pictures[presenter->old_picture_count].resource = image->resource;
+        presenter->old_pictures[presenter->old_picture_count].mark =
+            d3d12_draws_submit(presenter->draws);
+        presenter->old_pictures[presenter->old_picture_count++].frame = presenter->prepared_frames;
+        memset(image, 0, sizeof(*image));
     }
     memset(&desc, 0, sizeof(desc));
-    desc.format = D3D12_PRESENTER_PICTURE_FORMAT;
+    desc.format = format;
     desc.dimensions = 2;
     desc.sample_count = 1;
     desc.mip_count = 1;
@@ -723,18 +775,78 @@ static int d3d12_presenter_picture(d3d12_presenter_t* presenter, struct videoout
     desc.depth_or_layers = 1;
     desc.width = width;
     desc.height = height;
-    if (!d3d12_image_create(&frame->picture, &presenter->draws->device, &desc)) {
-        memset(&frame->picture, 0, sizeof(frame->picture));
+    if (!d3d12_image_create(image, &presenter->draws->device, &desc)) {
+        memset(image, 0, sizeof(*image));
         return 0;
     }
     memset(&view, 0, sizeof(view));
     view.view_kind = D3D12_IMAGE_VIEW_2D;
     view.mip_count = 1;
     view.layer_count = 1;
-    d3d12_image_view_target(
-        &frame->picture, &presenter->draws->device, &view,
-        d3d12_descriptor_pool_handle(&presenter->picture_views, frame->picture_view));
+    d3d12_image_view_target(image, &presenter->draws->device, &view,
+                            d3d12_descriptor_pool_handle(&presenter->picture_views, view_number));
     return 1;
+}
+
+/* What the frontend's temporal upscaler gets beside the picture, made of the game's depth buffer
+ * as the game left it and of its draws. Before the frame's draws are let go of. */
+static void d3d12_presenter_inputs(d3d12_presenter_t* presenter, struct videoout_frame* frame,
+                                   const struct BufferAttributeGroup* group) {
+    static const uint16_t formats[D3D12_OUTPUT_INPUTS] = {D3D12_OUTPUT_DEPTH_FORMAT,
+                                                          D3D12_OUTPUT_MOTION_FORMAT};
+    d3d12_draws_t* const draws = presenter->draws;
+    d3d12_drawn_target_t* const depth =
+        d3d12_draws_motion_pick(draws, group->attrib.width, group->attrib.height);
+    D3D12_CPU_DESCRIPTOR_HANDLE views[D3D12_OUTPUT_INPUTS];
+    ID3D12GraphicsCommandList* list;
+    uint32_t kind;
+    frame->has_depth = 0;
+    frame->has_motion = 0;
+    if (!depth) {
+        return;
+    }
+    for (kind = 0; kind < D3D12_OUTPUT_INPUTS; kind++) {
+        if (!frame->has_input_views) {
+            frame->input_views[kind] = d3d12_descriptor_pool_take(&presenter->picture_views);
+        }
+        views[kind] =
+            d3d12_descriptor_pool_handle(&presenter->picture_views, frame->input_views[kind]);
+    }
+    frame->has_input_views = 1;
+    for (kind = 0; kind < D3D12_OUTPUT_INPUTS; kind++) {
+        d3d12_image_t* const image = &frame->inputs[kind];
+        if (!d3d12_presenter_image(presenter, image, frame->input_views[kind], formats[kind],
+                                   depth->image.desc.width, depth->image.desc.height) ||
+            image->desc.width != depth->image.desc.width ||
+            image->desc.height != depth->image.desc.height) {
+            return;
+        }
+    }
+    frame->has_motion = d3d12_draws_motion_make(draws, depth, &frame->inputs[D3D12_OUTPUT_MOTION],
+                                                views[D3D12_OUTPUT_MOTION]);
+    frame->has_depth = d3d12_draws_depth_make(draws, depth, &frame->inputs[D3D12_OUTPUT_DEPTH],
+                                              views[D3D12_OUTPUT_DEPTH]);
+    frame->is_depth_inverted = draws->motion.pick.inverted != 0;
+    list = d3d12_draws_list(draws);
+    if (!list) {
+        frame->has_depth = 0;
+        return;
+    }
+    for (kind = 0; kind < D3D12_OUTPUT_INPUTS; kind++) {
+        d3d12_image_transition(&frame->inputs[kind], list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+}
+
+/* Whether the next frame is made for the upscaler, and which draws store their positions then */
+static void d3d12_presenter_upscaler(d3d12_presenter_t* presenter) {
+    const gpu_d3d12_host_t* const host = presenter->host;
+    if (host->upscaler_picture) {
+        const int is_wanted = host->upscaler_picture();
+        if (!d3d12_draws_motion(presenter->draws, is_wanted) && is_wanted) {
+            host->upscaler_ready(0); /* there is no room for what it takes */
+        }
+        host->positions_for(d3d12_draws_motion_depth(presenter->draws));
+    }
 }
 
 static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
@@ -749,6 +861,8 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     if (!presenter->draws) {
         return frame;
     }
+    d3d12_presenter_old_pictures(presenter);
+    d3d12_presenter_inputs(presenter, frame, group);
     /* The game's buffer, as it was drawn into or as the game wrote it: copied now, before the game
      * makes the next frame there */
     target = d3d12_draws_picture_at(presenter->draws, address, group);
@@ -757,18 +871,22 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     if (target && target->image.desc.width != target->width) {
         /* A frame drawn smaller: shown from there at that size */
         width = target->image.desc.width;
-        height = (uint32_t)(((uint64_t)height * target->image.desc.height + target->height / 2u) /
-                            target->height);
+        height = (uint32_t)((uint64_t)height * width / target->width); /* gpu_upscaler_size's */
         height = height ? height : 1u;
     }
-    if (target && d3d12_presenter_picture(presenter, frame, width, height)) {
+    if (!frame->has_picture_view) {
+        frame->picture_view = d3d12_descriptor_pool_take(&presenter->picture_views);
+        frame->has_picture_view = 1;
+    }
+    if (target && d3d12_presenter_image(presenter, &frame->picture, frame->picture_view,
+                                        D3D12_PRESENTER_PICTURE_FORMAT, width, height)) {
         list = d3d12_draws_list(presenter->draws);
         if (list) {
             d3d12_image_transition(&frame->picture, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
             frame->has_picture = d3d12_draws_show(
                 presenter->draws, target,
                 d3d12_descriptor_pool_handle(&presenter->picture_views, frame->picture_view),
-                frame->picture.desc.width, frame->picture.desc.height,
+                frame->picture.desc.width, frame->picture.desc.height, frame->game_height,
                 group->attrib.pixel_format != VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB);
         }
         list = d3d12_draws_list(presenter->draws);
@@ -784,6 +902,7 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
                                 presenter->host->render_width(group->attrib.width),
                                 group->attrib.width, group->attrib.height);
     }
+    d3d12_presenter_upscaler(presenter);
     d3d12_presenter_tell(presenter);
     return frame;
 }
@@ -798,13 +917,20 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_last_frame(gpu_present
     return d3d12_presenter_of(p)->frame_last;
 }
 
-/* Makes the output images @width by @height if they are not that already. */
+/* Nothing can be handed over for an upscaler: no frames are to be made for one */
+static void d3d12_presenter_not_ready(d3d12_presenter_t* presenter) {
+    if (presenter->host->upscaler_ready) {
+        presenter->host->upscaler_ready(0);
+    }
+}
+
 /* Makes the images as ones the frontend's device opens, and sends it their handles. Returns
  * 0 when that cannot be done: frames are read back from then on. */
 static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width, uint32_t height) {
     const gpu_d3d12_host_t* const host = presenter->host;
-    uint64_t handles[D3D12_OUTPUT_IMAGES_MAX];
+    uint64_t handles[D3D12_OUTPUT_IMAGES_ALL];
     uint32_t count = host->frame_images();
+    int has_inputs = 0;
     uint32_t i;
     if (count > D3D12_OUTPUT_IMAGES_MAX) {
         count = D3D12_OUTPUT_IMAGES_MAX;
@@ -813,22 +939,39 @@ static int d3d12_presenter_share(d3d12_presenter_t* presenter, uint32_t width, u
                                     DXGI_FORMAT_B8G8R8A8_UNORM, 1)) {
         presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
         presenter->why_not_shared = "the Direct3D 12 device makes no images to share";
+        d3d12_presenter_not_ready(presenter);
         return 0;
+    }
+    if (host->upscaler_picture && host->upscaler_picture()) {
+        has_inputs = d3d12_output_images_inputs(&presenter->images, &presenter->device, 1);
+        if (!has_inputs) {
+            d3d12_presenter_not_ready(presenter);
+        }
     }
     for (i = 0; i < count; i++) {
         handles[i] = (uint64_t)(size_t)presenter->images.shared_handles[i];
+        if (has_inputs) {
+            handles[count + i] =
+                (uint64_t)(size_t)presenter->images.input_handles[D3D12_OUTPUT_DEPTH][i];
+            handles[2u * count + i] =
+                (uint64_t)(size_t)presenter->images.input_handles[D3D12_OUTPUT_MOTION][i];
+        }
     }
     if (!host->share_images(handles, count, width, height, (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM,
+                            has_inputs ? (uint32_t)D3D12_OUTPUT_DEPTH_FORMAT : 0u,
+                            has_inputs ? (uint32_t)D3D12_OUTPUT_MOTION_FORMAT : 0u,
                             presenter->device.adapter_luid)) {
         /* The images made are good for reading back from: no others are made */
         presenter->share_state = D3D12_PRESENTER_NOT_SHARED;
         presenter->why_not_shared = "the images could not be sent to the frontend";
+        d3d12_presenter_not_ready(presenter);
         return 1;
     }
     presenter->share_state = D3D12_PRESENTER_SHARED;
     return 1;
 }
 
+/* Makes the output images @width by @height if they are not that already. */
 static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, uint32_t height) {
     size_t bytes;
     if (width == 0) {
@@ -837,9 +980,23 @@ static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, ui
     if (height == 0) {
         height = 1;
     }
-    /* The images the frontend has opened stay as they are, as the Vulkan renderer's do */
+    /* The images the frontend has opened stay as they are, as the Vulkan renderer's do, unless
+     * its upscaler asks for another size, or for what they do not have beside them */
     if (presenter->share_state == D3D12_PRESENTER_SHARED) {
-        return 1;
+        const gpu_d3d12_host_t* const host = presenter->host;
+        int restart = 0;
+        if (host->frames_restart &&
+            (presenter->images.width != width || presenter->images.height != height ||
+             (host->upscaler_picture() && !presenter->images.has_inputs))) {
+            restart = host->frames_restart();
+        }
+        if (restart <= 0) {
+            if (restart < 0) {
+                host->retry_game_size();
+            }
+            return 1;
+        }
+        presenter->share_state = D3D12_PRESENTER_SHARE_PENDING;
     }
     if (presenter->share_state == D3D12_PRESENTER_SHARE_PENDING &&
         !presenter->host->game_size_pending()) {
@@ -868,6 +1025,31 @@ static int d3d12_presenter_size(d3d12_presenter_t* presenter, uint32_t width, ui
     return 1;
 }
 
+/* What goes beside the picture in the image taken, and what is said of it in @said. A frame whose
+ * motion is not known says so, and the upscaler starts over at it; one shown again has not
+ * moved. */
+static void d3d12_presenter_put_inputs(d3d12_presenter_t* presenter,
+                                       ID3D12GraphicsCommandList* list,
+                                       const struct videoout_frame* frame, int is_reusing_frame,
+                                       gpu_d3d12_frame_inputs_t* said) {
+    const d3d12_output_images_t* const images = &presenter->images;
+    /* Pixel for pixel, or not at all: neither is to be mixed */
+    const int is_there = frame && frame->has_picture && frame->has_depth &&
+                         frame->picture.desc.width == images->width &&
+                         frame->picture.desc.height == images->height &&
+                         frame->inputs[D3D12_OUTPUT_DEPTH].desc.width == images->width &&
+                         frame->inputs[D3D12_OUTPUT_DEPTH].desc.height >= images->height;
+    const int is_known = is_there && frame->has_motion;
+    const int is_inverted = is_there && frame->is_depth_inverted;
+    d3d12_output_images_put_inputs(
+        images, list, is_there ? frame->inputs[D3D12_OUTPUT_DEPTH].resource : NULL,
+        is_known && !is_reusing_frame ? frame->inputs[D3D12_OUTPUT_MOTION].resource : NULL,
+        is_inverted ? 0.0f : 1.0f);
+    said->written = 1u | (is_known ? 0u : 2u) | (is_inverted ? 4u : 0u);
+    said->motion_scale_x = 1.0f;
+    said->motion_scale_y = 1.0f;
+}
+
 static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_frame* frame,
                                         int is_reusing_frame, int is_game_frame) {
     static const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -880,6 +1062,7 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
     uint64_t mark;
     int shared;
     int generation = 0;
+    gpu_d3d12_frame_inputs_t inputs;
     (void)is_game_frame;
     if (host->take_game_size(&width, &height)) {
         d3d12_presenter_size(presenter, width, height);
@@ -917,6 +1100,10 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
     } else {
         d3d12_output_images_blank(&presenter->images, list, black);
     }
+    memset(&inputs, 0, sizeof(inputs));
+    if (shared && presenter->images.has_inputs) {
+        d3d12_presenter_put_inputs(presenter, list, frame, is_reusing_frame, &inputs);
+    }
     if (shared) {
         /* No copy and nothing read back: the frame is the frontend's where it was drawn.
          * It is the frontend's once the GPU has drawn it, which is waited for on the
@@ -930,7 +1117,7 @@ static void gpu_d3d12_presenter_present(gpu_presenter_t* p, struct videoout_fram
             }
         }
         d3d12_device_wait(&presenter->device, mark);
-        host->push_image(presenter->images.index, generation, width, height);
+        host->push_image(presenter->images.index, generation, width, height, &inputs);
         if (!is_reusing_frame) {
             presenter->frame_last = frame;
         }
@@ -1005,7 +1192,7 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
     if (presenter->draws &&
         d3d12_draws_create(presenter->draws, &presenter->device, D3D12_PRESENTER_PICTURE_FORMAT)) {
         if (d3d12_descriptor_pool_create(&presenter->picture_views, &presenter->device,
-                                         D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_OUTPUT_IMAGES_MAX)) {
+                                         D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_OUTPUT_IMAGES_ALL)) {
             d3d12_presenter_scale_create(presenter);
             presenter->draws->copy = host->read_memory;
             presenter->draws->waits_for_pipelines = host->waits_for_shaders();
@@ -1077,6 +1264,10 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
         return NULL;
     }
     d3d12_presenter_start_draws(presenter);
+    if (presenter->draws && presenter->share_state == D3D12_PRESENTER_SHARE_PENDING &&
+        host->upscaler_ready) {
+        host->upscaler_ready(1);
+    }
     return &presenter->gpu;
 }
 

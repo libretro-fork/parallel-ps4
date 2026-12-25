@@ -1104,7 +1104,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     list = d3d12_draws_list(&draws);
     d3d12_image_transition(&shown, list, D3D12_RESOURCE_STATE_RENDER_TARGET);
     check(d3d12_draws_show(&draws, d3d12_draws_target_at(&draws, COLOUR_ADDRESS + 0x50000u), handle,
-                           TARGET_SIZE, TARGET_SIZE, 0),
+                           TARGET_SIZE, TARGET_SIZE, TARGET_SIZE, 0),
           "the picture shown");
     pixels = look(&shown, readback, &row_pitch);
     check(pixels != NULL, "what was shown read back");
@@ -1839,7 +1839,8 @@ static void draw_over_memory(d3d12_shader_t* const* vertex, const d3d12_shader_t
     handle = d3d12_descriptor_pool_handle(&pool, d3d12_descriptor_pool_take(&pool));
     d3d12_image_view_target(&shown, device, &view, handle);
     d3d12_image_transition(&shown, d3d12_draws_list(&draws), D3D12_RESOURCE_STATE_RENDER_TARGET);
-    check(d3d12_draws_show(&draws, target, handle, TARGET_SIZE, TARGET_SIZE, 1), "it is shown");
+    check(d3d12_draws_show(&draws, target, handle, TARGET_SIZE, TARGET_SIZE, TARGET_SIZE, 1),
+          "it is shown");
     pixels = look(&shown, readback, &row_pitch);
     check(pixels && pixels[0] == 0x20 && pixels[1] == 0x40 && pixels[2] == 0x60 &&
               pixels[row_pitch + 4] == 0x20,

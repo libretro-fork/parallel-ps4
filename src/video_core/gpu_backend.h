@@ -261,6 +261,14 @@ struct d3d12_textures_host; /* video_core/renderer_d3d12/d3d12_textures.h */
 #define GPU_D3D12_MEMORY_MAPPED 1     /* and the GPU can read it */
 #define GPU_D3D12_MEMORY_UNMAPPED 2   /* it is about to go */
 
+/* What a frame handed over brings beside its picture, for the frontend's temporal upscaler
+ * (Libretro::FrameInputs) */
+typedef struct gpu_d3d12_frame_inputs {
+    uint32_t written; /* bit 0: anything; 1: its motion is not known; 2: its depth is 1 near by */
+    float motion_scale_x;
+    float motion_scale_y;
+} gpu_d3d12_frame_inputs_t;
+
 typedef struct gpu_d3d12_host {
     /* The size the game said its picture is, once after it said so (0: nothing new), and
      * the size to show at until it does */
@@ -284,18 +292,21 @@ typedef struct gpu_d3d12_host {
      * (8 bytes), waited for a little while the core learns it; 0 when it is not known.
      * game_size_pending: the images wait for the game's size. share_images: a handle to
      * each image, for the core to open in the frontend's device; 0 when they could not be
-     * sent. frames_shared: they were, and neither side has found since that it cannot be
-     * done. acquire_image, push_image: the image the frontend is not drawing from, and the
-     * frame finished in it (the GPU's work done). */
+     * sent. With a @depth_format and a @motion_format (0: none) there are as many depth images
+     * and then images of motion vectors after them. frames_shared: they were, and neither side has
+     * found since that it cannot be done. acquire_image, push_image: the image the frontend is not
+     * drawing from, and the frame finished in it (the GPU's work done). */
     int (*frames_wanted)(void);
     int (*frontend_adapter)(uint8_t* luid);
     int (*game_size_pending)(void);
     uint32_t (*frame_images)(void);
-    int (*share_images)(const uint64_t* handles, uint32_t count, uint32_t width,
-                        uint32_t height, uint32_t format, const uint8_t* adapter_luid);
+    int (*share_images)(const uint64_t* handles, uint32_t count, uint32_t width, uint32_t height,
+                        uint32_t format, uint32_t depth_format, uint32_t motion_format,
+                        const uint8_t* adapter_luid);
     int (*frames_shared)(void);
     uint32_t (*acquire_image)(int* generation);
-    void (*push_image)(uint32_t image, int generation, uint32_t width, uint32_t height);
+    void (*push_image)(uint32_t image, int generation, uint32_t width, uint32_t height,
+                       const gpu_d3d12_frame_inputs_t* inputs);
     /* The game's draws. All NULL: none are made. draws_start: there is a device to make them
      * on, before the first; 0 when they cannot be described. draws_stop: none is made any
      * more and no shader handed over is in use. The rest are called on the thread that
@@ -342,6 +353,18 @@ typedef struct gpu_d3d12_host {
      * each it has finished; 0: as wide as it is. The shaders described from then on are ones
      * that know. NULL: always as wide. */
     uint32_t (*render_width)(uint32_t frame_width);
+    /* The frontend's temporal upscaler (docs/temporal_upscaler.md); all NULL: none is fed.
+     * upscaler_picture: whether frames are being made for it, from any thread. upscaler_ready:
+     * the renderer can hand over what it needs, or finds that it cannot. frames_restart: the
+     * images are shared and are to be made again: 1 when they may be now, 0 when not, -1 when
+     * the core has yet to take the last, for which retry_game_size has the size taken once
+     * more. positions_for: the depth target whose draws are to store their positions, 0 for
+     * none (d3d12_draw_t's stores_positions). */
+    int (*upscaler_picture)(void);
+    void (*upscaler_ready)(int is_ready);
+    int (*frames_restart)(void);
+    void (*retry_game_size)(void);
+    void (*positions_for)(uint64_t depth_address);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

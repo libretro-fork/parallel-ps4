@@ -10,7 +10,7 @@ int d3d12_output_images_init(d3d12_output_images_t* images, d3d12_device_t* devi
     memset(images, 0, sizeof(*images));
     memset(&heap_desc, 0, sizeof(heap_desc));
     heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    heap_desc.NumDescriptors = D3D12_OUTPUT_IMAGES_MAX;
+    heap_desc.NumDescriptors = D3D12_OUTPUT_IMAGES_ALL;
     if (FAILED(ID3D12Device_CreateDescriptorHeap(device->device, &heap_desc,
                                                  &IID_ID3D12DescriptorHeap,
                                                  (void**)&images->target_heap))) {
@@ -19,6 +19,23 @@ int d3d12_output_images_init(d3d12_output_images_t* images, d3d12_device_t* devi
     images->target_stride = ID3D12Device_GetDescriptorHandleIncrementSize(
         device->device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     return 1;
+}
+
+/* A set's images, or what there is of them, with their handles */
+static void d3d12_output_images_release(ID3D12Resource** set, HANDLE* handles) {
+    uint32_t i;
+    for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+#ifdef _WIN32
+        if (handles[i]) {
+            CloseHandle(handles[i]);
+        }
+#endif
+        if (set[i]) {
+            ID3D12Resource_Release(set[i]);
+        }
+        set[i] = NULL;
+        handles[i] = NULL;
+    }
 }
 
 /* Lets the replaced images go if the GPU is done with them; @wait: waits for it to be */
@@ -62,20 +79,17 @@ static D3D12_HEAP_FLAGS d3d12_output_images_heap_flags(int shared) {
 #endif
 }
 
-int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
-                               uint32_t width, uint32_t height, uint32_t count,
-                               DXGI_FORMAT format, int shared) {
-    ID3D12Resource* made[D3D12_OUTPUT_IMAGES_MAX];
-    HANDLE handles[D3D12_OUTPUT_IMAGES_MAX];
+/* @count images into @made, with a handle each into @handles when they are @shared, numbered
+ * from @first. Returns 0 with none made. */
+static int d3d12_output_images_make(d3d12_device_t* device, uint32_t width, uint32_t height,
+                                    uint32_t count, DXGI_FORMAT format, int shared, uint32_t first,
+                                    ID3D12Resource** made, HANDLE* handles) {
     D3D12_HEAP_PROPERTIES heap;
     D3D12_RESOURCE_DESC desc;
     uint32_t i;
     int ok = 1;
-    if (count == 0 || count > D3D12_OUTPUT_IMAGES_MAX || width == 0 || height == 0) {
-        return 0;
-    }
-    memset(made, 0, sizeof(made));
-    memset(handles, 0, sizeof(handles));
+    memset(made, 0, D3D12_OUTPUT_IMAGES_MAX * sizeof(*made));
+    memset(handles, 0, D3D12_OUTPUT_IMAGES_MAX * sizeof(*handles));
     memset(&heap, 0, sizeof(heap));
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     memset(&desc, 0, sizeof(desc));
@@ -96,9 +110,10 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
 #endif
     for (i = 0; i < count && ok; i++) {
         ok = SUCCEEDED(ID3D12Device_CreateCommittedResource(
-            device->device, &heap, d3d12_output_images_heap_flags(shared),
-            &desc, D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void**)&made[i]));
+            device->device, &heap, d3d12_output_images_heap_flags(shared), &desc,
+            D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void**)&made[i]));
 #ifdef _WIN32
+        (void)first;
         if (ok && shared) {
             ok = SUCCEEDED(ID3D12Device_CreateSharedHandle(
                 device->device, (ID3D12DeviceChild*)made[i], NULL, GENERIC_ALL, NULL,
@@ -109,31 +124,57 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
          * there is none: the image is a plain one and its handle a number, so that what
          * is done with shared images is run there too */
         if (ok && shared) {
-            handles[i] = (HANDLE)(size_t)(i + 1u);
+            handles[i] = (HANDLE)(size_t)(first + i + 1u);
         }
 #endif
     }
-    if (!ok) {
-        for (i = 0; i < count; i++) {
+    for (i = 0; i < count && !ok; i++) {
 #ifdef _WIN32
-            if (handles[i]) {
-                CloseHandle(handles[i]);
-            }
-#endif
-            if (made[i]) {
-                ID3D12Resource_Release(made[i]);
-            }
+        if (handles[i]) {
+            CloseHandle(handles[i]);
         }
+#endif
+        if (made[i]) {
+            ID3D12Resource_Release(made[i]);
+        }
+        made[i] = NULL;
+        handles[i] = NULL;
+    }
+    return ok;
+}
+
+/* @images of a set, which are replaced: kept until the GPU is done with them */
+static void d3d12_output_images_retire(d3d12_output_images_t* images, ID3D12Resource** set,
+                                       HANDLE* handles) {
+    uint32_t i;
+    for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
+        if (set[i]) {
+            images->retired[images->retired_count] = set[i];
+            images->retired_handles[images->retired_count++] = handles[i];
+        }
+        set[i] = NULL;
+        handles[i] = NULL;
+    }
+}
+
+int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* device,
+                               uint32_t width, uint32_t height, uint32_t count, DXGI_FORMAT format,
+                               int shared) {
+    ID3D12Resource* made[D3D12_OUTPUT_IMAGES_MAX];
+    HANDLE handles[D3D12_OUTPUT_IMAGES_MAX];
+    uint32_t i;
+    if (count == 0 || count > D3D12_OUTPUT_IMAGES_MAX || width == 0 || height == 0 ||
+        !d3d12_output_images_make(device, width, height, count, format, shared, 0, made, handles)) {
         return 0;
     }
     /* The ones there were: the GPU may still be drawing the last frame into one. Two changes
      * of size in a row wait for the first's to go. */
     d3d12_output_images_collect(images, device, 1);
-    for (i = 0; i < images->count; i++) {
-        images->retired[i] = images->images[i];
-        images->retired_handles[i] = images->shared_handles[i];
+    d3d12_output_images_retire(images, images->images, images->shared_handles);
+    for (i = 0; i < D3D12_OUTPUT_INPUTS; i++) {
+        d3d12_output_images_retire(images, images->inputs[i], images->input_handles[i]);
     }
-    images->retired_count = images->count;
+    images->has_inputs = 0;
     if (images->retired_count != 0) {
         images->retired_mark = d3d12_device_mark(device);
     }
@@ -151,6 +192,34 @@ int d3d12_output_images_create(d3d12_output_images_t* images, d3d12_device_t* de
     images->count = count;
     /* The first taken is the first of them */
     images->index = count - 1;
+    return 1;
+}
+
+int d3d12_output_images_inputs(d3d12_output_images_t* images, d3d12_device_t* device, int shared) {
+    static const DXGI_FORMAT formats[D3D12_OUTPUT_INPUTS] = {D3D12_OUTPUT_DEPTH_FORMAT,
+                                                             D3D12_OUTPUT_MOTION_FORMAT};
+    uint32_t kind;
+    uint32_t i;
+    if (images->count == 0 || images->has_inputs) {
+        return images->has_inputs;
+    }
+    for (kind = 0; kind < D3D12_OUTPUT_INPUTS; kind++) {
+        if (!d3d12_output_images_make(device, images->width, images->height, images->count,
+                                      formats[kind], shared, (kind + 1u) * images->count,
+                                      images->inputs[kind], images->input_handles[kind])) {
+            /* Never drawn into: they go at once */
+            while (kind-- != 0) {
+                d3d12_output_images_release(images->inputs[kind], images->input_handles[kind]);
+            }
+            return 0;
+        }
+        for (i = 0; i < images->count; i++) {
+            ID3D12Device_CreateRenderTargetView(
+                device->device, images->inputs[kind][i], NULL,
+                d3d12_output_images_slot(images, (kind + 1u) * D3D12_OUTPUT_IMAGES_MAX + i));
+        }
+    }
+    images->has_inputs = 1;
     return 1;
 }
 
@@ -230,21 +299,54 @@ void d3d12_output_images_copy(const d3d12_output_images_t* images, ID3D12Graphic
                                    D3D12_RESOURCE_STATE_COMMON);
 }
 
+void d3d12_output_images_put_inputs(const d3d12_output_images_t* images,
+                                    ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
+                                    ID3D12Resource* motion, float far_depth) {
+    uint32_t kind;
+    for (kind = 0; images->has_inputs && kind < D3D12_OUTPUT_INPUTS; kind++) {
+        ID3D12Resource* const image = images->inputs[kind][images->index];
+        ID3D12Resource* const from = kind == D3D12_OUTPUT_DEPTH ? depth : motion;
+        const D3D12_RESOURCE_STATES state =
+            from ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_RENDER_TARGET;
+        d3d12_output_images_transition(list, image, D3D12_RESOURCE_STATE_COMMON, state);
+        if (from) {
+            /* All of it: @from is as large or larger */
+            D3D12_TEXTURE_COPY_LOCATION to;
+            D3D12_TEXTURE_COPY_LOCATION source;
+            D3D12_BOX box;
+            memset(&to, 0, sizeof(to));
+            to.pResource = image;
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source = to;
+            source.pResource = from;
+            memset(&box, 0, sizeof(box));
+            box.right = images->width;
+            box.bottom = images->height;
+            box.back = 1;
+            ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &source, &box);
+        } else {
+            float value[4];
+            memset(value, 0, sizeof(value));
+            value[0] = kind == D3D12_OUTPUT_DEPTH ? far_depth : 0.0f;
+            ID3D12GraphicsCommandList_ClearRenderTargetView(
+                list,
+                d3d12_output_images_slot(images,
+                                         (kind + 1u) * D3D12_OUTPUT_IMAGES_MAX + images->index),
+                value, 0, NULL);
+        }
+        d3d12_output_images_transition(list, image, state, D3D12_RESOURCE_STATE_COMMON);
+    }
+}
+
 void d3d12_output_images_destroy(d3d12_output_images_t* images, d3d12_device_t* device) {
     uint32_t i;
     if (device->queue) {
         d3d12_device_wait(device, d3d12_device_mark(device));
     }
     d3d12_output_images_collect(images, device, 1);
-    for (i = 0; i < D3D12_OUTPUT_IMAGES_MAX; i++) {
-#ifdef _WIN32
-        if (images->shared_handles[i]) {
-            CloseHandle(images->shared_handles[i]);
-        }
-#endif
-        if (images->images[i]) {
-            ID3D12Resource_Release(images->images[i]);
-        }
+    d3d12_output_images_release(images->images, images->shared_handles);
+    for (i = 0; i < D3D12_OUTPUT_INPUTS; i++) {
+        d3d12_output_images_release(images->inputs[i], images->input_handles[i]);
     }
     if (images->target_heap) {
         ID3D12DescriptorHeap_Release(images->target_heap);

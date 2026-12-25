@@ -17,12 +17,14 @@
 
 #define GPU_BACKEND_DISPATCH
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/libraries/videoout/buffer.h"
 #include "shader_recompiler/backend/dxil/dxil_host.h"
+#include "shader_recompiler/backend/dxil/dxil_shader.h"
 #include "video_core/gpu_backend.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
@@ -66,8 +68,10 @@ static void host_default_size(uint32_t* width, uint32_t* height) {
 static int frames_wanted, adapter_known, size_pending, share_accepted, frames_shared_now;
 static unsigned shares, images_pushed;
 static uint32_t share_seen[4];
-static uint64_t share_handles[6];
+static uint64_t share_handles[18];
+static uint32_t share_formats[2];
 static uint32_t image_next, image_pushed[3];
+static gpu_d3d12_frame_inputs_t pushed_inputs;
 static int generation_pushed;
 
 static void host_set_game_size(uint32_t width, uint32_t height) {
@@ -99,14 +103,19 @@ static uint32_t host_frame_images(void) {
 }
 
 static int host_share_images(const uint64_t* handles, uint32_t count, uint32_t width,
-                             uint32_t height, uint32_t format, const uint8_t* adapter_luid) {
+                             uint32_t height, uint32_t format, uint32_t depth_format,
+                             uint32_t motion_format, const uint8_t* adapter_luid) {
     check(adapter_luid != NULL, "the adapter the images are on is said");
     shares++;
     share_seen[0] = count;
     share_seen[1] = width;
     share_seen[2] = height;
     share_seen[3] = format;
-    memcpy(share_handles, handles, sizeof(share_handles[0]) * (count <= 6 ? count : 6));
+    share_formats[0] = depth_format;
+    share_formats[1] = motion_format;
+    memset(share_handles, 0, sizeof(share_handles));
+    memcpy(share_handles, handles,
+           sizeof(share_handles[0]) * (count <= 6 ? count * (depth_format ? 3u : 1u) : 6u));
     frames_shared_now = share_accepted;
     return share_accepted;
 }
@@ -121,7 +130,9 @@ static uint32_t host_acquire_image(int* generation) {
     return image_next;
 }
 
-static void host_push_image(uint32_t image, int generation, uint32_t width, uint32_t height) {
+static void host_push_image(uint32_t image, int generation, uint32_t width, uint32_t height,
+                            const gpu_d3d12_frame_inputs_t* inputs) {
+    pushed_inputs = *inputs;
     images_pushed++;
     image_pushed[0] = image;
     image_pushed[1] = width;
@@ -267,20 +278,217 @@ static d3d12_shader_t* host_shader(int pixel) {
     return shader;
 }
 
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+static d3d12_device_t reading_device;
+static d3d12_commands_t reading_commands;
+static int is_reading;
+#endif
+
+static d3d12_shader_t* moving_vertex[2]; /* the second stores its positions */
+static d3d12_shader_t* moving_shader(int stores);
+
+float half_number(uint16_t half);
+float half_number(uint16_t half) {
+    float value = 1.0f + (float)(half & 1023u) / 1024.0f;
+    int exponent;
+    if ((half & 0x7fffu) == 0) {
+        return 0.0f;
+    }
+    for (exponent = half >> 10 & 31; exponent < 15; exponent++) {
+        value *= 0.5f;
+    }
+    for (; exponent > 15; exponent--) {
+        value *= 2.0f;
+    }
+    return half & 0x8000u ? -value : value;
+}
+
 static int host_draws_start(const struct d3d12_device* device) {
     check(device != NULL, "the device draws are made on is given");
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+    check(d3d12_device_share(&reading_device, device), "a view of it for the frontend's part");
+#endif
     draws_started++;
     drawn_vertex = host_shader(0);
     drawn_pixel = host_shader(1);
-    return drawn_vertex && drawn_pixel;
+    moving_vertex[0] = moving_shader(0);
+    moving_vertex[1] = moving_shader(1);
+    return drawn_vertex && drawn_pixel && moving_vertex[0] && moving_vertex[1];
 }
 
 static void host_draws_stop(void) {
     draws_stopped++;
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+    d3d12_device_destroy(&reading_device);
+#endif
     d3d12_shader_free(drawn_vertex);
     d3d12_shader_free(drawn_pixel);
+    d3d12_shader_free(moving_vertex[0]);
+    d3d12_shader_free(moving_vertex[1]);
     drawn_vertex = NULL;
     drawn_pixel = NULL;
+}
+
+/* --- A frontend with a temporal upscaler: frames of one triangle over all of the picture, that
+ * goes two pixels to the right and back, into a depth buffer --- */
+#define MOVING_DEPTH ((uint64_t)0x9000)
+static float moving_words[4]; /* how far to the right it is */
+static int is_moving, upscaler_on, upscaler_is_ready, restarts, restart_answer = 1, sizes_retried;
+static uint64_t positions_depth;
+static unsigned made_storing;
+
+static dxil_ir_value_t moving_args[96];
+static dxil_ir_inst_t moving_insts[40];
+static uint32_t moving_arg_count, moving_inst_count;
+
+static uint32_t moving_inst(unsigned opcode, uint32_t type) {
+    dxil_ir_inst_t* const inst = &moving_insts[moving_inst_count];
+    memset(inst, 0, sizeof(*inst));
+    inst->opcode = (uint16_t)opcode;
+    inst->type = type;
+    inst->first_arg = moving_arg_count;
+    return moving_inst_count++;
+}
+
+static void moving_arg(uint32_t type, uint32_t bits) {
+    memset(&moving_args[moving_arg_count], 0, sizeof(moving_args[0]));
+    moving_args[moving_arg_count].type = type;
+    moving_args[moving_arg_count++].payload = bits;
+    moving_insts[moving_inst_count - 1u].arg_count++;
+}
+
+static uint32_t moving_op(unsigned opcode, uint32_t gives, uint32_t first, uint32_t type,
+                          uint32_t second) {
+    const uint32_t inst = moving_inst(opcode, gives);
+    moving_arg(DXIL_IR_TYPE_OPAQUE, first);
+    if (type != DXIL_IR_TYPE_VOID) {
+        moving_arg(type, second);
+    }
+    return inst;
+}
+
+static d3d12_shader_t* moving_shader(int stores) {
+    static unsigned char container[16384];
+    static dxil_emit_result_t result;
+    dxil_ir_program_t program;
+    dxil_ir_node_t nodes[2];
+    dxil_ir_block_t block;
+    dxil_limits_t limits;
+    d3d12_shader_t* shader = NULL;
+    void* storage;
+    void* scratch;
+    uint32_t number;
+    uint32_t i;
+    moving_arg_count = moving_inst_count = 0;
+    number = moving_inst(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32);
+    moving_arg(DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_VERTEX_ID);
+    moving_arg(DXIL_IR_TYPE_U32, 0);
+    for (i = 0; i < 4; i++) {
+        uint32_t type = DXIL_IR_TYPE_F32;
+        uint32_t value = i == 2 ? 0x3e800000u : 0x3f800000u; /* a quarter deep */
+        if (i < 2) {
+            uint32_t at = moving_op(i ? DXIL_IR_OP_ShiftRightLogical32 : DXIL_IR_OP_BitwiseAnd32,
+                                    DXIL_IR_TYPE_U32, number, DXIL_IR_TYPE_U32, 1);
+            at = moving_op(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, at, DXIL_IR_TYPE_VOID, 0);
+            at = moving_op(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, at, DXIL_IR_TYPE_F32, 0x40800000u);
+            at = moving_op(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, at, DXIL_IR_TYPE_F32, 0xbf800000u);
+            if (i == 0) {
+                const uint32_t moved = moving_inst(DXIL_IR_OP_LoadBufferF32, DXIL_IR_TYPE_F32);
+                moving_arg(DXIL_IR_TYPE_U32, 0);
+                moving_arg(DXIL_IR_TYPE_U32, 0);
+                at =
+                    moving_op(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, at, DXIL_IR_TYPE_OPAQUE, moved);
+            }
+            type = DXIL_IR_TYPE_OPAQUE;
+            value = at;
+        }
+        moving_inst(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID);
+        moving_arg(DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_POSITION0);
+        moving_arg(type, value);
+        moving_arg(DXIL_IR_TYPE_U32, i);
+    }
+    memset(nodes, 0, sizeof(nodes));
+    nodes[0].type = DXIL_IR_NODE_BLOCK;
+    nodes[1].type = DXIL_IR_NODE_RETURN;
+    block.first_inst = 0;
+    block.inst_count = moving_inst_count;
+    memset(&program, 0, sizeof(program));
+    program.stage = DXIL_SHADER_VERTEX;
+    program.nodes = nodes;
+    program.node_count = 2;
+    program.blocks = &block;
+    program.block_count = 1;
+    program.insts = moving_insts;
+    program.inst_count = moving_inst_count;
+    program.args = moving_args;
+    program.arg_count = moving_arg_count;
+    program.user_data_buffer = DXIL_IR_NO_BUFFER;
+    program.position_changes = stores ? DXIL_IR_POSITION_STORED : 0u;
+    program.position_run = 1;
+    dxil_emit_limits(&program, &limits);
+    storage = malloc(dxil_module_storage(&limits));
+    scratch = malloc(dxil_emit_scratch_size(&program) + 1u);
+    if (storage && scratch) {
+        dxil_module_t* const module =
+            dxil_module_init(storage, dxil_module_storage(&limits), &limits);
+        if (module &&
+            dxil_emit(&program, module, scratch, dxil_emit_scratch_size(&program) + 1u, &result)) {
+            const size_t size =
+                dxil_shader_write(container, sizeof(container), &result.shader, module);
+            shader = size ? d3d12_shader_create(container, size, &result) : NULL;
+        }
+    }
+    free(scratch);
+    free(storage);
+    return shader;
+}
+
+/* The draw as host_describe_draw has it, with the moving shader and a depth buffer */
+static void describe_moving(struct d3d12_draw* draw) {
+    static d3d12_draw_buffer_t buffers[2];
+    const int stores = positions_depth == MOVING_DEPTH && !draw->without_positions;
+    memset(buffers, 0, sizeof(buffers));
+    buffers[0].data = moving_words;
+    buffers[0].bytes = sizeof(moving_words);
+    buffers[1].is_positions = 1;
+    draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = 3u + (stores ? 1u : 0u);
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].shader = moving_vertex[stores];
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffers = buffers;
+    draw->stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = stores ? 2 : 1;
+    draw->stores_positions = (uint32_t)stores;
+    made_storing += (unsigned)stores;
+    draw->key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw->key.depth_present = 1;
+    draw->key.depth_control = 2u | 4u | 6u << 4; /* tested, written, no nearer than it was: */
+    draw->depth.address = MOVING_DEPTH;          /* nought, as a depth buffer starts */
+    draw->depth.width = 100;
+    draw->depth.height = 48; /* as the console rounds it up */
+    draw->viewports[0].scissor_width = 100;
+}
+
+static int host_upscaler_picture(void) {
+    return upscaler_on;
+}
+
+static void host_upscaler_ready(int is_ready) {
+    upscaler_is_ready = is_ready;
+}
+
+static int host_frames_restart(void) {
+    restarts++;
+    if (restart_answer > 0) {
+        frames_shared_now = 0;
+    }
+    return restart_answer;
+}
+
+static void host_retry_game_size(void) {
+    sizes_retried++;
+    game_size_new = 1;
+}
+
+static void host_positions_for(uint64_t depth_address) {
+    positions_depth = depth_address;
 }
 
 static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t index_offset,
@@ -322,6 +530,9 @@ static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t 
     draw->viewport_count = 1;
     draw->vertex_count = 3;
     draw->instance_count = 1;
+    if (is_moving) {
+        describe_moving(draw);
+    }
     return D3D12_DRAWN;
 }
 
@@ -406,6 +617,217 @@ static uint32_t render_width_now;
 static uint32_t host_render_width(uint32_t frame_width) {
     check(frame_width == 100, "how wide the game's frame is");
     return render_width_now;
+}
+
+static void host_with_upscaler(gpu_d3d12_host_t* to) {
+    to->render_width = host_render_width;
+    to->upscaler_picture = host_upscaler_picture;
+    to->upscaler_ready = host_upscaler_ready;
+    to->frames_restart = host_frames_restart;
+    to->retry_game_size = host_retry_game_size;
+    to->positions_for = host_positions_for;
+}
+
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+/* What the frontend finds in the image pushed last: @kind 0 the picture, 1 its depth, 2 its
+ * motion. Every pixel right of the first few columns is @wanted. */
+static void expect_shared(unsigned kind, const float* wanted, const char* what) {
+    static const uint16_t formats[3] = {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32_FLOAT,
+                                        DXGI_FORMAT_R16G16_FLOAT};
+    d3d12_commands_t* const commands = &reading_commands;
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_RESOURCE_DESC desc;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
+    ID3D12Resource* buffer = NULL;
+    ID3D12GraphicsCommandList* list;
+    d3d12_image_t image;
+    void* mapped = NULL;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    memset(&image, 0, sizeof(image));
+    image.resource = d3d12_strict_shared(share_handles[kind * 6u + image_pushed[0]]);
+    image.desc.format = formats[kind];
+    image.desc.dimensions = 2;
+    image.desc.sample_count = image.desc.mip_count = 1;
+    image.desc.depth_or_layers = 1;
+    image.desc.width = image_pushed[1];
+    image.desc.height = image_pushed[2];
+    image.resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    image.resource_desc.Width = image.desc.width;
+    image.resource_desc.Height = image.desc.height;
+    image.resource_desc.DepthOrArraySize = image.resource_desc.MipLevels = 1;
+    image.resource_desc.SampleDesc.Count = 1;
+    image.resource_desc.Format = (DXGI_FORMAT)formats[kind];
+    memset(&heap, 0, sizeof(heap));
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    memset(&desc, 0, sizeof(desc));
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 65536;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (!image.resource ||
+        (!is_reading && !(is_reading = d3d12_commands_create(commands, &reading_device)))) {
+        check(0, what);
+        return;
+    }
+    list = d3d12_commands_begin(commands, &reading_device);
+    if (!list ||
+        FAILED(ID3D12Device_CreateCommittedResource(
+            reading_device.device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&buffer)) ||
+        !d3d12_image_copy_out(&image, &reading_device, list, 0, 0, buffer, 0, &placed)) {
+        check(0, what);
+        return;
+    }
+    d3d12_image_transition(&image, list, D3D12_RESOURCE_STATE_COMMON);
+    d3d12_device_wait(&reading_device, d3d12_commands_submit(commands, &reading_device));
+    if (SUCCEEDED(ID3D12Resource_Map(buffer, 0, NULL, &mapped)) && mapped) {
+        for (y = 0; y < image_pushed[2]; y++) {
+            for (x = 4; x < image_pushed[1]; x++) {
+                const uint8_t* const pixel =
+                    (const uint8_t*)mapped + (size_t)y * placed.Footprint.RowPitch + (size_t)x * 4u;
+                float got[2];
+                got[1] = 0.0f;
+                memcpy(got, pixel, 4);
+                if (kind == 0) {
+                    got[0] = (float)pixel[0];
+                    got[1] = (float)pixel[2];
+                } else if (kind == 2) {
+                    uint16_t halves[2];
+                    memcpy(halves, pixel, 4);
+                    got[0] = half_number(halves[0]);
+                    got[1] = half_number(halves[1]);
+                }
+                if (fabs(got[0] - wanted[0]) > 0.01 || fabs(got[1] - wanted[1]) > 0.01) {
+                    if (!wrong++) {
+                        printf("d3d12_presenter_test: %s: %u,%u is %g %g, not %g %g\n", what, x, y,
+                               got[0], got[1], wanted[0], wanted[1]);
+                    }
+                }
+            }
+        }
+        ID3D12Resource_Unmap(buffer, 0, NULL);
+    }
+    check(mapped && !wrong, what);
+    ID3D12Resource_Release(buffer);
+}
+#endif
+
+/* Frames handed over with their depth and motion, at the game's size and then at half of it */
+static void run_upscaler(void) {
+    gpu_d3d12_host_t drawing = host;
+    struct BufferAttributeGroup group;
+    struct videoout_frame* shown;
+    gpu_presenter_t* presenter;
+    gpu_rasterizer_t* rasterizer;
+    unsigned frame;
+    unsigned known = 0;
+    drawing.draws_start = host_draws_start;
+    drawing.draws_stop = host_draws_stop;
+    drawing.describe_draw = host_describe_draw;
+    drawing.describe_fill = host_describe_fill;
+    drawing.describe_dispatch = host_describe_dispatch;
+    drawing.read_memory = host_read_memory;
+    drawing.waits_for_shaders = host_waits_for_shaders;
+    host_with_upscaler(&drawing);
+    frames_wanted = adapter_known = share_accepted = 1;
+    size_pending = 1;
+    frames_shared_now = game_size_new = 0;
+    shares = images_pushed = 0;
+    draws_started = draws_stopped = 0;
+    render_width_now = 0;
+    presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
+    check(presenter != NULL, "a renderer for a frontend with an upscaler");
+    if (!presenter) {
+        return;
+    }
+    if (!gpu_d3d12_presenter_draws(presenter)) {
+        check(!upscaler_is_ready, "without draws no upscaler is fed");
+        gpu_presenter_destroy(presenter);
+        return;
+    }
+    check(upscaler_is_ready == 1, "it is said that an upscaler can be fed");
+    rasterizer = gpu_d3d12_presenter_rasterizer(presenter);
+    memset(&group, 0, sizeof(group));
+    group.attrib.pixel_format = VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB;
+    group.attrib.width = 100;
+    group.attrib.height = 40;
+    gpu_presenter_register_surface(presenter, &group, DRAWN_ADDRESS);
+    is_moving = 1;
+    for (frame = 0; frame < 30; frame++) {
+        const int odd = (int)(frame & 1u);
+        const uint32_t width = frame < 18 ? 100u : 50u;
+        if (frame == 2) {
+            /* It is turned on, and wants the size there is; the core has yet to take the images
+             * made first */
+            upscaler_on = 1;
+            game_size_new = 1;
+            restart_answer = -1;
+        } else if (frame == 3) {
+            check(shares == 1 && restarts == 1 && sizes_retried == 1 && !pushed_inputs.written,
+                  "images are not made again before the core took the last");
+            restart_answer = 1;
+        } else if (frame == 18) {
+            /* Another mode: half the size */
+            render_width_now = 50;
+            game_size[0] = 50;
+            game_size[1] = 20;
+            game_size_new = 1;
+        }
+        moving_words[0] = odd ? 0.04f : 0.0f; /* two pixels of a hundred */
+        gpu_rasterizer_draw(rasterizer, 0, 0);
+        shown = gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0);
+        gpu_presenter_present(presenter, shown, 0, 1);
+        check(images_pushed == frame + 1u && image_pushed[1] == width, "each frame handed over");
+        if (frame < 3) {
+            continue;
+        }
+        check(share_formats[0] == (uint32_t)DXGI_FORMAT_R32_FLOAT &&
+                  share_formats[1] == (uint32_t)DXGI_FORMAT_R16G16_FLOAT &&
+                  share_handles[17] != 0 && (pushed_inputs.written & 1u),
+              "with depth and motion beside it");
+        if (!(pushed_inputs.written & 2u)) {
+            known++;
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+            {
+                static const float still[2] = {0.0f, 0.0f};
+                static const float picture[2] = {0.0f, 255.0f};
+                static const float depth[2] = {0.25f, 0.0f};
+                float moved[2];
+                moved[0] = (odd ? -2.0f : 2.0f) * (float)width / 100.0f;
+                moved[1] = 0.0f;
+                expect_shared(0, picture, "the picture");
+                expect_shared(1, depth, "the depth");
+                expect_shared(2, moved, "the way back");
+                /* The same frame again: nothing has moved */
+                gpu_presenter_present(presenter, shown, 1, 1);
+                images_pushed--;
+                expect_shared(2, still, "a frame shown again");
+                check(!(pushed_inputs.written & 2u), "which is known");
+            }
+#endif
+            check(pushed_inputs.written & 4u, "which way the depth runs");
+        }
+    }
+    check(shares == 3 && restarts == 3, "three sets of images in all");
+    check(known >= 18, "motion is known but for a few frames");
+    check(made_storing >= 18, "by the shader that stores its positions");
+    /* Turned off: the same images do, and nothing is said to be beside the picture's */
+    upscaler_on = 0;
+    render_width_now = 0;
+    gpu_rasterizer_draw(rasterizer, 0, 0);
+    shown = gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0);
+    check(positions_depth == 0, "no positions are stored any more");
+#ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
+    if (is_reading) {
+        d3d12_commands_destroy(&reading_commands);
+        is_reading = 0;
+    }
+#endif
+    gpu_presenter_destroy(presenter);
+    is_moving = 0;
 }
 
 static void run_drawing(void) {
@@ -639,9 +1061,11 @@ int main(void) {
     check(shares == 0 && images_pushed == 0, "no frame was handed over that was not asked for");
     run_drawing();
     shown_pixels = NULL;
+    run_upscaler();
     if (getenv("D3D12_TEST_NO_SHARED_IMAGES")) {
         /* A driver with no memory another device opens (the software one, under
-         * vkd3d-proton): the hand-over is not run there */
+         * vkd3d-proton): plain images stand in for shared ones above (d3d12_strict.h), and the
+         * rest, which draws nothing, is run where there are some */
         if (failures) {
             return 1;
         }

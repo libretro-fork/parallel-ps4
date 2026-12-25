@@ -230,8 +230,10 @@ public:
     /// has finished is filed first. False when the draw cannot be made now: because a
     /// stage is being compiled (StagePending; WaitForStages waits for the next to finish)
     /// or, if not, because it has stages the front does not draw with.
-    bool RefreshStages(const DrawIndirectParams params = {}) {
+    /// @positions: with the vertex shader that stores its positions (WantsPositions)
+    bool RefreshStages(const DrawIndirectParams params = {}, bool positions = false) {
         draw_indirect_params = params;
+        store_positions = positions;
         DrainCompiled();
         stage_pending = false;
         return RefreshGraphicsKey();
@@ -242,6 +244,11 @@ public:
         stage_pending = false;
         RefreshComputeKey();
         return !stage_pending && infos[0] != nullptr;
+    }
+    /// Whether the draw of the registers is one of StorePositionsFor's
+    bool WantsPositions(const DrawIndirectParams params) {
+        draw_indirect_params = params;
+        return WantsPositions();
     }
     bool StagePending() const {
         return stage_pending;

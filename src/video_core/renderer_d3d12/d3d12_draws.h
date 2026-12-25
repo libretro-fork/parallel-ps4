@@ -82,6 +82,7 @@ typedef struct d3d12_draw_image {
 typedef struct d3d12_draw_sampler {
     uint64_t words[2];
     float border[4]; /* a custom border's colour */
+    float more_bias; /* added to the level the hardware picks */
 } d3d12_draw_sampler_t;
 
 typedef struct d3d12_draw_stage {
@@ -298,6 +299,7 @@ typedef struct d3d12_draws {
     uint32_t smaller_images; /* of the stage being bound, a bit each by their place */
     int is_pass_smaller;     /* a target of the draw's is */
     d3d12_motion_t motion;   /* for the frontend's temporal upscaler */
+    d3d12_pipeline_cache_entry_t* depth_entry; /* d3d12_draws_depth_make's pipeline */
     d3d12_motion_draw_t* motion_draw; /* what the draw being made is noted as; NULL: it is not */
     /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
      * it is made): memcpy. */
@@ -370,9 +372,15 @@ d3d12_drawn_target_t* d3d12_draws_motion_pick(d3d12_draws_t* draws, uint32_t wid
  * @depth's (which is that target) and with @view of it as a target: in its pixels, right and
  * down, the way back to where each was the frame before; nought where that is not known. The
  * image is left as a target. Returns whether any of it is known: not in the first frame, nor when
- * the frame's depth target is another than the one before's. */
+ * the frame's depth target is another than the one before's, nor while none of the pass's
+ * pipelines is made or none of its draws was there the frame before. */
 int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d3d12_image_t* image,
                             D3D12_CPU_DESCRIPTOR_HANDLE view);
+
+/* Records @depth's depth into @image, one float a pixel (DXGI_FORMAT_R32_FLOAT), as large and with
+ * @view of it as a target. The image is left as a target. Returns 0 while its pipeline is made. */
+int d3d12_draws_depth_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d3d12_image_t* image,
+                           D3D12_CPU_DESCRIPTOR_HANDLE view);
 
 /* A draw. @draw's key is completed in place. Returns what became of it (D3D12_DRAWN, or a
  * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which
@@ -436,11 +444,12 @@ d3d12_drawn_target_t* d3d12_draws_picture_at(d3d12_draws_t* draws, uint64_t addr
                                              const void* group);
 
 /* Records @from drawn over the whole of the target @view (of the show format, @width by
- * @height, already in the state to be drawn into). @is_blue_first: the picture has blue where its
+ * @height, already in the state to be drawn into), which is @game_height lines to the game: what
+ * the target has below those is left out. @is_blue_first: the picture has blue where its
  * format has red, and the other way round. Returns 0 if it could not be. */
 int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
                      D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height,
-                     int is_blue_first);
+                     uint32_t game_height, int is_blue_first);
 
 /* The list being recorded, for what a caller adds to it; what the draws had set is then
  * taken as gone. NULL if there is none. */

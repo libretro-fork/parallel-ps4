@@ -33,22 +33,55 @@ int gpu_frames_d3d12_request(retro_environment_t environment, void (*context_cha
 /* The adapter the frontend's device is on, 8 bytes. Returns 0 while there is no device. */
 int gpu_frames_d3d12_adapter(uint8_t* adapter_luid);
 
+/* A set of the emulator's images, as it says them (shared_state.h's GpuImagesMessage) */
+typedef struct gpu_frames_d3d12_set {
+    uint32_t set_number; /* which set it is: each frame says which it is in */
+    uint32_t image_count;
+    uint32_t image_format; /* DXGI_FORMAT */
+    uint32_t image_width;
+    uint32_t image_height;
+    /* With a depth image and an image of motion vectors for each picture, for the frontend's
+     * temporal upscaler: their formats; both 0 for none */
+    uint32_t depth_format;
+    uint32_t motion_format;
+} gpu_frames_d3d12_set_t;
+
 /* Opens the emulator's images in the frontend's device: @handles are this process's,
- * and stay the caller's. @adapter_luid is the adapter they were made on. Returns 1 when
- * they are open (or were already); 0 with *@why saying why not, or NULL when there is only
- * no device yet. */
-int gpu_frames_d3d12_import(const uint64_t* handles, uint32_t count, uint32_t format,
+ * and stay the caller's: the pictures', then the depth images' and the motion images'.
+ * @adapter_luid is the adapter they were made on. Returns 1 when they are open (or a set in use
+ * was already); 0 with *@why saying why not, or NULL when there is only no device yet. */
+int gpu_frames_d3d12_import(const uint64_t* handles, const gpu_frames_d3d12_set_t* set,
                             const uint8_t* adapter_luid, const char** why);
+
+/* The emulator has made its images again. The set in use is kept until the frontend has shown
+ * one of the next and is done with it, and the next can be imported. */
+void gpu_frames_d3d12_retire(void);
+/* Whether there is room for that: the set before the one in use is gone. Asked again and again
+ * without an answer it gives in, as a frontend that shows no frames never gets there. */
+int gpu_frames_d3d12_has_room(void);
+/* Whether a frame in this set can be shown */
+int gpu_frames_d3d12_has_set(uint32_t set_number);
 
 /* How many of the images last shown the frontend may still be reading: its sync indices, or
  * GPU_FRAMES_D3D12_IN_FLIGHT where it has none */
 uint32_t gpu_frames_d3d12_in_flight(void);
 
+/* A frame, as the emulator says it (SharedState::frame_size) */
+typedef struct gpu_frames_d3d12_frame {
+    uint32_t set_number;
+    uint32_t image;
+    uint32_t inputs; /* bit 0: it has depth and motion; 1: its motion is not known; 2: its depth
+                      * is 1 near by */
+    float motion_scale[2];
+    uint32_t frame_number;
+} gpu_frames_d3d12_frame_t;
+
 /* Whether they are open: frames are shown from them */
 int gpu_frames_d3d12_shared(void);
 
-/* Shows the frame in @image, or the last one again when there is none to show. */
-void gpu_frames_d3d12_show(retro_video_refresh_t video, uint32_t image, int have_frame,
+/* Shows @frame, handing what it has beside its picture to the frontend's upscaler when that takes
+ * frames; NULL, or one there is no image of: the last one again. */
+void gpu_frames_d3d12_show(retro_video_refresh_t video, const gpu_frames_d3d12_frame_t* frame,
                            unsigned width, unsigned height);
 
 /* Content closed: the images are let go. */

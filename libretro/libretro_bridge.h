@@ -77,11 +77,14 @@ bool FrontendAdapter(std::uint8_t *adapter_luid);
 
 /// Images of Direct3D 12's (either renderer draws into them), each with a handle the frontend's device
 /// opens it by (the core duplicates them, and they stay open). The format is
-/// DXGI's. False when they could not be sent.
+/// DXGI's. False when they could not be sent. With a @depth_format and a @motion_format there
+/// are 3 * @count handles: the pictures', their depth images' and their motion images'.
 bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
                            std::uint32_t width, std::uint32_t height,
                            std::uint32_t format,
-                           const std::uint8_t *adapter_luid);
+                           const std::uint8_t *adapter_luid,
+                           std::uint32_t depth_format = 0,
+                           std::uint32_t motion_format = 0);
 
 /// How many images the emulator draws its frames into then.
 std::uint32_t GpuFrameImages();
@@ -109,7 +112,9 @@ bool UpscalerPicture();
 float UpscalerLodBias();
 /// The renderer hands over what an upscaler needs beside the picture, or does not: what the
 /// frontend's asks for is passed on, or is not (SharedState::upscaler_ready).
-void UpscalerReady(bool ready);
+/// @direct3d12: it is the Direct3D 12 renderer that says so; Vulkan's hands over none when its
+/// images are Direct3D 12's.
+void UpscalerReady(bool ready, bool direct3d12 = false);
 /// Before ShareImages, when the set has those: their formats and usage (Vulkan's values) and
 /// their allocations, the @count depth images' first, then the motion images'. The handles
 /// and sizes ShareImages is then given are 3 * @count: the pictures', the depth images', the

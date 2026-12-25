@@ -581,6 +581,9 @@ static void UpscalerRefresh() {
             wanted = now;
             (void)retro_atomic_exchange_int(&upscaler_picture, static_cast<int>(now));
             (void)retro_atomic_exchange_int(&gpu_restart_wanted, 1);
+            // Handed to the presenter again even where it is the size there is: the images
+            // of that one have no depth or motion beside them
+            (void)retro_atomic_exchange_int(&game_size_new, 1);
             if (now != 0) {
                 LOG_INFO(Render, "The picture is made %ux%u for the frontend's upscaler",
                          size.width, size.height);
@@ -841,7 +844,9 @@ bool ShareImages(const std::uint64_t* memory_handles, std::uint32_t count, std::
 bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
                            std::uint32_t width, std::uint32_t height,
                            std::uint32_t format,
-                           const std::uint8_t *adapter_luid) {
+                           const std::uint8_t *adapter_luid,
+                           std::uint32_t depth_format,
+                           std::uint32_t motion_format) {
 #if defined(_WIN32)
   if (!GpuFramesWantedDirect3D12() || count == 0 || count > FRAME_IMAGES ||
       (retro_atomic_load_seq_cst_int(&gpu_frames_active) != 0)) {
@@ -854,22 +859,28 @@ bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
   message.height = height;
   message.format = format;
   message.api = GPU_FRAMES_API_D3D12;
-  message.set = 1;
+  message.inputs = depth_format != 0 && motion_format != 0 ? 1 : 0;
+  message.depth_format = depth_format;
+  message.motion_format = motion_format;
+  const int set = retro_atomic_load_seq_cst_int(&gpu_images_sets) + 1;
+  message.set = static_cast<std::uint32_t>(set);
   std::memcpy(message.device_uuid, adapter_luid, 8);
   // In the shared memory; the core duplicates the handles into its own process.
   shared->gpu_images = message;
   std::memcpy(shared->gpu_image_handles, handles,
-              count * sizeof(std::uint64_t));
+              (message.inputs != 0 ? 3 : 1) * count * sizeof(std::uint64_t));
   (void)retro_atomic_exchange_int(&shared->gpu_images_ready, 1);
-  frame_images_init(&emulator_frame_images, &shared->frame_latest,
-                    &shared->frame_held, &shared->frames_busy, FRAME_IMAGES);
-  (void)retro_atomic_exchange_int(&gpu_images_sets, 1);
-  (void)retro_atomic_exchange_int(&shared->gpu_images_set, 1);
+  if (set == 1) {
+    frame_images_init(&emulator_frame_images, &shared->frame_latest,
+                      &shared->frame_held, &shared->frames_busy, FRAME_IMAGES);
+  }
+  (void)retro_atomic_exchange_int(&gpu_images_sets, set);
+  (void)retro_atomic_exchange_int(&shared->gpu_images_set, set);
   (void)retro_atomic_exchange_int(&gpu_frames_active, 1);
   LOG_INFO(Render,
            "The picture is handed to the frontend on the GPU (Direct3D 12): %u "
-           "images of %ux%u",
-           count, width, height);
+           "images of %ux%u (set %d)",
+           count, width, height, set);
   return true;
 #else
   (void)handles;
@@ -878,6 +889,8 @@ bool ShareImagesDirect3D12(const std::uint64_t *handles, std::uint32_t count,
   (void)height;
   (void)format;
   (void)adapter_luid;
+  (void)depth_format;
+  (void)motion_format;
   return false;
 #endif
 }
@@ -912,7 +925,6 @@ int GpuFramesRestart() {
     // game that changes its own size goes on being scaled into the images it has
     if (!shared || retro_atomic_load_seq_cst_int(&gpu_frames_active) == 0 ||
         retro_atomic_load_seq_cst_int(&gpu_restart_wanted) == 0 ||
-        shared->options.gpu_frames_api != GPU_FRAMES_API_VULKAN ||
         static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(&shared->gpu_frames_state)) ==
             GPU_FRAMES_FAILED) {
         return 0;
@@ -927,10 +939,14 @@ int GpuFramesRestart() {
     }
 #if defined(_WIN32)
     // The handles of the set before stayed open for the core to duplicate, which it has
-    // done: closed now, or the memory of that set would never be freed
+    // done: closed now, or the memory of that set would never be freed. The Direct3D 12
+    // renderer's are its own to close (d3d12_output_images.c).
+    const bool own = shared->options.gpu_frames_api == GPU_FRAMES_API_D3D12;
     for (std::uint32_t i = 0; i < FRAME_IMAGE_HANDLES; ++i) {
         if (shared->gpu_image_handles[i] != 0) {
-            CloseImageMemory(shared->gpu_image_handles[i]);
+            if (!own) {
+                CloseImageMemory(shared->gpu_image_handles[i]);
+            }
             shared->gpu_image_handles[i] = 0;
         }
     }
@@ -952,12 +968,12 @@ float UpscalerLodBias() {
     return static_cast<float>(retro_atomic_load_seq_cst_int(&upscaler_lod_bias)) / 256.0f;
 }
 
-void UpscalerReady(bool ready) {
+void UpscalerReady(bool ready, bool direct3d12) {
     if (shared) {
-        // Images of Direct3D 12's have no depth or motion beside them
-        (void)retro_atomic_exchange_int(
-            &shared->upscaler_ready,
-            ready && shared->options.gpu_frames_api == GPU_FRAMES_API_VULKAN ? 1 : 0);
+        // The Vulkan renderer's images of Direct3D 12's have no depth or motion beside them
+        const std::uint32_t api = direct3d12 ? GPU_FRAMES_API_D3D12 : GPU_FRAMES_API_VULKAN;
+        (void)retro_atomic_exchange_int(&shared->upscaler_ready,
+                                        ready && shared->options.gpu_frames_api == api ? 1 : 0);
     }
 }
 

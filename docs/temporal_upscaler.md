@@ -118,7 +118,9 @@ Three ways of getting motion vectors were weighed, each read against the code.
      is scaled into the images it has, as before; only the upscaler's sizes make new ones.
      **Not run:** the build machine's software Vulkan driver has no memory another device
      can open, so there frames go through system memory and none of this is reached.
-     **Not done:** the same for the Direct3D 12 renderer's images, which are made once.
+     The Direct3D 12 renderer's images are made again the same way, and the core keeps two
+     sets of them the same way (`gpu_frames_d3d12.c`). They are made again too when the
+     upscaler asks for the size there is, to have depth and motion beside them.
    - **In the tree: a set is three images a slot** (Vulkan). A set made while frames are
      drawn for the upscaler has, for each picture, a depth image (one float a pixel) and
      an image of motion vectors (two half floats) of the picture's size, made shareable
@@ -129,7 +131,7 @@ Three ways of getting motion vectors were weighed, each read against the code.
      names a Vulkan image.
      Where how a frame moved is not known it says so, and the upscaler is told to start over
      there. The depth is step 4, the motion step 6.
-     **Not run**, for the reason above. **Not done:** the Direct3D 12 renderer's.
+     **Not run**, for the reason above. The Direct3D 12 renderer's are step 7.
 4. The frame's main depth target chosen and copied.
    - **In the tree: the choice** (`amdgpu/depth_pick.c`, C89, for both renderers). The
      depth-writing draws of a frame are counted by the target they go into; the picture's
@@ -220,8 +222,20 @@ Three ways of getting motion vectors were weighed, each read against the code.
      the pipeline thread and kept as the game's are; a draw whose is not there yet stands
      still. The vertices a draw reaches are known already, as it copies them. A depth buffer
      up to 63 lines higher than the frame, as the console rounds it up, is the frame's.
-   - **Not done:** the shader front asked for the variant (`d3d12_draw_t::stores_positions`),
-     the depth copy, and depth and motion as images shared with the frontend's device.
+   - **In the tree: the hand-over.** The shader front is asked for the variant for the draws
+     into the frame's depth target (`d3d12_draw_t::stores_positions`); while that or its
+     pipeline is made the draw is made without. When the game's frame is done its motion and
+     its depth are drawn into images of the frame's own, and when it is presented those are
+     copied beside the picture, pixel for pixel, into images shared with the frontend's device
+     (`d3d12_output_images_put_inputs`). The core opens them there and hands them over in the
+     common state. Sampler levels get the bias of step 6. `upscaler_ready` is set when draws
+     are made and the images are to be shared.
+   - A frame is said to be one whose motion is known only when some draw of it was there the
+     frame before: after a cut, or while the first pipelines are made, the upscaler starts over
+     (with Vulkan too).
+   - The suite runs all of the renderer's side under wine, with plain images in the place of
+     shared ones, and the core's side against a frontend made by the test. **Not run:** both
+     together, in a game or with an upscaler.
 
 ## What can be checked where
 

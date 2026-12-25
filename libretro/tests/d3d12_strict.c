@@ -329,12 +329,60 @@ static int strict_is_depth(DXGI_FORMAT format) {
 
 /* --- Made --- */
 
+/* --- Shared images, where the driver has none --- */
+
+#define STRICT_SHARED 256u
+static struct {
+    HANDLE handle;
+    ID3D12Resource* resource;
+} strict_shares[STRICT_SHARED];
+static unsigned strict_share_count;
+
+ID3D12Resource* d3d12_strict_shared(uint64_t handle) {
+    unsigned i;
+    /* The last given: a number is used again once its handle is closed */
+    for (i = strict_share_count; i-- != 0;) {
+        if ((uint64_t)(size_t)strict_shares[i].handle == handle) {
+            return strict_shares[i].resource;
+        }
+    }
+    return NULL;
+}
+
+#ifdef _WIN32
+HRESULT strict_share(ID3D12Device* device, ID3D12DeviceChild* object,
+                     const SECURITY_ATTRIBUTES* attributes, DWORD access, const WCHAR* name,
+                     HANDLE* handle) {
+    if (!getenv("D3D12_TEST_NO_SHARED_IMAGES")) {
+        return ID3D12Device_CreateSharedHandle(device, object, attributes, access, name, handle);
+    }
+    if (strict_share_count == STRICT_SHARED) {
+        return E_FAIL;
+    }
+    *handle = CreateEventW(NULL, FALSE, FALSE, NULL);
+    strict_shares[strict_share_count].handle = *handle;
+    strict_shares[strict_share_count++].resource = (ID3D12Resource*)(void*)object;
+    return *handle ? S_OK : E_FAIL;
+}
+#endif
+
 HRESULT strict_resource(STRICT_AT, ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap,
                         D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID id,
                         void** out) {
     HRESULT hr;
+    D3D12_RESOURCE_DESC plain;
     strict_enter();
+#ifdef _WIN32
+    if ((flags & D3D12_HEAP_FLAG_SHARED) && getenv("D3D12_TEST_NO_SHARED_IMAGES")) {
+        plain = *desc;
+        plain.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        desc = &plain;
+        flags &= ~D3D12_HEAP_FLAG_SHARED;
+    }
+#else
+    (void)plain;
+#endif
     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         if (desc->Width == 0 || desc->Height != 1 || desc->DepthOrArraySize != 1 ||
             desc->MipLevels != 1 || desc->Format != DXGI_FORMAT_UNKNOWN ||

@@ -327,8 +327,10 @@ bool Rasterizer::DrawMotion(VideoCore::Image* depth, VkImage image, VkImageView 
     bool drawn = false;
     if (depth && image && motion_usable && depth->backing->num_samples == 1) {
         runtime.DrawMotion(&motion, depth, image, view);
-        // In the first frame nothing has a frame before to be compared with
-        drawn = motion_match.has_before != 0;
+        // In the first frame nothing has a frame before to be compared with, nor after a cut to
+        // a scene of which nothing was there: that nothing moved would be a guess
+        drawn =
+            motion_match.has_before != 0 && (motion.num_draws == 0 || motion_match.matched != 0);
     }
     const bool follows = motion_usable;
     vk_motion_clear(&motion);

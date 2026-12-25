@@ -287,6 +287,28 @@ static void d3d12_passes_motion(d3d12_passes_program_t* p) {
     }
 }
 
+static void d3d12_passes_depth(d3d12_passes_program_t* p) {
+    uint32_t place[2];
+    uint32_t texel;
+    uint32_t i;
+    for (i = 0; i < 2; i++) {
+        place[i] = d3d12_passes_get(p, DXIL_IR_ATTRIBUTE_FRAG_COORD, i);
+        place[i] = d3d12_passes_op(p, DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, place[i],
+                                   DXIL_IR_TYPE_VOID, 0);
+    }
+    place[0] = d3d12_passes_op(p, DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, place[0],
+                               DXIL_IR_TYPE_OPAQUE, place[1]);
+    texel = d3d12_passes_inst(p, DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 0);
+    d3d12_passes_use(p, place[0]);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 0);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_VOID, 0);
+    d3d12_passes_image(p, DXIL_RESOURCE_KIND_TEXTURE_2D, DXIL_SIGNATURE_FLOAT32);
+    texel = d3d12_passes_op(p, DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, texel,
+                            DXIL_IR_TYPE_U32, 0);
+    d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 0, DXIL_IR_TYPE_OPAQUE, texel);
+}
+
 /* Shaders read and write whole numbers, or floats: a component's place among the three */
 static uint32_t d3d12_passes_component(unsigned component) {
     return component == DXIL_SIGNATURE_UINT32 ? 1u : component == DXIL_SIGNATURE_SINT32 ? 2u : 0u;
@@ -329,6 +351,8 @@ static void d3d12_passes_write(d3d12_passes_program_t* p, uint32_t number) {
         d3d12_passes_motion_vertex(p);
     } else if (number == D3D12_PASS_MOTION) {
         d3d12_passes_motion(p);
+    } else if (number == D3D12_PASS_DEPTH) {
+        d3d12_passes_depth(p);
     } else {
         const uint32_t which = number - D3D12_PASS_PLANE;
         d3d12_passes_sample(p, which >= 3u ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32,

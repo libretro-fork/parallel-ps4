@@ -82,8 +82,9 @@ void OutputImages::Create(u32 width, u32 height, Scheduler& scheduler) {
         // Shared with the frontend, which draws from them: kept, unless the picture is
         // another size now (the frontend's upscaler asks for one, or stops) and they can be
         // made and shared again
-        if ((extent.width == (width > 1 ? width : 1u) &&
-             extent.height == (height > 1 ? height : 1u))) {
+        if (extent.width == (width > 1 ? width : 1u) &&
+            extent.height == (height > 1 ? height : 1u) &&
+            (has_inputs || !Libretro::UpscalerPicture())) {
             return;
         }
         const int restart = Libretro::GpuFramesRestart();

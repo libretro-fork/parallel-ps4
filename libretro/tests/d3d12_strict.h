@@ -15,11 +15,20 @@
 
 /* How many calls broke a rule, said on the way */
 unsigned d3d12_strict_faults(void);
+/* With D3D12_TEST_NO_SHARED_IMAGES set (the software driver has no memory another device opens)
+ * images to share are made plain, and get a handle of Windows' that names nothing: what is done
+ * with them is run all the same. This is the image such a handle was given for. */
+ID3D12Resource* d3d12_strict_shared(uint64_t handle);
 /* The next @count of them are meant: neither said nor counted */
 void d3d12_strict_expect(unsigned count);
 
 #define STRICT_AT const char *file, int line
 
+#ifdef _WIN32
+HRESULT strict_share(ID3D12Device* device, ID3D12DeviceChild* object,
+                     const SECURITY_ATTRIBUTES* attributes, DWORD access, const WCHAR* name,
+                     HANDLE* handle);
+#endif
 HRESULT strict_resource(STRICT_AT, ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap,
                         D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID id,
@@ -142,6 +151,10 @@ HRESULT strict_serialize(const D3D12_ROOT_SIGNATURE_DESC* desc, D3D_ROOT_SIGNATU
 #undef ID3D12GraphicsCommandList_Dispatch
 #undef ID3D12GraphicsCommandList_ExecuteIndirect
 
+#ifdef _WIN32
+#undef ID3D12Device_CreateSharedHandle
+#define ID3D12Device_CreateSharedHandle(o, a, b, c, d, e) strict_share(o, a, b, c, d, e)
+#endif
 #define ID3D12Device_CreateCommittedResource(o, a, b, c, d, e, f, g)                               \
     strict_resource(__FILE__, __LINE__, o, a, b, c, d, e, f, g)
 #define ID3D12Device_CreateDescriptorHeap(o, a, b, c) strict_heap(__FILE__, __LINE__, o, a, b, c)

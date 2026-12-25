@@ -227,22 +227,32 @@ void ImportDirect3D12() {
   if (failure || !have_message || gpu_frames_d3d12_shared()) {
     return;
   }
-  std::uint64_t handles[FRAME_IMAGES]{};
-  for (std::uint32_t i = 0; i < message.count; ++i) {
+  std::uint64_t handles[FRAME_IMAGE_HANDLES]{};
+  for (std::uint32_t i = 0; i < FRAME_IMAGE_HANDLES; ++i) {
     handles[i] = static_cast<std::uint64_t>(
         reinterpret_cast<std::uintptr_t>(memory_handles[i]));
   }
+  gpu_frames_d3d12_set_t set{};
+  set.set_number = message.set;
+  set.image_count = message.count;
+  set.image_format = message.format;
+  set.image_width = message.width;
+  set.image_height = message.height;
+  if (message.inputs != 0) {
+    set.depth_format = message.depth_format;
+    set.motion_format = message.motion_format;
+  }
   const char *why = nullptr;
-  if (gpu_frames_d3d12_import(handles, message.count, message.format,
-                              message.device_uuid, &why)) {
+  if (gpu_frames_d3d12_import(handles, &set, message.device_uuid, &why)) {
     if (shared_state) {
       retro_atomic_store_release_int(&shared_state->gpu_frames_state,
                                      GPU_FRAMES_SHOWN);
     }
     Log(RETRO_LOG_INFO,
         "The picture is handed over on the GPU (Direct3D 12): %u images of "
-        "%ux%u",
-        message.count, message.width, message.height);
+        "%ux%u%s",
+        message.count, message.width, message.height,
+        message.inputs != 0 ? ", with their depth and motion" : "");
   } else if (why) {
     Fail("%s", why);
   }
@@ -1167,12 +1177,12 @@ void Receive(int, void* emulator_process) {
     }
     // The first set, or a later one (the emulator made its images again for another size)
     const bool again = have_message;
-    if (again && (failure || direct3d12 ||
+    if (again && (failure ||
                   static_cast<std::uint32_t>(retro_atomic_load_seq_cst_int(
                       &shared_state->gpu_images_set)) == message.set)) {
         return;
     }
-    if (again && !RoomForSet()) {
+    if (again && !(direct3d12 ? gpu_frames_d3d12_has_room() != 0 : RoomForSet())) {
         return;
     }
     const GpuImagesMessage received = shared_state->gpu_images;
@@ -1191,7 +1201,11 @@ void Receive(int, void* emulator_process) {
     }
     if (again) {
         // The set in use is kept for the frames of it still shown; its handles are not
-        RetireImported();
+        if (direct3d12) {
+            gpu_frames_d3d12_retire();
+        } else {
+            RetireImported();
+        }
         CloseMemoryHandles();
     }
     // The handles are the emulator's: duplicated into this process, they are the core's.
@@ -1291,9 +1305,11 @@ void Receive(int socket, void*) {
 #endif
 
 bool HasSet(std::uint32_t set) {
+#if defined(_WIN32)
     if (direct3d12) {
-        return true; // one set, made once
+        return gpu_frames_d3d12_has_set(set) != 0;
     }
+#endif
     return (imported && set == message.set) || (have_retired && set == retired_set);
 }
 
@@ -1316,7 +1332,9 @@ void Show(retro_video_refresh_t video, std::uint32_t slot, std::uint32_t set, st
     }
 #if defined(_WIN32)
     if (direct3d12) {
-      gpu_frames_d3d12_show(video, slot, have_frame, width, height);
+      const gpu_frames_d3d12_frame_t frame = {
+          set, slot, inputs, {motion_scale[0], motion_scale[1]}, number};
+      gpu_frames_d3d12_show(video, have_frame ? &frame : nullptr, width, height);
       return;
     }
 #endif

@@ -52,6 +52,7 @@ void d3d12_motion_turn(d3d12_motion_t* motion, int on) {
     }
     motion->is_on = on;
     motion->draw_count = 0;
+    motion->draws_without = 0;
     motion->depth_address = 0;
     motion->is_usable = 0;
     motion->is_picked = 0;
@@ -161,5 +162,6 @@ void d3d12_motion_frame(d3d12_motion_t* motion, uint64_t mark) {
         draw_match_reset(&motion->match);
     }
     motion->draw_count = 0;
+    motion->draws_without = 0;
     motion->is_picked = 0;
 }

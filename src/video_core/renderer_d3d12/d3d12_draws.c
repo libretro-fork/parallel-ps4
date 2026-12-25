@@ -39,6 +39,8 @@
 #define D3D12_DRAWS_APART_FRAMES 2u
 #define D3D12_DRAWS_REFUSALS 3u
 #define D3D12_DRAWS_TROUBLES 16u
+/* The lowest bias of a sampler's level Direct3D 12 takes */
+#define D3D12_DRAWS_LEAST_BIAS (-16.0f)
 /* What the host was asked of a target's memory by: the draw's registers, an image's descriptor */
 #define D3D12_DRAWS_ASKED_SLOT 1u
 #define D3D12_DRAWS_ASKED_WORDS 2u
@@ -2049,6 +2051,10 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                     const d3d12_draw_sampler_t* const from = &stage->samplers[resource->lower];
                     liverpool_d3d12_sampler(from->words[0], from->words[1], from->border, compares,
                                             sampler);
+                    sampler->MipLODBias += from->more_bias;
+                    if (sampler->MipLODBias < D3D12_DRAWS_LEAST_BIAS) {
+                        sampler->MipLODBias = D3D12_DRAWS_LEAST_BIAS;
+                    }
                     continue;
                 }
                 d3d12_draws_plain_sampler(sampler, compares);
@@ -2685,15 +2691,29 @@ static void d3d12_draws_look(d3d12_draws_t* draws) {
 
 /* --- Motion vectors (d3d12_motion.h) --- */
 
+/* One of the core's own pipelines: found, or asked for and never waited for. NULL without room. */
+static d3d12_pipeline_cache_entry_t* d3d12_draws_own_entry(d3d12_draws_t* draws,
+                                                           const d3d12_pipeline_key_t* key,
+                                                           const d3d12_shader_t* const* shaders) {
+    const uint64_t hash = d3d12_pipeline_key_hash(key, 0);
+    d3d12_pipeline_cache_entry_t* entry =
+        d3d12_pipeline_cache_find(&draws->pipelines, key, hash, 0);
+    if (!entry) {
+        entry = d3d12_pipeline_cache_add(&draws->pipelines, key, hash, 0);
+        if (entry) {
+            d3d12_pipeline_maker_ask(&draws->maker, entry, shaders, NULL);
+        }
+    }
+    return entry;
+}
+
 /* The motion pass's pipeline for the draws of @entry: with the game's state for which pixels it
  * covers and at what depth, and drawn where the depth is equal. Asked for, never waited for. */
 static const d3d12_pipeline_cache_entry_t* d3d12_draws_motion_entry(
     d3d12_draws_t* draws, d3d12_pipeline_cache_entry_t* entry) {
     const d3d12_pipeline_key_t* const game = &entry->key;
     const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
-    d3d12_pipeline_cache_entry_t* made;
     d3d12_pipeline_key_t key;
-    uint64_t hash;
     if (entry->motion_entry) {
         return entry->motion_entry;
     }
@@ -2717,20 +2737,11 @@ static const d3d12_pipeline_cache_entry_t* d3d12_draws_motion_entry(
     key.depth_bias_clamp = game->depth_bias_clamp;
     key.depth_bias_slope = game->depth_bias_slope;
     key.strip_cut = game->strip_cut;
-    hash = d3d12_pipeline_key_hash(&key, 0);
-    made = d3d12_pipeline_cache_find(&draws->pipelines, &key, hash, 0);
-    if (!made) {
-        made = d3d12_pipeline_cache_add(&draws->pipelines, &key, hash, 0);
-        if (!made) {
-            return NULL;
-        }
-        memset(shaders, 0, sizeof(shaders));
-        shaders[D3D12_PIPELINE_STAGE_VERTEX] = draws->passes.shaders[D3D12_PASS_MOTION_VERTEX];
-        shaders[D3D12_PIPELINE_STAGE_PIXEL] = draws->passes.shaders[D3D12_PASS_MOTION];
-        d3d12_pipeline_maker_ask(&draws->maker, made, shaders, NULL);
-    }
-    entry->motion_entry = made;
-    return made;
+    memset(shaders, 0, sizeof(shaders));
+    shaders[D3D12_PIPELINE_STAGE_VERTEX] = draws->passes.shaders[D3D12_PASS_MOTION_VERTEX];
+    shaders[D3D12_PIPELINE_STAGE_PIXEL] = draws->passes.shaders[D3D12_PASS_MOTION];
+    entry->motion_entry = d3d12_draws_own_entry(draws, &key, shaders);
+    return entry->motion_entry;
 }
 
 /* The draw is noted for the motion pass, if it is one into the frame's depth target whose vertices
@@ -2774,6 +2785,25 @@ static d3d12_motion_draw_t* d3d12_draws_motion_note(d3d12_draws_t* draws, const 
 int d3d12_draws_motion(d3d12_draws_t* draws, int on) {
     if (on && !draws->motion.positions && !d3d12_motion_create(&draws->motion, &draws->device)) {
         return 0;
+    }
+    if (on && !draws->depth_entry) {
+        d3d12_pipeline_key_t key;
+        const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
+        d3d12_pipeline_key_init(&key);
+        key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = d3d12_passes_hash(D3D12_PASS_VERTEX);
+        key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = d3d12_passes_hash(D3D12_PASS_DEPTH);
+        key.target_count = 1;
+        key.target_formats[0] = DXGI_FORMAT_R32_FLOAT;
+        key.target_number_formats[0] = LIVERPOOL_NUMBER_FLOAT;
+        key.target_write_masks[0] = 1;
+        key.logic_op = LIVERPOOL_LOGIC_COPY;
+        key.sample_count = 1;
+        key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+        key.depth_clip_enable = 1;
+        memset(shaders, 0, sizeof(shaders));
+        shaders[D3D12_PIPELINE_STAGE_VERTEX] = draws->passes.shaders[D3D12_PASS_VERTEX];
+        shaders[D3D12_PIPELINE_STAGE_PIXEL] = draws->passes.shaders[D3D12_PASS_DEPTH];
+        draws->depth_entry = d3d12_draws_own_entry(draws, &key, shaders);
     }
     d3d12_motion_turn(&draws->motion, on);
     return draws->motion.is_on;
@@ -2858,6 +2888,8 @@ int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d
     const d3d12_pipeline_t* bound = NULL;
     const int is_known = motion->is_on && motion->is_usable && motion->match.has_before;
     int is_begun = 0;
+    uint32_t made = 0;
+    uint32_t left_out = 0; /* for a pipeline that is not there yet */
     uint32_t i = 0;
     d3d12_pipeline_maker_file(&draws->maker);
     if (!d3d12_draws_list(draws)) {
@@ -2870,6 +2902,7 @@ int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d
         const d3d12_pipeline_t* const pipeline = &noted->entry->pipeline;
         int needs_submit = 0;
         if (noted->entry->entry_state != D3D12_PIPELINE_ENTRY_READY || noted->vertex_count == 0) {
+            left_out += noted->entry->entry_state != D3D12_PIPELINE_ENTRY_READY;
             i++;
             continue;
         }
@@ -2912,10 +2945,76 @@ int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d
             ID3D12GraphicsCommandList_DrawInstanced(draws->list, noted->vertex_count,
                                                     noted->instance_count, 0, 0);
         }
+        made++;
         i++;
     }
     d3d12_draws_unset(draws);
-    return is_known;
+    /* A few standing still for a frame or two are not worth starting over for; all are, for
+     * want of a pipeline or of any that was there the frame before */
+    return is_known &&
+           (made != 0 ? motion->match.matched != 0 : left_out + motion->draws_without == 0);
+}
+
+int d3d12_draws_depth_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d3d12_image_t* image,
+                           D3D12_CPU_DESCRIPTOR_HANDLE view) {
+    const d3d12_pipeline_cache_entry_t* const entry = draws->depth_entry;
+    const d3d12_pipeline_t* pipeline;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+    d3d12_image_view_desc_t desc;
+    D3D12_VIEWPORT viewport;
+    D3D12_RECT scissor;
+    int needs_submit = 0;
+    d3d12_pipeline_maker_file(&draws->maker);
+    if (!entry || entry->entry_state != D3D12_PIPELINE_ENTRY_READY) {
+        return 0;
+    }
+    pipeline = &entry->pipeline;
+    if (!d3d12_descriptor_ring_take(&draws->descriptors, &draws->device, 1, &cpu, &gpu,
+                                    &needs_submit)) {
+        if (!needs_submit) {
+            return 0;
+        }
+        d3d12_draws_submit(draws);
+        if (!d3d12_descriptor_ring_take(&draws->descriptors, &draws->device, 1, &cpu, &gpu,
+                                        &needs_submit)) {
+            return 0;
+        }
+    }
+    if (!d3d12_draws_list(draws)) {
+        return 0;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.view_kind = D3D12_IMAGE_VIEW_2D;
+    desc.mip_count = 1;
+    desc.layer_count = 1;
+    d3d12_image_view_sampled(&depth->image, &draws->device, &desc, cpu);
+    d3d12_image_transition(
+        &depth->image, draws->list,
+        (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_DRAWS_SAMPLED));
+    depth->last_mark = 0;
+    d3d12_image_transition(image, draws->list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    viewport.TopLeftX = 0.0f;
+    viewport.TopLeftY = 0.0f;
+    viewport.Width = (float)image->desc.width;
+    viewport.Height = (float)image->desc.height;
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+    scissor.left = 0;
+    scissor.top = 0;
+    scissor.right = (LONG)image->desc.width;
+    scissor.bottom = (LONG)image->desc.height;
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(draws->list, pipeline->root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(draws->list, pipeline->state);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+        draws->list, pipeline->layout.stages[D3D12_PIPELINE_STAGE_PIXEL].resource_table, gpu);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(draws->list, 1, &view, FALSE, NULL);
+    ID3D12GraphicsCommandList_RSSetViewports(draws->list, 1, &viewport);
+    ID3D12GraphicsCommandList_RSSetScissorRects(draws->list, 1, &scissor);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(draws->list, pipeline->info.topology);
+    ID3D12GraphicsCommandList_DrawInstanced(draws->list, 3, 1, 0, 0);
+    d3d12_draws_unset(draws);
+    return 1;
 }
 
 static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
@@ -2985,6 +3084,7 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
     }
     if (result == D3D12_DRAWN && draws->motion.is_on && draw->depth_clears == 0 &&
         draw->key.depth_format != DXGI_FORMAT_UNKNOWN && draw->key.sample_count <= 1) {
+        draws->motion.draws_without += draw->without_positions != 0;
         d3d12_motion_depth_draw(&draws->motion, draw->depth.address, draw->depth.width,
                                 draw->depth.height, draw->key.depth_control);
     }
@@ -3382,7 +3482,10 @@ int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw) {
         result = d3d12_draws_indirect(draws, draw);
     } else {
         result = d3d12_draws_try(draws, draw, NULL);
-        draws->results[result]++;
+        /* (one that stores its positions is made without meanwhile, and counted then) */
+        if (!draw->stores_positions || result != D3D12_DRAW_PIPELINE_WAITED) {
+            draws->results[result]++;
+        }
     }
     draws->is_busy = 0;
     if (draws->is_apart || draws->device.is_lost) {
@@ -3861,7 +3964,7 @@ d3d12_drawn_target_t* d3d12_draws_picture_at(d3d12_draws_t* draws, uint64_t addr
 
 int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
                      D3D12_CPU_DESCRIPTOR_HANDLE view, uint32_t width, uint32_t height,
-                     int is_blue_first) {
+                     uint32_t game_height, int is_blue_first) {
     static const uint8_t blue_first[4] = {LIVERPOOL_SWIZZLE_BLUE, LIVERPOOL_SWIZZLE_GREEN,
                                           LIVERPOOL_SWIZZLE_RED, LIVERPOOL_SWIZZLE_ALPHA};
     const d3d12_pipeline_t* const pipeline = &draws->show_pipeline;
@@ -3923,6 +4026,12 @@ int d3d12_draws_show(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
     viewport.TopLeftY = 0.0f;
     viewport.Width = (float)width;
     viewport.Height = (float)height;
+    if (from->height > game_height && from->height < game_height + 64u) {
+        /* The console rounds a target up to whole tiles: what is past the picture is cut off */
+        viewport.Height = width == from->image.desc.width
+                              ? (float)from->image.desc.height
+                              : (float)height * (float)from->height / (float)game_height;
+    }
     viewport.MinDepth = 0.0f;
     viewport.MaxDepth = 1.0f;
     scissor.left = 0;

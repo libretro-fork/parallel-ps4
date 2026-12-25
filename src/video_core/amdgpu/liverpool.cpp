@@ -1825,8 +1825,10 @@ static uint32_t D3D12FrameImages(void) {
 }
 
 static int D3D12ShareImages(const uint64_t* handles, uint32_t count, uint32_t width,
-                            uint32_t height, uint32_t format, const uint8_t* adapter_luid) {
-    return Libretro::ShareImagesDirect3D12(handles, count, width, height, format, adapter_luid);
+                            uint32_t height, uint32_t format, uint32_t depth_format,
+                            uint32_t motion_format, const uint8_t* adapter_luid) {
+    return Libretro::ShareImagesDirect3D12(handles, count, width, height, format, adapter_luid,
+                                           depth_format, motion_format);
 }
 
 static int D3D12FramesShared(void) {
@@ -1837,8 +1839,26 @@ static uint32_t D3D12AcquireImage(int* generation) {
     return Libretro::AcquireImage(*generation);
 }
 
-static void D3D12PushImage(uint32_t image, int generation, uint32_t width, uint32_t height) {
-    Libretro::PushImage(image, generation, width, height);
+static void D3D12PushImage(uint32_t image, int generation, uint32_t width, uint32_t height,
+                           const gpu_d3d12_frame_inputs_t* inputs) {
+    Libretro::PushImage(image, generation, width, height,
+                        {inputs->written, inputs->motion_scale_x, inputs->motion_scale_y});
+}
+
+static int D3D12UpscalerPicture(void) {
+    return Libretro::UpscalerPicture();
+}
+
+static void D3D12UpscalerReady(int is_ready) {
+    Libretro::UpscalerReady(is_ready != 0, true);
+}
+
+static int D3D12FramesRestart(void) {
+    return Libretro::GpuFramesRestart();
+}
+
+static void D3D12RetryGameSize(void) {
+    Libretro::RetryGameSize();
 }
 
 // The game's draws described for the Direct3D 12 renderer (d3d12_draws.h): the shader front is
@@ -2312,6 +2332,10 @@ static uint32_t D3D12RenderWidth(uint32_t frame_width) {
     return smaller(now) ? now : 0;
 }
 
+static void D3D12PositionsFor(uint64_t depth_address) {
+    d3d12_front.cache->StorePositionsFor(depth_address);
+}
+
 /// The textures and samplers of a stage, by the program's own numbers for them. False if it has
 /// too many.
 static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& info,
@@ -2357,9 +2381,12 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
     stage->images = images;
     stage->image_count = count;
     count = 0;
+    const float more_bias = info.sampler_count != 0 ? Libretro::UpscalerLodBias() : 0.f;
     for (const Shader::SamplerResource& desc : info.Samplers()) {
         d3d12_draw_sampler_t& out = samplers[count++];
         out = {};
+        // The detail of the size shown, where the level is the hardware's to pick
+        out.more_bias = desc.level_kind == GCN_LEVEL_AUTOMATIC ? more_bias : 0.f;
         const AmdGpu::Sampler ssharp = desc.GetSharp(info);
         static_assert(sizeof(ssharp) == sizeof(out.words));
         memcpy(out.words, &ssharp, sizeof(out.words));
@@ -2560,7 +2587,14 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     }
     const Vulkan::DrawIndirectParams params = {vertex_sgpr_offset, instance_sgpr_offset,
                                                is_indirect != 0};
-    while (!front.RefreshStages(params)) {
+    // Into the depth target the frontend's upscaler gets motion vectors of: with the shader that
+    // stores where its vertices land, unless that is still to be made
+    bool positions = !draw->without_positions && front.WantsPositions(params);
+    while (!front.RefreshStages(params, positions)) {
+        if (positions) {
+            positions = false;
+            continue;
+        }
         if (!front.StagePending()) {
             return D3D12_DRAW_STAGES;
         }
@@ -2578,6 +2612,7 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
                                   {Shader::SwStage::TessellationEval, D3D12_PIPELINE_STAGE_DOMAIN},
                                   {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
                                   {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
+    draw->stores_positions = positions;
     d3d12_pipeline_key_t& key = draw->key;
     for (u32 i = 0; i < D3D12FrontStages; ++i) {
         const u32 from = static_cast<u32>(stages[i].from);
@@ -2631,6 +2666,16 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         if (draw->stages[stages[i].to].shader) {
             D3D12AddScale(d3d12_front.buffers[i], &draw->stages[stages[i].to]);
         }
+    }
+    if (positions) {
+        // Behind that (gcn_flatten_program's position_run)
+        d3d12_draw_stage_t& stage = draw->stages[D3D12_PIPELINE_STAGE_VERTEX];
+        if (stage.buffer_count == D3D12StageBuffers) {
+            return D3D12_DRAW_SHADER_REFUSED;
+        }
+        d3d12_draw_buffer_t& out = d3d12_front.buffers[0][stage.buffer_count++];
+        out = {};
+        out.is_positions = 1;
     }
 
     D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
@@ -2788,7 +2833,8 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
     D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
     D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
-    D3D12RenderWidth,
+    D3D12RenderWidth,      D3D12UpscalerPicture,  D3D12UpscalerReady,       D3D12FramesRestart,
+    D3D12RetryGameSize,    D3D12PositionsFor,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

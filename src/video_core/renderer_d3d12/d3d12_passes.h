@@ -27,7 +27,9 @@ RETRO_BEGIN_DECLS
  * 2 the run of the frame before's. */
 #define D3D12_PASS_MOTION_VERTEX 11u
 #define D3D12_PASS_MOTION 12u
-#define D3D12_PASS_SHADERS 13u
+/* The depth of image 0, of one sample, at the pixel */
+#define D3D12_PASS_DEPTH 13u
+#define D3D12_PASS_SHADERS 14u
 
 typedef struct d3d12_passes {
     d3d12_shader_t* shaders[D3D12_PASS_SHADERS];

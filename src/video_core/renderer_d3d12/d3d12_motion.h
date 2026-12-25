@@ -61,6 +61,7 @@ typedef struct d3d12_motion {
     uint32_t draw_count;
     draw_match_t match;
     int list_state; /* D3D12_MOTION_LIST_* */
+    uint32_t draws_without; /* that would be here, but for what stores their positions being made */
     depth_pick_t pick;
     uint64_t depth_address; /* the frame's depth target: its draws' positions are stored */
     uint32_t frame_width;   /* the frame's size to the game, when it was last picked */
