@@ -1636,6 +1636,12 @@ static int emit_signatures(emit_context_t* ctx) {
         }
         buffers_read |= 1u << program->position_buffer;
     }
+    if (program->scale_buffer != 0) {
+        if (program->scale_buffer > EMIT_BUFFERS) {
+            return emit_refuse(ctx, program->inst_count);
+        }
+        buffers_read |= 1u << (program->scale_buffer - 1u);
+    }
     for (i = 0; i < program->inst_count; i++) {
         const dxil_ir_inst_t* const inst = &program->insts[i];
         const dxil_ir_value_t* const args = program->args + inst->first_arg;
@@ -2307,6 +2313,98 @@ static unsigned emit_image_place(emit_context_t* ctx, const dxil_ir_image_t* des
     }
 }
 
+/* --- A frame drawn smaller than the game takes it to be (spirv_scale.h) --- */
+
+/* The scale's words from byte @offset on: four floats or whole numbers */
+static dxil_value_t emit_scale_words(emit_context_t* ctx, unsigned type, unsigned offset,
+                                     unsigned mask) {
+    return dxil_shader_raw_buffer_load(ctx->module, &ctx->ops, type,
+                                       ctx->buffers[ctx->program->scale_buffer - 1u],
+                                       dxil_const_int(ctx->module, ctx->ops.type_i32, offset),
+                                       mask);
+}
+
+/* The image's two factors, to the smaller size and back: 1 for one that is as large as the game
+ * has it. Returns 0 for one that never is smaller. */
+static int emit_scale_of(emit_context_t* ctx, unsigned image, dxil_value_t* factors) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_ir_image_t* const described = &ctx->program->images[image];
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    dxil_value_t floats;
+    dxil_value_t is_smaller;
+    unsigned i;
+    if (ctx->program->scale_buffer == 0 || described->lowered != DXIL_IR_IMAGE_AS_IT_IS ||
+        (described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D &&
+         described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY &&
+         described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D_MS &&
+         described->kind != DXIL_RESOURCE_KIND_TEXTURE_2D_MS_ARRAY)) {
+        return 0;
+    }
+    floats = emit_scale_words(ctx, DXIL_SIGNATURE_FLOAT32, 0, 0xfu);
+    is_smaller = dxil_inst_extract(m, emit_scale_words(ctx, DXIL_SIGNATURE_UINT32, 16, 1u), 0);
+    is_smaller = dxil_inst_binop(m, DXIL_AND, is_smaller, dxil_const_int(m, i32, 1u << image));
+    is_smaller = dxil_inst_compare(m, DXIL_ICMP_NE, is_smaller, dxil_const_int(m, i32, 0));
+    for (i = 0; i < 2; i++) {
+        factors[i] = dxil_inst_select(m, is_smaller, dxil_inst_extract(m, floats, i),
+                                      dxil_const_float(m, ctx->ops.type_float, 0x3f800000u));
+    }
+    return 1;
+}
+
+/* The pixel that has the middle of pixel @number, in pixels @factor as large */
+static dxil_value_t emit_pixel_with(emit_context_t* ctx, dxil_value_t number, dxil_value_t factor) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t type_float = ctx->ops.type_float;
+    number = dxil_inst_cast(m, DXIL_UITOFP, number, type_float);
+    number = dxil_inst_binop(m, DXIL_ADD, number, dxil_const_float(m, type_float, 0x3f000000u));
+    number = dxil_inst_binop(m, DXIL_MUL, number, factor);
+    return dxil_inst_cast(m, DXIL_FPTOUI, number, ctx->ops.type_i32);
+}
+
+/* The game's texel at @coordinates as the image has it. Of those that fall into one, only the one
+ * a pixel shader there would stand for is written (@is_written): the others go nowhere. */
+static void emit_scaled_place(emit_context_t* ctx, unsigned image, int is_written,
+                              dxil_value_t* coordinates) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_value_t far_away = dxil_const_int(m, ctx->ops.type_i32, 0xffffu);
+    dxil_value_t factors[2];
+    dxil_value_t is_drawn = DXIL_NONE;
+    unsigned i;
+    if (!emit_scale_of(ctx, image, factors)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        const dxil_value_t asked =
+            emit_op(ctx, EMIT_FN_BINARY_I32, OP_UMIN, coordinates[i], far_away);
+        coordinates[i] = emit_pixel_with(ctx, asked, factors[0]);
+        if (is_written) {
+            const dxil_value_t is_this = dxil_inst_compare(
+                m, DXIL_ICMP_EQ, emit_pixel_with(ctx, coordinates[i], factors[1]), asked);
+            is_drawn = i == 0 ? is_this : dxil_inst_binop(m, DXIL_AND, is_drawn, is_this);
+        }
+    }
+    if (is_written) {
+        coordinates[0] = dxil_inst_select(m, is_drawn, coordinates[0], far_away);
+    }
+}
+
+/* An image's width and height as the game has them */
+static void emit_unscaled_size(emit_context_t* ctx, unsigned image, dxil_value_t* size) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t type_float = ctx->ops.type_float;
+    dxil_value_t factors[2];
+    unsigned i;
+    if (!emit_scale_of(ctx, image, factors)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        size[i] = dxil_inst_cast(m, DXIL_UITOFP, size[i], type_float);
+        size[i] = dxil_inst_binop(m, DXIL_MUL, size[i], factors[1]);
+        size[i] = dxil_inst_binop(m, DXIL_ADD, size[i], dxil_const_float(m, type_float, 0x3f000000u));
+        size[i] = dxil_inst_cast(m, DXIL_FPTOUI, size[i], ctx->ops.type_i32);
+    }
+}
+
 /* A texture of whole numbers sampled (four, at the coordinates @given; @level NULL for the first
  * level), which Direct3D has not: the texel the place is in is read. The console filters none of
  * them either. A place beyond the edge gives the texel at the edge, whatever the sampler says. */
@@ -2761,6 +2859,12 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             out[0] = dxil_shader_load_input(m, &ctx->ops,
                                             ctx->result->inputs[ctx->input_of[attribute]].type,
                                             ctx->input_of[attribute], 0, component);
+            if (ctx->program->scale_buffer != 0 && attribute == DXIL_IR_ATTRIBUTE_FRAG_COORD &&
+                ctx->program->stage == DXIL_SHADER_PIXEL && component < 2) {
+                out[0] = dxil_inst_binop(
+                    m, DXIL_MUL, out[0],
+                    dxil_inst_extract(m, emit_scale_words(ctx, DXIL_SIGNATURE_FLOAT32, 0, 0xfu), 2));
+            }
         }
         /* A truth is read as a number: not zero */
         if (out[0] != DXIL_NONE && opcode == DXIL_IR_OP_GetAttributeU1) {
@@ -2934,6 +3038,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
                                  coordinates) != coordinate_count) {
                 return emit_refuse(ctx, index);
             }
+            emit_scaled_place(ctx, image, 0, coordinates);
             handle = ctx->images[image];
         } else {
             if (!emit_buffer(ctx, &args[0], &handle)) {
@@ -3234,6 +3339,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             coordinate_count) {
             return emit_refuse(ctx, index);
         }
+        emit_scaled_place(ctx, image, 0, coordinates);
         /* The level of a texture with levels (the first when none is said), the sample of
          * one with samples */
         level = emit_operand(ctx, &args[multisampled ? 3 : 2], 0);
@@ -3294,6 +3400,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
             coordinate_count) {
             return emit_refuse(ctx, index);
         }
+        emit_scaled_place(ctx, image, 1, coordinates);
         for (i = 0; i < 4; i++) {
             /* The program has every texel as floats: an integer's is its bits */
             values[i] = emit_operand(ctx, &args[4], i);
@@ -3602,6 +3709,7 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         default:
             return emit_refuse(ctx, index);
         }
+        emit_unscaled_size(ctx, image, out);
         /* The levels where they are wanted; a multisampled texture's fourth number is its
          * samples, not levels: it has one */
         out[3] = !args[2].payload                      ? zero
@@ -4409,6 +4517,13 @@ static uint32_t emit_extra(const dxil_ir_program_t* program) {
             opcode == DXIL_IR_OP_StoreBufferU8 || opcode == DXIL_IR_OP_StoreBufferU16 ||
             emit_is_shared(opcode)) {
             extra += 24;
+        }
+        if (program->scale_buffer != 0 &&
+            (opcode == DXIL_IR_OP_ImageRead || opcode == DXIL_IR_OP_ImageWrite ||
+             opcode == DXIL_IR_OP_ImageQueryDimensions || opcode == DXIL_IR_OP_GetAttribute ||
+             (opcode >= DXIL_IR_OP_ImageAtomicIAdd32 &&
+              opcode <= DXIL_IR_OP_ImageAtomicCmpSwap32))) {
+            extra += 64;
         }
     }
     return extra;

@@ -103,7 +103,7 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->tess[6] = program->tess_parameters_in;
     header->tess[7] = program->tess_parameters_out;
     header->tess[8] = program->tess_one_thread;
-    header->tess[9] = 0;
+    header->tess[9] = program->scale_buffer;
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -191,6 +191,7 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->tess_parameters_in = header.tess[6];
     program->tess_parameters_out = header.tess[7];
     program->tess_one_thread = header.tess[8];
+    program->scale_buffer = header.tess[9];
     if (program->stage == DXIL_SHADER_COMPUTE) {
         program->shared_memory_size = header.stage_own;
     } else if (program->stage == DXIL_SHADER_PIXEL) {

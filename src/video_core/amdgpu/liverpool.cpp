@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/tile_manager.h"
 #endif
 
@@ -2287,6 +2288,30 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
     return true;
 }
 
+/// How much smaller the frame is drawn, behind all the others: read by a shader that counts in
+/// pixels, when it is (gcn_flatten_program's scale_buffer)
+static void D3D12AddScale(d3d12_draw_buffer_t* buffers, d3d12_draw_stage_t* stage) {
+    if (stage->buffer_count < D3D12StageBuffers) {
+        d3d12_draw_buffer_t& out = buffers[stage->buffer_count++];
+        out = {};
+        out.is_scale = 1;
+    }
+}
+
+/// How wide the next frame is drawn (gpu_d3d12_host_t). What is asked for is taken a frame late:
+/// by then the shaders that count in its pixels are ones that know, which do at the game's own
+/// size too.
+static uint32_t D3D12RenderWidth(uint32_t frame_width) {
+    static uint32_t announced = 0;
+    const auto smaller = [frame_width](uint32_t width) {
+        return width != 0 && width < frame_width;
+    };
+    const uint32_t now = announced;
+    announced = static_cast<uint32_t>(retro_atomic_load_seq_cst_int(&VideoCore::render_width));
+    d3d12_front.cache->SetDrawsSmaller(smaller(now) || smaller(announced));
+    return smaller(now) ? now : 0;
+}
+
 /// The textures and samplers of a stage, by the program's own numbers for them. False if it has
 /// too many.
 static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& info,
@@ -2602,6 +2627,11 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         window[3] = (control.yoffset_enable ? viewport.yoffset : 0.f) / half_window - 1.f;
         d3d12_front.buffers[last][stage.buffer_count++] = {window, sizeof(d3d12_front.window), 1};
     }
+    for (u32 i = 0; i < D3D12FrontStages; ++i) {
+        if (draw->stages[stages[i].to].shader) {
+            D3D12AddScale(d3d12_front.buffers[i], &draw->stages[stages[i].to]);
+        }
+    }
 
     D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
     key.primitive_type = static_cast<u8>(regs.primitive_type);
@@ -2709,6 +2739,7 @@ static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
         !D3D12StageTextures(regs, info, d3d12_front.images[0], d3d12_front.samplers[0], &stage)) {
         return D3D12_DRAW_SHADER_REFUSED;
     }
+    D3D12AddScale(d3d12_front.buffers[0], &stage);
     dispatch->shader_hash = front.ComputeStageHash();
     dispatch->groups[0] = program.dim_x;
     dispatch->groups[1] = program.dim_y;
@@ -2757,6 +2788,7 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
     D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
     D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
+    D3D12RenderWidth,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

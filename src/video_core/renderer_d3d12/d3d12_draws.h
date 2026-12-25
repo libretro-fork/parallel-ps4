@@ -50,6 +50,9 @@ typedef struct d3d12_draw_buffer {
     /* It is an indirect draw's first vertex and first instance, two words: @data is filled in
      * here */
     uint32_t is_draw_start;
+    /* It says how much smaller the frame is drawn (dxil_ir_program_t's scale_buffer): filled in
+     * here too */
+    uint32_t is_scale;
 } d3d12_draw_buffer_t;
 
 /* A texture a stage samples, as its descriptor has it. What was drawn into at its address is
@@ -200,6 +203,13 @@ typedef struct d3d12_dispatch {
 typedef struct d3d12_drawn_target {
     uint64_t address;
     d3d12_image_t image;
+    /* Its size as the game has it: the image is smaller where the frame is drawn so
+     * (d3d12_draws_render_size) */
+    uint32_t width;
+    uint32_t height;
+    /* Memory was newer than one that is smaller: it is as large as the game has it, to hold what
+     * is there, until this frame; 0: never so */
+    uint32_t full_until;
     uint32_t view; /* its descriptor in the pool of its kind */
     uint32_t used_frame;
     uint32_t drawn_frame;
@@ -272,6 +282,12 @@ typedef struct d3d12_draws {
     } written_images[DXIL_EMIT_IMAGES_MAX];
     uint32_t written_image_count;
     int writes; /* it writes a buffer or an image */
+    /* The targets of the game's frame's size are made @render_width wide; 0: as large as it is */
+    uint32_t render_width;
+    uint32_t frame_width;
+    uint32_t frame_height;
+    uint32_t smaller_images; /* of the stage being bound, a bit each by their place */
+    int is_pass_smaller;     /* a target of the draw's is */
     /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
      * it is made): memcpy. */
     void (*copy)(void* to, uint64_t address, uint64_t size);
@@ -322,6 +338,12 @@ void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
 int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host);
 /* Waits for the GPU and lets everything go */
 void d3d12_draws_destroy(d3d12_draws_t* draws);
+
+/* The game's frame, @frame_width by @frame_height to it, is drawn @render_width wide from here on,
+ * at its shape; 0, or no less than it is: at its own size. What was drawn at another size is let
+ * go. Between frames. */
+void d3d12_draws_render_size(d3d12_draws_t* draws, uint32_t render_width, uint32_t frame_width,
+                             uint32_t frame_height);
 
 /* A draw. @draw's key is completed in place. Returns what became of it (D3D12_DRAWN, or a
  * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which

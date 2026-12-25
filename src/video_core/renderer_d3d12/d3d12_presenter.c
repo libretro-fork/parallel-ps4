@@ -634,6 +634,11 @@ static struct videoout_frame* gpu_d3d12_presenter_prepare_frame(
     presenter->drew = 0;
     d3d12_draws_submit(presenter->draws);
     d3d12_draws_frame(presenter->draws);
+    if (presenter->host->render_width) {
+        d3d12_draws_render_size(presenter->draws,
+                                presenter->host->render_width(group->attrib.width),
+                                group->attrib.width, group->attrib.height);
+    }
     d3d12_presenter_tell(presenter);
     return frame;
 }

@@ -78,6 +78,10 @@ typedef struct amdgpu_viewport {
  * AMDGPU_VIEWPORTS_MAX). Returns how many; none is a draw with nothing to draw into. */
 unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t* out);
 
+/* Viewports of the game's size for targets that are @scale_num / @scale_den of it */
+void amdgpu_viewports_scale(amdgpu_viewport_t* viewports, unsigned count, uint32_t scale_num,
+                            uint32_t scale_den);
+
 #ifdef __cplusplus
 }
 #endif

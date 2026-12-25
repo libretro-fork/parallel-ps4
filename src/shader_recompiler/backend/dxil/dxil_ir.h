@@ -220,6 +220,12 @@ typedef struct dxil_ir_program {
      * buffer that holds four floats: x's scale and offset, then y's */
     uint32_t position_changes;
     uint32_t position_buffer;
+    /* The game's frame may be drawn smaller than it takes it to be, and the program counts in its
+     * pixels (spirv_scale.h): the number of the buffer that says how much, plus one; 0: it is not.
+     * Its words: the smaller images' size for the game's, one over that, and the game's pixels
+     * for one of the target's, floats; one of nought; and the images that are smaller, a bit
+     * each by their place. */
+    uint32_t scale_buffer;
     /* What a pixel shader's targets hold, two bits each from the first on: 0 for floats,
      * otherwise DXIL_SIGNATURE_UINT32 or DXIL_SIGNATURE_SINT32. The program gives the bits of
      * whole numbers as floats. */

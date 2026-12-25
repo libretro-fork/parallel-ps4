@@ -377,9 +377,65 @@ static void build_writing_program(int halves) {
                  F32(0x3f800000u))));
 }
 
+/* A pass that counts in the game's pixels, over a frame that may be drawn smaller: at each red and
+ * green are its place, blue the width of an image, alpha one. With @reads, red and green are those
+ * of the image read at that place. A pixel shader, or a compute shader that writes image 0. */
+static void build_placed_program(int is_pixel, int reads) {
+    const unsigned from = is_pixel ? 0u : reads ? 1u : 0u;
+    dxil_ir_value_t place[2];
+    dxil_ir_value_t parts[4];
+    dxil_ir_value_t at;
+    dxil_ir_value_t size;
+    unsigned i;
+    program_begin(is_pixel ? DXIL_SHADER_PIXEL : DXIL_SHADER_COMPUTE);
+    program.group_size[0] = program.group_size[1] = 4;
+    program.group_size[2] = 1;
+    program.scale_buffer = 1; /* buffer 0 */
+    memset(written_images, 0, sizeof(written_images));
+    written_images[0].kind = written_images[1].kind = DXIL_RESOURCE_KIND_TEXTURE_2D;
+    written_images[0].component = written_images[1].component = DXIL_SIGNATURE_FLOAT32;
+    written_images[0].written = !is_pixel;
+    program.images = written_images;
+    program.image_count = from + 1u;
+    for (i = 0; i < 2; i++) {
+        place[i] = is_pixel ? INST(add(DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, 1,
+                                       get(DXIL_IR_ATTRIBUTE_FRAG_COORD, i)))
+                            : thread_id(i);
+    }
+    at = INST(add(DXIL_IR_OP_CompositeConstructU32x2, DXIL_IR_TYPE_U32X2, 2, place[0], place[1]));
+    if (reads) {
+        const dxil_ir_value_t texel =
+            INST(add(DXIL_IR_OP_ImageRead, DXIL_IR_TYPE_F32X4, 4, U32(from), at, U32(0),
+                     value_of(DXIL_IR_TYPE_VOID, 0)));
+        for (i = 0; i < 2; i++) {
+            parts[i] =
+                INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i)));
+        }
+    } else {
+        for (i = 0; i < 2; i++) {
+            parts[i] = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, place[i]));
+        }
+    }
+    size = INST(add(DXIL_IR_OP_ImageQueryDimensions, DXIL_IR_TYPE_U32X4, 3, U32(from), U32(0),
+                    value_of(DXIL_IR_TYPE_U1, 0)));
+    size = INST(add(DXIL_IR_OP_CompositeExtractU32x4, DXIL_IR_TYPE_U32, 2, size, U32(0)));
+    parts[2] = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, size));
+    parts[3] = F32(0x3f800000u);
+    if (is_pixel) {
+        for (i = 0; i < 4; i++) {
+            set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, parts[i], i);
+        }
+        return;
+    }
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(0), at, U32(0),
+        value_of(DXIL_IR_TYPE_VOID, 0),
+        INST(add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, parts[0], parts[1],
+                 parts[2], parts[3])));
+}
+
 /* The program translated, and kept as the renderer keeps a shader; NULL if it is refused */
 static d3d12_shader_t* translate(void) {
-    static const dxil_limits_t limits = {48, 128, 32, 192, 256, 512, 8, 256, 1024, 16, 2048};
+    static const dxil_limits_t limits = {48, 128, 32, 256, 256, 512, 8, 512, 2048, 16, 2048};
     static unsigned char container[16384];
     static dxil_emit_result_t result;
     const size_t storage_size = dxil_module_storage(&limits);
@@ -2598,8 +2654,8 @@ static struct {
     size_t size;
 } kept_records[KEPT_RECORDS];
 static uint32_t kept_count; /* the making thread's until it has finished */
-static const d3d12_shader_t* kept_before[16];
-static d3d12_shader_t* kept_again[16];
+static const d3d12_shader_t* kept_before[32];
+static d3d12_shader_t* kept_again[32];
 static uint32_t kept_shaders;
 static const d3d12_shader_t* kept_lost; /* one whose bytes are gone */
 
@@ -2634,7 +2690,7 @@ static const d3d12_shader_t* kept_shader(uint64_t stage_hash) {
             return kept_again[i];
         }
     }
-    if (i < 16u) {
+    if (i < 32u) {
         const size_t size = d3d12_shader_pack(before, NULL);
         uint8_t* const packed = (uint8_t*)malloc(size + 1);
         if (packed) {
@@ -2920,6 +2976,176 @@ static void draw_tessellated(d3d12_shader_t* const* vertex, const d3d12_shader_t
                "a patch divided as its hull shader says, placed by its domain shader");
 }
 
+/* --- A frame drawn smaller than the game takes it to be --- */
+
+/* Every pixel of the target at @address, which is @size pixels wide and high: the place of the
+ * game's pixel that it stands for, and the width of an image the game has as TARGET_SIZE */
+static void expect_places(uint64_t address, ID3D12Resource* readback, uint32_t size,
+                          const char* what) {
+    d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
+    const uint8_t* pixels;
+    uint32_t row_pitch = 0;
+    uint32_t wrong = 0;
+    uint32_t x;
+    uint32_t y;
+    if (!target || target->image.desc.width != size || target->image.desc.height != size ||
+        target->width != TARGET_SIZE) {
+        printf("d3d12_draws_test: FAILED: %s: %u wide\n", what,
+               target ? target->image.desc.width : 0u);
+        failures++;
+        return;
+    }
+    pixels = look(&target->image, readback, &row_pitch);
+    for (y = 0; pixels && y < size; y++) {
+        for (x = 0; x < size; x++) {
+            float pixel[4];
+            memcpy(pixel, pixels + (size_t)y * row_pitch + (size_t)x * 16u, sizeof(pixel));
+            if (pixel[0] != (float)((2u * x + 1u) * TARGET_SIZE / (2u * size)) ||
+                pixel[1] != (float)((2u * y + 1u) * TARGET_SIZE / (2u * size)) ||
+                pixel[2] != (float)TARGET_SIZE || pixel[3] != 1.0f) {
+                if (!wrong++) {
+                    printf("d3d12_draws_test: %s: pixel %u,%u is %g %g %g %g\n", what, x, y,
+                           pixel[0], pixel[1], pixel[2], pixel[3]);
+                }
+            }
+        }
+    }
+    check(pixels && wrong == 0, what);
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+}
+
+/* A picture as large as the frame, at @address */
+static void frame_image(d3d12_draw_image_t* image, uint64_t address) {
+    uint32_t i;
+    memset(image, 0, sizeof(*image));
+    image->address = address;
+    image->width = image->height = TARGET_SIZE;
+    image->format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    image->number_format = LIVERPOOL_NUMBER_FLOAT;
+    image->is_plain = 1;
+    image->words[1] = 9;
+    image->layer_count = image->mip_count = 1;
+    for (i = 0; i < 4; i++) {
+        image->swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
+        image->format_swizzle[i] = (uint8_t)i;
+    }
+}
+
+static void place_it(const d3d12_shader_t* shader, const d3d12_draw_image_t* images, uint32_t count,
+                     const char* what) {
+    d3d12_draw_buffer_t scale;
+    d3d12_dispatch_t dispatch;
+    int result;
+    memset(&scale, 0, sizeof(scale));
+    scale.is_scale = 1;
+    memset(&dispatch, 0, sizeof(dispatch));
+    dispatch.shader_hash = (uint64_t)(size_t)shader;
+    dispatch.stage.shader = shader;
+    dispatch.stage.buffers = &scale;
+    dispatch.stage.buffer_count = 1;
+    dispatch.stage.images = images;
+    dispatch.stage.image_count = count;
+    dispatch.groups[0] = dispatch.groups[1] = TARGET_SIZE / 4u;
+    dispatch.groups[2] = 1;
+    result = d3d12_draws_dispatch(&draws, &dispatch);
+    if (result == D3D12_DRAW_PIPELINE_WAITED) {
+        d3d12_pipeline_maker_finish(&draws.maker);
+        result = d3d12_draws_dispatch(&draws, &dispatch);
+    }
+    check(result == D3D12_DRAWN, what);
+}
+
+static d3d12_shader_t* smaller_shaders[3];
+
+static void draw_smaller(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                         ID3D12Resource* readback) {
+    static const uint32_t sizes[4] = {12, 8, 11, TARGET_SIZE};
+    static const float written[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+    const uint64_t placed = COLOUR_ADDRESS + 0x9000000u;
+    uint8_t* const memory = texture_memory + 36u * PAGE;
+    d3d12_shader_t* placing;
+    d3d12_shader_t* copying;
+    d3d12_shader_t* drawing;
+    d3d12_draw_buffer_t scale;
+    d3d12_draw_image_t images[2];
+    d3d12_drawn_target_t* target;
+    d3d12_draw_t draw;
+    float reds[4];
+    uint32_t i;
+    build_placed_program(0, 0);
+    placing = translate();
+    build_placed_program(0, 1);
+    copying = translate();
+    build_placed_program(1, 1);
+    drawing = translate();
+    check(placing && copying && drawing, "shaders that count in pixels are translated");
+    if (!placing || !copying || !drawing) {
+        return;
+    }
+    memset(&scale, 0, sizeof(scale));
+    scale.is_scale = 1;
+    /* The whole of the picture */
+    for (i = 0; i < 4; i++) {
+        vertex_memory[6500 + i].position[0] = i >> 1 ? 1.0f : -1.0f;
+        vertex_memory[6500 + i].position[1] = i & 1 ? 1.0f : -1.0f;
+    }
+    for (i = 0; i < 4; i++) {
+        d3d12_draws_render_size(&draws, sizes[i], TARGET_SIZE, TARGET_SIZE);
+        /* Written, copied by a compute shader, and that copied by a draw */
+        frame_image(&images[0], placed);
+        place_it(placing, images, 1, "a frame written by a compute shader");
+        expect_places(placed, readback, sizes[i], "a smaller frame written");
+        frame_image(&images[0], placed + 0x10000u);
+        frame_image(&images[1], placed);
+        place_it(copying, images, 2, "a frame copied by a compute shader");
+        expect_places(placed + 0x10000u, readback, sizes[i], "a smaller frame copied");
+        describe(&draw, vertex[0], drawing, placed + 0x20000u);
+        draw.vertex_offset = 6500;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].buffers = &scale;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &images[0];
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+        draw_it(&draw, "a frame drawn from another");
+        expect_places(placed + 0x20000u, readback, sizes[i], "a smaller frame drawn");
+        /* A target of another size is as it was, and what is read for it in its own place */
+        d3d12_draws_frame(&draws);
+    }
+    /* A target whose memory the game writes is as large as that, while it does */
+    d3d12_draws_render_size(&draws, 12, TARGET_SIZE, TARGET_SIZE);
+    texture_is_there = 1;
+    texture_plain(7, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, TARGET_SIZE, TARGET_SIZE);
+#define DRAW_FRAME(quarter, red, what)                                                             \
+    put_quarter(6510, quarter, red);                                                               \
+    describe(&draw, vertex[0], pixel, (uint64_t)(size_t)memory);                                   \
+    draw.targets[0].memory_slot = 1;                                                               \
+    draw.vertex_offset = 6510;                                                                     \
+    draw_it(&draw, what);                                                                          \
+    target = d3d12_draws_target_at(&draws, (uint64_t)(size_t)memory)
+    DRAW_FRAME(1, 2.0f, "a smaller target over memory");
+    check(target && target->image.desc.width == 12, "it is smaller");
+    picture_write(memory, written, TARGET_SIZE);
+    DRAW_FRAME(2, 3.0f, "a target the game wrote");
+    check(target && target->image.desc.width == TARGET_SIZE, "it is as large as the game has it");
+    memcpy(reds, written, sizeof(reds));
+    reds[2] = 3.0f;
+    expect((uint64_t)(size_t)memory, readback, reds, 0.75f, "it has what the game wrote");
+    d3d12_draws_frame(&draws);
+    DRAW_FRAME(2, 3.0f, "the frame after");
+    check(target && target->image.desc.width == TARGET_SIZE, "it is so a while");
+    d3d12_draws_frame(&draws);
+    d3d12_draws_frame(&draws);
+    DRAW_FRAME(3, 4.0f, "a target the game wrote before");
+    check(target && target->image.desc.width == 12, "and is smaller again");
+#undef DRAW_FRAME
+    texture_is_there = 0;
+    d3d12_draws_render_size(&draws, 0, TARGET_SIZE, TARGET_SIZE);
+    /* (they stay until no pipeline is made of them any more) */
+    smaller_shaders[0] = placing;
+    smaller_shaders[1] = copying;
+    smaller_shaders[2] = drawing;
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -3020,6 +3246,7 @@ int main(void) {
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);
+        draw_smaller(vertex, pixel, readback);
 #ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
         draw_strictly(vertex, pixel, adding, writing, readback);
 #endif
@@ -3036,6 +3263,9 @@ int main(void) {
     }
     if (readback) {
         ID3D12Resource_Release(readback);
+    }
+    for (i = 0; i < 3; i++) {
+        d3d12_shader_free(smaller_shaders[i]);
     }
     d3d12_shader_free(vertex[0]);
     d3d12_shader_free(vertex[1]);

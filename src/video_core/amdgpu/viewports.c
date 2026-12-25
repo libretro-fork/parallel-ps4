@@ -18,6 +18,34 @@ static uint16_t viewports_clamp(int16_t value) {
     return (uint16_t)(value > 0 ? value : 0);
 }
 
+void amdgpu_viewports_scale(amdgpu_viewport_t* viewports, unsigned count, uint32_t scale_num,
+                            uint32_t scale_den) {
+    const float scale = (float)scale_num / (float)scale_den;
+    const int64_t num = scale_num;
+    const int64_t den = scale_den;
+    unsigned i;
+    if (scale_num == scale_den) {
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        amdgpu_viewport_t* const viewport = &viewports[i];
+        /* The pixels the game's rectangle covers, rounded outward */
+        const int64_t x0 = (int64_t)viewport->scissor_x * num / den;
+        const int64_t y0 = (int64_t)viewport->scissor_y * num / den;
+        const int64_t x1 = ((int64_t)viewport->scissor_x + viewport->scissor_width) * num / den + 1;
+        const int64_t y1 =
+            ((int64_t)viewport->scissor_y + viewport->scissor_height) * num / den + 1;
+        viewport->x *= scale;
+        viewport->y *= scale;
+        viewport->width *= scale;
+        viewport->height *= scale;
+        viewport->scissor_x = (int32_t)x0;
+        viewport->scissor_y = (int32_t)y0;
+        viewport->scissor_width = (uint32_t)(x1 - x0 > 0 ? x1 - x0 : 0);
+        viewport->scissor_height = (uint32_t)(y1 - y0 > 0 ? y1 - y0 : 0);
+    }
+}
+
 unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t* out) {
     /* The innermost of the screen's scissor, the window's and the generic one, the last two
      * moved by the window offset (the sums kept to 16 bits, as the registers are) */
@@ -37,7 +65,6 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
         regs->screen_scissor[3],
         viewports_min16((int16_t)(regs->window_scissor[3] + regs->window_offset_y),
                         (int16_t)(regs->generic_scissor[3] + regs->window_offset_y)));
-    const int scaled = regs->scale_num != regs->scale_den;
     unsigned count = 0;
     unsigned i;
     for (i = 0; i < AMDGPU_VIEWPORTS_MAX; i++) {
@@ -91,14 +118,6 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
             viewport->width = xscale * 2.0f;
             viewport->height = yscale * 2.0f;
         }
-        if (scaled) {
-            const float scale = (float)regs->scale_num / (float)regs->scale_den;
-            viewport->x *= scale;
-            viewport->y *= scale;
-            viewport->width *= scale;
-            viewport->height *= scale;
-        }
-
         if (regs->viewport_scissors_on) {
             uint16_t scissor[AMDGPU_VIEWPORT_SCISSOR_WORDS];
             uint16_t own_right;
@@ -120,21 +139,7 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
         viewport->scissor_y = vp_top;
         viewport->scissor_width = (uint32_t)(viewports_clamp(vp_right) - viewports_clamp(vp_left));
         viewport->scissor_height = (uint32_t)(viewports_clamp(vp_bottom) - viewports_clamp(vp_top));
-        if (scaled) {
-            /* The pixels the game's rectangle covers, rounded outward */
-            const int64_t num = regs->scale_num;
-            const int64_t den = regs->scale_den;
-            const int64_t x0 = (int64_t)viewport->scissor_x * num / den;
-            const int64_t y0 = (int64_t)viewport->scissor_y * num / den;
-            const int64_t x1 =
-                ((int64_t)viewport->scissor_x + viewport->scissor_width) * num / den + 1;
-            const int64_t y1 =
-                ((int64_t)viewport->scissor_y + viewport->scissor_height) * num / den + 1;
-            viewport->scissor_x = (int32_t)x0;
-            viewport->scissor_y = (int32_t)y0;
-            viewport->scissor_width = (uint32_t)(x1 - x0 > 0 ? x1 - x0 : 0);
-            viewport->scissor_height = (uint32_t)(y1 - y0 > 0 ? y1 - y0 : 0);
-        }
     }
+    amdgpu_viewports_scale(out, count, regs->scale_num, regs->scale_den);
     return count;
 }

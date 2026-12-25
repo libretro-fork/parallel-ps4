@@ -338,6 +338,10 @@ typedef struct gpu_d3d12_host {
     /* Something is wrong on the device, said a few times at most: what, and with which draw.
      * Either thread. NULL: nobody is told. */
     void (*trouble)(const char* text);
+    /* How wide the game's next frame is to be drawn, which is @frame_width wide to it, once for
+     * each it has finished; 0: as wide as it is. The shaders described from then on are ones
+     * that know. NULL: always as wide. */
+    uint32_t (*render_width)(uint32_t frame_width);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

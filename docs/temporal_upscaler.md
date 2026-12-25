@@ -90,6 +90,14 @@ Three ways of getting motion vectors were weighed, each read against the code.
    floor((p + 1/2) * scale), and of those that fall into one the one a pixel shader there
    would stand for is written. How much, and which images are smaller, is told at each draw
    in push constants. The suite runs both kinds of shader on the software driver.
+   **In the tree: the smaller frame with Direct3D 12** (`d3d12_draws_render_size`). Targets
+   of the frame's size are made that much smaller, and drawn into with their viewports
+   scaled; shaders that count in pixels are the same ones, with the scale and the smaller
+   images told in a buffer behind the shader's own (`dxil_ir_program_t::scale_buffer`). A
+   target the game writes in its memory is made as large as the game has it for as long as
+   that goes on. The Resolution option below the game's own works by it. **Not done:** what
+   a target holds is lost when the size changes; a pass into a target kept large and a
+   smaller one is drawn at one size; a copy between two such has a corner of it.
    When the upscaler stops, both go back to what the options say.
    The images the picture is handed over in are made again for the new size (step 3).
    The core passes a request on only when the emulator says its renderer feeds an upscaler

@@ -9,6 +9,7 @@
 
 #include "common/c_bridge.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/backend/dxil/dxil_emit.h"
 #include "shader_recompiler/backend/dxil/dxil_flatten.h"
 #include "shader_recompiler/backend/dxil/dxil_ir_file.h"
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
@@ -267,6 +268,13 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
     }
     if (flat->position_changes & DXIL_IR_POSITION_WINDOW) {
         flat->position_buffer = info->buffer_count;
+    }
+    if (runtime->props.knows_scale && gcn_info_counts_pixels(info)) {
+        /* Behind that. One with no register left for it draws as at the game's size. */
+        const uint32_t number =
+            info->buffer_count + (flat->position_changes & DXIL_IR_POSITION_WINDOW ? 1u : 0u);
+
+        flat->scale_buffer = number < DXIL_EMIT_BUFFERS_MAX ? number + 1u : 0u;
     }
 }
 
