@@ -243,6 +243,13 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     GraphicsPipeline::SerializationSupport sdata{};
     sdata.Deserialize(ar);
 
+    // Nothing of a pipeline before this one that could not be loaded to its end
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        infos[i] = nullptr;
+        modules[i] = VkShaderModule{};
+    }
+    fetch_shader = nullptr;
+
     for (int stage_idx = 0; stage_idx < MaxShaderStages; ++stage_idx) {
         const size_t& hash = graphics_key.stage_hashes[stage_idx];
         if (!hash) {
@@ -349,6 +356,9 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
 
     infos[stage] = &cached->info;
     modules[stage] = module;
+    // The pipeline goes by it too: without, one whose vertex shader stores positions for the
+    // motion vectors was never told where to, and the GPU wrote them anywhere
+    runtime_infos[stage] = cached->modules[perm_idx].spec.runtime_info;
     if (Shader::Gcn::FetchShaderData& fetch = cached->modules[perm_idx].spec.fetch_shader_data;
         !fetch.Empty()) {
         fetch_shader = &fetch;

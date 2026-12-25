@@ -95,6 +95,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         fetch_shader = *fetch_shader_;
     }
 
+    for (u32 stage = 0; stage < MaxShaderStages; ++stage) {
+        ASSERT_MSG(!infos[stage] || runtime_infos[stage].sw_stage == infos[stage]->sw_stage,
+                   "A pipeline's stage %u without what its shader was made with", stage);
+    }
+
     const VkDevice vk_device{device};
     SetStages(infos);
     BuildDescSetLayout(preloading);
