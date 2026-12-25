@@ -263,6 +263,21 @@ struct Info : InfoPersistent {
         return data;
     }
 
+    /// The resources as the C code takes them (gcn_sharp.h): the lists themselves, lent
+    gcn_resources_t Resources() const {
+        auto& self = const_cast<Info&>(*this);
+        return {
+            .buffers = self.buffers.data(),
+            .images = self.images.data(),
+            .samplers = self.samplers.data(),
+            .fmasks = self.fmasks.data(),
+            .buffer_count = static_cast<u32>(buffers.size()),
+            .image_count = static_cast<u32>(images.size()),
+            .sampler_count = static_cast<u32>(samplers.size()),
+            .fmask_count = static_cast<u32>(fmasks.size()),
+        };
+    }
+
     void AddBindings(Backend::Bindings& bnd) const {
         bnd.buffer += buffers.size();
         bnd.unified += buffers.size() + samplers.size();

@@ -56,7 +56,7 @@ typedef struct shader_profile {
     bool supports_shader_stencil_export;
     bool fast_shader_math;
     /* A vertex's and an instance's number count from the draw's own first, and the shader is
-     * not told what that is (Direct3D 12): it is in a buffer (BufferType::DrawStart) */
+     * not told what that is (Direct3D 12): it is in a buffer (GCN_BUFFER_DRAW_START) */
     bool numbers_from_draw_start;
 } shader_profile_t;
 

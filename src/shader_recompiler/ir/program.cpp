@@ -99,7 +99,7 @@ void FlattenProgram(const Program& program, const Info& info, dxil_ir_program_t&
     // place among the program's buffers as the SPIR-V backend's
     flat.user_data_buffer = DXIL_IR_NO_BUFFER;
     for (size_t i = 0; i < info.buffers.size(); ++i) {
-        if (info.buffers[i].buffer_type == BufferType::Flatbuf) {
+        if (info.buffers[i].buffer_kind == GCN_BUFFER_USER_DATA) {
             flat.user_data_buffer = static_cast<u32>(i);
         }
     }

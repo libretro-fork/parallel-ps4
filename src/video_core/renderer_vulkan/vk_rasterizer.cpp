@@ -1566,7 +1566,7 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
     if (!desc0.is_formatted || !desc1.is_formatted || desc0.is_written == desc1.is_written) {
         return false;
     }
-    if (info.buffers.size() == 3 && info.buffers[2].buffer_type != Shader::BufferType::Flatbuf) {
+    if (info.buffers.size() == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
         return false;
     }
 
@@ -1701,7 +1701,7 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     if (desc0.is_formatted || !desc1.is_formatted || desc0.is_written || !desc1.is_written) {
         return false;
     }
-    if (info.buffers.size() == 3 && info.buffers[2].buffer_type != Shader::BufferType::Flatbuf) {
+    if (info.buffers.size() == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
         return false;
     }
 
@@ -1809,18 +1809,18 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
             VK_ACCESS_2_SHADER_READ_BIT |
             (desc.is_written ? VK_ACCESS_2_SHADER_WRITE_BIT : VK_ACCESS_2_NONE);
         if (desc.IsSpecial()) {
-            if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
+            if (desc.buffer_kind == GCN_BUFFER_GLOBAL_SHARE) {
                 const VideoCore::Buffer* gds_buf = buffer_cache.GetGdsBuffer();
                 buffer_infos.emplace_back(gds_buf->Handle(), 0, gds_buf->SizeBytes());
                 needs_barrier |=
                     runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes(), desc.is_written);
                 bound_buffers.emplace_back(gds_buf, 0, gds_buf->SizeBytes(), src_access);
-            } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
+            } else if (desc.buffer_kind == GCN_BUFFER_USER_DATA) {
                 VideoCore::StreamBuffer& vk_buffer = buffer_cache.GetStreamBuffer();
                 const u32 ubo_size = static_cast<u32>(stage.FlatSize() * sizeof(u32));
                 const u64 offset = vk_buffer.Copy(stage.FlatBuf(), ubo_size, alignment);
                 buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
-            } else if (desc.buffer_type == Shader::BufferType::ClipPlanes) {
+            } else if (desc.buffer_kind == GCN_BUFFER_CLIP_PLANES) {
                 // Permutations compiled without enabled planes never read the buffer, so the
                 // declared binding is satisfied with a null descriptor instead of a copy.
                 if (Regs().clipper_control.user_clip_plane_enable == 0) {
@@ -1835,13 +1835,13 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                     const u64 offset = vk_buffer.Copy(Regs().clip_user_data, ubo_size, alignment);
                     buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
                 }
-            } else if (desc.buffer_type == Shader::BufferType::BdaPagetable) {
+            } else if (desc.buffer_kind == GCN_BUFFER_PAGE_TABLE) {
                 const VideoCore::Buffer* bda_buffer = buffer_cache.GetBdaPageTableBuffer();
                 buffer_infos.emplace_back(bda_buffer->Handle(), 0, bda_buffer->SizeBytes());
-            } else if (desc.buffer_type == Shader::BufferType::FaultBuffer) {
+            } else if (desc.buffer_kind == GCN_BUFFER_FAULTS) {
                 const VideoCore::Buffer* fault_buffer = buffer_cache.GetFaultBuffer();
                 buffer_infos.emplace_back(fault_buffer->Handle(), 0, fault_buffer->SizeBytes());
-            } else if (desc.buffer_type == Shader::BufferType::SharedMemory) {
+            } else if (desc.buffer_kind == GCN_BUFFER_SHARED_MEMORY) {
                 VideoCore::StreamBuffer& lds_buffer = buffer_cache.GetStreamBuffer();
                 const AmdGpu::ComputeProgram& cs_program = CsRegs();
                 const u32 lds_size = cs_program.SharedMemSize() * cs_program.NumWorkgroups();
@@ -1851,7 +1851,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                 lds_buffer.Commit();
                 buffer_infos.emplace_back(lds_buffer.Handle(), offset, lds_size);
             } else {
-                UNREACHABLE_MSG("Unexpected buffer type %u", u32(desc.buffer_type));
+                UNREACHABLE_MSG("Unexpected buffer type %u", u32(desc.buffer_kind));
             }
         } else {
             const AmdGpu::Buffer vsharp = desc.GetSharp(stage);
@@ -2092,7 +2092,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
             continue;
         }
 
-        const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
+        const u32 level_binding = image_desc.level_binding;
         const u32 num_bindings = image_desc.NumBindings(stage);
 
         for (u32 i = 0; i < num_bindings; i++) {
@@ -2101,11 +2101,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
             ++num_images;
             texture_cache.MakeTextureDesc(desc, tsharp, image_desc);
 
-            if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
+            if (level_binding == GCN_LEVEL_CONSTANT) {
                 ASSERT(num_bindings == 1);
-                desc.view_info.range.base.level += image_desc.constant_mip_index;
+                desc.view_info.range.base.level += image_desc.constant_level;
                 desc.view_info.range.extent.levels = 1;
-            } else if (mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex) {
+            } else if (level_binding == GCN_LEVELS_ARRAY) {
                 desc.view_info.range.base.level += i;
                 desc.view_info.range.extent.levels = 1;
             }
@@ -2279,9 +2279,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
                         static_cast<unsigned long long>(Regs().ta_bc_base.Address()));
             ssharp = AmdGpu::Sampler{};
         }
-        VkSampler_T* const vk_sampler = texture_cache.GetSampler(
-            ssharp, Regs().ta_bc_base, sampler.is_depth,
-            sampler.lod == Shader::SamplerLod::Automatic ? lod_bias : 0.0f);
+        VkSampler_T* const vk_sampler =
+            texture_cache.GetSampler(ssharp, Regs().ta_bc_base, sampler.is_depth,
+                                     sampler.level_kind == GCN_LEVEL_AUTOMATIC ? lod_bias : 0.0f);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
         VkWriteDescriptorSet& set_write = set_writes[set_write_index++];
         set_write.dstSet = VK_NULL_HANDLE;

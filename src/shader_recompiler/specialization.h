@@ -3,255 +3,107 @@
 
 #pragma once
 
-#include <bitset>
-
 #include "common/types.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
-#include "shader_recompiler/profile.h"
+#include "shader_recompiler/stage_key.h"
 
 namespace Shader {
 
-struct VsAttribSpecialization {
-    u32 divisor{};
-    AmdGpu::NumberClass num_class{};
-    AmdGpu::CompMapping dst_select{};
-
-    bool operator==(const VsAttribSpecialization&) const = default;
-};
-
-struct BufferSpecialization {
-    u32 stride : 14;
-    u32 is_formatted : 1;
-    u32 swizzle_enable : 1;
-    u32 data_format : 6;
-    u32 num_format : 4;
-    u32 index_stride : 2;
-    u32 element_size : 2;
-    AmdGpu::CompMapping dst_select{};
-    AmdGpu::NumberConversion num_conversion{};
-
-    bool operator==(const BufferSpecialization& other) const {
-        return stride == other.stride && is_formatted == other.is_formatted &&
-               swizzle_enable == other.swizzle_enable &&
-               (!is_formatted ||
-                (data_format == other.data_format && num_format == other.num_format &&
-                 dst_select == other.dst_select && num_conversion == other.num_conversion)) &&
-               (!swizzle_enable ||
-                (index_stride == other.index_stride && element_size == other.element_size));
+/// @key for a draw with the shader of @info, whose fetch shader does @fetch (or null)
+inline void MakeStageKey(gcn_stage_key_t& key, const Info& info, const Gcn::FetchShaderData* fetch,
+                         const RuntimeInfo& runtime_info, const Backend::Bindings& start) {
+    gcn_key_begin(&key, start.unified, start.buffer);
+    if (fetch) {
+        for (const Gcn::VertexAttribute& attribute : fetch->Attributes()) {
+            using InstanceIdType = Gcn::VertexAttribute::InstanceIdType;
+            const InstanceIdType step_rate = attribute.GetStepRate();
+            const auto sharp = std::bit_cast<std::array<u32, 4>>(attribute.GetSharp(info));
+            gcn_key_add_attribute(
+                &key, sharp.data(),
+                step_rate == InstanceIdType::None            ? 0
+                : step_rate == InstanceIdType::OverStepRate0 ? runtime_info.sw.vs.step_rate_0
+                : step_rate == InstanceIdType::OverStepRate1 ? runtime_info.sw.vs.step_rate_1
+                                                             : 1);
+        }
     }
-};
+    const gcn_resources_t resources = info.Resources();
+    gcn_key_add_resources(&key, &resources, info.FlatBuf(), info.PgmBase());
+}
 
-struct ImageSpecialization {
-    AmdGpu::ImageType type = AmdGpu::ImageType::Color2D;
-    bool is_integer = false;
-    bool is_storage = false;
-    bool is_srgb = false;
-    AmdGpu::CompMapping dst_select{};
-    AmdGpu::NumberConversion num_conversion{};
-    // FIXME any pipeline cache changes needed?
-    u32 num_bindings = 0;
-
-    bool operator==(const ImageSpecialization&) const = default;
-};
-
-struct FMaskSpecialization {
-    u32 width;
-    u32 height;
-
-    bool operator==(const FMaskSpecialization&) const = default;
-};
-
-struct SamplerSpecialization {
-    u8 force_unnormalized : 1;
-    u8 force_degamma : 1;
-
-    bool operator==(const SamplerSpecialization&) const = default;
-};
+/// What the registers say of a stage (@runtime_info), with what only its tessellation constants
+/// do: @runtime_info itself for a stage without any, else @storage
+inline const RuntimeInfo& WithTessConstants(const Info& info, const RuntimeInfo& runtime_info,
+                                            RuntimeInfo& storage) {
+    if (info.sw_stage != SwStage::TessellationControl &&
+        info.sw_stage != SwStage::TessellationEval) {
+        return runtime_info;
+    }
+    TessellationDataConstantBuffer tess_constants{};
+    info.ReadTessConstantBuffer(tess_constants);
+    storage = runtime_info;
+    storage.InitFromTessConstants(tess_constants);
+    return storage;
+}
 
 /**
- * Alongside runtime information, this structure also checks bound resources
- * for compatibility. Can be used as a key for storing shader permutations.
- * Is separate from runtime information, because resource layout can only be deduced
- * after the first compilation of a module.
+ * What a permutation of a shader was made for: what the registers said, what the fetch shader did
+ * and what its descriptors were. Separate from the runtime information, as which descriptors there
+ * are is only known once the shader was translated.
  */
 struct StageSpecialization {
-    static constexpr size_t MaxStageResources = 128;
-
-    const Info* info{};
     RuntimeInfo runtime_info{};
-    std::bitset<MaxStageResources> bitset{};
     Gcn::FetchShaderData fetch_shader_data{};
-    Common::SmallVector<VsAttribSpecialization, 32> vs_attribs;
-    Common::SmallVector<BufferSpecialization, 16> buffers;
-    Common::SmallVector<ImageSpecialization, 16> images;
-    Common::SmallVector<FMaskSpecialization, 8> fmasks;
-    Common::SmallVector<SamplerSpecialization, 16> samplers;
-    Backend::Bindings start{};
+    gcn_stage_key_t key; ///< without words: none yet
 
-    StageSpecialization() = default;
-    StageSpecialization(const Info& info_, RuntimeInfo runtime_info_, const Profile& profile_,
-                        Backend::Bindings start_)
-        : info{&info_}, runtime_info{runtime_info_}, start{start_} {
-        const Gcn::FetchShaderData* const fetch =
-            info_.sw_stage == SwStage::Vertex ? Gcn::FindFetchShader(info_, fetch_shader_data)
-                                              : nullptr;
+    StageSpecialization() {
+        key.word_count = 0;
+    }
+    StageSpecialization(const RuntimeInfo& runtime_info_, const Gcn::FetchShaderData* fetch,
+                        const gcn_stage_key_t& key_)
+        : runtime_info{runtime_info_} {
         if (fetch) {
-            if (fetch != &fetch_shader_data) {
-                // The snapshot's: this outlives it
-                fetch_shader_data = *fetch;
-            }
-            // Specialize shader on VS input number types to follow spec.
-            ForEachSharp(vs_attribs, fetch_shader_data.Attributes(),
-                         [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
-                             using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
-                             if (const auto step_rate = desc.GetStepRate();
-                                 step_rate != InstanceIdType::None) {
-                                 spec.divisor = step_rate == InstanceIdType::OverStepRate0
-                                                    ? runtime_info.sw.vs.step_rate_0
-                                                    : (step_rate == InstanceIdType::OverStepRate1
-                                                           ? runtime_info.sw.vs.step_rate_1
-                                                           : 1);
-                             }
-                             spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
-                             spec.dst_select = sharp.DstSelect();
-                         });
+            fetch_shader_data = *fetch;
         }
-        u32 binding{};
-        ForEachSharp(binding, buffers, info->buffers,
-                     [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
-                         spec.stride = sharp.GetStride();
-                         spec.is_formatted = desc.is_formatted;
-                         spec.swizzle_enable = sharp.swizzle_enable;
-                         if (spec.is_formatted) {
-                             spec.data_format = static_cast<u32>(sharp.GetDataFmt());
-                             spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
-                             spec.dst_select = sharp.DstSelect();
-                             spec.num_conversion = sharp.GetNumberConversion();
-                         }
-                         if (spec.swizzle_enable) {
-                             spec.index_stride = sharp.index_stride;
-                             spec.element_size = sharp.element_size;
-                         }
-                     });
-        ForEachSharp(binding, images, info->images,
-                     [&](auto& spec, const auto& desc, AmdGpu::Image sharp) {
-                         spec.type = sharp.GetViewType(desc.is_array);
-                         spec.is_integer =
-                             desc.IsRaw(sharp) || AmdGpu::IsInteger(sharp.GetNumberFmt());
-                         spec.is_storage = desc.is_written;
-                         if (spec.is_storage) {
-                             spec.dst_select = sharp.DstSelect();
-                         } else {
-                             spec.is_srgb = sharp.GetNumberFmt() == AmdGpu::NumberFormat::Srgb;
-                         }
-                         spec.num_conversion = sharp.GetNumberConversion();
-                         spec.num_bindings = desc.NumBindings(*info);
-                     });
-        ForEachSharp(binding, fmasks, info->fmasks,
-                     [](auto& spec, const auto& desc, AmdGpu::Image sharp) {
-                         spec.width = sharp.width;
-                         spec.height = sharp.height;
-                     });
-        ForEachSharp(samplers, info->samplers,
-                     [](auto& spec, const auto& desc, AmdGpu::Sampler sharp) {
-                         spec.force_unnormalized = sharp.force_unnormalized;
-                         spec.force_degamma = sharp.force_degamma;
-                     });
-
-        // Initialize runtime_info fields that rely on analysis in tessellation passes
-        if (info->sw_stage == SwStage::TessellationControl ||
-            info->sw_stage == SwStage::TessellationEval) {
-            TessellationDataConstantBuffer tess_constants{};
-            info->ReadTessConstantBuffer(tess_constants);
-            runtime_info.InitFromTessConstants(tess_constants);
+        memcpy(&key, &key_, gcn_key_size(&key_));
+    }
+    StageSpecialization(const StageSpecialization& other) noexcept
+        : runtime_info{other.runtime_info}, fetch_shader_data{other.fetch_shader_data} {
+        memcpy(&key, &other.key, gcn_key_size(&other.key));
+    }
+    StageSpecialization& operator=(const StageSpecialization& other) noexcept {
+        if (this != &other) {
+            runtime_info = other.runtime_info;
+            fetch_shader_data = other.fetch_shader_data;
+            memcpy(&key, &other.key, gcn_key_size(&other.key));
         }
+        return *this;
     }
 
-    void ForEachSharp(auto& spec_list, const auto& desc_list, auto&& func) {
-        for (const auto& desc : desc_list) {
-            auto& spec = spec_list.emplace_back();
-            const auto sharp = desc.GetSharp(*info);
-            if (!sharp) {
-                continue;
-            }
-            func(spec, desc, sharp);
-        }
-    }
-
-    void ForEachSharp(u32& binding, auto& spec_list, auto& desc_list, auto&& func) {
-        for (const auto& desc : desc_list) {
-            auto& spec = spec_list.emplace_back();
-            const auto sharp = desc.GetSharp(*info);
-            if (!sharp) {
-                binding++;
-                continue;
-            }
-            bitset[binding++] = true;
-            func(spec, desc, sharp);
-        }
-    }
-
-    [[nodiscard]] bool Valid() const {
-        return info != nullptr;
-    }
-
-    bool operator==(const StageSpecialization& other) const {
-        if (!Valid()) {
-            return false;
-        }
-
-        if (vs_attribs != other.vs_attribs) {
-            return false;
-        }
-
-        if (runtime_info != other.runtime_info) {
-            return false;
-        }
-
-        if (fetch_shader_data != other.fetch_shader_data) {
-            return false;
-        }
-
-        if (fmasks != other.fmasks) {
-            return false;
-        }
-
-        // For VS which only generates geometry and doesn't have any inputs, its start
-        // bindings still may change as they depend on previously processed FS. The check below
-        // handles this case and prevents generation of redundant permutations. This is also safe
-        // for other types of shaders with no bindings.
-        if (buffers.empty() && images.empty() && samplers.empty()) {
-            return true;
-        }
-
-        if (start != other.start) {
-            return false;
-        }
-
-        u32 binding{};
-        for (u32 i = 0; i < buffers.size(); i++) {
-            if (other.bitset[binding++] && buffers[i] != other.buffers[i]) {
-                return false;
-            }
-        }
-        for (u32 i = 0; i < images.size(); i++) {
-            if (other.bitset[binding++] && images[i] != other.images[i]) {
-                return false;
-            }
-        }
-
-        for (u32 i = 0; i < samplers.size(); i++) {
-            if (samplers[i] != other.samplers[i]) {
-                return false;
-            }
-        }
-        return true;
+    /// Whether a shader made for this does for such a draw
+    bool DoesFor(const RuntimeInfo& now, const Gcn::FetchShaderData* fetch,
+                 const gcn_stage_key_t& now_key) const {
+        return key.word_count != 0 && gcn_key_does_for(&key, &now_key) && runtime_info == now &&
+               (fetch ? fetch_shader_data == *fetch : fetch_shader_data.Empty());
     }
 
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
+
+/// The specialization of a shader just translated, with what it was translated from. Not in line:
+/// the key it is made in is for this function's stack, not its callers'.
+[[gnu::noinline]] inline StageSpecialization SpecializationOf(const Info& info,
+                                                              const RuntimeInfo& runtime_info,
+                                                              const Backend::Bindings& start) {
+    Gcn::FetchShaderData fetch_storage;
+    const Gcn::FetchShaderData* const fetch =
+        info.sw_stage == SwStage::Vertex ? Gcn::FindFetchShader(info, fetch_storage) : nullptr;
+    gcn_stage_key_t key;
+    MakeStageKey(key, info, fetch, runtime_info, start);
+    RuntimeInfo storage{};
+    return {WithTessConstants(info, runtime_info, storage), fetch, key};
+}
 
 } // namespace Shader

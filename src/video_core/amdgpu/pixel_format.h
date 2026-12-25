@@ -7,6 +7,7 @@
 #include <string_view>
 #include "common/assert.h"
 #include "common/types.h"
+#include "shader_recompiler/gcn_sharp.h"
 
 namespace AmdGpu {
 
@@ -199,169 +200,56 @@ static constexpr CompMapping IdentityMapping = {
     .a = CompSwizzle::Alpha,
 };
 
-constexpr DataFormat RemapDataFormat(const DataFormat format) {
-    switch (format) {
-    case DataFormat::Format11_11_10:
-        return DataFormat::Format10_11_11;
-    case DataFormat::Format10_10_10_2:
-        return DataFormat::Format2_10_10_10;
-    case DataFormat::Format5_5_5_1:
-        return DataFormat::Format1_5_5_5;
-    default:
-        return format;
-    }
+// The host's formats for the console's: gcn_sharp.h has them
+
+inline DataFormat RemapDataFormat(const DataFormat format) {
+    return static_cast<DataFormat>(gcn_map_data_format(static_cast<u32>(format)));
 }
 
-constexpr NumberFormat RemapNumberFormat(const NumberFormat format, const DataFormat data_format) {
-    switch (format) {
-    case NumberFormat::Unorm: {
-        switch (data_format) {
-        case DataFormat::Format32:
-        case DataFormat::Format32_32:
-        case DataFormat::Format32_32_32:
-        case DataFormat::Format32_32_32_32:
-            return NumberFormat::Uint;
-        default:
-            return format;
-        }
-    }
-    case NumberFormat::Srgb:
-        switch (data_format) {
-        case DataFormat::FormatBc4:
-        case DataFormat::FormatBc5:
-        case DataFormat::FormatBc6:
-            // BC4/BC5 store non-color data (single/two-channel, used for normal maps),
-            // and BC6 is HDR float — none have sRGB Vulkan equivalents.
-            return NumberFormat::Unorm;
-        default:
-            return format;
-        }
-    case NumberFormat::Uscaled:
-        return NumberFormat::Uint;
-    case NumberFormat::Sscaled:
-    case NumberFormat::SnormNz:
-        return NumberFormat::Sint;
-    case NumberFormat::Ubnorm:
-        return NumberFormat::Unorm;
-    case NumberFormat::Float:
-        if (data_format == DataFormat::Format8) {
-            // Games may ask for 8-bit float when they want to access the stencil component
-            // of a depth-stencil image. Change to unsigned int to match the stencil format.
-            // This is also the closest approximation to pass the bits through unconverted.
-            return NumberFormat::Uint;
-        }
-        [[fallthrough]];
-    default:
-        return format;
-    }
+inline NumberFormat RemapNumberFormat(const NumberFormat format, const DataFormat data_format) {
+    return static_cast<NumberFormat>(
+        gcn_map_number_format(static_cast<u32>(format), static_cast<u32>(data_format)));
 }
 
-constexpr CompMapping RemapSwizzle(const DataFormat format, const CompMapping swizzle) {
-    switch (format) {
-    case DataFormat::Format1_5_5_5:
-    case DataFormat::Format11_11_10: {
-        CompMapping result;
-        result.r = swizzle.b;
-        result.g = swizzle.g;
-        result.b = swizzle.r;
-        result.a = swizzle.a;
-        return result;
-    }
-    case DataFormat::Format10_10_10_2: {
-        CompMapping result;
-        result.r = swizzle.a;
-        result.g = swizzle.b;
-        result.b = swizzle.g;
-        result.a = swizzle.r;
-        return result;
-    }
-    case DataFormat::Format4_4_4_4: {
-        // Remap to a more supported component order.
-        CompMapping result;
-        result.r = swizzle.g;
-        result.g = swizzle.b;
-        result.b = swizzle.a;
-        result.a = swizzle.r;
-        return result;
-    }
-    case DataFormat::Format5_6_5: {
-        // Remap to a more supported component order.
-        CompMapping result;
-        result.r = swizzle.b;
-        result.g = swizzle.g;
-        result.b = swizzle.r;
-        result.a = swizzle.a;
-        return result;
-    }
-    case DataFormat::Format8:
-    case DataFormat::Format16:
-    case DataFormat::Format32: {
-        // PS4 single-channel formats expose the texel as either R or A depending on dst_sel,
-        // but Vulkan single-channel formats expose it only via R. Redirect any selector
-        // that points at Alpha to Red so the texel is read correctly.
-        CompMapping result = swizzle;
-        CompSwizzle* const channels[4] = {&result.r, &result.g, &result.b, &result.a};
-        for (CompSwizzle* c : channels) {
-            if (*c == CompSwizzle::Alpha) {
-                *c = CompSwizzle::Red;
-            }
-        }
-        return result;
-    }
-    default:
-        return swizzle;
-    }
+inline CompMapping RemapSwizzle(const DataFormat format, const CompMapping swizzle) {
+    const u32 selectors =
+        gcn_map_selectors(static_cast<u32>(format),
+                          static_cast<u32>(swizzle.r) | static_cast<u32>(swizzle.g) << 3 |
+                              static_cast<u32>(swizzle.b) << 6 | static_cast<u32>(swizzle.a) << 9);
+    CompMapping result;
+    result.r = static_cast<CompSwizzle>(selectors & 7);
+    result.g = static_cast<CompSwizzle>(selectors >> 3 & 7);
+    result.b = static_cast<CompSwizzle>(selectors >> 6 & 7);
+    result.a = static_cast<CompSwizzle>(selectors >> 9 & 7);
+    return result;
 }
 
-constexpr NumberConversion MapNumberConversion(const NumberFormat num_fmt,
-                                               const DataFormat data_fmt) {
-    switch (num_fmt) {
-    case NumberFormat::Unorm: {
-        switch (data_fmt) {
-        case DataFormat::Format32:
-        case DataFormat::Format32_32:
-        case DataFormat::Format32_32_32:
-        case DataFormat::Format32_32_32_32:
-            return NumberConversion::Uint32ToUnorm;
-        default:
-            return NumberConversion::None;
-        }
-    }
-    case NumberFormat::Srgb:
-        switch (data_fmt) {
-        case DataFormat::FormatBc4:
-        case DataFormat::FormatBc5:
-            // BC4/BC5 have no sRGB variant; no conversion needed (treated as Unorm).
-            return NumberConversion::None;
-        case DataFormat::FormatBc6:
-            return NumberConversion::SrgbToNorm;
-        default:
-            return NumberConversion::None;
-        }
-    case NumberFormat::Uscaled:
-        return NumberConversion::UintToUscaled;
-    case NumberFormat::Sscaled:
-        return NumberConversion::SintToSscaled;
-    case NumberFormat::Ubnorm:
-        return NumberConversion::UnormToUbnorm;
-    case NumberFormat::SnormNz: {
-        switch (data_fmt) {
-        case DataFormat::Format8:
-        case DataFormat::Format8_8:
-        case DataFormat::Format8_8_8_8:
-            return NumberConversion::Sint8ToSnormNz;
-        case DataFormat::Format16:
-        case DataFormat::Format16_16:
-        case DataFormat::Format16_16_16_16:
-            return NumberConversion::Sint16ToSnormNz;
-        default:
-            UNREACHABLE_MSG("data_fmt = %u", u32(data_fmt));
-        }
-    }
-    default:
-        return NumberConversion::None;
-    }
+/// What the shader has to make of a number, as the host has no such format
+inline NumberConversion MapNumberConversion(const NumberFormat num_fmt, const DataFormat data_fmt) {
+    return static_cast<NumberConversion>(
+        gcn_map_conversion(static_cast<u32>(num_fmt), static_cast<u32>(data_fmt)));
 }
+
+// gcn_sharp.h and resources.h have the numbers of these
+static_assert(u32(DataFormat::Format2_10_10_10) == IR_FORMAT_2_10_10_10 &&
+              u32(DataFormat::Format32_32_32_32) == IR_FORMAT_32_32_32_32 &&
+              u32(DataFormat::FormatBc4) == GCN_FORMAT_BC4 &&
+              u32(DataFormat::FormatBc6) == GCN_FORMAT_BC6 && u32(DataFormat::Format5_6_5) == 16 &&
+              u32(DataFormat::Format1_5_5_5) == 17 && u32(DataFormat::Format5_5_5_1) == 18 &&
+              u32(DataFormat::Format4_4_4_4) == 19 && u32(DataFormat::Format8_24) == 20 &&
+              u32(DataFormat::Format24_8) == 21 && u32(DataFormat::Format5_9_9_9) == 34 &&
+              u32(DataFormat::FormatFmask8_S2_F1) == 44 &&
+              u32(DataFormat::FormatFmask64_S16_F8) == 56);
+static_assert(u32(NumberFormat::Uscaled) == GCN_NUMBER_USCALED &&
+              u32(NumberFormat::Sscaled) == GCN_NUMBER_SSCALED &&
+              u32(NumberFormat::Uint) == IR_NUMBER_UINT &&
+              u32(NumberFormat::Sint) == IR_NUMBER_SINT &&
+              u32(NumberFormat::SnormNz) == GCN_NUMBER_SNORM_NZ &&
+              u32(NumberFormat::Float) == IR_NUMBER_FLOAT &&
+              u32(NumberFormat::Srgb) == GCN_NUMBER_SRGB &&
+              u32(NumberFormat::Ubnorm) == GCN_NUMBER_UBNORM);
+static_assert(u32(NumberConversion::UintToUscaled) == IR_CONVERT_UINT_TO_USCALED &&
+              u32(NumberConversion::SrgbToNorm) == IR_CONVERT_SRGB_TO_NORM);
 
 constexpr NumberClass GetNumberClass(const NumberFormat nfmt) {
     switch (nfmt) {

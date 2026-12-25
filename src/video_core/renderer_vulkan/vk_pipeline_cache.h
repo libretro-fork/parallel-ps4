@@ -126,6 +126,19 @@ struct Program {
     /// not yet looked at. Known from the code itself, so before it is translated
     s8 writes_memory = -1;
 
+    /// The fetch shaders it was drawn with, each with its code: one a draw has again is not
+    /// parsed again. The oldest goes for one too many.
+    struct FetchShader {
+        Shader::Gcn::FetchShaderData data;
+        std::vector<u32> code;
+    };
+    static constexpr u32 MaxFetchShaders = 16;
+    std::vector<FetchShader> fetch_shaders;
+    u32 next_fetch_shader = 0;
+
+    /// What the fetch shader of the draw info is set up for does, or null if it has none
+    const Shader::Gcn::FetchShaderData* FindFetchShader();
+
     Program() = default;
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
         : info{stage, l_stage, params} {}
@@ -411,6 +424,8 @@ private:
             ptr_table_find(&compute_pipelines, key.value, nullptr, nullptr));
     }
     GraphicsPipeline* FindGraphicsPipeline(const GraphicsPipelineKey& key, u64 hash) const;
+    gcn_stage_key_t stage_key; ///< of the draw at hand (GetProgram), and what its registers say
+    Shader::RuntimeInfo tess_runtime_info{}; ///< with its tessellation constants
     Shader::RuntimeInfo runtime_infos[MaxShaderStages]{};
     const Shader::Info* infos[MaxShaderStages]{};
     ShaderModuleHandle modules[MaxShaderStages]{};

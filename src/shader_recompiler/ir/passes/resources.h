@@ -25,7 +25,7 @@ enum ir_access {
     IR_ACCESS_ATOMIC = 1 << 4 /* of an image */
 };
 
-/* What a shader did to a descriptor's words after it read them: SharpFetchPostOp's numbers.
+/* What a shader did to a descriptor's words after it read them.
  * The one that reads the descriptor does it too. */
 enum ir_sharp_fixup {
     IR_FIXUP_NONE,
@@ -68,12 +68,12 @@ uint32_t ir_inst_access(const ir_inst_t* inst);
  * pool is reset. What it reads through a constant buffer is marked (IR_BUFFER_SHARP_SOURCE). */
 ir_resource_t* ir_discover_resources(ir_block_t* const* blocks, uint32_t count);
 
-/* SharpFetch::Summary's numbers */
+/* The words lie one behind the other; each is where it is, or a constant; not known */
 enum ir_fetch_summary { IR_FETCH_SINGLE_LOAD, IR_FETCH_MULTI_LOAD, IR_FETCH_INVALID };
 
 #define IR_FETCH_UNKNOWN 0xFFFFu
 
-/* Where a descriptor's words are in the flat buffer: SharpFetch's fields */
+/* Where a descriptor's words are in the flat buffer */
 typedef struct ir_sharp_fetch {
     uint32_t immediates[IR_SHARP_WORDS];
     uint16_t offsets[IR_SHARP_WORDS];

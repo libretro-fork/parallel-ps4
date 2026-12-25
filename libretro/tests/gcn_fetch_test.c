@@ -195,6 +195,34 @@ static void test_found_again(void) {
     }
 }
 
+/* Code is known again, without a look past the end of what is there */
+static void test_known(void) {
+    uint32_t words[GCN_FETCH_WORDS_MAX];
+    gcn_fetch_t fetch;
+    uint32_t* exact;
+    uint32_t count;
+    uint32_t i;
+
+    do {
+        make_attributes(&fetch, 0);
+        count = write_code(words, &fetch, 0);
+    } while (count < 20);
+    exact = malloc(count * sizeof(*exact));
+    memcpy(exact, words, count * sizeof(*exact));
+    check(gcn_fetch_is_code(words, count, exact), "code is not known again");
+    for (i = 0; i < count; i++) {
+        exact[i] ^= 0x100u;
+        check(!gcn_fetch_is_code(words, count, exact), "other code is taken for it");
+        exact[i] ^= 0x100u;
+    }
+    free(exact);
+    exact = malloc(8 * sizeof(*exact));
+    memcpy(exact, words, 8 * sizeof(*exact));
+    exact[7] = S_SETPC;
+    check(!gcn_fetch_is_code(words, count, exact), "shorter code is taken for it");
+    free(exact);
+}
+
 static void test_refused(void) {
     static const uint32_t wrong[] = {
         0xBE800300u,                    /* s_mov_b32 */
@@ -242,6 +270,7 @@ static void test_refused(void) {
 
 int main(void) {
     test_found_again();
+    test_known();
     test_refused();
     if (failures) {
         return 1;

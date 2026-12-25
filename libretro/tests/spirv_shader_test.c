@@ -442,11 +442,11 @@ static void test_compute(void) {
     buffers[0].is_written = buffers[0].is_coherent = 1;
     buffers[1].used_types = IR_VALUE_F32;
     buffers[2].used_types = IR_VALUE_U32;
-    buffers[2].buffer_kind = SPIRV_BUFFER_USER_DATA;
+    buffers[2].buffer_kind = GCN_BUFFER_USER_DATA;
     buffers[3].used_types = IR_VALUE_U64;
-    buffers[3].buffer_kind = SPIRV_BUFFER_PAGE_TABLE;
+    buffers[3].buffer_kind = GCN_BUFFER_PAGE_TABLE;
     buffers[4].used_types = IR_VALUE_U32;
-    buffers[4].buffer_kind = SPIRV_BUFFER_FAULTS;
+    buffers[4].buffer_kind = GCN_BUFFER_FAULTS;
     buffers[4].is_written = 1;
     shader.buffers = buffers;
     shader.buffer_count = 5;

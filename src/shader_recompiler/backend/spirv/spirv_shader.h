@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "shader_recompiler/backend/spirv/spv_module.h"
+#include "shader_recompiler/gcn_sharp.h"
 #include "shader_recompiler/ir/ir_block.h"
 #include "shader_recompiler/profile.h"
 
@@ -27,21 +28,9 @@ enum spirv_hardware_stage {
     SPIRV_HARDWARE_COMPUTE
 };
 
-/* BufferType's */
-enum spirv_buffer_kind {
-    SPIRV_BUFFER_GUEST,
-    SPIRV_BUFFER_USER_DATA,
-    SPIRV_BUFFER_PAGE_TABLE, /* where the host has the game's memory, */
-    SPIRV_BUFFER_FAULTS,     /* and what of it a shader wanted that it has not */
-    SPIRV_BUFFER_GLOBAL_SHARE,
-    SPIRV_BUFFER_SHARED_MEMORY,
-    SPIRV_BUFFER_CLIP_PLANES,
-    SPIRV_BUFFER_DRAW_START
-};
-
 typedef struct spirv_buffer_use {
     uint32_t used_types; /* IR_VALUE_*, together */
-    uint8_t buffer_kind;
+    uint8_t buffer_kind; /* GCN_BUFFER_* */
     uint8_t is_written;
     uint8_t is_coherent; /* what one thread writes others look for */
 } spirv_buffer_use_t;

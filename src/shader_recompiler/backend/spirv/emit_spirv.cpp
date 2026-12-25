@@ -23,14 +23,6 @@ static_assert(u32(HwStage::Fragment) == SPIRV_HARDWARE_PIXEL &&
               u32(HwStage::Hull) == SPIRV_HARDWARE_HULL &&
               u32(HwStage::Local) == SPIRV_HARDWARE_LOCAL &&
               u32(HwStage::Compute) == SPIRV_HARDWARE_COMPUTE);
-static_assert(u32(BufferType::Guest) == SPIRV_BUFFER_GUEST &&
-              u32(BufferType::Flatbuf) == SPIRV_BUFFER_USER_DATA &&
-              u32(BufferType::BdaPagetable) == SPIRV_BUFFER_PAGE_TABLE &&
-              u32(BufferType::FaultBuffer) == SPIRV_BUFFER_FAULTS &&
-              u32(BufferType::GdsBuffer) == SPIRV_BUFFER_GLOBAL_SHARE &&
-              u32(BufferType::SharedMemory) == SPIRV_BUFFER_SHARED_MEMORY &&
-              u32(BufferType::ClipPlanes) == SPIRV_BUFFER_CLIP_PLANES &&
-              u32(BufferType::DrawStart) == SPIRV_BUFFER_DRAW_START);
 static_assert(u32(AmdGpu::NumberFormat::Uint) == IR_NUMBER_UINT &&
               u32(AmdGpu::NumberFormat::Sint) == IR_NUMBER_SINT);
 static_assert(IR::NumAttributes == IR_ATTRIBUTE_COUNT && IR::NumParams == SPIRV_INPUTS &&
@@ -55,12 +47,12 @@ static void DescribeResources(spirv_shader_t& shader, const Info& info, ir_inst_
         ir_scratch_take_zeroed(pool, shader.image_count * sizeof(spirv_image_use_t)));
     for (u32 i = 0; i < shader.buffer_count; i++) {
         const BufferResource& desc = info.buffers[i];
-        buffers[i].used_types = static_cast<u32>(desc.used_types);
-        buffers[i].buffer_kind = static_cast<u8>(desc.buffer_type);
+        buffers[i].used_types = desc.used_types;
+        buffers[i].buffer_kind = desc.buffer_kind;
         buffers[i].is_written = desc.is_written;
         // MTYPE class 3 marks guest buffers shared between invocations; shared memory lowered to
         // a storage buffer needs the same guarantee.
-        buffers[i].is_coherent = desc.is_written && (desc.buffer_type == BufferType::SharedMemory ||
+        buffers[i].is_coherent = desc.is_written && (desc.buffer_kind == GCN_BUFFER_SHARED_MEMORY ||
                                                      desc.GetSharp(info).mtype == 3);
     }
     for (u32 i = 0; i < shader.image_count; i++) {
@@ -72,7 +64,7 @@ static void DescribeResources(spirv_shader_t& shader, const Info& info, ir_inst_
         images[i].is_storage = desc.is_written;
         images[i].is_atomic = desc.is_atomic;
         images[i].is_raw = desc.IsRaw(sharp);
-        images[i].has_level_views = desc.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex;
+        images[i].has_level_views = desc.level_binding == GCN_LEVELS_ARRAY;
         images[i].binding_count = static_cast<u8>(desc.NumBindings(info));
     }
     shader.buffers = buffers;

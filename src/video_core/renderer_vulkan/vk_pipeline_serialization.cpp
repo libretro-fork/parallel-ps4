@@ -15,7 +15,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
-static constexpr u32 ShaderMetaVersion = 12u;   // 12: usage_bits
+static constexpr u32 ShaderMetaVersion = 13u;   // 13: the stage key
 static constexpr u32 PipelineKeyVersion = 3u;
 } // namespace Serialization
 
@@ -131,9 +131,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     meta.Read(perm_hash_ar);
     meta.Read(perm_idx);
 
-    spec.Deserialize(ar);
-    info.Deserialize(ar);
-    return true;
+    return spec.Deserialize(ar) && info.Deserialize(ar);
 }
 
 void ComputePipelineKey::Serialize(Serialization::Archive& ar) const {
@@ -285,7 +283,6 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
 bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) {
     std::unique_ptr<Program> program = std::make_unique<Program>();
     Shader::StageSpecialization spec{};
-    spec.info = &program->info;
     size_t perm_idx{};
     if (!LoadShaderMeta(ar, program->info, spec, perm_idx)) {
         return false;
@@ -323,7 +320,9 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
         ptr_table_insert(&program_cache, cached->info.pgm_hash, cached);
     } else {
         u32 idx = 0;
-        while (idx < cached->modules.size() && !(cached->modules[idx].spec == spec)) {
+        while (idx < cached->modules.size() &&
+               !cached->modules[idx].spec.DoesFor(spec.runtime_info, &spec.fetch_shader_data,
+                                                  spec.key)) {
             ++idx;
         }
         if (idx < cached->modules.size()) {
@@ -586,70 +585,26 @@ bool Gcn::FetchShaderData::Deserialize(Serialization::Archive& ar) {
 
 void StageSpecialization::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer spec{ar};
-
-    spec.Write(start);
     spec.Write(runtime_info);
-
-    // As std::bitset::to_string spelled it, behind its length: '0' or '1', the last bit first
-    char bits[MaxStageResources];
-    for (size_t i = 0; i < MaxStageResources; ++i) {
-        bits[i] = bitset[MaxStageResources - 1 - i] ? '1' : '0';
-    }
-    spec.Write(static_cast<size_t>(MaxStageResources));
-    spec.Write(bits, sizeof(bits));
-
-    if (!fetch_shader_data.Empty()) {
-        spec.Write(sizeof(fetch_shader_data));
-        fetch_shader_data.Serialize(ar);
-    } else {
-        spec.Write(size_t{0});
-    }
-
-    spec.Write(vs_attribs);
-    spec.Write(buffers);
-    spec.Write(images);
-    spec.Write(fmasks);
-    spec.Write(samplers);
+    fetch_shader_data.Serialize(ar);
+    const size_t key_size = gcn_key_size(&key);
+    spec.Write(key_size);
+    spec.Write(&key, key_size);
 }
 
 bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader spec{ar};
-
-    spec.Read(start);
     spec.Read(runtime_info);
-
-    size_t num_bits{};
-    spec.Read(num_bits);
-    if (num_bits > MaxStageResources) {
+    if (!fetch_shader_data.Deserialize(ar)) {
         return false;
     }
-    char bits[MaxStageResources];
-    spec.Read(bits, num_bits);
-    bitset.reset();
-    for (size_t i = 0; i < num_bits; ++i) {
-        if (bits[num_bits - 1 - i] == '1') {
-            bitset[i] = true;
-        } else if (bits[num_bits - 1 - i] != '0') {
-            return false;
-        }
+    size_t key_size{};
+    spec.Read(key_size);
+    if (key_size > sizeof(key)) {
+        return false;
     }
-
-    u64 fetch_data_size{};
-    spec.Read(fetch_data_size);
-
-    if (fetch_data_size) {
-        if (!fetch_shader_data.Deserialize(ar)) {
-            return false;
-        }
-    }
-
-    spec.Read(vs_attribs);
-    spec.Read(buffers);
-    spec.Read(images);
-    spec.Read(fmasks);
-    spec.Read(samplers);
-
-    return true;
+    spec.Read(&key, key_size);
+    return gcn_key_is_whole(&key, key_size);
 }
 
 } // namespace Shader

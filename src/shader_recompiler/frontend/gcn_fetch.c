@@ -124,6 +124,17 @@ const char* gcn_fetch_parse(gcn_fetch_t* fetch, const uint32_t* code, size_t max
     return "A fetch shader does not end";
 }
 
+int gcn_fetch_is_code(const uint32_t* kept, size_t count, const uint32_t* code) {
+    size_t i;
+
+    for (i = 0; i < count; i++) {
+        if (kept[i] != code[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int gcn_fetch_is_equal(const gcn_fetch_t* fetch, const gcn_fetch_t* other) {
     return fetch->num_attributes == other->num_attributes && fetch->num_ones == other->num_ones &&
            fetch->vertex_offset_sgpr == other->vertex_offset_sgpr &&

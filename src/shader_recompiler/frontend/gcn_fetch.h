@@ -64,6 +64,10 @@ typedef struct gcn_fetch {
  * what is wrong: it does what no fetch shader does. */
 const char* gcn_fetch_parse(gcn_fetch_t* fetch, const uint32_t* code, size_t max_words);
 
+/* Whether the code at @code is the @count words at @kept, which one has parsed: then that is what
+ * it does. No word is read past the first that differs, so none past the end of its own code. */
+int gcn_fetch_is_code(const uint32_t* kept, size_t count, const uint32_t* code);
+
 /* Whether they load the same (their code may still differ) */
 int gcn_fetch_is_equal(const gcn_fetch_t* fetch, const gcn_fetch_t* other);
 

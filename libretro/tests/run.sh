@@ -927,6 +927,20 @@ for san in address,undefined thread; do
         src/shader_recompiler/ir/passes/resources.c src/shader_recompiler/ir/passes/usage.c -lm \
         -o "$OUT/$name"
     "$OUT/$name"
+    # What of a draw's descriptors decides which code it gets, each bit by itself, and the
+    # bindings a shader's resources are given
+    name=stage_key_test-$(echo $san | tr , -)
+    build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -Wframe-larger-than=4096 -fno-omit-frame-pointer -fsanitize=$san -Isrc \
+        -isystem libretro/libretro-common/include libretro/tests/stage_key_test.c \
+        src/shader_recompiler/stage_key.c src/shader_recompiler/ir/ir_inst.c \
+        src/shader_recompiler/ir/ir_block.c src/shader_recompiler/ir/ir_names.c \
+        src/shader_recompiler/ir/passes/bind_resources.c \
+        src/shader_recompiler/ir/passes/formats.c \
+        src/shader_recompiler/ir/passes/resource_args.c \
+        src/shader_recompiler/ir/passes/resources.c src/shader_recompiler/ir/passes/usage.c \
+        libretro/libretro-common/compat/compat_strl.c -lm -o "$OUT/$name"
+    "$OUT/$name"
     # What the stages of the pipeline hand on through memory: made-up accesses of a tessellation's
     # held against what they were made for, copy shaders and rings, clip planes
     name=ir_stages_test-$(echo $san | tr , -)

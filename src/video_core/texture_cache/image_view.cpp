@@ -49,7 +49,7 @@ bool IsViewTypeCompatible(AmdGpu::ImageType view_type, AmdGpu::ImageType image_t
 }
 
 ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageResource& desc) noexcept
-    : is_storage{desc.is_written} {
+    : is_storage{desc.is_written != 0} {
     const AmdGpu::DataFormat dfmt = image.GetDataFmt();
     AmdGpu::NumberFormat nfmt = image.GetNumberFmt();
     if (is_storage && nfmt == AmdGpu::NumberFormat::Srgb) {

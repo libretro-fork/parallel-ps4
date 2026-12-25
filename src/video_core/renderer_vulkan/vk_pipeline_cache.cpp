@@ -1220,6 +1220,27 @@ void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {
     job.snapshot.reads = {job.snap_reads.data(), job.snap_reads.size()};
 }
 
+const Shader::Gcn::FetchShaderData* Program::FindFetchShader() {
+    if (!info.has_fetch_shader) {
+        return nullptr;
+    }
+    const u32* const code = Shader::Gcn::GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
+    for (const FetchShader& kept : fetch_shaders) {
+        if (gcn_fetch_is_code(kept.code.data(), kept.code.size(), code)) {
+            return &kept.data;
+        }
+    }
+    if (fetch_shaders.size() < MaxFetchShaders) {
+        next_fetch_shader = static_cast<u32>(fetch_shaders.size());
+        fetch_shaders.emplace_back();
+    }
+    FetchShader& kept = fetch_shaders[next_fetch_shader];
+    next_fetch_shader = (next_fetch_shader + 1) % MaxFetchShaders;
+    Shader::Gcn::FindFetchShader(info, kept.data);
+    kept.code.assign(code, code + kept.data.size / sizeof(u32));
+    return &kept.data;
+}
+
 PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
@@ -1275,17 +1296,23 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
     info.RefreshFlatBuf();
-    Shader::StageSpecialization spec(info, runtime_info, profile, binding);
+    const Shader::Gcn::FetchShaderData* const fetch =
+        sw_stage == SwStage::Vertex ? program->FindFetchShader() : nullptr;
+    Shader::MakeStageKey(stage_key, info, fetch, runtime_info, binding);
+    const Shader::RuntimeInfo& runtime_now =
+        Shader::WithTessConstants(info, runtime_info, tess_runtime_info);
 
     size_t found = 0;
-    while (found < program->modules.size() && !(program->modules[found].spec == spec)) {
+    while (found < program->modules.size() &&
+           !program->modules[found].spec.DoesFor(runtime_now, fetch, stage_key)) {
         ++found;
     }
     if (found == program->modules.size()) {
         // Another permutation: filed now with its specialization, compiled on the thread
         const size_t perm_idx = program->modules.size();
-        program->modules.push_back(
-            {ShaderModuleHandle{}, static_cast<Shader::StageSpecialization&&>(spec), false, true});
+        program->modules.push_back({ShaderModuleHandle{},
+                                    Shader::StageSpecialization{runtime_now, fetch, stage_key},
+                                    false, true});
         CompileJob* job = MakeJob(hw_stage, sw_stage, params, runtime_info, binding,
                                   CompileJob::Kind::Permutation, perm_idx, program);
         CaptureSnapshot(*job, info);
@@ -1431,7 +1458,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         DumpShader(code, info.pgm_hash, info.hw_stage, 0, "bin");
         Shader::Backend::Bindings binding = job.start;
         const ShaderModuleHandle module = ModuleFromProgram(info, runtime, ir_program, 0, binding);
-        Shader::StageSpecialization spec(info, runtime, profile, job.start);
+        Shader::StageSpecialization spec = Shader::SpecializationOf(info, runtime, job.start);
         info.snapshot = nullptr;
         if (KeepsShaders()) {
             RegisterShaderMeta(info, spec.fetch_shader_data, spec, HashCombine(job.hash, 0), 0);
@@ -1446,7 +1473,7 @@ void PipelineCache::RunJobOn(CompileJob& job, const Shader::ShaderParams& params
         info.snapshot = &job.snapshot;
         Shader::Backend::Bindings binding = job.start;
         const ShaderModuleHandle module = CompileModule(info, job.runtime, code, 0, binding);
-        Shader::StageSpecialization spec(info, job.runtime, profile, job.start);
+        Shader::StageSpecialization spec = Shader::SpecializationOf(info, job.runtime, job.start);
         info.snapshot = nullptr;
         job.stale = WalkerId(info.srt_walker_code) != job.snap_walker;
         if (job.stale) {
@@ -1597,9 +1624,6 @@ void PipelineCache::FileJob(CompileJob& job) {
         if (job.finished) {
             // Made whole: filed as a Program job's is
             *placeholder = static_cast<Program&&>(*job.program);
-            for (Program::Module& module : placeholder->modules) {
-                module.spec.info = &placeholder->info;
-            }
             placeholder->info.user_data = {};
             placeholder->pending = false;
             break;
@@ -1624,10 +1648,6 @@ void PipelineCache::FileJob(CompileJob& job) {
             break;
         }
         *placeholder = static_cast<Program&&>(*job.program);
-        // The specializations point at the description they were made from
-        for (Program::Module& module : placeholder->modules) {
-            module.spec.info = &placeholder->info;
-        }
         placeholder->info.user_data = {};
         placeholder->pending = false;
         break;
@@ -1751,9 +1771,6 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
     // The permutations share the program's description: the translation's from now on
     program->info = static_cast<Shader::Info&&>(job.fresh);
     program->info.user_data = {};
-    for (Program::Module& module : program->modules) {
-        module.spec.info = &program->info;
-    }
 }
 
 // Every stage the draw runs, not only those bound so far (a stage being translated stops the

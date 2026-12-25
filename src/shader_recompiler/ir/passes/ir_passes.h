@@ -59,8 +59,5 @@ inline void ConstantPropagationPass(IR::BlockList& post_order_blocks) {
     }
 }
 void FlattenExtendedUserdataPass(IR::Program& program, srt_program_t& srt);
-/// Gives the resources ir_discover_resources found their bindings, and makes of their uses what
-/// the host has
-void ResourcePatchingPass(Shader::Info& info, ir_resource_t* resources, const Profile& profile);
 
 } // namespace Shader::Optimization

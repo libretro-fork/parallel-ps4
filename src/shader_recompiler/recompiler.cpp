@@ -324,11 +324,7 @@ static void LowerSharedMemory(IR::Program& program, const RuntimeInfo& runtime_i
         return;
     }
     const u32 binding = static_cast<u32>(program.info.buffers.size());
-    program.info.buffers.push_back(BufferResource{
-        .used_types = static_cast<IR::Type>(types),
-        .buffer_type = BufferType::SharedMemory,
-        .is_written = true,
-    });
+    program.info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_SHARED_MEMORY, types, true));
     ir_shared_memory_to_buffer(blocks, count, binding, shared_memory_size);
 }
 
@@ -481,10 +477,7 @@ static void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime
         return;
     }
     const u32 binding = static_cast<u32>(info.buffers.size());
-    info.buffers.push_back(BufferResource{
-        .used_types = IR::Type::F32,
-        .buffer_type = BufferType::ClipPlanes,
-    });
+    info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_CLIP_PLANES, IR_VALUE_F32, false));
     const HwVertexRuntimeInfo& vs = runtime_info.hw.vs;
     if (vs.user_clip_plane_mask == 0) {
         return;
@@ -508,6 +501,30 @@ static void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime
                          vs.user_clip_plane_mask, binding);
 }
 
+/// Gives the resources ir_discover_resources found their bindings
+static void BindResources(Info& info, ir_resource_t* uses, const Profile& profile) {
+    gcn_resources_t resources = info.Resources();
+    // The lists are filled in where they are
+    info.buffers.resize(NUM_BUFFERS);
+    info.images.resize(NUM_IMAGES);
+    info.samplers.resize(NUM_SAMPLERS);
+    info.fmasks.resize(NUM_FMASKS);
+    const gcn_binding_info_t binding_info{
+        .flat = info.FlatBuf(),
+        .program_base = info.PgmBase(),
+        .is_pixel = info.hw_stage == HwStage::Fragment,
+        .is_compute = info.sw_stage == SwStage::Compute,
+        .has_buffer_float_extremes = profile.supports_buffer_fp32_atomic_min_max,
+        .has_image_float_extremes = profile.supports_image_fp32_atomic_min_max,
+        .has_storage_levels = profile.supports_image_load_store_lod,
+    };
+    gcn_bind_resources(&resources, uses, &binding_info);
+    info.buffers.resize(resources.buffer_count);
+    info.images.resize(resources.image_count);
+    info.samplers.resize(resources.sampler_count);
+    info.fmasks.resize(resources.fmask_count);
+}
+
 /// An indirect draw's first vertex and instance, read from the draw's own arguments where the
 /// device does not tell the shader what they are
 static void LowerDrawStart(IR::Program& program, const Profile& profile) {
@@ -515,10 +532,7 @@ static void LowerDrawStart(IR::Program& program, const Profile& profile) {
     if (profile.numbers_from_draw_start && info.sw_stage == SwStage::Vertex &&
         ir_lower_draw_start(IR::CBlocks(program.blocks), static_cast<u32>(program.blocks.size()),
                             static_cast<u32>(info.buffers.size()))) {
-        info.buffers.push_back(BufferResource{
-            .used_types = IR::Type::U32,
-            .buffer_type = BufferType::DrawStart,
-        });
+        info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_DRAW_START, IR_VALUE_U32, false));
     }
 }
 
@@ -537,24 +551,13 @@ static void CollectShaderInfo(IR::Program& program) {
     info.has_bitwise_xor |= uses(IR_USES_XOR);
 
     if (uses(IR_USES_FLAT_BUFFER) && !info.has_flatbuf) {
-        info.buffers.push_back({
-            .used_types = IR::Type::U32,
-            .buffer_type = BufferType::Flatbuf,
-        });
+        info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_USER_DATA, IR_VALUE_U32, false));
         info.has_flatbuf = true;
     }
     info.uses_dma = uses(IR_USES_GAME_MEMORY) && emu_settings_get_direct_memory_access_enabled();
     if (info.uses_dma) {
-        info.buffers.push_back({
-            .used_types = IR::Type::U64,
-            .buffer_type = BufferType::BdaPagetable,
-            .is_written = true,
-        });
-        info.buffers.push_back({
-            .used_types = IR::Type::U32,
-            .buffer_type = BufferType::FaultBuffer,
-            .is_written = true,
-        });
+        info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_PAGE_TABLE, IR_VALUE_U64, true));
+        info.buffers.push_back(gcn_own_buffer(GCN_BUFFER_FAULTS, IR_VALUE_U32, true));
         LOG_ERROR(Render, "Enabling DMA for shader 0x%" PRIx64, info.pgm_hash);
     }
 }
@@ -615,7 +618,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         *info.snapshot->finished = true;
     }
     Shader::IR::DumpProgram(program, info, "pre-res-patch.");
-    Shader::Optimization::ResourcePatchingPass(program.info, resources, profile);
+    BindResources(info, resources, profile);
     LowerSharedMemory(program, runtime_info, profile);
     LowerUserClipPlanes(program, runtime_info);
     LowerDrawStart(program, profile);

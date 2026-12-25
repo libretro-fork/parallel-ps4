@@ -57,7 +57,7 @@ enum spirv_word_kind {
 /* A buffer: one variable for each kind it is used as, all at the same place */
 typedef struct spirv_buffer {
     uint32_t binding;
-    uint32_t buffer_kind; /* SPIRV_BUFFER_* */
+    uint32_t buffer_kind; /* GCN_BUFFER_* */
     uint32_t variables[SPIRV_WORD_KINDS];
     uint32_t pointer_types[SPIRV_WORD_KINDS]; /* of pointers to one word */
     uint32_t offsets[SPIRV_WORD_KINDS];       /* the words before where it starts, or 0 for none */

@@ -50,11 +50,11 @@ void spirv_define_buffers(spirv_writer_t* writer, spirv_buffer_t* buffers) {
         const spirv_buffer_use_t* const use = &shader->buffers[i];
         spirv_buffer_t* const buffer = &buffers[i];
 
-        if (use->buffer_kind == SPIRV_BUFFER_USER_DATA) {
+        if (use->buffer_kind == GCN_BUFFER_USER_DATA) {
             writer->user_data_buffer = i;
-        } else if (use->buffer_kind == SPIRV_BUFFER_PAGE_TABLE) {
+        } else if (use->buffer_kind == GCN_BUFFER_PAGE_TABLE) {
             writer->page_table = i;
-        } else if (use->buffer_kind == SPIRV_BUFFER_FAULTS) {
+        } else if (use->buffer_kind == GCN_BUFFER_FAULTS) {
             writer->faults = i;
         }
         memset(buffer, 0, sizeof(*buffer));
@@ -118,7 +118,7 @@ void spirv_write_buffer_offsets(spirv_writer_t* writer) {
         uint32_t x[3];
         uint32_t bytes;
 
-        if (buffer->buffer_kind != SPIRV_BUFFER_GUEST) {
+        if (buffer->buffer_kind != GCN_BUFFER_GUEST) {
             continue;
         }
         x[0] = spv_TypePointer(spv, SpvStorageClassPushConstant, type);

@@ -2188,20 +2188,20 @@ static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& in
     for (const Shader::BufferResource& desc : info.buffers) {
         d3d12_draw_buffer_t& out = buffers[count++];
         out = {};
-        if (desc.buffer_type == Shader::BufferType::Flatbuf) {
+        if (desc.buffer_kind == GCN_BUFFER_USER_DATA) {
             out.data = info.FlatBuf();
             out.bytes = static_cast<u32>(info.FlatSize() * sizeof(u32));
             out.is_host = 1;
-        } else if (desc.buffer_type == Shader::BufferType::ClipPlanes) {
+        } else if (desc.buffer_kind == GCN_BUFFER_CLIP_PLANES) {
             if (regs.clipper_control.user_clip_plane_enable != 0) {
                 out.data = regs.clip_user_data;
                 out.bytes = sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES;
                 out.is_host = 1;
             }
-        } else if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
+        } else if (desc.buffer_kind == GCN_BUFFER_GLOBAL_SHARE) {
             out.bytes = 64_KB;
             out.is_gds = 1;
-        } else if (desc.buffer_type == Shader::BufferType::DrawStart) {
+        } else if (desc.buffer_kind == GCN_BUFFER_DRAW_START) {
             out.bytes = 2 * sizeof(u32);
             out.is_draw_start = 1;
         } else if (!desc.IsSpecial()) {
@@ -2245,9 +2245,8 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
         out.first_layer = static_cast<u16>(tsharp.base_array);
         out.layer_count = static_cast<u16>(tsharp.NumViewLayers(desc.is_array));
         out.address = tsharp.Address();
-        if (desc.is_written &&
-            desc.mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
-            out.first_mip = static_cast<u8>(out.first_mip + desc.constant_mip_index);
+        if (desc.is_written && desc.level_binding == GCN_LEVEL_CONSTANT) {
+            out.first_mip = static_cast<u8>(out.first_mip + desc.constant_level);
         }
         out.is_plain = tsharp.NumLevels() == 1 && tsharp.NumLayers() == 1 &&
                        tsharp.GetBaseType() != AmdGpu::ImageType::Color3D;
