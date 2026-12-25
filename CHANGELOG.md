@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- GCC refused the fetch shader's attributes (`fetch_shader.h`), a cast that clang takes: the core did not build with it. All 586 files are taken by MSYS2's GCC 16.2.
 - The part that makes the shader recompiler's instructions is C89 (`ir_make.c`), and so are its dumps (`ir_text.c`, `ir_names.c`) and the way to the DXIL translator (`dxil_flatten.c`). `ir_emitter.h` keeps the types the C++ around it is held to; nine C++ files are gone. 1,500 made-up shaders in 19 setups come out as before, and 600 as DXIL, byte for byte. Not run with a game yet.
   - Direct3D 12: a shader is translated with next to no allocations (one, where there were 235) and in about 15% less time. The program was numbered with two hash tables, and every array of it was new and zeroed for each shader.
   - An instruction that samples an image no longer notes where in the shader's code it was, which nothing read and which kept two that are the same from being made one.

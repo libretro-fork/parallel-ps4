@@ -49,7 +49,7 @@ struct FetchShaderData : gcn_fetch_t {
     }
 
     std::span<const VertexAttribute> Attributes() const noexcept {
-        return {static_cast<const VertexAttribute*>(attributes), num_attributes};
+        return {static_cast<const VertexAttribute*>(&attributes[0]), num_attributes};
     }
 
     bool operator==(const FetchShaderData& other) const {
