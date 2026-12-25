@@ -29,7 +29,9 @@ typedef struct d3d12_shader {
     uint32_t kind;            /* enum dxil_shader_kind */
     uint8_t depth_output;     /* a pixel shader writes depth */
     uint8_t sample_frequency; /* a pixel shader runs per sample */
-    uint8_t reserved[2];
+    uint8_t vertex_number_added; /* a vertex shader reads the vertex's number only to store its
+                                  * position (dxil_ir.h), not for the game */
+    uint8_t reserved;
 } d3d12_shader_t;
 
 /* A copy of the @size bytes of @container and of what @result says of the shader they are.

@@ -207,9 +207,21 @@ Three ways of getting motion vectors were weighed, each read against the code.
      gives a sampler used both ways two bindings (`SamplerLod`). The interface's figure is
      one less again, which is not added: it is for a picture whose pixels are moved about from
      frame to frame, and this one's are not. Not run in a game.
-7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer, as its draw path reaches them: the
-   vertex shader variant in the DXIL translator, the motion image and the depth copy as
-   Direct3D 12 resources shared with the frontend's device.
+7. Each of 2, 3, 4 and 6 on the Direct3D 12 renderer.
+   - **In the tree: the smaller frame** (step 2).
+   - **In the tree: the vertex shader variant** (`DXIL_IR_POSITION_STORED`). The run is a view
+     of the buffer of positions, as large as the run, so nothing can land in another draw's.
+     Where the vertex numbers start is in a buffer beside it. Direct3D counts both numbers from
+     the draw's own first.
+   - **In the tree: the motion pass** (`renderer_d3d12/d3d12_motion.c`,
+     `d3d12_draws_motion_make`), run by the suite under wine. A noted draw is drawn again with
+     the index buffer it had: indices that go through the upload buffer are put into one of the
+     pass's own for that, which is let go of when the frame is done. Its pipelines are made on
+     the pipeline thread and kept as the game's are; a draw whose is not there yet stands
+     still. The vertices a draw reaches are known already, as it copies them. A depth buffer
+     up to 63 lines higher than the frame, as the console rounds it up, is the frame's.
+   - **Not done:** the shader front asked for the variant (`d3d12_draw_t::stores_positions`),
+     the depth copy, and depth and motion as images shared with the frontend's device.
 
 ## What can be checked where
 

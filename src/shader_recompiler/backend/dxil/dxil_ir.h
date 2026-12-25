@@ -220,6 +220,11 @@ typedef struct dxil_ir_program {
      * buffer that holds four floats: x's scale and offset, then y's */
     uint32_t position_changes;
     uint32_t position_buffer;
+    /* For DXIL_IR_POSITION_STORED, a vertex shader's: the number of two buffers of its own, one
+     * read and one written. The first has two words, the lowest vertex number of the draw and how
+     * many there are from it on. The second is the draw's run (spv_positions.h): four floats a
+     * place, the first place spare, then one a vertex, instance after instance. */
+    uint32_t position_run;
     /* The game's frame may be drawn smaller than it takes it to be, and the program counts in its
      * pixels (spirv_scale.h): the number of the buffer that says how much, plus one; 0: it is not.
      * Its words: the smaller images' size for the game's, one over that, and the game's pixels
@@ -246,6 +251,8 @@ typedef struct dxil_ir_program {
 #define DXIL_IR_POSITION_WINDOW 2u
 /* Its viewport has y running down, which Direct3D has no viewport for: y turned over */
 #define DXIL_IR_POSITION_TURN_Y 4u
+/* And then, as the rasterizer has it, it is stored for the motion vectors */
+#define DXIL_IR_POSITION_STORED 8u
 
 #define DXIL_IR_NO_BUFFER 0xffffffffu
 

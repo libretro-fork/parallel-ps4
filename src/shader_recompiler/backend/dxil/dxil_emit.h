@@ -48,6 +48,9 @@ typedef struct dxil_emit_result {
      * the two; DXIL_EMIT_NO_ATTRIBUTE when it was not that */
     uint32_t refused_attribute;
     int refused_attribute_output;
+    /* A vertex shader reads the vertex's number only to store its position: the program does
+     * not */
+    int vertex_number_added;
 } dxil_emit_result_t;
 
 #define DXIL_EMIT_NO_ATTRIBUTE 0xffffffffu

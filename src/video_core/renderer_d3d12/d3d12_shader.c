@@ -76,13 +76,14 @@ d3d12_shader_t* d3d12_shader_create(const void* container, size_t size,
     shader->kind = (uint32_t)said->kind;
     shader->depth_output = said->depth_output != 0;
     shader->sample_frequency = said->sample_frequency != 0;
+    shader->vertex_number_added = result->vertex_number_added != 0;
     return shader;
 }
 
 /* Packed: eight words, then the arrays one after the other, then the container.
  *
  *   magic, the container's size, resources, inputs, outputs, kind,
- *   bit 0 depth_output and bit 1 sample_frequency, 0 */
+ *   bits 0 depth_output, 1 sample_frequency and 2 vertex_number_added, 0 */
 #define D3D12_SHADER_PACK_MAGIC 0x53323144u /* "D12S" */
 #define D3D12_SHADER_PACK_HEAD 32u
 
@@ -93,7 +94,8 @@ static void d3d12_shader_pack_head(const d3d12_shader_t* shader, uint32_t words[
     words[3] = shader->input_count;
     words[4] = shader->output_count;
     words[5] = shader->kind;
-    words[6] = (shader->depth_output ? 1u : 0u) | (shader->sample_frequency ? 2u : 0u);
+    words[6] = (shader->depth_output ? 1u : 0u) | (shader->sample_frequency ? 2u : 0u) |
+               (shader->vertex_number_added ? 4u : 0u);
     words[7] = 0;
 }
 
@@ -190,6 +192,7 @@ d3d12_shader_t* d3d12_shader_unpack(const void* packed, size_t size) {
     shader->kind = words[5];
     shader->depth_output = (uint8_t)(words[6] & 1u);
     shader->sample_frequency = (uint8_t)((words[6] >> 1) & 1u);
+    shader->vertex_number_added = (uint8_t)((words[6] >> 2) & 1u);
     return shader;
 }
 

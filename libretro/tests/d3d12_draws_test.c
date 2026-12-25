@@ -21,6 +21,7 @@
  * It needs a Direct3D 12 that takes DXIL: Windows', or vkd3d-proton (the wine rig). The
  * distribution's vkd3d takes none, and there the test says so and passes. */
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3146,6 +3147,182 @@ static void draw_smaller(d3d12_shader_t* const* vertex, const d3d12_shader_t* pi
     smaller_shaders[2] = drawing;
 }
 
+/* --- Motion vectors --- */
+
+static float float_of_half(uint16_t half) {
+    const int exponent = half >> 10 & 31;
+    const float mantissa = (float)(half & 1023u) / 1024.0f;
+    float value = exponent ? 1.0f + mantissa : mantissa * 2.0f;
+    int i;
+    for (i = exponent; i < 15; i++) {
+        value *= 0.5f;
+    }
+    for (i = 15; i < exponent; i++) {
+        value *= 2.0f;
+    }
+    return half & 0x8000u ? -value : value;
+}
+
+static d3d12_shader_t* moving_shader;
+
+/* One of the frame's three draws into the depth target the motion is of */
+static void draw_moving(const d3d12_shader_t* const* shaders, const d3d12_shader_t* pixel,
+                        unsigned which, const char* what) {
+    static const uint16_t strip[4] = {5, 6, 7, 8};
+    static const uint32_t fan[4] = {0, 1, 3, 2};
+    static d3d12_draw_buffer_t buffers[4];
+    const uint64_t depth = DEPTH_ADDRESS + 0x9000000u;
+    d3d12_draw_t draw;
+    vertex_constants[1] = which == 0 ? 0.5f : 0.25f;
+    describe(&draw, shaders[0], pixel, COLOUR_ADDRESS + 0xa000000u);
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = 2u | 4u | 3u << 4; /* tested, written, no farther */
+    draw.depth.address = depth;
+    draw.depth.meta_address = depth + 1u; /* it starts cleared to: */
+    draw.depth_clear_value = 1.0f;
+    draw.depth.width = draw.depth.height = TARGET_SIZE;
+    draw.vertex_offset = 8000u + which * 100u;
+    if (which == 0) {
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_FAN;
+        draw.indices = fan;
+        draw.index_size = 4;
+        draw.instance_count = 2;
+    } else if (which == 2) {
+        draw.indices = strip;
+        draw.index_size = 2;
+    }
+    if (d3d12_draws_motion_depth(&draws) == depth) {
+        /* As the shader front does it: the variant that stores its positions */
+        memcpy(buffers, vertex_buffers, sizeof(vertex_buffers));
+        memset(&buffers[3], 0, sizeof(buffers[3]));
+        buffers[3].is_positions = 1;
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].shader = shaders[1];
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffers = buffers;
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 4;
+        draw.key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = (uint64_t)(size_t)shaders[1];
+        draw.stores_positions = 1;
+    }
+    draw_it(&draw, what);
+}
+
+/* Frames of three draws: two pictures of one that stands still, a quarter each, behind one that
+ * goes to and fro across and one that goes up and down */
+static void draw_motion(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                        ID3D12Resource* readback) {
+    const uint64_t depth = DEPTH_ADDRESS + 0x9000000u;
+    const uint32_t view = d3d12_descriptor_pool_take(&draws.colour_views);
+    const d3d12_shader_t* shaders[2];
+    d3d12_image_view_desc_t view_desc;
+    d3d12_image_desc_t desc;
+    d3d12_image_t image;
+    uint32_t frame;
+    uint32_t known = 0;
+    build_vertex_program(0, DXIL_IR_POSITION_STORED);
+    program.position_run = 3;
+    moving_shader = translate();
+    shaders[0] = vertex[0];
+    shaders[1] = moving_shader;
+    check(moving_shader && moving_shader->vertex_number_added,
+          "a shader that stores its positions, and has no number of the game's");
+    check(d3d12_draws_motion(&draws, 1), "motion vectors can be made");
+    if (failures) {
+        return;
+    }
+    memset(&image, 0, sizeof(image));
+    memset(&view_desc, 0, sizeof(view_desc));
+    view_desc.view_kind = D3D12_IMAGE_VIEW_2D;
+    view_desc.mip_count = 1;
+    view_desc.layer_count = 1;
+    for (frame = 0; frame < 16; frame++) {
+        /* The last eight are drawn half as large */
+        const uint32_t size = frame < 8 ? TARGET_SIZE : TARGET_SIZE / 2u;
+        const float scale = (float)size / TARGET_SIZE;
+        const int odd = (int)(frame & 1u);
+        d3d12_drawn_target_t* target;
+        const uint8_t* pixels;
+        uint32_t row_pitch = 0;
+        uint32_t wrong = 0;
+        uint32_t x;
+        uint32_t y;
+        unsigned i;
+        int is_known;
+        if (frame == 0 || frame == 8) {
+            if (image.resource) {
+                d3d12_image_destroy(&image);
+            }
+            d3d12_draws_render_size(&draws, size, TARGET_SIZE, TARGET_SIZE);
+            memset(&desc, 0, sizeof(desc));
+            desc.format = D3D12_MOTION_FORMAT;
+            desc.dimensions = 2;
+            desc.sample_count = 1;
+            desc.mip_count = 1;
+            desc.usage = D3D12_IMAGE_TARGET;
+            desc.depth_or_layers = 1;
+            desc.width = desc.height = size;
+            check(d3d12_image_create(&image, &draws.device, &desc), "an image for them");
+            d3d12_image_view_target(&image, &draws.device, &view_desc,
+                                    d3d12_descriptor_pool_handle(&draws.colour_views, view));
+        }
+        put_quarter(8000, 0, 1.0f);
+        put_quarter(8100, 0, 2.0f);
+        put_quarter(8205, 2, 3.0f);
+        for (i = 0; odd && i < 4; i++) {
+            vertex_memory[8100 + i].position[0] += 0.25f; /* two pixels to the right */
+            vertex_memory[8205 + i].position[1] += 0.25f; /* and two up */
+        }
+        /* The game clears its depth as it does: by what describes its tiles */
+        d3d12_draws_written(&draws, depth + 1u);
+        for (i = 0; i < 3; i++) {
+            draw_moving(shaders, pixel, i, "a draw whose motion is made");
+        }
+        d3d12_pipeline_maker_finish(&draws.maker);
+        target = d3d12_draws_motion_pick(&draws, TARGET_SIZE, TARGET_SIZE);
+        is_known = target &&
+                   d3d12_draws_motion_make(&draws, target, &image,
+                                           d3d12_descriptor_pool_handle(&draws.colour_views, view));
+        known += is_known ? 1u : 0u;
+        check(is_known == (frame >= 3) || frame == 1 || frame == 2, "when motion is known");
+        pixels = is_known ? look(&image, readback, &row_pitch) : NULL;
+        for (y = 0; pixels && y < size; y++) {
+            for (x = 0; x < size; x++) {
+                const uint32_t at_x = (2u * x + 1u) * TARGET_SIZE / (2u * size);
+                const uint32_t at_y = (2u * y + 1u) * TARGET_SIZE / (2u * size);
+                const uint32_t from = odd ? 2u : 0u;
+                float wanted[2] = {0.0f, 0.0f};
+                uint16_t halves[2];
+                if (at_x >= from && at_x < from + 4u) {
+                    wanted[0] = (odd ? -2.0f : 2.0f) * scale;
+                } else if (at_x >= 8u && at_x < 12u && at_y < TARGET_SIZE - from) {
+                    wanted[1] = (odd ? 2.0f : -2.0f) * scale;
+                }
+                memcpy(halves, pixels + (size_t)y * row_pitch + (size_t)x * 4u, sizeof(halves));
+                if (fabs(float_of_half(halves[0]) - wanted[0]) > 0.01 ||
+                    fabs(float_of_half(halves[1]) - wanted[1]) > 0.01) {
+                    if (!wrong++) {
+                        printf("d3d12_draws_test: frame %u: pixel %u,%u moved %g %g, not %g %g\n",
+                               frame, x, y, float_of_half(halves[0]), float_of_half(halves[1]),
+                               wanted[0], wanted[1]);
+                    }
+                }
+            }
+        }
+        check(wrong == 0, "the way back to where each pixel was");
+        if (pixels) {
+            ID3D12Resource_Unmap(readback, 0, NULL);
+        }
+        d3d12_draws_submit(&draws);
+        d3d12_draws_frame(&draws);
+    }
+    check(known >= 12, "motion is known in the frames after the first few");
+    d3d12_draws_motion(&draws, 0);
+    check(d3d12_draws_motion_depth(&draws) == 0, "and none are made any more");
+    d3d12_draws_render_size(&draws, 0, TARGET_SIZE, TARGET_SIZE);
+    d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
+    d3d12_image_destroy(&image);
+    vertex_constants[1] = 0.0f;
+}
+
 int main(void) {
     d3d12_device_t device;
     d3d12_shader_t* vertex[4];
@@ -3247,6 +3424,7 @@ int main(void) {
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);
         draw_smaller(vertex, pixel, readback);
+        draw_motion(vertex, pixel, readback);
 #ifdef SHADPS4_LIBRETRO_TESTS_D3D12_STRICT_H
         draw_strictly(vertex, pixel, adding, writing, readback);
 #endif
@@ -3267,6 +3445,7 @@ int main(void) {
     for (i = 0; i < 3; i++) {
         d3d12_shader_free(smaller_shaders[i]);
     }
+    d3d12_shader_free(moving_shader);
     d3d12_shader_free(vertex[0]);
     d3d12_shader_free(vertex[1]);
     d3d12_shader_free(vertex[2]);

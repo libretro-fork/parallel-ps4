@@ -29,6 +29,7 @@
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
 #include "video_core/renderer_d3d12/d3d12_landing.h"
+#include "video_core/renderer_d3d12/d3d12_motion.h"
 #include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
@@ -53,6 +54,9 @@ typedef struct d3d12_draw_buffer {
     /* It says how much smaller the frame is drawn (dxil_ir_program_t's scale_buffer): filled in
      * here too */
     uint32_t is_scale;
+    /* It is what a vertex shader stores its positions with, for the motion vectors
+     * (dxil_ir_program_t's position_run), both of its registers: filled in here */
+    uint32_t is_positions;
 } d3d12_draw_buffer_t;
 
 /* A texture a stage samples, as its descriptor has it. What was drawn into at its address is
@@ -165,6 +169,11 @@ typedef struct d3d12_draw {
     uint32_t arguments_stride;
     uint32_t arguments_count;
     uint64_t count_address;
+    /* Its vertex shader is one that stores its positions. Said by who describes it; such a draw
+     * does not wait for its pipeline, and one D3D12_DRAW_PIPELINE_WAITED is returned for is to be
+     * described again with @without_positions, which who asks for it sets. */
+    uint32_t stores_positions;
+    uint32_t without_positions;
     uint32_t pass; /* D3D12_DRAW_PASS_* */
     uint32_t pass_sample;
     uint32_t pass_stencil;
@@ -288,6 +297,8 @@ typedef struct d3d12_draws {
     uint32_t frame_height;
     uint32_t smaller_images; /* of the stage being bound, a bit each by their place */
     int is_pass_smaller;     /* a target of the draw's is */
+    d3d12_motion_t motion;   /* for the frontend's temporal upscaler */
+    d3d12_motion_draw_t* motion_draw; /* what the draw being made is noted as; NULL: it is not */
     /* The game's memory read: @size bytes from @address, those not there as nought. NULL (as
      * it is made): memcpy. */
     void (*copy)(void* to, uint64_t address, uint64_t size);
@@ -344,6 +355,24 @@ void d3d12_draws_destroy(d3d12_draws_t* draws);
  * go. Between frames. */
 void d3d12_draws_render_size(d3d12_draws_t* draws, uint32_t render_width, uint32_t frame_width,
                              uint32_t frame_height);
+
+/* Frames begin to be made for the frontend's temporal upscaler, or are no longer. Between frames.
+ * Returns whether motion vectors are made for them. */
+int d3d12_draws_motion(d3d12_draws_t* draws, int on);
+/* The address of the depth target whose draws are to store their positions (stores_positions); 0
+ * for none */
+uint64_t d3d12_draws_motion_depth(const d3d12_draws_t* draws);
+/* The frame is done, its picture @width by @height to the game: its depth target, NULL for none.
+ * Before d3d12_draws_frame. */
+d3d12_drawn_target_t* d3d12_draws_motion_pick(d3d12_draws_t* draws, uint32_t width,
+                                              uint32_t height);
+/* Records the frame's motion vectors into @image, of D3D12_MOTION_FORMAT and as large as
+ * @depth's (which is that target) and with @view of it as a target: in its pixels, right and
+ * down, the way back to where each was the frame before; nought where that is not known. The
+ * image is left as a target. Returns whether any of it is known: not in the first frame, nor when
+ * the frame's depth target is another than the one before's. */
+int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d3d12_image_t* image,
+                            D3D12_CPU_DESCRIPTOR_HANDLE view);
 
 /* A draw. @draw's key is completed in place. Returns what became of it (D3D12_DRAWN, or a
  * D3D12_DRAW_*). What it points at is read before this returns, but for the shaders, which

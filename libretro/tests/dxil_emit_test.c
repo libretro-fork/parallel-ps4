@@ -1507,6 +1507,13 @@ int main(int argc, char** argv) {
     translate(dir, "rasterizer_vs.dxil", 0, 16);
     build_rasterizer(1);
     translate(dir, "rasterizer_gs.dxil", 0, 16);
+    /* The position changed every way, and stored for the motion vectors */
+    build_rasterizer(0);
+    program.position_changes = DXIL_IR_POSITION_DEPTH_FROM_MINUS_W | DXIL_IR_POSITION_WINDOW |
+                               DXIL_IR_POSITION_TURN_Y | DXIL_IR_POSITION_STORED;
+    program.position_buffer = 3;
+    program.position_run = 5;
+    translate(dir, "stored_vs.dxil", 0, 16);
     build_hull(0, 0);
     check_hull_split(0);
     translate(dir, "first_hs.dxil", 0, 17);

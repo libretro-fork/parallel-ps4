@@ -22,7 +22,12 @@ RETRO_BEGIN_DECLS
  * d3d12_passes_colour and d3d12_passes_plane find the one for what is read and written. */
 #define D3D12_PASS_COLOUR 2u
 #define D3D12_PASS_PLANE 5u
-#define D3D12_PASS_SHADERS 11u
+/* The motion pass (d3d12_motion.h): a draw's triangles from where its vertices were stored, and
+ * the way back from each pixel to where it was. Buffers: 0 the draw's four words, 1 its run and
+ * 2 the run of the frame before's. */
+#define D3D12_PASS_MOTION_VERTEX 11u
+#define D3D12_PASS_MOTION 12u
+#define D3D12_PASS_SHADERS 13u
 
 typedef struct d3d12_passes {
     d3d12_shader_t* shaders[D3D12_PASS_SHADERS];

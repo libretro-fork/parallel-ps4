@@ -142,6 +142,7 @@ typedef struct emit_context {
     /* The buffers read, by the number the program has them under: each one's handle, made
      * in the function's first block */
     dxil_value_t buffers[EMIT_BUFFERS];
+    dxil_value_t position_run; /* where a vertex shader stores its position, or DXIL_NONE */
     /* And the images and samplers it samples with */
     dxil_value_t images[EMIT_IMAGES];
     dxil_value_t samplers[EMIT_SAMPLERS];
@@ -1176,6 +1177,31 @@ static void emit_position_fill(emit_context_t* ctx) {
     }
 }
 
+/* The position as the rasterizer has it into its place in the draw's run (dxil_ir.h's
+ * position_run). A vertex past the count goes to the spare place. */
+static void emit_position_stored(emit_context_t* ctx) {
+    dxil_module_t* const m = ctx->module;
+    const dxil_type_t i32 = ctx->ops.type_i32;
+    const dxil_value_t words = dxil_shader_raw_buffer_load(
+        m, &ctx->ops, DXIL_SIGNATURE_UINT32, ctx->buffers[ctx->program->position_run],
+        dxil_const_int(m, i32, 0), 3u);
+    const dxil_value_t count = dxil_inst_extract(m, words, 1);
+    dxil_value_t vertex = dxil_shader_load_input(
+        m, &ctx->ops, DXIL_SIGNATURE_UINT32, ctx->input_of[DXIL_IR_ATTRIBUTE_VERTEX_ID], 0, 0);
+    dxil_value_t place = dxil_shader_load_input(
+        m, &ctx->ops, DXIL_SIGNATURE_UINT32, ctx->input_of[DXIL_IR_ATTRIBUTE_INSTANCE_ID], 0, 0);
+    dxil_value_t is_inside;
+    vertex = dxil_inst_binop(m, DXIL_SUB, vertex, dxil_inst_extract(m, words, 0));
+    is_inside = dxil_inst_compare(m, DXIL_ICMP_ULT, vertex, count);
+    place = dxil_inst_binop(m, DXIL_MUL, place, count);
+    place = dxil_inst_binop(m, DXIL_ADD, place, vertex);
+    place = dxil_inst_binop(m, DXIL_ADD, place, dxil_const_int(m, i32, 1));
+    place = dxil_inst_select(m, is_inside, place, dxil_const_int(m, i32, 0));
+    place = dxil_inst_binop(m, DXIL_SHL, place, dxil_const_int(m, i32, 4));
+    dxil_shader_raw_buffer_store(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32, ctx->position_run, place,
+                                 ctx->position, 0xfu);
+}
+
 /* The position written as the rasterizer is to have it, once the program has set the whole of
  * it: each change takes more than one of its components, and an output cannot be read back */
 static int emit_position_changed(emit_context_t* ctx) {
@@ -1214,6 +1240,9 @@ static int emit_position_changed(emit_context_t* ctx) {
         dxil_shader_store_output(m, &ctx->ops, DXIL_SIGNATURE_FLOAT32,
                                  ctx->output_of[DXIL_IR_ATTRIBUTE_POSITION0], 0, component,
                                  position[component]);
+    }
+    if (changes & DXIL_IR_POSITION_STORED) {
+        emit_position_stored(ctx);
     }
     ctx->position_set = 0;
     return dxil_module_ok(m);
@@ -1636,6 +1665,14 @@ static int emit_signatures(emit_context_t* ctx) {
         }
         buffers_read |= 1u << program->position_buffer;
     }
+    result->vertex_number_added = 0;
+    ctx->position_run = DXIL_NONE;
+    if (program->position_changes & DXIL_IR_POSITION_STORED) {
+        if (program->stage != DXIL_SHADER_VERTEX || program->position_run >= EMIT_BUFFERS) {
+            return emit_refuse(ctx, program->inst_count);
+        }
+        buffers_read |= 1u << program->position_run;
+    }
     if (program->scale_buffer != 0) {
         if (program->scale_buffer > EMIT_BUFFERS) {
             return emit_refuse(ctx, program->inst_count);
@@ -1928,6 +1965,19 @@ static int emit_signatures(emit_context_t* ctx) {
             ctx->buffers[i] = DXIL_NONE;
         }
     }
+    if (program->position_changes & DXIL_IR_POSITION_STORED) {
+        dxil_resource_binding_t* const resource = &result->resources[resources];
+        memset(resource, 0, sizeof(*resource));
+        resource->type = DXIL_RESOURCE_UAV_RAW;
+        resource->lower = program->position_run;
+        resource->upper = program->position_run;
+        resource->kind = DXIL_RESOURCE_KIND_RAW_BUFFER;
+        ctx->position_run = resources++;
+        /* Both numbers are the draw's own there */
+        result->vertex_number_added = ctx->input_used[DXIL_IR_ATTRIBUTE_VERTEX_ID] == 0;
+        ctx->input_used[DXIL_IR_ATTRIBUTE_VERTEX_ID] |= 1u;
+        ctx->input_used[DXIL_IR_ATTRIBUTE_INSTANCE_ID] |= 1u;
+    }
     /* An image is a texture in the register of its place, in a space of the images' own */
     for (i = 0; i < EMIT_IMAGES; i++) {
         if (images_read & (1u << i)) {
@@ -2201,6 +2251,9 @@ static void emit_handles(emit_context_t* ctx) {
         if (ctx->buffers[i] != DXIL_NONE) {
             ctx->buffers[i] = emit_handle(ctx, ctx->buffers[i]);
         }
+    }
+    if (ctx->position_run != DXIL_NONE) {
+        ctx->position_run = emit_handle(ctx, ctx->position_run);
     }
     for (i = 0; i < EMIT_IMAGES; i++) {
         if (ctx->images[i] != DXIL_NONE) {

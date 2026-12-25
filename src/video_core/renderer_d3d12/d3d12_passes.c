@@ -9,8 +9,8 @@
 #include "shader_recompiler/backend/dxil/dxil_ir.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
 
-#define D3D12_PASSES_INSTS 24u
-#define D3D12_PASSES_ARGS 64u
+#define D3D12_PASSES_INSTS 64u
+#define D3D12_PASSES_ARGS 160u
 #define D3D12_PASSES_CONTAINER 16384u
 
 /* A program of one block being written */
@@ -173,6 +173,120 @@ static void d3d12_passes_sample(d3d12_passes_program_t* p, unsigned from, unsign
     }
 }
 
+/* An instruction of three operands, the first a condition */
+static uint32_t d3d12_passes_select(d3d12_passes_program_t* p, unsigned opcode, uint32_t type,
+                                    uint32_t condition, uint32_t value, uint32_t otherwise) {
+    const uint32_t inst = d3d12_passes_inst(p, opcode, type);
+    d3d12_passes_use(p, condition);
+    d3d12_passes_use(p, value);
+    d3d12_passes_arg(p, type, otherwise);
+    return inst;
+}
+
+/* A word of buffer 0, as a float or a whole number (@type) */
+static uint32_t d3d12_passes_word(d3d12_passes_program_t* p, uint32_t type, uint32_t number) {
+    const uint32_t inst = d3d12_passes_inst(
+        p, type == DXIL_IR_TYPE_F32 ? DXIL_IR_OP_LoadBufferF32 : DXIL_IR_OP_LoadBufferU32, type);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 0);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, number);
+    return inst;
+}
+
+/* The vertex from where the game's own shader stored it (dxil_ir_program_t's position_run), to
+ * the bit. Buffer 0: the lowest vertex number, how many from it on, and half the viewport, its
+ * height negative as y runs up. One past the count was not stored: it goes far beyond the far
+ * plane, where nothing is drawn. */
+static void d3d12_passes_motion_vertex(d3d12_passes_program_t* p) {
+    const uint32_t lowest = d3d12_passes_word(p, DXIL_IR_TYPE_U32, 0);
+    const uint32_t count = d3d12_passes_word(p, DXIL_IR_TYPE_U32, 1);
+    uint32_t numbers[2];
+    uint32_t runs[2];
+    uint32_t is_inside;
+    uint32_t place;
+    uint32_t i;
+    uint32_t n;
+    p->program.stage = DXIL_SHADER_VERTEX;
+    for (i = 0; i < 2; i++) {
+        numbers[i] = d3d12_passes_inst(p, DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32);
+        d3d12_passes_arg(p, DXIL_IR_TYPE_ATTRIBUTE,
+                         i ? DXIL_IR_ATTRIBUTE_INSTANCE_ID : DXIL_IR_ATTRIBUTE_VERTEX_ID);
+        d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 0);
+    }
+    numbers[0] = d3d12_passes_op(p, DXIL_IR_OP_ISub32, DXIL_IR_TYPE_U32, numbers[0],
+                                 DXIL_IR_TYPE_OPAQUE, lowest);
+    is_inside = d3d12_passes_op(p, DXIL_IR_OP_ULessThan32, DXIL_IR_TYPE_U1, numbers[0],
+                                DXIL_IR_TYPE_OPAQUE, count);
+    place = d3d12_passes_op(p, DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, numbers[1], DXIL_IR_TYPE_OPAQUE,
+                            count);
+    place = d3d12_passes_op(p, DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, place, DXIL_IR_TYPE_OPAQUE,
+                            numbers[0]);
+    place = d3d12_passes_op(p, DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, place, DXIL_IR_TYPE_U32, 1);
+    place = d3d12_passes_select(p, DXIL_IR_OP_SelectU32, DXIL_IR_TYPE_U32, is_inside, place, 0);
+    place = d3d12_passes_op(p, DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, place, DXIL_IR_TYPE_U32, 4);
+    for (n = 0; n < 2; n++) {
+        runs[n] = d3d12_passes_inst(p, DXIL_IR_OP_LoadBufferF32x4, DXIL_IR_TYPE_F32X4);
+        d3d12_passes_arg(p, DXIL_IR_TYPE_U32, n + 1u);
+        d3d12_passes_use(p, place);
+    }
+    for (n = 0; n < 2; n++) {
+        const uint32_t half = d3d12_passes_word(p, DXIL_IR_TYPE_F32, 2u + n);
+        for (i = 0; i < 4; i++) {
+            const uint32_t part = d3d12_passes_op(p, DXIL_IR_OP_CompositeExtractF32x4,
+                                                  DXIL_IR_TYPE_F32, runs[n], DXIL_IR_TYPE_U32, i);
+            if (i != 2) {
+                d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_PARAM0 + n, i == 3 ? 2u : i,
+                                 DXIL_IR_TYPE_OPAQUE, part);
+            }
+            if (n == 0) {
+                d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_POSITION0, i, DXIL_IR_TYPE_OPAQUE,
+                                 i != 2 ? part
+                                        : d3d12_passes_select(p, DXIL_IR_OP_SelectF32,
+                                                              DXIL_IR_TYPE_F32, is_inside, part,
+                                                              0x7149f2cau)); /* 1e30 */
+            }
+        }
+        d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_PARAM0 + n, 3, DXIL_IR_TYPE_OPAQUE, half);
+    }
+}
+
+/* The way back from where the surface is to where it was the frame before, in pixels, right and
+ * down: nought for what was behind the eye then, and for more than a screen, which is a cut */
+static void d3d12_passes_motion(d3d12_passes_program_t* p) {
+    uint32_t parts[2][4];
+    uint32_t moved[2];
+    uint32_t is_known;
+    uint32_t i;
+    p->program.stage = DXIL_SHADER_PIXEL;
+    for (i = 0; i < 8; i++) {
+        parts[i / 4u][i % 4u] = d3d12_passes_get(p, DXIL_IR_ATTRIBUTE_PARAM0 + i / 4u, i % 4u);
+    }
+    is_known = d3d12_passes_op(p, DXIL_IR_OP_FPOrdGreaterThan32, DXIL_IR_TYPE_U1, parts[1][2],
+                               DXIL_IR_TYPE_F32, 0);
+    for (i = 0; i < 2; i++) {
+        const uint32_t now = d3d12_passes_op(p, DXIL_IR_OP_FPDiv32, DXIL_IR_TYPE_F32, parts[0][i],
+                                             DXIL_IR_TYPE_OPAQUE, parts[0][2]);
+        const uint32_t before = d3d12_passes_op(p, DXIL_IR_OP_FPDiv32, DXIL_IR_TYPE_F32,
+                                                parts[1][i], DXIL_IR_TYPE_OPAQUE, parts[1][2]);
+        uint32_t is_near;
+        /* In halves of the viewport: 2 is the whole screen */
+        moved[i] = d3d12_passes_op(p, DXIL_IR_OP_FPSub32, DXIL_IR_TYPE_F32, before,
+                                   DXIL_IR_TYPE_OPAQUE, now);
+        is_near = d3d12_passes_op(p, DXIL_IR_OP_FPAbs32, DXIL_IR_TYPE_F32, moved[i],
+                                  DXIL_IR_TYPE_VOID, 0);
+        is_near = d3d12_passes_op(p, DXIL_IR_OP_FPOrdLessThan32, DXIL_IR_TYPE_U1, is_near,
+                                  DXIL_IR_TYPE_F32, 0x40000000u);
+        is_known = d3d12_passes_op(p, DXIL_IR_OP_LogicalAnd, DXIL_IR_TYPE_U1, is_known,
+                                   DXIL_IR_TYPE_OPAQUE, is_near);
+        moved[i] = d3d12_passes_op(p, DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, moved[i],
+                                   DXIL_IR_TYPE_OPAQUE, parts[i][3]);
+    }
+    for (i = 0; i < 2; i++) {
+        d3d12_passes_set(
+            p, DXIL_IR_ATTRIBUTE_RENDER_TARGET0, i, DXIL_IR_TYPE_OPAQUE,
+            d3d12_passes_select(p, DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, is_known, moved[i], 0));
+    }
+}
+
 /* Shaders read and write whole numbers, or floats: a component's place among the three */
 static uint32_t d3d12_passes_component(unsigned component) {
     return component == DXIL_SIGNATURE_UINT32 ? 1u : component == DXIL_SIGNATURE_SINT32 ? 2u : 0u;
@@ -211,6 +325,10 @@ static void d3d12_passes_write(d3d12_passes_program_t* p, uint32_t number) {
     } else if (number < D3D12_PASS_PLANE) {
         const unsigned component = components[number - D3D12_PASS_COLOUR];
         d3d12_passes_sample(p, component, component, 0);
+    } else if (number == D3D12_PASS_MOTION_VERTEX) {
+        d3d12_passes_motion_vertex(p);
+    } else if (number == D3D12_PASS_MOTION) {
+        d3d12_passes_motion(p);
     } else {
         const uint32_t which = number - D3D12_PASS_PLANE;
         d3d12_passes_sample(p, which >= 3u ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32,

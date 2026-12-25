@@ -41,6 +41,8 @@ typedef struct d3d12_pipeline_cache_entry {
     uint8_t refusals; /* of the draws made with it that had a batch of their own, those the
                        * device refused */
     d3d12_pipeline_t pipeline;
+    /* The motion pass's for its draws (d3d12_motion.h), once there was one to be made */
+    struct d3d12_pipeline_cache_entry* motion_entry;
 } d3d12_pipeline_cache_entry_t;
 
 #define D3D12_PIPELINE_CACHE_BLOCK 256u

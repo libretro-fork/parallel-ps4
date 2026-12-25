@@ -236,6 +236,16 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
 
         flat->position_changes =
             flat_position(vs->emulate_depth_negative_one_to_one, vs->clip_disable, vs->turn_y);
+        if (vs->store_positions && info->sw_stage == GCN_STAGE_VERTEX) {
+            /* Behind the two below, whether they are there or not. Without a register left for it
+             * nothing is stored. */
+            const uint32_t number = info->buffer_count + (vs->clip_disable ? 1u : 0u) + 1u;
+
+            if (number < DXIL_EMIT_BUFFERS_MAX) {
+                flat->position_changes |= DXIL_IR_POSITION_STORED;
+                flat->position_run = number;
+            }
+        }
         break;
     }
     case GCN_HARDWARE_PIXEL:

@@ -20,7 +20,8 @@ typedef struct dxil_ir_file_header {
     uint32_t group_size[3];
     uint32_t user_data_buffer;
     uint32_t geometry[4]; /* input, output, the most vertices, instances */
-    /* What is done to a vertex shader's position, and from bit 8 the buffer it is done with;
+    /* What is done to a vertex shader's position, from bit 8 the buffer it is done with, and
+     * from bit 16 those it is stored with;
      * the bytes a compute shader's group shares; what a pixel shader's targets hold, and from
      * bit 16 its ways */
     uint32_t stage_own;
@@ -91,7 +92,8 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->stage_own = program->stage == DXIL_SHADER_COMPUTE ? program->shared_memory_size
                         : program->stage == DXIL_SHADER_PIXEL
                             ? program->target_types | program->pixel_ways << 16
-                            : program->position_changes | program->position_buffer << 8;
+                            : program->position_changes | program->position_buffer << 8 |
+                                  program->position_run << 16;
     header->parameters[0] = program->absent_parameters;
     header->parameters[1] = program->extra_parameters;
     header->tess[0] = program->absent_patches;
@@ -178,6 +180,7 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->shared_memory_size = 0;
     program->position_changes = 0;
     program->position_buffer = 0;
+    program->position_run = 0;
     program->target_types = 0;
     program->pixel_ways = 0;
     program->absent_parameters = header.parameters[0];
@@ -199,7 +202,8 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
         program->pixel_ways = header.stage_own >> 16;
     } else {
         program->position_changes = header.stage_own & 0xffu;
-        program->position_buffer = header.stage_own >> 8;
+        program->position_buffer = header.stage_own >> 8 & 0xffu;
+        program->position_run = header.stage_own >> 16;
     }
     program->nodes = (const dxil_ir_node_t*)(const void*)at;
     program->node_count = header.node_count;

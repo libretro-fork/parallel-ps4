@@ -52,6 +52,7 @@ renderer="$R/d3d12_image.c $R/d3d12_stream_buffer.c $R/d3d12_descriptors.c $R/d3
     $R/d3d12_pipeline_maker.c $R/d3d12_draws.c $R/d3d12_buffers.c $R/d3d12_textures.c $R/d3d12_untile.c $R/d3d12_landing.c $R/d3d12_kept.c $R/d3d12_passes.c $R/d3d12_still.c
     src/video_core/amdgpu/detile.c src/video_core/buffer_cache/hot_windows.c src/common/mpsc_ring.c
     $R/d3d12_guids.c src/video_core/amdgpu/viewports.c src/video_core/amdgpu/index_range.c
+    $R/d3d12_motion.c src/video_core/amdgpu/draw_match.c src/video_core/amdgpu/depth_pick.c
     src/common/stop_thread.c $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c
     src/common/u64_map.c $L/encodings/encoding_xxh3.c $L/features/features_cpu.c $L/time/rtime.c"
 translator="$D/dxil_emit.c $D/dxil_hull.c $D/dxil_ir_file.c $D/dxil_host.c $D/dxil_rect.c $D/dxil_shader.c $D/dxil_parts.c
