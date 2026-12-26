@@ -165,7 +165,6 @@ void FaultManager::ProcessFaultBuffer() {
 
     scheduler.DeferOperation([this, mapped, offset, area = current_area] {
         download_buffer.Invalidate(offset, PageFaultAreaSize);
-        address_set_clear(&fault_pages);
         const u64* fault_buf = reinterpret_cast<const u64*>(mapped);
         // The shader counts those too that there was no room for: they are missed again
         const u64 fault_count = Common::Min<u64>(static_cast<u32>(fault_buf[0]), MaxPageFaults - 1);
@@ -173,17 +172,27 @@ void FaultManager::ProcessFaultBuffer() {
             (void)address_set_add(&fault_pages, fault_buf[i], fault_buf[i] + sparse_pagesize);
             LOG_INFO(Render_Vulkan, "Accessed non-GPU cached memory at 0x%" PRIx64, fault_buf[i]);
         }
-        for (size_t i = 0; i < fault_pages.stretch_count; ++i) {
-            const address_stretch_t& missed = fault_pages.stretches[i];
-            ASSERT_MSG(missed.end - missed.begin <= UINT32_MAX, "Buffer size is too large");
-            u64 in_buffer = 0;
-            (void)buffer_cache.ObtainBuffer(missed.begin, missed.end - missed.begin, &in_buffer);
-        }
         fault_areas[area] = 0;
     });
 
     fault_areas[current_area++] = scheduler.CurrentTick();
     current_area %= MaxPendingFaults;
+}
+
+void FaultManager::ObtainMissed() {
+    // One at a time off the end of the list: obtaining a buffer can submit, and what has come back
+    // from the GPU by then adds to it
+    while (fault_pages.stretch_count != 0) {
+        const address_stretch_t missed = fault_pages.stretches[fault_pages.stretch_count - 1];
+        const u64 begin = Common::Max<u64>(
+            missed.begin, missed.end - Common::Min<u64>(missed.end - missed.begin, 1_GB));
+        const bool done = address_set_remove(&fault_pages, begin, missed.end);
+        ASSERT_MSG(done, "Out of memory for the pages that were missed");
+        u64 in_buffer = 0;
+        // In the arena, however small: elsewhere the shader would miss it again
+        (void)buffer_cache.ObtainBuffer(begin, static_cast<u32>(missed.end - begin), &in_buffer,
+                                        ObtainBufferFlags::IgnoreStreamBuffer);
+    }
 }
 
 } // namespace VideoCore

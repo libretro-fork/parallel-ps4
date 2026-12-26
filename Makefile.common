@@ -281,7 +281,7 @@ CORE_SOURCES_C += src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_
 	src/video_core/amdgpu/data_format.c src/video_core/amdgpu/targets.c \
 	src/video_core/renderer_vulkan/liverpool_vk.c \
 	src/video_core/texture_cache/host_compatibility.c
-CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c written_pages.c address_set.c arena_table.c)
+CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c written_pages.c address_set.c arena_table.c arena_blocks.c copy_list.c landings.c uploads.c)
 CORE_SOURCES_C += src/video_core/texture_cache/evictions.c
 CORE_SOURCES_C += src/video_core/texture_cache/info_memo.c src/video_core/texture_cache/image_shape.c src/video_core/texture_cache/view_shape.c src/video_core/texture_cache/image_states.c src/video_core/texture_cache/image_ask.c src/video_core/texture_cache/image_copies.c src/video_core/texture_cache/image_budget.c src/video_core/texture_cache/image_places.c src/video_core/texture_cache/image_asked.c \
 	src/video_core/amdgpu/reg_blocks.c \

@@ -51,6 +51,9 @@ void buffer_uses_add(buffer_uses_t* uses, uint64_t space, uint64_t begin, uint64
 int buffer_uses_has(const buffer_uses_t* uses, uint64_t space, uint64_t begin, uint64_t size,
                     int is_write);
 
+/* Whether anything was written: what a use that can be anywhere has to wait for */
+int buffer_uses_any_written(const buffer_uses_t* uses);
+
 RETRO_END_DECLS
 
 #endif

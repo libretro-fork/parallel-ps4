@@ -27,10 +27,15 @@ public:
 
     void ProcessFaultBuffer();
 
+    /// Has the pages that were missed made resident. On the GPU thread, where a buffer can be
+    /// obtained.
+    void ObtainMissed();
+
 private:
     VkDevice device;
     Vulkan::Scheduler& scheduler;
     BufferCache& buffer_cache;
+    /// Those that were missed and are not yet obtained
     address_set_t fault_pages{};
     u64 sparse_pagesize;
     u64 sparse_num_pages;

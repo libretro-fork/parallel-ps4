@@ -140,6 +140,12 @@ public:
     bool IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
                           bool check_read_access = false);
 
+    /// Whether anything was written to a buffer since the last barrier: what a shader that reads
+    /// by address has to wait for, as it can read any of it
+    bool IsAnythingWritten() const {
+        return buffer_uses_any_written(&buffer_uses) != 0;
+    }
+
     void FlushBarriers();
 
 private:

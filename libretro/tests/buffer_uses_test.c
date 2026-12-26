@@ -69,6 +69,9 @@ int main(void) {
             wrong +=
                 want != buffer_uses_has(&uses, spaces[in], bases[in] + ask, asked, (int)is_write);
         }
+        for (i = 0; i < SPACES * sizeof(was_written[0]) && !((const uint8_t*)was_written)[i]; i++) {
+        }
+        wrong += buffer_uses_any_written(&uses) != (i < SPACES * sizeof(was_written[0]));
         wrong += !is_sorted(&uses.read) || !is_sorted(&uses.written);
     }
     check(wrong == 0, "what was used is what was said to be");

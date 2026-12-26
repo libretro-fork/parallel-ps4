@@ -90,3 +90,7 @@ int buffer_uses_has(const buffer_uses_t* uses, uint64_t space, uint64_t begin, u
     return size != 0 && (uses_has(&uses->written, space, begin, begin + size) ||
                          (is_write && uses_has(&uses->read, space, begin, begin + size)));
 }
+
+int buffer_uses_any_written(const buffer_uses_t* uses) {
+    return uses->written.is_full || uses->written.range_count != 0;
+}

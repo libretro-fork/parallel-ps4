@@ -1624,6 +1624,17 @@ build $CC -std=c89 -O2 -g -Wall -Wextra -Wno-long-long -fsanitize=address,undefi
     src/video_core/buffer_cache/written_pages.c src/video_core/buffer_cache/address_set.c \
     src/video_core/buffer_cache/arena_table.c $COMMON -o "$OUT/written_pages_test" -lpthread
 "$OUT/written_pages_test"
+# The memory of those buffers, what is uploaded into them, and what of them is still to land in the
+# game's memory while another thread looks and ends it
+for san in address,undefined thread; do
+    build $CC -std=c89 -O2 -g -Wall -Wextra -Wno-long-long -fsanitize=$san -Isrc -DHAVE_THREADS \
+        -I$L/include -isystem externals/vulkan-headers/include \
+        libretro/tests/arena_uploads_test.c src/common/combine.c \
+        $(printf 'src/video_core/buffer_cache/%s.c ' written_pages address_set arena_blocks \
+            copy_list landings uploads write_snapshots) \
+        $COMMON -o "$OUT/arena_uploads_test_${san%,*}" -lpthread
+    "$OUT/arena_uploads_test_${san%,*}"
+done
 # Images let go for want of video memory once the game's memory has them, waiting for nothing
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/evictions_test.c src/video_core/texture_cache/evictions.c -o "$OUT/evictions_test"

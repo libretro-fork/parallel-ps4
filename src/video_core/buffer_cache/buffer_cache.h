@@ -9,13 +9,16 @@
 #include "common/small_vector.h"
 
 #include "common/enum.h"
-#include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/address_set.h"
+#include "video_core/buffer_cache/arena_blocks.h"
 #include "video_core/buffer_cache/arena_table.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/buffer_cache/copy_list.h"
 #include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/hot_windows.h"
+#include "video_core/buffer_cache/landings.h"
+#include "video_core/buffer_cache/uploads.h"
 #include "video_core/buffer_cache/written_pages.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -125,7 +128,7 @@ public:
     /// back lands when the GPU is done (straight into the game's memory, or copied there by a
     /// deferred operation). Until EndWriteback, a CPU access to the range waits for it
     /// (WaitWritebacks), so that what the game writes there is not landed on afterwards.
-    /// Returns the slot to end, -1 for none (none free: then it was waited for).
+    /// Returns the slot to end. When all are taken it waits for those.
     int BeginWriteback(VAddr addr, u64 size);
     void EndWriteback(int slot);
     /// Before the CPU goes on in @addr, @size: waits for the write-backs into it still landing.
@@ -135,7 +138,7 @@ public:
     bool WritebackLanding(VAddr addr, u64 size);
     /// How many read backs are landing now
     int WritebacksLive() const {
-        return retro_atomic_load_relaxed_int(const_cast<retro_atomic_int_t*>(&writebacks_live));
+        return landings_live(&landings);
     }
 
     /// Finds a buffer for the specified region; *@out_offset gets where in it the region is.
@@ -176,24 +179,6 @@ public:
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
 
 private:
-    struct ArenaBinds {
-        const Buffer* arena;
-        VkSparseMemoryBind* binds;
-        u32 num_binds;
-        u32 binds_room;
-    };
-
-    /// The binds of @arena for the next submit. The slots are kept from submit to submit, each
-    /// with the room its binds have taken, so that binding allocates only past the most ever
-    /// pending at once.
-    ArenaBinds* BindsForArena(const Buffer* arena);
-
-    /// Adds @bind to @binds, making room past the most it has had
-    static void AddBind(ArenaBinds* binds, const VkSparseMemoryBind& bind);
-
-    /// Device memory for @blocks blocks of residency; *@out_first gets the block it starts at
-    VkDeviceMemory BackingMemory(u64 blocks, u64* out_first);
-
     /// A new arena over @size bytes from @cpu_addr, kept until the cache goes
     Buffer* NewArena(VAddr cpu_addr, u64 size);
 
@@ -205,7 +190,9 @@ private:
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
-    void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size, bool async);
+    /// Has what the GPU wrote in [@device_addr, @device_addr + @size) land in the game's memory
+    /// once the GPU is done with it, and waits for nothing
+    void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size);
 
     /// A download recorded and not yet landed
     struct PendingDownload {
@@ -213,13 +200,17 @@ private:
         VAddr addr{};
         u64 size{};
         Vulkan::StagingBufferRef download{};
-        Common::SmallVector<VkBufferCopy, 1> copies;
+        copy_list_t copies{};
     };
 
     /// Takes what the GPU wrote in [@device_addr, @device_addr + @size) out of gpu_written, into
     /// @copies from @arena, each with where in the game's memory it goes as its destination
-    template <typename Copies>
-    void TakeGpuWritten(const Buffer* arena, VAddr device_addr, u64 size, Copies& copies);
+    void TakeGpuWritten(const Buffer* arena, VAddr device_addr, u64 size, copy_list_t* copies);
+
+    /// Records @copies, as TakeGpuWritten has them: straight into the game's memory where that is
+    /// lent to the GPU, and the rest into a staging buffer, which is returned, and is what
+    /// @copies has afterwards
+    Vulkan::StagingBufferRef RecordCopies(const Buffer* arena, copy_list_t* copies, bool deferred);
 
     /// Records the copies that bring what the GPU wrote in [@device_addr, @device_addr + @size)
     /// back, without waiting for them. False when there is nothing to bring.
@@ -229,12 +220,14 @@ private:
     /// other windows it has lately read (hot_windows.h)
     void DownloadMemoryNow(const Buffer* arena, VAddr window, u64 size);
 
+    /// Writes what RecordCopies put in @download into the game's memory, the GPU done with it
+    void LandCopies(VAddr arena_base, const Vulkan::StagingBufferRef& download,
+                    const copy_list_t& copies);
 
-    /// Writes what DownloadMemory read back through @download into the game's memory, once the
-    /// GPU is done with it
-    void LandDownload(VAddr arena_base, VAddr device_addr, u64 size,
-                      const Vulkan::StagingBufferRef& download, bool async, int writeback,
-                      const VkBufferCopy* copies, u32 num_copies);
+    /// Lands @copies when the GPU is done, and ends @writeback, whose copies they become.
+    /// @marks: [@device_addr, @device_addr + @size) counts as read back then.
+    void LandLater(const Buffer* arena, copy_list_t* copies, VAddr device_addr, u64 size,
+                   bool marks);
 
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
@@ -247,8 +240,7 @@ private:
     /// Of @copies (each with where in the game's memory it goes as its dstOffset) records from
     /// @src what the GPU can write into the game's memory itself, and leaves in @copies what
     /// must go through a staging buffer
-    template <typename Copies>
-    void CopyToGuest(const Buffer* src, Copies& copies);
+    void CopyToGuest(const Buffer* src, copy_list_t* copies);
     void FlushGuestCopies();
     static void OnGuestPiece(void* ctx, VkBuffer buffer, u32 chunk, VkDeviceSize buffer_offset,
                              u64 addr, u64 delta, u64 size);
@@ -263,18 +255,7 @@ private:
     /// Pages as they were before the guest wrote where the GPU has written too (readbacks off)
     ::write_snapshots* snapshots{};
     written_pages_t* written_pages{};
-    /// Write-backs still landing (BeginWriteback): set on the GPU thread, freed from wherever
-    /// they land (a deferred operation, or the priority operations' thread)
-    struct Writeback {
-        retro_atomic_int_t live;
-        VAddr addr;
-        VAddr end;
-        u64 tick;
-    };
-    static constexpr int WRITEBACK_SLOTS = 64;
-    Writeback writebacks[WRITEBACK_SLOTS]{};
-    retro_atomic_int_t writebacks_live{};
-    retro_eventcount_t writebacks_ec{};
+    landings_t landings{};
     void WaitWritebacksHere(VAddr addr, u64 size);
 
     StreamBuffer stream_buffer;
@@ -301,43 +282,27 @@ private:
     static constexpr u32 MaxHotDownloads = 32;
     hot_windows_t hot_windows{};
     PendingDownload pending_downloads[MaxHotDownloads + 1];
-    /// Every arena made, freed with the cache; null for one that was let go
+    /// Every arena made, freed with the cache
     Buffer** arenas{};
     u32 num_arenas{};
     u32 arenas_room{};
-    ArenaBinds* pending_binds{};
-    u32 num_pending_binds{};
-    u32 pending_binds_room{};
-    VkSparseBufferMemoryBindInfo* buffer_binds{};
-    u32 buffer_binds_room{};
-    static constexpr u32 PENDING_ARENAS_ROOM = 16;
-    static constexpr u32 PENDING_BINDS_ROOM = 64;
-    // Residency is made out of chunks of device memory, a few blocks at a time, rather than
-    // with an allocation of its own each time: the chunk, its size and the blocks taken
-    VkDeviceMemory backing_chunk{VK_NULL_HANDLE};
-    u64 backing_chunk_blocks{};
-    u64 backing_chunk_used{};
+    /// Which of their blocks have memory, and what of that is still to be bound
+    arena_blocks_t* arena_blocks{};
+    /// What a stretch the GPU is about to use has to have uploaded
+    uploads_t uploads{};
+    /// Copies being put together, of an arena's
+    copy_list_t arena_copies{};
     Vulkan::Semaphore memory_semaphore;
-
-    struct Backing : public Interval {
-        VkDeviceMemory memory;
-        u64 offset;
-        constexpr bool CanMergeWith(const Backing& other) const noexcept {
-            return memory == other.memory && offset + (end - start) == other.offset;
-        }
-        constexpr Backing SubRange(u64 a, u64 b) const noexcept {
-            return {{a, b}, memory, offset + (a - start)};
-        }
-    };
-    IntervalList<Backing> resident_ranges;
 
     // The device has no sparse buffers: every arena is fully backed by memory of its own,
     // nothing is bound, and an arena that replaces others takes their contents by a copy
     bool dense_arenas{};
-    void MigrateDenseArena(const Buffer* old_arena, const Buffer* new_arena);
     /// Lets it go once the GPU is done with it
     void DropArena(const Buffer* arena);
-    void WriteArenaPageTable(const Buffer* arena, const Interval* ranges, u32 num_ranges);
+    /// Tells shaders that read by address where in @arena the blocks of @stretches are. @is_new:
+    /// nothing was there before, for no command to have used.
+    void WriteArenaPageTable(const Buffer* arena, const arena_blocks_stretch_t* stretches,
+                             u32 num_stretches, bool is_new);
     u32 arena_memory_type_index{};
     u32 block_size{};
     u32 block_shift{};
@@ -350,8 +315,8 @@ private:
     ::guest_import* guest{};
     Buffer** guest_chunks{};
     u32 num_guest_chunks{};
-    Common::SmallVector<VkBufferCopy, 8> guest_copies;
-    Common::SmallVector<VkBufferCopy, 64> guest_rest;
+    copy_list_t guest_copies{};
+    copy_list_t guest_rest{};
     const Buffer* guest_src{};
     const Buffer* guest_batch{};
     u64 guest_src_offset{};
