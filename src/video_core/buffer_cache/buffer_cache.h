@@ -11,10 +11,12 @@
 #include "common/enum.h"
 #include "common/interval_set.h"
 #include "common/types.h"
+#include "video_core/buffer_cache/address_set.h"
+#include "video_core/buffer_cache/arena_table.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/hot_windows.h"
-#include "video_core/buffer_cache/range_set.h"
+#include "video_core/buffer_cache/written_pages.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
@@ -41,7 +43,6 @@ struct StagingBufferRef;
 namespace VideoCore {
 
 class TextureCache;
-class MemoryTracker;
 class PageManager;
 
 enum class ObtainBufferFlags {
@@ -144,17 +145,12 @@ public:
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] const Buffer* ObtainBufferForImage(VAddr device_addr, u32 size, u64* out_offset);
 
-    /// Return true when a region is modified from the CPU
-    [[nodiscard]] bool IsRegionCpuModified(VAddr addr, size_t size);
-
     /// Return true when a region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size);
 
     /// True if the GPU wrote any of these very bytes (not: any byte of their pages)
     [[nodiscard]] bool IsRangeGpuWritten(VAddr addr, size_t size) const {
-        bool written = false;
-        gpu_modified_ranges.ForEachInRange(addr, size, [&](VAddr, VAddr) { written = true; });
-        return written;
+        return address_set_has(&gpu_written, addr, addr + size);
     }
 
     /// Mark region as modified from the GPU
@@ -220,6 +216,11 @@ private:
         Common::SmallVector<VkBufferCopy, 1> copies;
     };
 
+    /// Takes what the GPU wrote in [@device_addr, @device_addr + @size) out of gpu_written, into
+    /// @copies from @arena, each with where in the game's memory it goes as its destination
+    template <typename Copies>
+    void TakeGpuWritten(const Buffer* arena, VAddr device_addr, u64 size, Copies& copies);
+
     /// Records the copies that bring what the GPU wrote in [@device_addr, @device_addr + @size)
     /// back, without waiting for them. False when there is nothing to bring.
     bool RecordDownload(const Buffer* arena, VAddr device_addr, u64 size, PendingDownload& pending);
@@ -261,7 +262,7 @@ private:
     TextureCache& texture_cache;
     /// Pages as they were before the guest wrote where the GPU has written too (readbacks off)
     ::write_snapshots* snapshots{};
-    MemoryTracker* memory_tracker{};
+    written_pages_t* written_pages{};
     /// Write-backs still landing (BeginWriteback): set on the GPU thread, freed from wherever
     /// they land (a deferred operation, or the priority operations' thread)
     struct Writeback {
@@ -279,7 +280,8 @@ private:
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
     Buffer* null_index_buffer{};
-    RangeSet gpu_modified_ranges;
+    /// What the GPU wrote and the game's memory has not, to the byte
+    address_set_t gpu_written{};
 
     FaultManager* fault_manager{};
     Buffer* bda_pagetable_buffer{};
@@ -290,8 +292,8 @@ private:
     u64 ARENA_PAGE_BITS{DEFAULT_ARENA_PAGE_BITS};
     u64 ARENA_PAGE_SIZE{u64{1} << DEFAULT_ARENA_PAGE_BITS};
     u64 NUM_ARENA_PAGES{u64{1} << (ADDRESS_SPACE_BITS - DEFAULT_ARENA_PAGE_BITS)};
-    /// The arena over each arena page, null where there is none yet (NUM_ARENA_PAGES of them)
-    const Buffer** address_space{};
+    /// The arena over each arena page
+    arena_table_t arena_table{};
 
     /// The width a read back is widened to
     static constexpr u64 ReadbackWindow = 512ULL << 10;
@@ -299,7 +301,7 @@ private:
     static constexpr u32 MaxHotDownloads = 32;
     hot_windows_t hot_windows{};
     PendingDownload pending_downloads[MaxHotDownloads + 1];
-    /// Every arena made, freed with the cache
+    /// Every arena made, freed with the cache; null for one that was let go
     Buffer** arenas{};
     u32 num_arenas{};
     u32 arenas_room{};
@@ -333,6 +335,8 @@ private:
     // nothing is bound, and an arena that replaces others takes their contents by a copy
     bool dense_arenas{};
     void MigrateDenseArena(const Buffer* old_arena, const Buffer* new_arena);
+    /// Lets it go once the GPU is done with it
+    void DropArena(const Buffer* arena);
     void WriteArenaPageTable(const Buffer* arena, const Interval* ranges, u32 num_ranges);
     u32 arena_memory_type_index{};
     u32 block_size{};

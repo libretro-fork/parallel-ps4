@@ -6,7 +6,6 @@
 #include <cstddef>
 #include "common/alignment.h"
 #include "common/types.h"
-#include "video_core/buffer_cache/region_definitions.h"
 
 struct gpu_rasterizer;
 
@@ -42,10 +41,11 @@ public:
     void UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op,
                             PageOp read_op = PageOp::None) const;
 
-    /// Updates watches in the pages touching the inclusive bounds using a mask.
-    void UpdatePageWatchersForRegion(VAddr base_addr, const Bounds& bounds,
-                                     const RegionBits& write_mask, const RegionBits& read_mask,
-                                     PageOp write_op, PageOp read_op) const;
+    /// Updates watches of the pages from @first_page up to @end_page, counted from @base_addr,
+    /// that have their bit in @write_mask, and in @read_mask (written_pages.h)
+    void UpdatePageWatchersForRegion(VAddr base_addr, u32 first_page, u32 end_page,
+                                     const u64* write_mask, PageOp write_op, const u64* read_mask,
+                                     PageOp read_op) const;
 
     /// Returns page aligned address.
     static constexpr VAddr GetPageAddr(VAddr addr) {

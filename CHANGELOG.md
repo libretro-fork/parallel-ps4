@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: which of the game's memory the CPU and the GPU have written is C89 (`buffer_cache/written_pages.c` for the pages, `buffer_cache/address_set.c` for the bytes), as is which buffer is over which of it (`buffer_cache/arena_table.c`), with a test. The pages were compared with the code before them over 1.8 million random steps. None of it was run with a game. These were wrong:
+  - when a read back that nothing waits for arrived, all of its 512 KB counted as read back, also what the GPU had written there since. The game then read what was there before. Those pages stay the GPU's until that is read back too;
+  - on a GPU without sparse buffers, or with little room for them, where the buffers over the game's memory are small, one buffer of the game's that reached over more than two of their areas, any of them in use, stopped the core. However many there are, they are made one, and the ones it replaces are let go when they have memory of their own;
+  - there too, a shader that reads memory by address had what goes on from one buffer into the next uploaded as if it was all in the first. More than 4 GB in one piece was not counted right on any GPU;
+  - more than 1023 pages missed by such shaders at once were read from past the end of the list of them.
+- Linux: with the pages watched by userfaultfd, a stretch was counted to its end address and not to its size when it was mapped.
 - Vulkan: when an image that is not used is let go is C89 (`texture_cache/image_budget.c`), with a test. Not run with a game, and nothing is measured on a real GPU:
   - on a GPU of 8 GB or less any texture that was not used in the last 16 submissions, which are a few frames, was let go, also with nearly all of the memory free. It was made, uploaded and untiled again when the game came back to it. While there is memory, one stays for a minute now;
   - the less memory was left, the longer it took before one went. It is the other way round, and what the last frames used always stays;

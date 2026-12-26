@@ -7,13 +7,13 @@
 #include "common/enum_names.h"
 
 #include "common/alignment.h"
+#include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/guest_import.h"
-#include "video_core/buffer_cache/memory_tracker.h"
-#include "video_core/buffer_cache/region_definitions.h"
+#include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -82,6 +82,14 @@ static bool FindMemoryType(const VkPhysicalDeviceMemoryProperties& properties,
     return false;
 }
 
+/// What written_pages.h watches, by the page manager
+static void WatchPages(void* tracker, uint64_t base, uint32_t first, uint32_t end,
+                       const uint64_t* writes, int writes_by, const uint64_t* reads, int reads_by) {
+    static_cast<const PageManager*>(tracker)->UpdatePageWatchersForRegion(
+        base, first, end, writes, static_cast<PageOp>(writes_by), reads,
+        static_cast<PageOp>(reads_by));
+}
+
 BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                          Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
                          TextureCache& texture_cache_, PageManager& tracker)
@@ -91,10 +99,17 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       snapshots{emu_settings_get_readbacks_mode() == EMU_READBACKS_DISABLED
                     ? write_snapshots_create()
                     : nullptr},
-      memory_tracker{new MemoryTracker(tracker, snapshots)},
       stream_buffer{instance, scheduler, MemoryType::Stream, STREAM_BUFFER_SIZE},
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
+    const written_pages_host_t host = {
+        .watch = WatchPages,
+        .ctx = &tracker,
+        .watches_reads = emu_settings_get_readbacks_mode() == EMU_READBACKS_PRECISE,
+    };
+    written_pages = written_pages_create(&host);
+    const bool has_set = address_set_init(&gpu_written, 1024);
+    ASSERT_MSG(written_pages && has_set, "Out of memory for the pages that are written");
     VkBufferCreateFlags sparse_flags =
         VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
     // An arena is a sparse buffer over 4 GiB of the guest's address space, and a game uses
@@ -130,8 +145,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                     sparse_space >> 20, ARENA_PAGE_SIZE >> 20,
                     instance.IsSparseResidencyBufferSupported() ? "used" : "not available");
     }
-    address_space = static_cast<const Buffer**>(calloc(NUM_ARENA_PAGES, sizeof(*address_space)));
-    ASSERT_MSG(address_space, "Out of memory for the arena table");
+    const bool has_table = arena_table_init(&arena_table, static_cast<u32>(NUM_ARENA_PAGES));
+    ASSERT_MSG(has_table, "Out of memory for the arena table");
     VkBufferCreateInfo probe_ci{};
     probe_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     probe_ci.flags = sparse_flags;
@@ -216,8 +231,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
 
 BufferCache::~BufferCache() {
     retro_eventcount_free(&writebacks_ec);
-    delete memory_tracker;
-    memory_tracker = nullptr;
+    written_pages_destroy(written_pages);
+    written_pages = nullptr;
+    address_set_free(&gpu_written);
     write_snapshots_destroy(snapshots);
     // The Buffers only borrow the chunks' handles
     for (u32 i = 0; i < num_guest_chunks; ++i) {
@@ -234,7 +250,7 @@ BufferCache::~BufferCache() {
         delete arenas[i];
     }
     free(arenas);
-    free(address_space);
+    arena_table_free(&arena_table);
     delete bda_pagetable_buffer;
     delete fault_manager;
     delete null_index_buffer;
@@ -466,19 +482,30 @@ void BufferCache::TickFrame() {
 }
 
 void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks) {
-    memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
-        ReadMemory(device_addr, size, true, false, assume_locks);
-    });
+    if (emu_settings_get_readbacks_mode() != EMU_READBACKS_DISABLED) {
+        if (written_pages_cpu_writes(written_pages, device_addr, size)) {
+            ReadMemory(device_addr, size, true, false, assume_locks);
+        }
+    } else if (snapshots && size <= WRITTEN_PAGES_PAGE &&
+               written_pages_by_gpu(written_pages, device_addr, size)) {
+        // A write the guest is about to make (a fault: a page or two), where the GPU has written
+        // too: the pages are kept as they are now, so that their upload can tell what the guest
+        // changed from the GPU's bytes it left alone
+        written_pages_cpu_writes_over(written_pages, device_addr, size, snapshots);
+    } else {
+        written_pages_cpu_wrote(written_pages, device_addr, size);
+    }
 }
 
 void BufferCache::ExtendWriteFault(VAddr device_addr) {
-    memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, WriteFaultWindow),
-                                     WriteFaultWindow);
+    written_pages_cpu_goes_on(written_pages, Common::AlignDown(device_addr, WriteFaultWindow),
+                              WriteFaultWindow);
 }
 
 void BufferCache::UnmarkRegionAsGpuModified(VAddr device_addr, u64 size, bool is_write) {
-    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, is_write);
-    gpu_modified_ranges.Subtract(device_addr, size);
+    written_pages_gpu_landed(written_pages, device_addr, size, is_write);
+    const bool done = address_set_remove(&gpu_written, device_addr, device_addr + size);
+    ASSERT_MSG(done, "Out of memory for what the GPU wrote");
 }
 
 void BufferCache::FlushRegion(VAddr device_addr, u64 size, bool is_write, bool async) {
@@ -504,8 +531,33 @@ void BufferCache::FlushRegion(VAddr device_addr, u64 size, bool is_write, bool a
         DownloadMemoryNow(arena, window_start, window_end - window_start);
     }
     if (is_write) {
-        memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+        written_pages_cpu_wrote(written_pages, device_addr, size);
     }
+}
+
+template <typename Copies>
+void BufferCache::TakeGpuWritten(const Buffer* arena, VAddr device_addr, u64 size, Copies& copies) {
+    struct Take {
+        BufferCache* self;
+        Copies& copies;
+        VAddr base;
+    } take{this, copies, arena->cpu_addr};
+    written_pages_each_by_gpu(
+        written_pages, device_addr, size,
+        [](void* ctx, uint64_t address, uint64_t size) {
+            Take& to = *static_cast<Take*>(ctx);
+            address_set_t* const set = &to.self->gpu_written;
+            address_stretch_t part;
+            u64 at = address;
+            size_t number = address_set_from(set, at);
+            while (address_set_next(set, &at, address + size, &number, false, &part)) {
+                to.copies.push_back(
+                    VkBufferCopy{part.begin - to.base, part.begin, part.end - part.begin});
+            }
+            const bool done = address_set_remove(set, address, address + size);
+            ASSERT_MSG(done, "Out of memory for what the GPU wrote");
+        },
+        &take);
 }
 
 bool BufferCache::RecordDownload(const Buffer* arena, VAddr device_addr, u64 size,
@@ -514,12 +566,7 @@ bool BufferCache::RecordDownload(const Buffer* arena, VAddr device_addr, u64 siz
     Common::SmallVector<VkBufferCopy, 1>& copies = pending.copies;
     copies.clear();
     const VAddr arena_base = arena->cpu_addr;
-    memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
-        gpu_modified_ranges.ForEachInRange(address, size, [&](VAddr start, VAddr end) {
-            copies.push_back(VkBufferCopy{start - arena_base, start, end - start});
-        });
-        gpu_modified_ranges.Subtract(address, size);
-    });
+    TakeGpuWritten(arena, device_addr, size, copies);
     if (copies.empty()) {
         return false;
     }
@@ -566,12 +613,11 @@ void BufferCache::DownloadMemoryNow(const Buffer* arena, VAddr window, u64 size)
     for (u32 i = 0; i < num_others; ++i) {
         const VAddr other = others[i];
         // Only in an arena there already is: none is made or moved for this
-        const u64 first_page = other >> ARENA_PAGE_BITS;
-        const u64 last_page = (other + ReadbackWindow - 1) >> ARENA_PAGE_BITS;
-        const Buffer* const other_arena =
-            first_page < NUM_ARENA_PAGES ? address_space[first_page] : nullptr;
-        if (!other_arena || other < other_arena->cpu_addr ||
-            (last_page < NUM_ARENA_PAGES ? address_space[last_page] : nullptr) != other_arena) {
+        arena_table_place_t place;
+        const Buffer* const other_arena = static_cast<const Buffer*>(
+            arena_table_find(&arena_table, other >> ARENA_PAGE_BITS,
+                             (other + ReadbackWindow - 1) >> ARENA_PAGE_BITS, &place));
+        if (!other_arena) {
             continue;
         }
         const u64 other_size =
@@ -579,7 +625,7 @@ void BufferCache::DownloadMemoryNow(const Buffer* arena, VAddr window, u64 size)
         // Not where an asynchronous read back is still to land: it was recorded earlier, and
         // landing after this one it would put older data over what this brings and then mark
         // the range as read back, so the game would keep the older data
-        if (!memory_tracker->IsRegionGpuModified(other, other_size) ||
+        if (!written_pages_by_gpu(written_pages, other, other_size) ||
             WritebackLanding(other, other_size)) {
             continue;
         }
@@ -610,12 +656,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     // Each copy first with where in the game's memory it goes as its destination
     Common::SmallVector<VkBufferCopy, 1> copies;
     const VAddr arena_base = arena->cpu_addr;
-    memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
-        gpu_modified_ranges.ForEachInRange(address, size, [&](VAddr start, VAddr end) {
-            copies.push_back(VkBufferCopy{start - arena_base, start, end - start});
-        });
-        gpu_modified_ranges.Subtract(address, size);
-    });
+    TakeGpuWritten(arena, device_addr, size, copies);
     if (copies.empty()) {
         return;
     }
@@ -665,7 +706,8 @@ void BufferCache::LandDownload(VAddr arena_base, VAddr device_addr, u64 size,
                                     copy.size);
         }
     }
-    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, false);
+    // What the GPU wrote after this was recorded is not in the game's memory
+    written_pages_gpu_landed_but(written_pages, device_addr, size, &gpu_written);
 
     if (async && download.buffer) {
         staging_pool.FreeDeferred(download);
@@ -697,7 +739,8 @@ const Buffer* BufferCache::ObtainBuffer(VAddr device_addr, u32 size, u64* out_of
     }
     SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
     if (is_written) {
-        gpu_modified_ranges.Add(device_addr, size);
+        const bool done = address_set_add(&gpu_written, device_addr, device_addr + size);
+        ASSERT_MSG(done, "Out of memory for what the GPU wrote");
     }
     *out_offset = arena->Offset(device_addr);
     return arena;
@@ -715,18 +758,15 @@ const Buffer* BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size, u64
     return staging.buffer;
 }
 
-bool BufferCache::IsRegionCpuModified(VAddr addr, size_t size) {
-    return memory_tracker->IsRegionCpuModified(addr, size);
-}
-
 bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
-    return memory_tracker->IsRegionGpuModified(addr, size);
+    return written_pages_by_gpu(written_pages, addr, size);
 }
 
 void BufferCache::MarkRegionAsGpuModified(VAddr addr, size_t size) {
     texture_cache.MarkAsMaybeGpuDirty(addr, size);
-    memory_tracker->MarkRegionAsGpuModified(addr, size);
-    gpu_modified_ranges.Add(addr, size);
+    const bool done = written_pages_gpu_wrote(written_pages, addr, size) &&
+                      address_set_add(&gpu_written, addr, addr + size);
+    ASSERT_MSG(done, "Out of memory for what the GPU wrote");
 }
 
 void BufferCache::ReadEdgeImagePages(const Image& image) {
@@ -743,16 +783,18 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
     u64 offset = 0;
     const Buffer* buffer = ObtainBuffer(page_start, page_end - page_start, &offset);
     const VAddr buffer_base = buffer->CpuAddr();
-    struct AddDownload {
-        Common::SmallVector<VkBufferCopy, 2>& copies;
-        VAddr base;
-        void operator()(VAddr start, VAddr end) const {
-            copies.push_back(VkBufferCopy{start - base, start, end - start});
+    const auto add_downloads = [&](VAddr start, VAddr end) {
+        address_stretch_t part;
+        size_t number = address_set_from(&gpu_written, start);
+        while (address_set_next(&gpu_written, &start, end, &number, false, &part)) {
+            copies.push_back(
+                VkBufferCopy{part.begin - buffer_base, part.begin, part.end - part.begin});
         }
-    } const add_download{copies, buffer_base};
-    gpu_modified_ranges.ForEachInRange(page_start, image_addr - page_start, add_download);
-    gpu_modified_ranges.ForEachInRange(image_end, page_end - image_end, add_download);
-    gpu_modified_ranges.Subtract(page_start, page_end - page_start);
+    };
+    add_downloads(page_start, image_addr);
+    add_downloads(image_end, page_end);
+    const bool done = address_set_remove(&gpu_written, page_start, page_end);
+    ASSERT_MSG(done, "Out of memory for what the GPU wrote");
     if (copies.empty()) {
         return;
     }
@@ -797,87 +839,83 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
 
 void BufferCache::SynchronizeDmaBuffers() {
     fault_process_pending = true;
+    // What is resident can go on from one arena into the next, and be more than is counted in 32
+    // bits: arena by arena, a gigabyte at a time
     for (const Backing& range : resident_ranges) {
-        const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
-        const VAddr device_addr = range.start << block_shift;
-        const u64 size = (range.end - range.start) << block_shift;
-        SynchronizeMemory(address_space[page], device_addr, size, false, false);
+        VAddr at = range.start << block_shift;
+        const VAddr end = range.end << block_shift;
+        while (at < end) {
+            const Buffer* const arena = static_cast<const Buffer*>(
+                arena_table_at(&arena_table, at >> ARENA_PAGE_BITS).arena);
+            const u64 size = MinU64(MinU64(end, arena->cpu_addr + arena->size_bytes) - at, 1_GB);
+            SynchronizeMemory(arena, at, static_cast<u32>(size), false, false);
+            at += size;
+        }
     }
 }
 
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
-    const u64 first_page = first_block >> blocks_per_arena_page_shift;
-    const u64 last_page = last_block >> blocks_per_arena_page_shift;
-    // With small arena pages one buffer can cover several of them: one arena over all of
-    // them, as long as none has an arena yet.
-    if (last_page - first_page > 1) {
-        bool all_free = true;
-        for (u64 page = first_page; page <= last_page; ++page) {
-            all_free &= address_space[page] == nullptr;
-        }
-        ASSERT_MSG(all_free, "Buffer request spans %" PRIu64 " VA arena pages, some of them in use",
-                   last_page - first_page + 1);
-        const u64 base_block = Common::AlignDownPow2<u64>(first_block, blocks_per_arena_page);
-        const u64 num_pages = last_page - first_page + 1;
-        const Buffer* new_arena = NewArena(base_block << block_shift, num_pages << ARENA_PAGE_BITS);
-        for (u64 page = first_page; page <= last_page; ++page) {
-            address_space[page] = new_arena;
-        }
-        return new_arena;
+    arena_table_place_t place;
+    if (const void* found =
+            arena_table_find(&arena_table, first_block >> blocks_per_arena_page_shift,
+                             last_block >> blocks_per_arena_page_shift, &place)) {
+        return static_cast<const Buffer*>(found);
     }
+    ASSERT_MSG(place.page_count != 0,
+               "No arena can be over the blocks from %" PRIu64 " to %" PRIu64, first_block,
+               last_block);
+    const VAddr base = u64{place.first_page} << ARENA_PAGE_BITS;
+    const Buffer* const new_arena = NewArena(base, u64{place.page_count} << ARENA_PAGE_BITS);
 
-    const Buffer* first_arena = address_space[first_page];
-    const Buffer* last_arena = address_space[last_page];
-    if (first_arena == last_arena) {
-        if (!first_arena) {
-            const u64 base_block = Common::AlignDownPow2<u64>(first_block, blocks_per_arena_page);
-            const u64 num_pages = last_page - first_page + 1;
-            const Buffer* new_arena =
-                NewArena(base_block << block_shift, num_pages << ARENA_PAGE_BITS);
-            address_space[first_page] = new_arena;
-            address_space[last_page] = new_arena;
+    // The arenas that are there become part of it, however many: with small pages one buffer of
+    // the game's can go across several
+    bool has_moved = false;
+    for (u32 i = 0; i < place.page_count;) {
+        const arena_table_place_t old = arena_table_at(&arena_table, place.first_page + i);
+        i += old.arena ? old.page_count : 1;
+        if (!old.arena) {
+            continue;
         }
-        return address_space[first_page];
+        has_moved = true;
+        if (dense_arenas) {
+            const Buffer* const old_arena = static_cast<const Buffer*>(old.arena);
+            MigrateDenseArena(old_arena, new_arena);
+            DropArena(old_arena);
+        }
     }
-
-    LOG_WARNING(Render, "Migrating arena");
-
-    const u64 first_addr = first_arena ? first_arena->cpu_addr : (first_page << ARENA_PAGE_BITS);
-    const u64 first_size = first_arena ? first_arena->size_bytes : ARENA_PAGE_SIZE;
-    const u64 last_size = last_arena ? last_arena->size_bytes : ARENA_PAGE_SIZE;
-
-    const u64 base_block = first_addr >> block_shift;
-    const u64 total_size = first_size + last_size;
-    const u64 end_block = (first_addr + total_size) >> block_shift;
-    Buffer* new_arena = NewArena(first_addr, total_size);
-    if (dense_arenas) {
-        MigrateDenseArena(first_arena, new_arena);
-        MigrateDenseArena(last_arena, new_arena);
+    if (has_moved) {
+        LOG_WARNING(Render, "Arenas made one of %u pages", place.page_count);
+        if (!dense_arenas) {
+            // The same memory behind the same addresses. The old ones stay: the GPU's page table
+            // leads to the memory through them
+            const u64 base_block = base >> block_shift;
+            const u64 end_block = (base + new_arena->size_bytes) >> block_shift;
+            ArenaBinds* const bind = BindsForArena(new_arena);
+            resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
+                const u64 start = MaxU64(base_block, backing.start);
+                const u64 end = MinU64(end_block, backing.end);
+                VkSparseMemoryBind sparse{};
+                sparse.resourceOffset = (start - base_block) << block_shift;
+                sparse.size = (end - start) << block_shift;
+                sparse.memory = backing.memory;
+                sparse.memoryOffset = (backing.offset + start - backing.start) << block_shift;
+                AddBind(bind, sparse);
+            });
+        }
     }
-    ArenaBinds* bind = dense_arenas ? nullptr : BindsForArena(new_arena);
-    resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
-        if (!bind) {
+    place.arena = new_arena;
+    arena_table_put(&arena_table, &place);
+    return new_arena;
+}
+
+void BufferCache::DropArena(const Buffer* arena) {
+    for (u32 i = 0; i < num_arenas; ++i) {
+        if (arenas[i] == arena) {
+            scheduler.DeferOperation([dropped = arenas[i]] { delete dropped; });
+            arenas[i] = arenas[--num_arenas];
             return;
         }
-        const u64 start = MaxU64(base_block, backing.start);
-        const u64 end = MinU64(end_block, backing.end);
-        VkSparseMemoryBind sparse{};
-        sparse.resourceOffset = (start - base_block) << block_shift;
-        sparse.size = (end - start) << block_shift;
-        sparse.memory = backing.memory;
-        sparse.memoryOffset = (backing.offset + start - backing.start) << block_shift;
-        AddBind(bind, sparse);
-    });
-
-    u64 base_page = first_addr >> ARENA_PAGE_BITS;
-    for (u32 page = 0; page < (first_size >> ARENA_PAGE_BITS); ++page) {
-        address_space[base_page + page] = new_arena;
     }
-    base_page = last_page;
-    for (u32 page = 0; page < (last_size >> ARENA_PAGE_BITS); ++page) {
-        address_space[base_page + page] = new_arena;
-    }
-    return new_arena;
 }
 
 /// Device memory of @n blocks of @block_shift, with device addresses; null when out of it
@@ -1022,7 +1060,7 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         u64 cutoff;
     };
     Common::SmallVector<Range, 4> ranges;
-    memory_tracker->ForEachUploadRange(device_addr, size, is_written, [&](u64 addr, u64 size) {
+    const auto take = [&](u64 addr, u64 size) {
         if (!snapshots) {
             upload(addr, size);
             return;
@@ -1030,7 +1068,14 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         // Read where the pages are being tracked again: a snapshot older than this is of a
         // write before that, one newer is for the pages' next upload
         ranges.push_back(Range{addr, size, write_snapshots_cutoff(snapshots)});
-    });
+    };
+    const bool taken = written_pages_upload(
+        written_pages, device_addr, size, is_written,
+        [](void* ctx, uint64_t addr, uint64_t size) {
+            (*static_cast<const decltype(take)*>(ctx))(addr, size);
+        },
+        const_cast<void*>(static_cast<const void*>(&take)));
+    ASSERT_MSG(taken, "Out of memory for the pages that are written");
     // Readbacks off: the bytes the GPU wrote are only in the arena, and guest memory has stale
     // ones beneath them. A page the guest wrote to elsewhere is uploaded around them; of the
     // GPU's bytes, only those the guest wrote since the page was kept (write_snapshots.h: the
@@ -1039,52 +1084,57 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
     // here on faults and is for the next upload.
     for (const Range& range : ranges) {
         VAddr done = range.addr;
-        gpu_modified_ranges.ForEachInRange(
-            range.addr, range.size, [&](VAddr gpu_start, VAddr gpu_end) {
-                if (gpu_start > done) {
-                    upload(done, gpu_start - done);
+        address_stretch_t written;
+        u64 at = range.addr;
+        size_t number = address_set_from(&gpu_written, at);
+        while (address_set_next(&gpu_written, &at, range.addr + range.size, &number, false,
+                                &written)) {
+            const VAddr gpu_start = written.begin;
+            const VAddr gpu_end = written.end;
+            if (gpu_start > done) {
+                upload(done, gpu_start - done);
+            }
+            done = gpu_end;
+            for (VAddr page = Common::AlignDown(gpu_start, u64{WRITE_SNAPSHOT_PAGE});
+                 page < gpu_end; page += WRITE_SNAPSHOT_PAGE) {
+                const VAddr start = MaxU64(gpu_start, page);
+                const VAddr end = MinU64(gpu_end, page + WRITE_SNAPSHOT_PAGE);
+                u32 slot;
+                const u8* before = write_snapshots_claim(snapshots, page, range.cutoff, &slot);
+                if (!before) {
+                    // Nothing to tell them apart by: the guest's, as it always was
+                    upload(start, end - start);
+                    continue;
                 }
-                done = gpu_end;
-                for (VAddr page = Common::AlignDown(gpu_start, u64{WRITE_SNAPSHOT_PAGE});
-                     page < gpu_end; page += WRITE_SNAPSHOT_PAGE) {
-                    const VAddr start = MaxU64(gpu_start, page);
-                    const VAddr end = MinU64(gpu_end, page + WRITE_SNAPSHOT_PAGE);
-                    u32 slot;
-                    const u8* before = write_snapshots_claim(snapshots, page, range.cutoff, &slot);
-                    if (!before) {
-                        // Nothing to tell them apart by: the guest's, as it always was
-                        upload(start, end - start);
-                        continue;
-                    }
-                    // The page as it is now, read where it lies in the game's memory; copied
-                    // out only where it does not lie in one run of the backing
-                    u8 copied[WRITE_SNAPSHOT_PAGE];
-                    const u8* now = copied;
-                    u64 backing_offset = 0;
-                    if (memory->BackingRun(page, WRITE_SNAPSHOT_PAGE, &backing_offset) ==
-                            WRITE_SNAPSHOT_PAGE &&
-                        backing_offset != ~u64{0}) {
-                        now = memory->BackingBase() + backing_offset;
-                    } else {
-                        memory->CopySparseMemory(page, copied, sizeof(copied));
-                    }
-                    struct Runs {
-                        const Upload& upload;
-                        VAddr page;
-                    } runs{upload, page};
-                    // Cut by the page, the GPU's range goes on into the one before or after
-                    write_snapshots_written(
-                        now, before, static_cast<u32>(start - page), static_cast<u32>(end - page),
-                        start == page && gpu_start < page,
-                        end == page + WRITE_SNAPSHOT_PAGE && gpu_end > end,
-                        [](void* ctx, u32 begin, u32 size) {
-                            Runs* runs = static_cast<Runs*>(ctx);
-                            runs->upload(runs->page + begin, size);
-                        },
-                        &runs);
-                    write_snapshots_release(snapshots, slot);
+                // The page as it is now, read where it lies in the game's memory; copied
+                // out only where it does not lie in one run of the backing
+                u8 copied[WRITE_SNAPSHOT_PAGE];
+                const u8* now = copied;
+                u64 backing_offset = 0;
+                if (memory->BackingRun(page, WRITE_SNAPSHOT_PAGE, &backing_offset) ==
+                        WRITE_SNAPSHOT_PAGE &&
+                    backing_offset != ~u64{0}) {
+                    now = memory->BackingBase() + backing_offset;
+                } else {
+                    memory->CopySparseMemory(page, copied, sizeof(copied));
                 }
-            });
+                struct Runs {
+                    const Upload& upload;
+                    VAddr page;
+                } runs{upload, page};
+                // Cut by the page, the GPU's range goes on into the one before or after
+                write_snapshots_written(
+                    now, before, static_cast<u32>(start - page), static_cast<u32>(end - page),
+                    start == page && gpu_start < page,
+                    end == page + WRITE_SNAPSHOT_PAGE && gpu_end > end,
+                    [](void* ctx, u32 begin, u32 size) {
+                        Runs* runs = static_cast<Runs*>(ctx);
+                        runs->upload(runs->page + begin, size);
+                    },
+                    &runs);
+                write_snapshots_release(snapshots, slot);
+            }
+        }
         if (done < range.addr + range.size) {
             upload(done, range.addr + range.size - done);
         }

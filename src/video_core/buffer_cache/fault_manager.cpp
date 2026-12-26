@@ -26,6 +26,9 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
       fault_buffer_size{sparse_num_pages_ / 8},
       fault_buffer{instance, 0, fault_buffer_size, MemoryType::DeviceLocal},
       download_buffer{instance, 0, MaxPendingFaults * PageFaultAreaSize, MemoryType::HostCached} {
+    // As many as there can be of them at once
+    const bool has_set = address_set_init(&fault_pages, MaxPageFaults);
+    ASSERT_MSG(has_set, "Out of memory for the pages that were missed");
     const VkDevice vk_device{device};
     Vulkan::SetObjectName(vk_device, fault_buffer.Handle(), "Fault Buffer");
 
@@ -86,6 +89,7 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
 }
 
 FaultManager::~FaultManager() {
+    address_set_free(&fault_pages);
     vkDestroyPipeline(device, fault_process_pipeline, nullptr);
     vkDestroyPipelineLayout(device, fault_process_pipeline_layout, nullptr);
     vkDestroyDescriptorSetLayout(device, fault_process_desc_layout, nullptr);
@@ -100,6 +104,7 @@ void FaultManager::ProcessFaultBuffer() {
     const u32 offset = current_area * PageFaultAreaSize;
     u8* mapped = download_buffer.mapped_data + offset;
     memset(mapped, 0, PageFaultAreaSize);
+    download_buffer.Flush(offset, PageFaultAreaSize);
 
     const VkBuffer fault_handle = static_cast<VkBuffer>(fault_buffer.Handle());
     VkBufferMemoryBarrier2 pre_barrier{};
@@ -158,19 +163,22 @@ void FaultManager::ProcessFaultBuffer() {
 
     vkCmdPipelineBarrier2(cmdbuf, &post_dependency);
 
-    scheduler.DeferOperation([this, mapped, area = current_area] {
-        fault_ranges.Clear();
+    scheduler.DeferOperation([this, mapped, offset, area = current_area] {
+        download_buffer.Invalidate(offset, PageFaultAreaSize);
+        address_set_clear(&fault_pages);
         const u64* fault_buf = reinterpret_cast<const u64*>(mapped);
-        const u32 fault_count = fault_buf[0];
-        for (u32 i = 1; i <= fault_count; ++i) {
-            fault_ranges.Add(fault_buf[i], sparse_pagesize);
+        // The shader counts those too that there was no room for: they are missed again
+        const u64 fault_count = Common::Min<u64>(static_cast<u32>(fault_buf[0]), MaxPageFaults - 1);
+        for (u64 i = 1; i <= fault_count; ++i) {
+            (void)address_set_add(&fault_pages, fault_buf[i], fault_buf[i] + sparse_pagesize);
             LOG_INFO(Render_Vulkan, "Accessed non-GPU cached memory at 0x%" PRIx64, fault_buf[i]);
         }
-        fault_ranges.ForEach([&](VAddr start, VAddr end) {
-            ASSERT_MSG((end - start) <= UINT32_MAX, "Buffer size is too large");
-            u64 offset = 0;
-            (void)buffer_cache.ObtainBuffer(start, end - start, &offset);
-        });
+        for (size_t i = 0; i < fault_pages.stretch_count; ++i) {
+            const address_stretch_t& missed = fault_pages.stretches[i];
+            ASSERT_MSG(missed.end - missed.begin <= UINT32_MAX, "Buffer size is too large");
+            u64 in_buffer = 0;
+            (void)buffer_cache.ObtainBuffer(missed.begin, missed.end - missed.begin, &in_buffer);
+        }
         fault_areas[area] = 0;
     });
 

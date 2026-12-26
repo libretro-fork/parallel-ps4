@@ -91,7 +91,6 @@ struct PageManager::Impl {
 
     static constexpr size_t ADDRESS_BITS = 40;
     static constexpr size_t NUM_ADDRESS_PAGES = 1ULL << (40 - PM_PAGE_BITS);
-    static constexpr size_t NUM_ADDRESS_LOCKS = NUM_ADDRESS_PAGES / NUM_REGION_PAGES;
     inline static gpu_rasterizer* rasterizer;
 
     Impl() = default;
@@ -121,12 +120,12 @@ struct PageManager::Impl {
         combiner.Run([&] { UpdatePageWatchersOwned(addr, size, write_op, read_op); });
     }
 
-    void UpdatePageWatchersForRegion(VAddr base_addr, const Bounds& bounds,
-                                     const RegionBits& write_mask, const RegionBits& read_mask,
-                                     PageOp write_op, PageOp read_op) {
+    void UpdatePageWatchersForRegion(VAddr base_addr, u32 first_page, u32 end_page,
+                                     const u64* write_mask, PageOp write_op, const u64* read_mask,
+                                     PageOp read_op) {
         combiner.Run([&] {
-            UpdatePageWatchersForRegionOwned(base_addr, bounds, write_mask, read_mask, write_op,
-                                             read_op);
+            UpdatePageWatchersForRegionOwned(base_addr, first_page, end_page, write_mask, write_op,
+                                             read_mask, read_op);
         });
     }
 
@@ -198,12 +197,14 @@ struct PageManager::Impl {
         ReleasePending(range_begin, range_pages, potential_pages, perms);
     }
 
-    void UpdatePageWatchersForRegionOwned(VAddr base_addr, const Bounds& bounds,
-                                          const RegionBits& write_mask, const RegionBits& read_mask,
-                                          PageOp write_op, PageOp read_op) {
+    static bool HasPage(const u64* mask, u64 page) {
+        return (mask[page / 64] >> (page % 64) & 1) != 0;
+    }
+
+    void UpdatePageWatchersForRegionOwned(VAddr base_addr, u64 page_start, u64 page_end,
+                                          const u64* write_mask, PageOp write_op,
+                                          const u64* read_mask, PageOp read_op) {
         const u64 base_page = base_addr >> PM_PAGE_BITS;
-        const u64 page_start = bounds.start_word * PAGES_PER_WORD + bounds.start_page;
-        const u64 page_end = bounds.end_word * PAGES_PER_WORD + bounds.end_page + 1;
 
         Core::MemoryPermission perms{};
         u64 range_begin = base_page + page_start;
@@ -222,8 +223,8 @@ struct PageManager::Impl {
             }
 
             // Apply the change to the page state
-            const bool update_write = write_op != PageOp::None && write_mask.GetPage(page);
-            const bool update_read = read_op != PageOp::None && read_mask.GetPage(page);
+            const bool update_write = write_op != PageOp::None && HasPage(write_mask, page);
+            const bool update_read = read_op != PageOp::None && HasPage(read_mask, page);
             const Core::MemoryPermission new_perms =
                 state->Update(write_op, update_write, read_op, update_read);
 
@@ -349,7 +350,7 @@ public:
 
         IntervalList<> regions = Core::Memory::Instance()->GetAddressSpace().GetUsableRegions();
         for (const Interval& region : regions) {
-            OnMap(region.start, region.end);
+            OnMap(region.start, region.end - region.start);
         }
         LOG_INFO(Common_Memory, "registered reserved memory with userfaultfd");
 
@@ -479,11 +480,11 @@ void PageManager::UpdatePageWatchers(VAddr addr, u64 size, PageOp write_op, Page
     impl->UpdatePageWatchers(addr, size, write_op, read_op);
 }
 
-void PageManager::UpdatePageWatchersForRegion(VAddr base_addr, const Bounds& bounds,
-                                              const RegionBits& write_mask,
-                                              const RegionBits& read_mask, PageOp write_op,
-                                              PageOp read_op) const {
-    impl->UpdatePageWatchersForRegion(base_addr, bounds, write_mask, read_mask, write_op, read_op);
+void PageManager::UpdatePageWatchersForRegion(VAddr base_addr, u32 first_page, u32 end_page,
+                                              const u64* write_mask, PageOp write_op,
+                                              const u64* read_mask, PageOp read_op) const {
+    impl->UpdatePageWatchersForRegion(base_addr, first_page, end_page, write_mask, write_op,
+                                      read_mask, read_op);
 }
 
 } // namespace VideoCore

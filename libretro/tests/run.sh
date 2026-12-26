@@ -1617,6 +1617,13 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/hot_windows_test.c src/video_core/buffer_cache/hot_windows.c -o "$OUT/hot_windows_test"
 "$OUT/hot_windows_test"
+# The pages the CPU and the GPU have written, the bytes the GPU has, and the buffers over the game's
+# memory, each against a model of it with an entry a page or a byte
+build $CC -std=c89 -O2 -g -Wall -Wextra -Wno-long-long -fsanitize=address,undefined -Isrc \
+    -DHAVE_THREADS -I$L/include libretro/tests/written_pages_test.c src/common/combine.c \
+    src/video_core/buffer_cache/written_pages.c src/video_core/buffer_cache/address_set.c \
+    src/video_core/buffer_cache/arena_table.c $COMMON -o "$OUT/written_pages_test" -lpthread
+"$OUT/written_pages_test"
 # Images let go for want of video memory once the game's memory has them, waiting for nothing
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/evictions_test.c src/video_core/texture_cache/evictions.c -o "$OUT/evictions_test"

@@ -3,8 +3,8 @@
 
 #pragma once
 
+#include "video_core/buffer_cache/address_set.h"
 #include "video_core/buffer_cache/buffer.h"
-#include "video_core/buffer_cache/range_set.h"
 
 namespace VideoCore {
 
@@ -31,7 +31,7 @@ private:
     VkDevice device;
     Vulkan::Scheduler& scheduler;
     BufferCache& buffer_cache;
-    RangeSet fault_ranges;
+    address_set_t fault_pages{};
     u64 sparse_pagesize;
     u64 sparse_num_pages;
     u64 fault_buffer_size;
