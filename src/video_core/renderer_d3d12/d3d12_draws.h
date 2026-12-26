@@ -33,6 +33,7 @@
 #include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
+#include "video_core/renderer_d3d12/d3d12_remake.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
 #include "video_core/renderer_d3d12/d3d12_still.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
@@ -196,12 +197,12 @@ typedef struct d3d12_dispatch {
 #define D3D12_DRAW_NOTHING 1         /* it draws nothing: no vertices, every face culled */
 #define D3D12_DRAW_PIPELINE_WAITED 2 /* its pipeline is being made */
 #define D3D12_DRAW_PIPELINE_FAILED 3
-#define D3D12_DRAW_GPU_INDICES 4     /* indices a shader made, to be made anew by the CPU */
+#define D3D12_DRAW_GPU_INDICES 4     /* more indices a shader made than are made anew */
 #define D3D12_DRAW_TURNED 5          /* its viewports are not all the way up its shader draws */
 #define D3D12_DRAW_NO_TARGET 6       /* the device makes none of its targets */
 #define D3D12_DRAW_TOO_LARGE 7       /* it reads more than the upload buffer holds */
 #define D3D12_DRAW_LOST 8            /* the device gives no list */
-#define D3D12_DRAW_ARGUMENTS 9       /* a shader made its arguments, and the CPU has to know */
+#define D3D12_DRAW_ARGUMENTS 9       /* a shader made its arguments, and it is too many draws */
 #define D3D12_DRAW_SPECIAL 10        /* it is of no primitives */
 #define D3D12_DRAW_SHADER_WAITED 11  /* a shader of its is being translated */
 #define D3D12_DRAW_SHADER_REFUSED 12 /* the translator does not take one */
@@ -272,6 +273,7 @@ typedef struct d3d12_draws {
     d3d12_textures_t textures;
     d3d12_buffers_t buffers;
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
+    d3d12_remake_t remake; /* draws the GPU alone knows, of what Direct3D 12 does not draw */
     d3d12_landing_t landing;
     int is_busy;    /* a draw, a dispatch or a copy is being recorded */
     int gds_is_new; /* a shader wrote the data store since it was read back */
@@ -280,6 +282,7 @@ typedef struct d3d12_draws {
     ID3D12CommandSignature* dispatch_signature;
     ID3D12CommandSignature* draw_signature;
     ID3D12CommandSignature* indexed_signature;
+    ID3D12CommandSignature* remade_signature; /* draws without indices, made anew */
     /* The indirect draw's first vertex and instance, for its shader */
     d3d12_draw_buffer_t draw_start;
     /* The images the draw or dispatch writes */

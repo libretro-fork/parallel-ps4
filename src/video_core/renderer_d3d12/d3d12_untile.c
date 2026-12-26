@@ -6,9 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "shader_recompiler/backend/dxil/dxil_shader.h"
 #include "video_core/amdgpu/detile.h"
-#include "video_core/renderer_d3d12/d3d12_shader.h"
 
 /* --- The shaders --- */
 
@@ -31,195 +29,89 @@
 #define UNTILE_PLACES 72u /* where each piece is */
 
 #define UNTILE_GROUP 64u /* words of a row a group of threads writes: a row's alignment */
-#define UNTILE_GROUPS_MAX 65535u
 
-typedef struct untile_builder {
-    dxil_ir_program_t program;
-    dxil_ir_node_t nodes[2];
-    dxil_ir_block_t block;
-    dxil_ir_inst_t insts[160];
-    dxil_ir_value_t args[400];
-    uint32_t inst_count;
-    uint32_t arg_count;
-    dxil_emit_result_t result;
-    uint8_t container[24576];
-    d3d12_pipeline_layout_scratch_t layout;
-} untile_builder_t;
-
-static dxil_ir_value_t untile_value(unsigned type, uint32_t bits) {
-    dxil_ir_value_t value;
-    memset(&value, 0, sizeof(value));
-    value.type = type;
-    value.payload = bits;
-    return value;
-}
-
-static dxil_ir_value_t untile_word(uint32_t word) {
-    return untile_value(DXIL_IR_TYPE_U32, word);
-}
-
-static void untile_begin(untile_builder_t* b, unsigned opcode, unsigned type) {
-    dxil_ir_inst_t* const inst = &b->insts[b->inst_count++];
-    inst->opcode = (uint16_t)opcode;
-    inst->type = type;
-    inst->first_arg = b->arg_count;
-}
-
-static void untile_arg(untile_builder_t* b, dxil_ir_value_t value) {
-    b->args[b->arg_count++] = value;
-    b->insts[b->inst_count - 1u].arg_count++;
-}
-
-/* An operation on two words */
-static dxil_ir_value_t untile_op(untile_builder_t* b, unsigned opcode, dxil_ir_value_t first,
-                                 dxil_ir_value_t second) {
-    untile_begin(b, opcode, DXIL_IR_TYPE_U32);
-    untile_arg(b, first);
-    untile_arg(b, second);
-    return untile_value(DXIL_IR_TYPE_OPAQUE, b->inst_count - 1u);
-}
-
-#define UNTILE_ADD(x, y) untile_op(b, DXIL_IR_OP_IAdd32, (x), (y))
-#define UNTILE_MUL(x, y) untile_op(b, DXIL_IR_OP_IMul32, (x), (y))
-#define UNTILE_AND(x, y) untile_op(b, DXIL_IR_OP_BitwiseAnd32, (x), (y))
-#define UNTILE_OR(x, y) untile_op(b, DXIL_IR_OP_BitwiseOr32, (x), (y))
-#define UNTILE_LEFT(x, y) untile_op(b, DXIL_IR_OP_ShiftLeftLogical32, (x), (y))
-#define UNTILE_RIGHT(x, y) untile_op(b, DXIL_IR_OP_ShiftRightLogical32, (x), (y))
-#define UNTILE_LOAD(buffer, at) untile_op(b, DXIL_IR_OP_LoadBufferU32, untile_word(buffer), (at))
+#define UNTILE_ADD(x, y) d3d12_kernel_op(b, DXIL_IR_OP_IAdd32, (x), (y))
+#define UNTILE_MUL(x, y) d3d12_kernel_op(b, DXIL_IR_OP_IMul32, (x), (y))
+#define UNTILE_AND(x, y) d3d12_kernel_op(b, DXIL_IR_OP_BitwiseAnd32, (x), (y))
+#define UNTILE_OR(x, y) d3d12_kernel_op(b, DXIL_IR_OP_BitwiseOr32, (x), (y))
+#define UNTILE_LEFT(x, y) d3d12_kernel_op(b, DXIL_IR_OP_ShiftLeftLogical32, (x), (y))
+#define UNTILE_RIGHT(x, y) d3d12_kernel_op(b, DXIL_IR_OP_ShiftRightLogical32, (x), (y))
+#define UNTILE_LOAD(buffer, at) d3d12_kernel_load(b, (buffer), (at))
 
 /* Where texel @x of row @y is in the game's memory, in bytes */
-static dxil_ir_value_t untile_texel(untile_builder_t* b, dxil_ir_value_t x, dxil_ir_value_t y) {
-    const dxil_ir_value_t shift = UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_SHIFT));
+static dxil_ir_value_t untile_texel(d3d12_kernel_builder_t* b, dxil_ir_value_t x,
+                                    dxil_ir_value_t y) {
+    const dxil_ir_value_t shift = UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_SHIFT));
     dxil_ir_value_t tile;
     dxil_ir_value_t in_tile;
     dxil_ir_value_t piece;
     dxil_ir_value_t mask;
-    tile = UNTILE_MUL(UNTILE_RIGHT(y, untile_word(3)),
-                      UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_ACROSS)));
-    tile = UNTILE_ADD(tile, UNTILE_RIGHT(x, untile_word(3)));
-    in_tile = UNTILE_LEFT(UNTILE_AND(y, untile_word(7)), untile_word(3));
-    in_tile = UNTILE_OR(in_tile, UNTILE_AND(x, untile_word(7)));
-    in_tile = UNTILE_LOAD(UNTILE_TABLE, UNTILE_ADD(in_tile, untile_word(UNTILE_ORDER)));
-    piece = UNTILE_MUL(tile, UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_PIECES)));
+    tile = UNTILE_MUL(UNTILE_RIGHT(y, d3d12_kernel_word(3)),
+                      UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_ACROSS)));
+    tile = UNTILE_ADD(tile, UNTILE_RIGHT(x, d3d12_kernel_word(3)));
+    in_tile = UNTILE_LEFT(UNTILE_AND(y, d3d12_kernel_word(7)), d3d12_kernel_word(3));
+    in_tile = UNTILE_OR(in_tile, UNTILE_AND(x, d3d12_kernel_word(7)));
+    in_tile = UNTILE_LOAD(UNTILE_TABLE, UNTILE_ADD(in_tile, d3d12_kernel_word(UNTILE_ORDER)));
+    piece = UNTILE_MUL(tile, UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_PIECES)));
     piece = UNTILE_ADD(piece, UNTILE_RIGHT(in_tile, shift));
-    piece = UNTILE_LOAD(UNTILE_TABLE, UNTILE_ADD(piece, untile_word(UNTILE_PLACES)));
-    mask = UNTILE_ADD(UNTILE_LEFT(untile_word(1), shift), untile_word(0xffffffffu));
+    piece = UNTILE_LOAD(UNTILE_TABLE, UNTILE_ADD(piece, d3d12_kernel_word(UNTILE_PLACES)));
+    mask = UNTILE_ADD(UNTILE_LEFT(d3d12_kernel_word(1), shift), d3d12_kernel_word(0xffffffffu));
     return UNTILE_ADD(piece, UNTILE_AND(in_tile, mask));
 }
 
 /* Thread @x, @y makes word @x of row @y. @kind: texels of 8 bits, 16, 32 or more, rows. */
-static void untile_program(untile_builder_t* b, unsigned kind) {
+static void untile_program(d3d12_kernel_builder_t* b, unsigned kind) {
     dxil_ir_value_t at[2];
     dxil_ir_value_t word;
     dxil_ir_value_t to;
     uint32_t i;
-    memset(b, 0, sizeof(*b));
+    d3d12_kernel_begin(b);
     for (i = 0; i < 2; i++) {
-        at[i] =
-            untile_op(b, DXIL_IR_OP_GetAttributeU32,
-                      untile_value(DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID),
-                      untile_word(i));
+        at[i] = d3d12_kernel_thread(b, i);
     }
     if (kind == 3) {
-        word = UNTILE_MUL(at[1], UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_FROM_PITCH)));
-        word = UNTILE_ADD(word, UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_FROM)));
+        word = UNTILE_MUL(at[1], UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_FROM_PITCH)));
+        word = UNTILE_ADD(word, UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_FROM)));
         word = UNTILE_LOAD(UNTILE_MEMORY, UNTILE_ADD(word, at[0]));
     } else if (kind == 2) {
-        const dxil_ir_value_t texel = UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_TEXEL));
+        const dxil_ir_value_t texel = UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_TEXEL));
         const dxil_ir_value_t x = UNTILE_RIGHT(at[0], texel);
-        const dxil_ir_value_t from = UNTILE_RIGHT(untile_texel(b, x, at[1]), untile_word(2));
+        const dxil_ir_value_t from = UNTILE_RIGHT(untile_texel(b, x, at[1]), d3d12_kernel_word(2));
         /* Which of the texel's words this is */
         dxil_ir_value_t part =
-            UNTILE_ADD(UNTILE_LEFT(untile_word(1), texel), untile_word(0xffffffffu));
+            UNTILE_ADD(UNTILE_LEFT(d3d12_kernel_word(1), texel), d3d12_kernel_word(0xffffffffu));
         part = UNTILE_AND(at[0], part);
         word = UNTILE_LOAD(UNTILE_MEMORY, UNTILE_ADD(from, part));
     } else {
         const uint32_t texels = kind == 0 ? 4u : 2u;
         const uint32_t bits = kind == 0 ? 8u : 16u;
-        const dxil_ir_value_t first = UNTILE_LEFT(at[0], untile_word(kind == 0 ? 2u : 1u));
-        word = untile_word(0);
+        const dxil_ir_value_t first = UNTILE_LEFT(at[0], d3d12_kernel_word(kind == 0 ? 2u : 1u));
+        word = d3d12_kernel_word(0);
         for (i = 0; i < texels; i++) {
-            const dxil_ir_value_t from = untile_texel(b, UNTILE_ADD(first, untile_word(i)), at[1]);
-            dxil_ir_value_t texel = UNTILE_LOAD(UNTILE_MEMORY, UNTILE_RIGHT(from, untile_word(2)));
-            texel =
-                UNTILE_RIGHT(texel, UNTILE_LEFT(UNTILE_AND(from, untile_word(3)), untile_word(3)));
-            texel = UNTILE_AND(texel, untile_word((1u << bits) - 1u));
-            word = UNTILE_OR(word, UNTILE_LEFT(texel, untile_word(i * bits)));
+            const dxil_ir_value_t from =
+                untile_texel(b, UNTILE_ADD(first, d3d12_kernel_word(i)), at[1]);
+            dxil_ir_value_t texel =
+                UNTILE_LOAD(UNTILE_MEMORY, UNTILE_RIGHT(from, d3d12_kernel_word(2)));
+            texel = UNTILE_RIGHT(
+                texel, UNTILE_LEFT(UNTILE_AND(from, d3d12_kernel_word(3)), d3d12_kernel_word(3)));
+            texel = UNTILE_AND(texel, d3d12_kernel_word((1u << bits) - 1u));
+            word = UNTILE_OR(word, UNTILE_LEFT(texel, d3d12_kernel_word(i * bits)));
         }
     }
-    to = UNTILE_MUL(at[1], UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_TO_PITCH)));
-    to = UNTILE_ADD(to, UNTILE_LOAD(UNTILE_TABLE, untile_word(UNTILE_TO)));
+    to = UNTILE_MUL(at[1], UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_TO_PITCH)));
+    to = UNTILE_ADD(to, UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_TO)));
     to = UNTILE_ADD(to, at[0]);
-    untile_begin(b, DXIL_IR_OP_StoreBufferU32, DXIL_IR_TYPE_VOID);
-    untile_arg(b, untile_word(UNTILE_ROWS));
-    untile_arg(b, to);
-    untile_arg(b, word);
-    b->block.inst_count = b->inst_count;
-    b->nodes[0].type = DXIL_IR_NODE_BLOCK;
-    b->nodes[1].type = DXIL_IR_NODE_RETURN;
-    b->program.stage = DXIL_SHADER_COMPUTE;
-    b->program.nodes = b->nodes;
-    b->program.node_count = 2;
-    b->program.blocks = &b->block;
-    b->program.block_count = 1;
-    b->program.insts = b->insts;
-    b->program.inst_count = b->inst_count;
-    b->program.args = b->args;
-    b->program.arg_count = b->arg_count;
-    b->program.user_data_buffer = DXIL_IR_NO_BUFFER;
-    b->program.group_size[0] = UNTILE_GROUP;
-    b->program.group_size[1] = 1;
-    b->program.group_size[2] = 1;
-}
-
-static int untile_pipeline(untile_builder_t* b, d3d12_device_t* device,
-                           d3d12_pipeline_t* pipeline) {
-    d3d12_pipeline_shader_t shader;
-    dxil_limits_t limits;
-    dxil_module_t* module;
-    size_t storage_size;
-    size_t scratch_size;
-    void* storage;
-    void* scratch;
-    size_t size = 0;
-    dxil_emit_limits(&b->program, &limits);
-    storage_size = dxil_module_storage(&limits);
-    scratch_size = dxil_emit_scratch_size(&b->program);
-    storage = malloc(storage_size);
-    scratch = malloc(scratch_size ? scratch_size : 1u);
-    if (storage && scratch) {
-        module = dxil_module_init(storage, storage_size, &limits);
-        if (module && dxil_emit(&b->program, module, scratch, scratch_size, &b->result)) {
-            size = dxil_shader_write(b->container, sizeof(b->container), &b->result.shader, module);
-        }
-    }
-    free(scratch);
-    free(storage);
-    if (size == 0) {
-        return 0;
-    }
-    memset(&shader, 0, sizeof(shader));
-    shader.bytecode = b->container;
-    shader.bytecode_size = size;
-    shader.resources = b->result.resources;
-    shader.resource_count = b->result.shader.resource_count;
-    return d3d12_pipeline_create_compute(pipeline, device, &shader, NULL, &b->layout) ==
-           D3D12_PIPELINE_OK;
+    d3d12_kernel_store(b, UNTILE_ROWS, to, word);
 }
 
 int d3d12_untile_create(d3d12_untile_t* untile, d3d12_device_t* device) {
-    untile_builder_t* const b = (untile_builder_t*)malloc(sizeof(*b));
+    d3d12_kernel_builder_t* const b = (d3d12_kernel_builder_t*)malloc(sizeof(*b));
     unsigned kind;
-    unsigned i;
     int made = b != NULL;
     memset(untile, 0, sizeof(*untile));
     for (kind = 0; made && kind < D3D12_UNTILE_SHADERS; kind++) {
         untile_program(b, kind);
-        made = untile_pipeline(b, device, &untile->pipelines[kind]) &&
-               b->result.shader.resource_count == 3u;
-        for (i = 0; made && i < 3; i++) {
-            untile->buffer_numbers[kind][i] = (uint8_t)b->result.resources[i].lower;
-        }
+        made = d3d12_kernel_create(&untile->kernels[kind], b, device, UNTILE_GROUP);
     }
     free(b);
     if (!made) {
@@ -231,37 +123,11 @@ int d3d12_untile_create(d3d12_untile_t* untile, d3d12_device_t* device) {
 void d3d12_untile_destroy(d3d12_untile_t* untile) {
     unsigned kind;
     for (kind = 0; kind < D3D12_UNTILE_SHADERS; kind++) {
-        d3d12_pipeline_destroy(&untile->pipelines[kind]);
+        d3d12_kernel_destroy(&untile->kernels[kind]);
     }
-    memset(untile, 0, sizeof(*untile));
 }
 
 /* --- A level --- */
-
-/* A view of all of @resource from byte @at (a multiple of 16) on, as words */
-static void untile_view(d3d12_device_t* device, ID3D12Resource* resource, uint64_t at,
-                        uint64_t bytes, int is_written, D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
-    if (is_written) {
-        D3D12_UNORDERED_ACCESS_VIEW_DESC desc;
-        memset(&desc, 0, sizeof(desc));
-        desc.Format = DXGI_FORMAT_R32_TYPELESS;
-        desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        desc.Buffer.FirstElement = at / 4u;
-        desc.Buffer.NumElements = (UINT)(bytes / 4u);
-        desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        ID3D12Device_CreateUnorderedAccessView(device->device, resource, NULL, &desc, descriptor);
-    } else {
-        D3D12_SHADER_RESOURCE_VIEW_DESC desc;
-        memset(&desc, 0, sizeof(desc));
-        desc.Format = DXGI_FORMAT_R32_TYPELESS;
-        desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        desc.Buffer.FirstElement = at / 4u;
-        desc.Buffer.NumElements = (UINT)(bytes / 4u);
-        desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-        ID3D12Device_CreateShaderResourceView(device->device, resource, &desc, descriptor);
-    }
-}
 
 /* The size of a slice's table, and its words, but for where the rows go */
 typedef struct untile_slice {
@@ -302,7 +168,7 @@ static void untile_table(const untile_slice_t* slice, const d3d12_texture_desc_t
                         from, table + UNTILE_PLACES);
 }
 
-int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_untile_batch_t* batch,
+int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_kernel_batch_t* batch,
                        const d3d12_texture_desc_t* desc, d3d12_image_t* image,
                        d3d12_buffer_t* buffer, uint32_t mip, uint32_t layer, int* needs_submit) {
     const uint32_t texel_words = desc->texel_bits / 32u;
@@ -311,7 +177,6 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_untile_batch_t* batch
                           : desc->texel_bits == 8u  ? 0u
                           : desc->texel_bits == 16u ? 1u
                                                     : 2u;
-    const d3d12_pipeline_t* const pipeline = &untile->pipelines[kind];
     d3d12_image_upload_t rows;
     untile_slice_t slice;
     uint64_t total;
@@ -324,7 +189,7 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_untile_batch_t* batch
     slice.level.offset = desc->levels[mip].offset;
     slice.level.is_micro = (int)(desc->micro_tiled_levels >> mip & 1u);
     total = d3d12_image_upload_layout(image, batch->device, mip, layer, &rows);
-    if (total == 0 || rows.row_count > UNTILE_GROUPS_MAX ||
+    if (total == 0 || rows.row_count > D3D12_KERNEL_GROUPS_MAX ||
         ((desc->address | slice.level.offset) & 3u) ||
         (!desc->is_tiled && ((slice.level.pitch * (desc->texel_bits / 8u)) & 3u)) ||
         (desc->is_tiled && !detile_init(&slice.tiling, desc->texel_bits, desc->is_macro_tiled,
@@ -340,14 +205,10 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_untile_batch_t* batch
     d3d12_buffers_transition(buffer, batch->list, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     d3d12_buffers_transition(&batch->buffers->scratch, batch->list,
                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    ID3D12GraphicsCommandList_SetComputeRootSignature(batch->list, pipeline->root_signature);
-    ID3D12GraphicsCommandList_SetPipelineState(batch->list, pipeline->state);
     for (z = 0; z < rows.slice_count; z++) {
-        D3D12_CPU_DESCRIPTOR_HANDLE cpu;
-        D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+        d3d12_kernel_buffer_t used[3];
         uint64_t table_at = 0;
         uint32_t* table;
-        uint32_t i;
         slice.slice = desc->image.dimensions == 3 ? z : layer;
         slice.words = UNTILE_ORDER;
         if (desc->is_tiled) {
@@ -362,31 +223,24 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_untile_batch_t* batch
         table = (uint32_t*)d3d12_stream_buffer_take(batch->stream, batch->device,
                                                     (uint64_t)slice.words * 4u, 256u, &table_at,
                                                     needs_submit);
-        if (!table || !d3d12_descriptor_ring_take(batch->descriptors, batch->device,
-                                                  pipeline->layout.stages[0].resource_descriptors,
-                                                  &cpu, &gpu, needs_submit)) {
+        if (!table) {
+            return 0;
+        }
+        memset(used, 0, sizeof(used));
+        used[UNTILE_MEMORY].resource = buffer->resource;
+        used[UNTILE_MEMORY].bytes = buffer->end - buffer->begin;
+        used[UNTILE_TABLE].resource = batch->stream->resource;
+        used[UNTILE_TABLE].at = table_at;
+        used[UNTILE_TABLE].bytes = (uint64_t)slice.words * 4u;
+        used[UNTILE_ROWS].resource = batch->buffers->scratch.resource;
+        used[UNTILE_ROWS].at = to;
+        used[UNTILE_ROWS].bytes = total;
+        used[UNTILE_ROWS].is_written = 1;
+        if (!d3d12_kernel_set(&untile->kernels[kind], batch, used, needs_submit)) {
             return 0;
         }
         untile_table(&slice, desc, &rows, (uint32_t)(desc->address - buffer->begin),
                      (uint64_t)z * rows.row_pitch * rows.row_count, texel_shift, table);
-        for (i = 0; i < 3; i++) {
-            const uint32_t number = untile->buffer_numbers[kind][i];
-            D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
-            descriptor.ptr = cpu.ptr + (size_t)pipeline->layout.stages[0].offsets[i] *
-                                           batch->descriptors->stride;
-            if (number == UNTILE_MEMORY) {
-                untile_view(batch->device, buffer->resource, 0, buffer->end - buffer->begin, 0,
-                            descriptor);
-            } else if (number == UNTILE_TABLE) {
-                untile_view(batch->device, batch->stream->resource, table_at,
-                            (uint64_t)slice.words * 4u, 0, descriptor);
-            } else {
-                untile_view(batch->device, batch->buffers->scratch.resource, to, total, 1,
-                            descriptor);
-            }
-        }
-        ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(
-            batch->list, pipeline->layout.stages[0].resource_table, gpu);
         ID3D12GraphicsCommandList_Dispatch(batch->list,
                                            (rows.row_pitch / 4u + UNTILE_GROUP - 1u) / UNTILE_GROUP,
                                            rows.row_count, 1);

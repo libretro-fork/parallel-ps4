@@ -701,8 +701,19 @@ the held/busy protocol do not change.
    A vertex's and an instance's number count from the draw's own first on Direct3D 12, and
    before shader model 6.8 a shader cannot ask what that is. A shader that needs it is given a
    small buffer (`BufferType::DrawStart`), which is the draw's own arguments; its draws are then
-   made one by one. Left out: several of those when a shader wrote how many, and quads, fans and
-   line loops whose arguments a shader wrote, as their indices are made by the CPU.
+   made one by one.
+
+   **In the tree, draws made anew by the GPU** (`d3d12_remake.c`, C89), where the CPU does not
+   know what it would have to make anew. A shader makes the arguments: of quads, fans and closed
+   lines the counts are those of the indices Direct3D 12 is given for them, those of a draw past
+   the number a shader wrote say no instances (several draws made one by one), and those further
+   apart than they are long come to lie end to end. Another makes the indices, of the game's or
+   of none, where a shader wrote the arguments or the indices themselves; the offset of the
+   vertex' number is added there too. Quads without indices all have the same ones, made once (6 MB, the
+   first time there is such a draw). All goes into the scratch buffer and is made for all of a
+   draw at once. Limits: 4096 draws of one, 3 million indices, and without indices a million
+   vertices of quads and 65536 of fans and lines; past those a draw is left out, or cut there.
+   The compute shaders of the renderer's own are put together by `d3d12_kernel.c`.
 
    **In the tree, textures of memory a shader wrote** (`d3d12_untile.c`, C89). Such a texture is
    filled by the GPU, from the buffer. The shader does not work out where the console has a
@@ -814,7 +825,6 @@ the held/busy protocol do not change.
    game's own picture, from the CPU or a shader's buffer. The formats with blue first are shown
    with red and blue changed over, for targets are drawn as memory has them.
 
-   **To do:** more of the indirect draws.
 8. The host passes in DXIL.
 
 ## What can be checked where

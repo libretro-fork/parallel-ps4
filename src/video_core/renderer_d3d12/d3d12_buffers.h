@@ -77,6 +77,10 @@ typedef struct d3d12_buffers {
     uint32_t retired_count;
 } d3d12_buffers_t;
 
+/* A buffer of the GPU's own, in the common state, that shaders can write. NULL if the device gives
+ * none. */
+ID3D12Resource* d3d12_buffers_resource(d3d12_device_t* device, uint64_t size);
+
 /* Returns 0 if out of memory */
 int d3d12_buffers_create(d3d12_buffers_t* buffers, d3d12_device_t* device);
 /* The GPU is done with everything */

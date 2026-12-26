@@ -93,13 +93,13 @@ static int d3d12_draws_show_create(d3d12_draws_t* draws) {
 
 /* How a dispatch's size, or a draw's, is read from a buffer: @words of them */
 static int d3d12_draws_signature_create(d3d12_draws_t* draws, D3D12_INDIRECT_ARGUMENT_TYPE type,
-                                        uint32_t words, ID3D12CommandSignature** signature) {
+                                        uint32_t bytes, ID3D12CommandSignature** signature) {
     D3D12_INDIRECT_ARGUMENT_DESC argument;
     D3D12_COMMAND_SIGNATURE_DESC desc;
     memset(&argument, 0, sizeof(argument));
     argument.Type = type;
     memset(&desc, 0, sizeof(desc));
-    desc.ByteStride = words * 4u;
+    desc.ByteStride = bytes;
     desc.NumArgumentDescs = 1;
     desc.pArgumentDescs = &argument;
     return SUCCEEDED(ID3D12Device_CreateCommandSignature(
@@ -152,12 +152,15 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
         !d3d12_untile_create(&draws->untile, &draws->device) ||
+        !d3d12_remake_create(&draws->remake, &draws->device) ||
         !d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, NULL) ||
-        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 3u,
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12u,
                                       &draws->dispatch_signature) ||
-        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 4u,
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16u,
                                       &draws->draw_signature) ||
-        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 5u,
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, D3D12_REMAKE_STRIDE,
+                                      &draws->remade_signature) ||
+        !d3d12_draws_signature_create(draws, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 20u,
                                       &draws->indexed_signature) ||
         !d3d12_pipeline_cache_init(&draws->pipelines) ||
         !d3d12_pipeline_maker_start(&draws->maker, &draws->device) ||
@@ -227,7 +230,7 @@ static int d3d12_draws_untile_buffer(d3d12_draws_t* draws, d3d12_texture_t* text
                                      int* needs_submit) {
     const d3d12_texture_desc_t* const desc = &texture->desc;
     const uint32_t layers = desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers;
-    d3d12_untile_batch_t batch;
+    d3d12_kernel_batch_t batch;
     d3d12_buffer_t* buffer;
     uint32_t part;
     *needs_submit = 0;
@@ -319,7 +322,7 @@ static int d3d12_draws_untile_texture(void* ctx, d3d12_texture_t* texture,
     const d3d12_texture_desc_t* const desc = &texture->desc;
     d3d12_buffer_t* const raw = &draws->raw_tiles.scratch;
     d3d12_image_upload_t rows;
-    d3d12_untile_batch_t batch;
+    d3d12_kernel_batch_t batch;
     if (desc->bytes < D3D12_DRAWS_UNTILE_LEAST || desc->bytes > D3D12_DRAWS_UNTILE_MOST ||
         !raw->resource ||
         d3d12_image_upload_layout(&texture->image, &draws->device, mip, layer, &rows) == 0 ||
@@ -436,9 +439,13 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     if (draws->indexed_signature) {
         ID3D12CommandSignature_Release(draws->indexed_signature);
     }
+    if (draws->remade_signature) {
+        ID3D12CommandSignature_Release(draws->remade_signature);
+    }
     d3d12_motion_destroy(&draws->motion);
     d3d12_landing_destroy(&draws->landing);
     d3d12_untile_destroy(&draws->untile);
+    d3d12_remake_destroy(&draws->remake);
     d3d12_buffers_destroy(&draws->buffers);
     d3d12_buffers_destroy(&draws->raw_tiles);
     d3d12_buffers_destroy(&draws->rows);
@@ -2106,6 +2113,14 @@ typedef struct d3d12_draws_arguments {
     uint32_t bytes; /* of one, which is as far as the next is */
     uint32_t count;
     uint64_t count_address; /* 0: @count is how many, not how many at most */
+    /* Made anew, if @remade_count is not 0: that many, all of the game's draw's, @stride bytes
+     * apart from @remade_from on, of which this is number @number */
+    uint32_t remade_count;
+    uint32_t remade_number;
+    uint32_t stride;
+    uint64_t remade_from;
+    uint32_t remade_batch; /* they were made in, plus one, and where */
+    uint64_t remade_at;
 } d3d12_draws_arguments_t;
 
 /* A draw's vertices as they are to be given to the list */
@@ -2117,7 +2132,9 @@ typedef struct d3d12_draws_vertices {
     uint32_t index_count;
     int indexed;
     int from_gpu; /* the indices are what a shader wrote: which vertices they name is not known */
-    const d3d12_draws_arguments_t* arguments; /* NULL: how much is drawn is known here */
+    d3d12_draws_arguments_t* arguments; /* NULL: how much is drawn is known here */
+    uint32_t remade_limit;              /* not 0: the GPU makes its indices anew, of this many */
+    D3D12_GPU_VIRTUAL_ADDRESS remade_indices;
 } d3d12_draws_vertices_t;
 
 /* How the draw's indices are made anew. A rectangle's are the game's: its fourth vertex is made
@@ -2163,30 +2180,57 @@ static int d3d12_draws_index_range(d3d12_draws_t* draws, const d3d12_draw_t* dra
     return any;
 }
 
+/* Of how many indices, or vertices, an indirect draw may be whose indices are made anew */
+static uint32_t d3d12_draws_remade_limit(const d3d12_draw_t* draw, int rewrite) {
+    return draw->index_size != 0                          ? draw->vertex_count
+           : rewrite == LIVERPOOL_D3D12_REWRITE_QUAD_LIST ? D3D12_REMAKE_QUAD_VERTICES
+                                                          : D3D12_REMAKE_VERTICES;
+}
+
 /* D3D12_DRAWN, or why there are none */
 static int d3d12_draws_find_vertices(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                      const d3d12_pipeline_t* pipeline,
-                                     const d3d12_draws_arguments_t* arguments,
+                                     d3d12_draws_arguments_t* arguments,
                                      d3d12_draws_vertices_t* out) {
     const int rewrite = d3d12_draws_rewrite(pipeline);
     uint32_t lowest = 0;
     uint32_t vertices = draw->vertex_count;
     memset(out, 0, sizeof(*out));
     if (arguments) {
-        if (rewrite != LIVERPOOL_D3D12_REWRITE_NONE) {
-            return D3D12_DRAW_ARGUMENTS;
-        }
         out->arguments = arguments;
         out->from_gpu = 1;
         out->indexed = draw->index_size != 0;
         out->count = ~0u;
         out->index_count = draw->vertex_count;
+        if (rewrite != LIVERPOOL_D3D12_REWRITE_NONE) {
+            out->indexed = 1;
+            out->remade_limit = d3d12_draws_remade_limit(draw, rewrite);
+            out->index_count = liverpool_d3d12_rewrite_count(rewrite, out->remade_limit);
+            if (out->index_count == 0) {
+                return D3D12_DRAW_NOTHING;
+            }
+            if (arguments->remade_count == 0 || out->index_count > D3D12_REMAKE_INDICES_MAX) {
+                return D3D12_DRAW_ARGUMENTS;
+            }
+        }
         return D3D12_DRAWN;
     }
     if (draw->indices && d3d12_buffers_gpu_wrote(&draws->buffers, (uint64_t)(size_t)draw->indices,
                                                  (uint64_t)draw->vertex_count * draw->index_size)) {
         if (rewrite != LIVERPOOL_D3D12_REWRITE_NONE || d3d12_draws_numbers_offset(draw)) {
-            return D3D12_DRAW_GPU_INDICES;
+            out->from_gpu = 1;
+            out->indexed = 1;
+            out->count = ~0u;
+            if (d3d12_draws_numbers_offset(draw)) {
+                out->index_add = draw->vertex_offset;
+            } else {
+                out->base = (int32_t)draw->vertex_offset;
+            }
+            out->remade_limit = draw->vertex_count;
+            out->index_count = liverpool_d3d12_rewrite_count(rewrite, draw->vertex_count);
+            return out->index_count == 0                         ? D3D12_DRAW_NOTHING
+                   : out->index_count > D3D12_REMAKE_INDICES_MAX ? D3D12_DRAW_GPU_INDICES
+                                                                 : D3D12_DRAWN;
         }
         out->from_gpu = 1;
         out->indexed = 1;
@@ -2310,6 +2354,17 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
     D3D12_INDEX_BUFFER_VIEW view;
     uint64_t offset = 0;
     void* to;
+    if (vertices->remade_limit != 0) {
+        if (vertices->remade_indices != draws->remake.quads_address) {
+            d3d12_buffers_use(&draws->buffers, &draws->buffers.scratch,
+                              D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        }
+        view.BufferLocation = vertices->remade_indices;
+        view.SizeInBytes = (UINT)vertices->index_count * 4u;
+        view.Format = DXGI_FORMAT_R32_UINT;
+        ID3D12GraphicsCommandList_IASetIndexBuffer(draws->list, &view);
+        return 1;
+    }
     if (noted) {
         /* The motion pass draws with them again when the frame is done: they are to be there */
         const d3d12_still_range_t* const range =
@@ -2559,6 +2614,11 @@ static int d3d12_draws_refuse(const d3d12_draw_t* draw, const d3d12_draws_argume
     return draw->vertex_count == 0 || draw->instance_count == 0 ? D3D12_DRAW_NOTHING : D3D12_DRAWN;
 }
 
+/* From the first of the arguments made anew to the end of the last */
+static uint64_t d3d12_draws_remade_bytes(const d3d12_draws_arguments_t* arguments) {
+    return (uint64_t)(arguments->remade_count - 1u) * arguments->stride + arguments->bytes;
+}
+
 /* All the memory shaders write that the draw has a hand in (d3d12_draws_gather) */
 static int d3d12_draws_gather_all(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                   const d3d12_draws_vertices_t* vertices, int* needs_submit) {
@@ -2581,21 +2641,129 @@ static int d3d12_draws_gather_all(d3d12_draws_t* draws, const d3d12_draw_t* draw
                               needs_submit);
         }
     }
-    if (vertices->from_gpu && vertices->indexed && !*needs_submit) {
+    if (vertices->from_gpu && draw->indices && !*needs_submit) {
         d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
                           (uint64_t)(size_t)draw->indices,
                           (uint64_t)draw->vertex_count * draw->index_size, use, needs_submit);
     }
-    if (arguments && !*needs_submit) {
+    if (arguments && arguments->remade_count != 0 && !*needs_submit) {
+        /* (a shader is to read them) */
+        d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
+                          arguments->remade_from, d3d12_draws_remade_bytes(arguments), use,
+                          needs_submit);
+    } else if (arguments && !*needs_submit) {
         d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
                           arguments->address, (uint64_t)arguments->count * arguments->bytes,
                           D3D12_BUFFERS_READ, needs_submit);
     }
     if (arguments && arguments->count_address != 0 && !*needs_submit) {
         d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream,
-                          arguments->count_address, 4u, D3D12_BUFFERS_READ, needs_submit);
+                          arguments->count_address, 4u,
+                          arguments->remade_count != 0 ? use : D3D12_BUFFERS_READ, needs_submit);
     }
     return *needs_submit == 0;
+}
+
+/* The buffer @address, @size is in, which d3d12_draws_gather_all gave it, and how far on: NULL
+ * if it could not be given one */
+static d3d12_buffer_t* d3d12_draws_gathered(d3d12_draws_t* draws, uint64_t address, uint64_t size,
+                                            uint64_t* at, int* needs_submit) {
+    d3d12_buffer_t* const buffer =
+        d3d12_buffers_get(&draws->buffers, &draws->device, draws->list, &draws->stream, address,
+                          size, D3D12_BUFFERS_READ, needs_submit);
+    *at = buffer ? address - buffer->begin : 0;
+    return buffer;
+}
+
+/* What of the draw the GPU makes anew is recorded being made, before anything of it is set.
+ * Returns 0 as d3d12_draws_read does. */
+static int d3d12_draws_remake(d3d12_draws_t* draws, const d3d12_draw_t* draw,
+                              const d3d12_pipeline_t* pipeline, d3d12_draws_vertices_t* vertices,
+                              int* needs_submit) {
+    d3d12_draws_arguments_t* const arguments = vertices->arguments;
+    const int rewrite = d3d12_draws_rewrite(pipeline);
+    const int is_made = arguments && arguments->remade_count != 0;
+    d3d12_kernel_batch_t batch;
+    d3d12_buffer_t* game = NULL;
+    uint64_t game_at = 0;
+    uint64_t to = 0;
+    *needs_submit = 0;
+    if (!is_made && vertices->remade_limit == 0) {
+        return 1;
+    }
+    batch.device = &draws->device;
+    batch.list = draws->list;
+    batch.stream = &draws->stream;
+    batch.descriptors = &draws->descriptors;
+    batch.buffers = &draws->buffers;
+    if (is_made) {
+        game = d3d12_draws_gathered(draws, arguments->remade_from,
+                                    d3d12_draws_remade_bytes(arguments), &game_at, needs_submit);
+        if (!game) {
+            return 0;
+        }
+    }
+    draws->pipeline = NULL; /* not set after this */
+    if (is_made && arguments->remade_batch != draws->textures.batch + 1u) {
+        /* All of the draw's at once, and again for those left when the batch ends before them */
+        d3d12_remake_draws_t remade;
+        memset(&remade, 0, sizeof(remade));
+        remade.buffer = game;
+        remade.at = game_at;
+        remade.stride = arguments->stride;
+        remade.count = arguments->remade_count;
+        remade.index_size = draw->index_size;
+        remade.rewrite = rewrite;
+        remade.limit = vertices->remade_limit != 0 ? vertices->remade_limit
+                       : draw->index_size != 0     ? draw->vertex_count
+                                                   : 0xffffffffu;
+        if (arguments->count_address != 0) {
+            remade.counts = d3d12_draws_gathered(draws, arguments->count_address, 4u,
+                                                 &remade.counts_at, needs_submit);
+            if (!remade.counts) {
+                return 0;
+            }
+        }
+        if (!d3d12_remake_arguments(&draws->remake, &batch, &remade, &to, needs_submit)) {
+            return 0;
+        }
+        arguments->remade_at = to;
+        arguments->remade_batch = draws->textures.batch + 1u;
+    }
+    if (vertices->remade_limit == 0) {
+        return 1;
+    }
+    if (is_made && draw->index_size == 0 && rewrite == LIVERPOOL_D3D12_REWRITE_QUAD_LIST) {
+        if (!d3d12_remake_quads(&draws->remake, &batch, needs_submit)) {
+            return 0;
+        }
+        vertices->remade_indices = draws->remake.quads_address;
+    } else {
+        d3d12_remake_indices_t remade;
+        memset(&remade, 0, sizeof(remade));
+        remade.index_size = draw->index_size;
+        remade.cuts = draw->key.strip_cut != D3D12_PIPELINE_STRIP_CUT_NONE;
+        remade.add = vertices->index_add;
+        remade.rewrite = rewrite;
+        remade.limit = vertices->remade_limit;
+        if (draw->index_size != 0) {
+            remade.buffer = d3d12_draws_gathered(draws, (uint64_t)(size_t)draw->indices,
+                                                 (uint64_t)draw->vertex_count * draw->index_size,
+                                                 &remade.at, needs_submit);
+            if (!remade.buffer) {
+                return 0;
+            }
+        }
+        if (is_made) {
+            remade.arguments = game;
+            remade.arguments_at = game_at + (uint64_t)arguments->remade_number * arguments->stride;
+        }
+        if (!d3d12_remake_indices(&draws->remake, &batch, &remade, &to, needs_submit)) {
+            return 0;
+        }
+        vertices->remade_indices = draws->buffers.scratch.gpu_address + to;
+    }
+    return 1;
 }
 
 /* What the GPU reads the arguments from, and how many there are. Returns 0 as d3d12_draws_read
@@ -2604,6 +2772,16 @@ static int d3d12_draws_put_arguments(d3d12_draws_t* draws, const d3d12_draws_arg
                                      d3d12_draws_place_t* place, d3d12_draws_place_t* count,
                                      int* needs_submit) {
     memset(count, 0, sizeof(*count));
+    if (arguments->remade_count != 0) {
+        *needs_submit = 0;
+        place->resource = draws->buffers.scratch.resource;
+        place->offset =
+            arguments->remade_at + (uint64_t)arguments->remade_number * D3D12_REMAKE_STRIDE;
+        place->gpu_address = draws->buffers.scratch.gpu_address + place->offset;
+        d3d12_buffers_use(&draws->buffers, &draws->buffers.scratch,
+                          D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        return 1; /* those there are not draw nothing: the number is not looked at again */
+    }
     return d3d12_draws_read(draws, arguments->address, 0,
                             (uint64_t)arguments->count * arguments->bytes, 4u,
                             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, place, needs_submit) &&
@@ -2613,8 +2791,8 @@ static int d3d12_draws_put_arguments(d3d12_draws_t* draws, const d3d12_draws_arg
 }
 
 static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
-                              const d3d12_pipeline_t* pipeline,
-                              const d3d12_draws_vertices_t* vertices, int* needs_submit) {
+                              const d3d12_pipeline_t* pipeline, d3d12_draws_vertices_t* vertices,
+                              int* needs_submit) {
     d3d12_draws_place_t arguments;
     d3d12_draws_place_t count;
     unsigned i;
@@ -2628,7 +2806,8 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                draws->frame_width);
         d3d12_draw_state_viewports(&draws->state, viewports, draw->viewport_count);
     }
-    if (!d3d12_draws_gather_all(draws, draw, vertices, needs_submit)) {
+    if (!d3d12_draws_gather_all(draws, draw, vertices, needs_submit) ||
+        !d3d12_draws_remake(draws, draw, pipeline, vertices, needs_submit)) {
         return D3D12_DRAW_TOO_LARGE;
     }
     if (draws->pipeline != pipeline) {
@@ -2666,10 +2845,13 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
     if (vertices->arguments) {
-        ID3D12GraphicsCommandList_ExecuteIndirect(
-            draws->list, vertices->indexed ? draws->indexed_signature : draws->draw_signature,
-            vertices->arguments->count, arguments.resource, arguments.offset, count.resource,
-            count.offset);
+        ID3D12GraphicsCommandList_ExecuteIndirect(draws->list,
+                                                  vertices->indexed ? draws->indexed_signature
+                                                  : vertices->arguments->remade_count != 0
+                                                      ? draws->remade_signature
+                                                      : draws->draw_signature,
+                                                  vertices->arguments->count, arguments.resource,
+                                                  arguments.offset, count.resource, count.offset);
     } else if (vertices->indexed) {
         ID3D12GraphicsCommandList_DrawIndexedInstanced(draws->list, vertices->index_count,
                                                        draw->instance_count, 0, vertices->base,
@@ -3018,7 +3200,7 @@ int d3d12_draws_depth_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d3
 }
 
 static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
-                           const d3d12_draws_arguments_t* arguments) {
+                           d3d12_draws_arguments_t* arguments) {
     const d3d12_pipeline_t* pipeline = NULL;
     d3d12_draws_vertices_t vertices;
     int result = d3d12_draws_refuse(draw, arguments);
@@ -3149,7 +3331,8 @@ static int d3d12_draws_indirect_known(d3d12_draws_t* draws, d3d12_draw_t* draw, 
 }
 
 /* An indirect draw. Where the arguments are the CPU's, and there is one draw or they have to be
- * made one by one, they are looked at here; else the GPU reads them, all at once if it can. */
+ * made one by one, they are looked at here; else the GPU reads them, all at once if it can, and
+ * makes them anew first where Direct3D 12 does not draw them as they are (d3d12_remake.h). */
 static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     const uint32_t bytes = draw->index_size != 0 ? 20u : 16u;
     const int reads_start = d3d12_draws_reads_start(draw);
@@ -3157,10 +3340,12 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     int result = D3D12_DRAW_NOTHING;
     int is_apart;
     int is_known;
+    int is_remade;
     int rewrite;
     uint32_t count = draw->arguments_count;
     uint32_t i;
     d3d12_draws_look(draws);
+    memset(&arguments, 0, sizeof(arguments));
     arguments.bytes = bytes;
     arguments.count_address = draw->count_address;
     if (draw->count_address != 0 &&
@@ -3178,12 +3363,31 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
                !d3d12_buffers_gpu_wrote(&draws->buffers, draw->arguments_address,
                                         (uint64_t)(count - 1u) * draw->arguments_stride + bytes);
     liverpool_d3d12_topology(draw->key.primitive_type, draw->key.patch_control_points, &rewrite);
-    is_apart = count > 1u && (reads_start || draw->arguments_stride != bytes ||
-                              (is_known && rewrite != LIVERPOOL_D3D12_REWRITE_NONE &&
-                               rewrite != LIVERPOOL_D3D12_REWRITE_RECT_LIST));
-    if (is_apart && arguments.count_address != 0) {
-        draws->results[D3D12_DRAW_ARGUMENTS]++;
-        return D3D12_DRAW_ARGUMENTS;
+    if (rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST) {
+        rewrite = LIVERPOOL_D3D12_REWRITE_NONE;
+    }
+    if (is_known) {
+        is_remade = 0;
+        is_apart = count > 1u && (reads_start || draw->arguments_stride != bytes ||
+                                  rewrite != LIVERPOOL_D3D12_REWRITE_NONE);
+    } else {
+        is_remade = rewrite != LIVERPOOL_D3D12_REWRITE_NONE ||
+                    (count > 1u && (reads_start ? arguments.count_address != 0
+                                                : draw->arguments_stride != bytes));
+        /* Quads without indices all have the same ones */
+        is_apart = count > 1u && (reads_start || (rewrite != LIVERPOOL_D3D12_REWRITE_NONE &&
+                                                  (draw->index_size != 0 ||
+                                                   rewrite != LIVERPOOL_D3D12_REWRITE_QUAD_LIST)));
+    }
+    if (is_remade) {
+        if (count > D3D12_REMAKE_DRAWS_MAX ||
+            ((draw->arguments_address | draw->arguments_stride | arguments.count_address) & 3u)) {
+            draws->results[D3D12_DRAW_ARGUMENTS]++;
+            return D3D12_DRAW_ARGUMENTS;
+        }
+        arguments.remade_count = count;
+        arguments.remade_from = draw->arguments_address;
+        arguments.stride = draw->arguments_stride;
     }
     memset(&draws->draw_start, 0, sizeof(draws->draw_start));
     draws->draw_start.bytes = 8u;
@@ -3191,6 +3395,7 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     for (i = 0; i < (is_apart ? count : 1u); i++) {
         int made;
         arguments.address = draw->arguments_address + (uint64_t)i * draw->arguments_stride;
+        arguments.remade_number = i;
         if (is_known && (is_apart || count == 1u)) {
             made = d3d12_draws_indirect_known(draws, draw, arguments.address);
         } else {

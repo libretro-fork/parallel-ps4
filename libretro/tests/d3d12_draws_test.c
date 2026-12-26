@@ -2471,6 +2471,25 @@ static void put_arguments(uint32_t* at, const uint32_t* words, uint32_t count,
     }
 }
 
+/* How many pixels of the target at @address were drawn into */
+static uint32_t drawn_pixels(uint64_t address, ID3D12Resource* readback) {
+    d3d12_drawn_target_t* const target = d3d12_draws_target_at(&draws, address);
+    uint32_t row_pitch = 0;
+    uint32_t drawn = 0;
+    uint32_t i;
+    const uint8_t* const pixels = target ? look(&target->image, readback, &row_pitch) : NULL;
+    for (i = 0; pixels && i < TARGET_SIZE * TARGET_SIZE; i++) {
+        float pixel[4];
+        memcpy(pixel, pixels + (size_t)(i / TARGET_SIZE) * row_pitch + (i % TARGET_SIZE) * 16u,
+               sizeof(pixel));
+        drawn += pixel[3] != 0.0f;
+    }
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+    return drawn;
+}
+
 static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* starting,
                           const d3d12_shader_t* pixel, const d3d12_shader_t* adding,
                           ID3D12Resource* readback) {
@@ -2479,18 +2498,41 @@ static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
     static const uint32_t plain[12] = {4, 1, 0, 0, 4, 1, 8, 0, 4, 1, 4, 1};
     /* Indices, instances, first index, base vertex, first instance */
     static const uint32_t indexed[10] = {4, 1, 0, 8, 0, 4, 1, 4, 3, 1};
+    /* Eight words on from each other; quads' corners in their order are from the sixteenth on */
+    static const uint32_t apart[24] = {4, 1, 0, 0, 9, 9, 9, 9, 4, 1, 8, 0,
+                                       9, 9, 9, 9, 4, 1, 4, 1, 9, 9, 9, 9};
+    static const uint32_t indexed_apart[18] = {4, 1, 0, 8, 0, 9, 9, 9, 4,
+                                               1, 4, 3, 1, 9, 9, 9, 9, 9};
+    static const uint32_t quads[12] = {11, 1, 16, 0, 4, 1, 24, 0, 4, 1, 20, 1};
+    static const uint32_t fans[12] = {4, 1, 16, 0, 4, 1, 24, 0, 4, 1, 20, 1};
+    static const uint32_t indexed_quads[15] = {4, 1, 1, 16, 0, 5, 1, 5, 16, 0, 900, 1, 9, 16, 0};
     static const char* const names[2] = {"by the game", "by the GPU"};
     uint64_t to = COLOUR_ADDRESS + 0x5000000u;
     /* The first eight are for the game's words, the next for the GPU's: a page is one's */
     test_vertex_t* const vertices = (test_vertex_t*)(void*)(texture_memory + ARGUMENTS_PAGE * PAGE);
     uint32_t* const indices = (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 1u) * PAGE);
+    uint32_t* const game = (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 8u) * PAGE);
     d3d12_vertex_attribute_t moved[3];
+    uint32_t lines[2][2];
     unsigned way;
     uint32_t i;
     for (i = 0; i < 3; i++) {
         put_quarter(i * 4u, i, 0.25f * (float)(i + 1u));
+        put_quarter(16u + i * 4u, i, 0.25f * (float)(i + 1u));
+        {
+            const test_vertex_t third = vertex_memory[18u + i * 4u];
+            vertex_memory[18u + i * 4u] = vertex_memory[19u + i * 4u];
+            vertex_memory[19u + i * 4u] = third;
+        }
     }
     texture_write((uint8_t*)vertices, vertex_memory, 32u * sizeof(*vertices));
+    for (i = 0; i < 13; i++) {
+        /* Of quads, the first not of any; 16 bits each, and 32 */
+        const uint32_t index = i == 0 ? 15u : i - 1u;
+        const uint16_t half = (uint16_t)index;
+        texture_write((uint8_t*)((uint16_t*)(void*)(indices + 16) + i), &half, 2);
+        texture_write((uint8_t*)(indices + 32 + i), &index, 4);
+    }
     for (i = 0; i < 8; i++) {
         /* With the base added, the third quarter's and the second's */
         const uint32_t index = i < 4 ? i : i - 3u;
@@ -2568,16 +2610,157 @@ static void draw_indirect(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
         reds[2] = 0.75f;
         reds[3] = 0.5f;
         expect(to, readback, reds, 0.75f, "indexed indirect draws, all at once");
-        /* Quads are made of the indices by the CPU */
+        /* As many as memory says, made one by one */
         put_arguments(arguments, plain, 12, by);
+        INDIRECT(starting, 16, 3);
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 3;
+        draw.count_address = (uint64_t)(size_t)counts;
+        draw_it(&draw, "two of three, told where they start");
+        reds[0] = 0.0f;
+        reds[1] = -1.0f;
+        reds[2] = 8.0f;
+        reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "two of three whose shader knows where they start");
+        /* Further apart than one is long */
+        put_arguments(arguments, apart, 24, by);
+        INDIRECT(vertex[0], 32, 3);
+        draw_it(&draw, "far apart");
+        reds[0] = 0.25f;
+        reds[2] = 0.75f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "three indirect draws far apart");
+        INDIRECT(vertex[0], 32, 3);
+        draw.count_address = (uint64_t)(size_t)counts;
+        draw_it(&draw, "two of three far apart");
+        reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "two of three indirect draws far apart");
+        put_arguments(arguments, indexed_apart, 18, by);
+        INDIRECT(vertex[0], 32, 2);
+        draw.indices = indices;
+        draw.index_size = 4;
+        draw.vertex_count = 8;
+        draw_it(&draw, "indexed, far apart");
+        reds[0] = -1.0f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "indexed indirect draws far apart");
+        /* Quads are drawn with indices made for them */
+        put_arguments(arguments, quads, 12, by);
         INDIRECT(vertex[0], 16, 1);
         draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
-        d3d12_draws_draw(&draws, &draw);
-        d3d12_pipeline_maker_finish(&draws.maker);
-        check(d3d12_draws_draw(&draws, &draw) == (way ? D3D12_DRAW_ARGUMENTS : D3D12_DRAWN),
-              "an indirect quad, where the CPU knows of it");
+        draw_it(&draw, "indirect quads");
+        reds[0] = 0.25f;
+        reds[1] = 0.5f;
+        reds[2] = reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "two quads and a corner of a third");
+        INDIRECT(vertex[0], 16, 3);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+        draw_it(&draw, "three draws of quads");
+        reds[2] = 0.75f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "three indirect draws of quads");
+        INDIRECT(vertex[0], 16, 3);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+        draw.count_address = (uint64_t)(size_t)counts;
+        draw_it(&draw, "two of three draws of quads");
+        reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "two of three indirect draws of quads");
+        INDIRECT(starting, 16, 3);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+        draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 3;
+        draw.count_address = (uint64_t)(size_t)counts;
+        draw_it(&draw, "quads told where they start");
+        reds[0] = reds[1] = 16.0f;
+        reds[2] = 24.0f;
+        expect(to, readback, reds, 0.75f, "two of three draws of quads that know their start");
+        /* The same corners are a fan */
+        INDIRECT(vertex[0], 16, 3);
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_FAN;
+        put_arguments(arguments, fans, 12, by);
+        draw_it(&draw, "indirect fans");
+        reds[0] = 0.25f;
+        reds[1] = -1.0f;
+        reds[2] = 0.75f;
+        reds[3] = 0.5f;
+        expect(to, readback, reds, 0.75f, "three indirect fans");
+        /* Of the game's indices, from one that is no multiple of four on, and past the last */
+        put_arguments(arguments, indexed_quads, 15, by);
+        for (i = 0; i < 2; i++) {
+            INDIRECT(vertex[0], 20, 3);
+            draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+            draw.indices = i ? (const void*)(indices + 16) : (const void*)(indices + 32);
+            draw.index_size = i ? 2 : 4;
+            draw.vertex_count = 13;
+            draw_it(&draw, "indexed indirect quads");
+            reds[0] = 0.25f;
+            reds[1] = 0.5f;
+            reds[2] = 0.75f;
+            reds[3] = -1.0f;
+            expect(to, readback, reds, 0.75f, "indexed indirect quads");
+        }
+        /* A closed line, the same whoever makes its indices */
+        put_arguments(arguments, fans, 12, by);
+        for (i = 0; i < 2; i++) {
+            INDIRECT(vertex[0], 16, 3);
+            draw.key.primitive_type =
+                i ? LIVERPOOL_PRIMITIVE_LINE_LOOP : LIVERPOOL_PRIMITIVE_LINE_STRIP;
+            draw_it(&draw, "indirect lines");
+            lines[way][i] = drawn_pixels(to, readback);
+        }
+        check(lines[way][0] != 0 && lines[way][1] > lines[way][0] && lines[way][1] == lines[0][1],
+              "three closed lines");
+        /* The game's arguments, and as many as a shader says */
+        if (way) {
+            put_arguments(game, plain, 12, NULL);
+            INDIRECT(starting, 16, 3);
+            draw.arguments_address = (uint64_t)(size_t)game;
+            draw.stages[D3D12_PIPELINE_STAGE_VERTEX].buffer_count = 3;
+            draw.count_address = (uint64_t)(size_t)counts;
+            draw_it(&draw, "the game's arguments and a shader's number");
+            reds[0] = 0.0f;
+            reds[1] = -1.0f;
+            reds[2] = 8.0f;
+            reds[3] = -1.0f;
+            expect(to, readback, reds, 0.75f, "two of the game's three, as a shader says");
+        }
     }
 #undef INDIRECT
+    /* Indices a shader wrote, of what is not drawn as it is */
+    {
+        static const uint32_t corners[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+        /* Nothing, the end of a strip, and a strip: 16 bits each */
+        static const uint32_t strips[4] = {0, 0xffff0000u, 0x00080007u, 0x000a0009u};
+        uint32_t* const made =
+            (uint32_t*)(void*)(texture_memory + (ARGUMENTS_PAGE + 7u) * PAGE + 16u);
+        d3d12_draw_t draw;
+        float reds[4];
+        put_arguments(made, corners, 8, adding);
+        to += 0x10000u;
+        describe(&draw, vertex[0], pixel, to);
+        draw.attributes = moved;
+        draw.key.primitive_type = LIVERPOOL_PRIMITIVE_QUAD_LIST;
+        draw.indices = made;
+        draw.index_size = 4;
+        draw.vertex_count = 8;
+        draw.vertex_offset = 16;
+        draw.instance_count = 1;
+        draw_it(&draw, "quads of a shader's indices");
+        reds[0] = 0.25f;
+        reds[1] = 0.5f;
+        reds[2] = reds[3] = -1.0f;
+        expect(to, readback, reds, 0.75f, "quads of indices a shader wrote");
+        put_arguments(made, strips, 4, adding);
+        to += 0x10000u;
+        describe(&draw, vertex[1], pixel, to);
+        draw.attributes = moved;
+        draw.key.strip_cut = D3D12_PIPELINE_STRIP_CUT_16;
+        draw.indices = made;
+        draw.index_size = 2;
+        draw.vertex_count = 8;
+        draw.vertex_offset = 1;
+        draw.instance_count = 1;
+        draw_it(&draw, "a strip of a shader's indices");
+        expect_numbers(to, readback, 2, 8.0f, "a numbered strip of indices a shader wrote");
+    }
 }
 
 /* --- A mesh that stands still --- */

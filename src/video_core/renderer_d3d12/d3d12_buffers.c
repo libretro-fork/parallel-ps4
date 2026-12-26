@@ -19,7 +19,7 @@
 
 /* --- Made and let go --- */
 
-static ID3D12Resource* d3d12_buffers_resource(d3d12_device_t* device, uint64_t size) {
+ID3D12Resource* d3d12_buffers_resource(d3d12_device_t* device, uint64_t size) {
     D3D12_HEAP_PROPERTIES heap;
     D3D12_RESOURCE_DESC desc;
     ID3D12Resource* resource = NULL;
