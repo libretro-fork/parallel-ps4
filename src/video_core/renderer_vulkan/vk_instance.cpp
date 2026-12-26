@@ -850,12 +850,18 @@ void Instance::QueryFormat(VkFormat format) {
     format_queried[slot] = true;
 }
 
+// Every data format with every number format
+static constexpr u32 NumNumberFormats = AMDGPU_NUMBER_FORMATS;
+static constexpr u32 NumSurfacePairs = AMDGPU_DATA_FORMATS * NumNumberFormats;
+
 void Instance::CollectFormatProperties() {
-    for (const LiverpoolToVK::SurfaceFormatInfo& format_info : LiverpoolToVK::SurfaceFormats()) {
-        QueryFormat(format_info.vk_format);
+    QueryFormat(VK_FORMAT_UNDEFINED);
+    for (u32 pair = 0; pair < NumSurfacePairs; ++pair) {
+        QueryFormat(liverpool_vk_surface_format(pair / NumNumberFormats, pair % NumNumberFormats));
     }
-    for (const LiverpoolToVK::DepthFormatInfo& format_info : LiverpoolToVK::DepthFormats()) {
-        QueryFormat(format_info.vk_format);
+    for (u32 z_format = 0; z_format < 4; ++z_format) {
+        QueryFormat(liverpool_vk_depth_format(z_format, 0));
+        QueryFormat(liverpool_vk_depth_format(z_format, 1));
     }
     // Other miscellaneous formats, e.g. for color buffers, swizzles, or compatibility
     static constexpr VkFormat misc_formats[] = {
@@ -932,30 +938,29 @@ void Instance::CollectImageFormatInfo() {
              supports_block_texel_view ? "Yes" : "No");
 
     // Check and log format support details.
-    for (const LiverpoolToVK::SurfaceFormatInfo& format : LiverpoolToVK::SurfaceFormats()) {
-        const VkFormat vk_format = format.vk_format;
-        const VkFormatFeatureFlags2 flags = format.flags;
-        if ((GetFormatFeatureFlags(vk_format) & flags) != flags &&
-            vk_format != VK_FORMAT_UNDEFINED) {
+    for (u32 pair = 0; pair < NumSurfacePairs; ++pair) {
+        const u32 data_format = pair / NumNumberFormats;
+        const u32 number_format = pair % NumNumberFormats;
+        const VkFormat vk_format = liverpool_vk_surface_format(data_format, number_format);
+        const VkFormatFeatureFlags2 flags =
+            liverpool_vk_surface_features(data_format, number_format);
+        if (vk_format != VK_FORMAT_UNDEFINED &&
+            (GetFormatFeatureFlags(vk_format) & flags) != flags) {
             LOG_WARNING(Render_Vulkan,
                         "Surface format data_format=%u, number_format=%u is not fully supported "
                         "(vk_format=%d, missing features=0x%llx)",
-                        static_cast<u32>(format.data_format),
-                        static_cast<u32>(format.number_format), static_cast<int>(vk_format),
+                        data_format, number_format, static_cast<int>(vk_format),
                         static_cast<unsigned long long>(flags & ~GetFormatFeatureFlags(vk_format)));
         }
     }
-    for (const LiverpoolToVK::DepthFormatInfo& format : LiverpoolToVK::DepthFormats()) {
-        const VkFormat vk_format = format.vk_format;
-        const VkFormatFeatureFlags2 flags = format.flags;
-        if ((GetFormatFeatureFlags(vk_format) & flags) != flags &&
-            vk_format != VK_FORMAT_UNDEFINED) {
-            LOG_WARNING(Render_Vulkan,
-                        "Depth format z_format=%u, stencil_format=%u is not fully supported "
-                        "(vk_format=%d, missing features=0x%llx)",
-                        static_cast<u32>(format.z_format), static_cast<u32>(format.stencil_format),
-                        static_cast<int>(vk_format),
-                        static_cast<unsigned long long>(flags & ~GetFormatFeatureFlags(vk_format)));
+    static constexpr VkFormat depth_formats[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D16_UNORM_S8_UINT,
+                                                 VK_FORMAT_D32_SFLOAT,
+                                                 VK_FORMAT_D32_SFLOAT_S8_UINT};
+    for (const VkFormat vk_format : depth_formats) {
+        if (!(GetFormatFeatureFlags(vk_format) &
+              VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+            LOG_WARNING(Render_Vulkan, "Depth format %d is not supported",
+                        static_cast<int>(vk_format));
         }
     }
 }

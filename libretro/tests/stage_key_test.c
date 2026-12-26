@@ -96,7 +96,7 @@ static uint32_t selector(uint32_t selectors, uint32_t index) {
 }
 
 static void test_formats(void) {
-    /* Where each component of the console's texel is in the host's */
+    /* Which component of the console's texel each of the host's is */
     static const struct {
         uint32_t from;
         uint32_t to;
@@ -111,11 +111,18 @@ static void test_formats(void) {
     for (i = 0; i < sizeof(orders) / sizeof(orders[0]); i++) {
         check(gcn_map_data_format(orders[i].from) == orders[i].to, "a format", orders[i].from);
         for (selectors = 0; selectors < 4096; selectors++) {
-            const uint32_t mapped = gcn_map_selectors(orders[i].from, selectors);
+            const uint32_t mapped = gcn_map_order(orders[i].from, selectors);
+            const uint32_t read = gcn_map_selectors(orders[i].from, selectors);
 
             for (k = 0; k < 4; k++) {
                 if (selector(mapped, k) != selector(selectors, orders[i].order[k])) {
                     check(0, "an order of components", orders[i].from);
+                }
+                /* Where a read finds what each selector names */
+                if (selector(selectors, k) >= 4
+                        ? orders[i].order[selector(read, k) - 4] != selector(selectors, k) - 4
+                        : selector(read, k) != selector(selectors, k)) {
+                    check(0, "where a component is read from", orders[i].from);
                 }
             }
         }

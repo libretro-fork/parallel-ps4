@@ -185,7 +185,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         .mipLevels = static_cast<u32>(info.resources.levels),
         .arrayLayers = static_cast<u32>(info.resources.layers),
         .samples = static_cast<VkSampleCountFlagBits>(
-            LiverpoolToVK::NumSamples(info.num_samples, VkSampleCountFlags{supported_samples})),
+            liverpool_vk_samples(info.num_samples, VkSampleCountFlags{supported_samples})),
         .tiling = tiling,
         .usage = usage_flags,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,

@@ -366,7 +366,7 @@ UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_
     return D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(source[0], source[1], source[2], source[3]);
 }
 
-/* The surface formats: the Vulkan renderer's table (liverpool_to_vk.cpp), pair for pair */
+/* The surface formats: the Vulkan renderer's table (liverpool_vk.c), pair for pair */
 typedef struct liverpool_d3d12_surface_entry {
     uint8_t data_format;
     uint8_t number_format;

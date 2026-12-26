@@ -1635,8 +1635,20 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
     -Isrc -I$L/include libretro/tests/image_shape_test.c \
     src/video_core/texture_cache/image_shape.c src/video_core/texture_cache/host_compatibility.c \
-    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c -o "$OUT/image_shape_test"
+    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c \
+    src/video_core/amdgpu/data_format.c src/video_core/amdgpu/targets.c \
+    src/video_core/renderer_vulkan/liverpool_vk.c -isystem externals/spirv-headers/include -lm \
+    -o "$OUT/image_shape_test"
 "$OUT/image_shape_test"
+# What target registers and texture descriptors describe, fast clears, and Vulkan's values
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -isystem externals/spirv-headers/include -Isrc -I$L/include libretro/tests/targets_test.c \
+    src/video_core/texture_cache/image_shape.c src/video_core/texture_cache/host_compatibility.c \
+    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c \
+    src/video_core/amdgpu/data_format.c src/video_core/amdgpu/targets.c \
+    src/video_core/renderer_vulkan/liverpool_vk.c -lm -o "$OUT/targets_test"
+"$OUT/targets_test"
 # The descriptions worked out from textures' T#s, kept by the T#
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"

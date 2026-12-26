@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <array>
 #include "video_core/amdgpu/pixel_format.h"
+#include "video_core/amdgpu/targets.h"
 #include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
@@ -261,50 +261,25 @@ struct ColorBuffer {
         return MapNumberConversion(GetFixedNumberFormat(), DataFormat(info.format));
     }
 
+    /// The registers as words (targets.h)
+    const u32* Words() const {
+        return &base_address;
+    }
+
+    /// Which of the shader's components each of the target's is
     CompMapping Swizzle() const {
-        // clang-format off
-        static constexpr CompMapping mrt_swizzles[4][4] = {
-            // Standard
-            {
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Zero, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Green, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Green, .b = CompSwizzle::Blue, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Green, .b = CompSwizzle::Blue, .a = CompSwizzle::Alpha},
-            },
-            // Alternate
-            {
-                {.r = CompSwizzle::Green, .g = CompSwizzle::Zero, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Alpha, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Red, .g = CompSwizzle::Green, .b = CompSwizzle::Alpha, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Blue, .g = CompSwizzle::Green, .b = CompSwizzle::Red, .a = CompSwizzle::Alpha},
-            },
-            // StandardReverse
-            {
-                {.r = CompSwizzle::Blue, .g = CompSwizzle::Zero, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Green, .g = CompSwizzle::Red, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Blue, .g = CompSwizzle::Green, .b = CompSwizzle::Red, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Alpha, .g = CompSwizzle::Blue, .b = CompSwizzle::Green, .a = CompSwizzle::Red},
-            },
-            // AlternateReverse
-            {
-                {.r = CompSwizzle::Alpha, .g = CompSwizzle::Zero, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Alpha, .g = CompSwizzle::Red, .b = CompSwizzle::Zero, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Alpha, .g = CompSwizzle::Green, .b = CompSwizzle::Red, .a = CompSwizzle::Zero},
-                {.r = CompSwizzle::Alpha, .g = CompSwizzle::Red, .b = CompSwizzle::Green, .a = CompSwizzle::Blue},
-            },
-        };
-        // clang-format on
-        const u32 swap_idx = static_cast<u32>(info.comp_swap);
-        const u32 components_idx = NumComponents(DataFormat(info.format)) - 1;
-        const CompMapping mrt_swizzle = mrt_swizzles[swap_idx][components_idx];
-        return RemapSwizzle(DataFormat(info.format), mrt_swizzle);
+        const u32 selectors = amdgpu_colour_selectors(Words());
+        CompMapping result;
+        for (u32 i = 0; i < 4; ++i) {
+            result.array[i] = static_cast<CompSwizzle>(selectors >> (3 * i) & 7);
+        }
+        return result;
     }
 
     NumberFormat GetFixedNumberFormat() const {
-        // There is a small difference between T# and CB number types, account for it.
-        const NumberFormat number_fmt = NumberFormat(info.number_type);
-        return number_fmt == NumberFormat::SnormNz ? NumberFormat::Srgb : number_fmt;
+        return static_cast<NumberFormat>(amdgpu_colour_number(Words()));
     }
 };
+static_assert(sizeof(ColorBuffer) == AMDGPU_COLOUR_WORDS * sizeof(u32));
 
 } // namespace AmdGpu

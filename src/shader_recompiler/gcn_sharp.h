@@ -219,8 +219,10 @@ static INLINE uint32_t gcn_map_conversion(uint32_t number_format, uint32_t data_
     }
 }
 
-/* Four selectors of three bits, the first the lowest, for the host's order of components */
-static INLINE uint32_t gcn_map_selectors(uint32_t data_format, uint32_t selectors) {
+/* What draws gives a target, and a clear: which of the console's components each of the host's is,
+ * for @selectors that say what goes into each of the console's. Four of three bits, the first the
+ * lowest. */
+static INLINE uint32_t gcn_map_order(uint32_t data_format, uint32_t selectors) {
     const uint32_t x = selectors & 7u;
     const uint32_t y = selectors >> 3 & 7u;
     const uint32_t z = selectors >> 6 & 7u;
@@ -235,6 +237,31 @@ static INLINE uint32_t gcn_map_selectors(uint32_t data_format, uint32_t selector
         return w | z << 3 | y << 6 | x << 9;
     case 19: /* 4_4_4_4 */
         return y | z << 3 | w << 6 | x << 9;
+    default:
+        return selectors;
+    }
+}
+
+/* What a read gives a shader: where the host has the component of the console's that each selector
+ * names. (The way back from gcn_map_order: what is drawn is read as it was.) */
+static INLINE uint32_t gcn_map_selectors(uint32_t data_format, uint32_t selectors) {
+    /* The host's red, green, blue and alpha for x, y, z and w, and nought and one as they are */
+    uint32_t host;
+    uint32_t i;
+    uint32_t mapped = 0;
+
+    switch (data_format) {
+    case 7:
+    case 16:
+    case 17:
+        host = 074563210u;
+        break;
+    case 8:
+        host = 045673210u;
+        break;
+    case 19:
+        host = 065473210u;
+        break;
     case IR_FORMAT_8:
     case IR_FORMAT_16:
     case IR_FORMAT_32:
@@ -244,6 +271,10 @@ static INLINE uint32_t gcn_map_selectors(uint32_t data_format, uint32_t selector
     default:
         return selectors;
     }
+    for (i = 0; i < 12u; i += 3u) {
+        mapped |= (host >> (selectors >> i & 7u) * 3u & 7u) << i;
+    }
+    return mapped;
 }
 
 #define GCN_SELECTORS_IDENTITY 07654u

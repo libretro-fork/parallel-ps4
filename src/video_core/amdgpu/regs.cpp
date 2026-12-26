@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
+#include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/amdgpu/viewports.h"
-#define LIVERPOOL_TO_D3D12_VALUES_ONLY
-#include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 namespace AmdGpu {
 

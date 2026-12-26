@@ -58,7 +58,7 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageReso
     format =
         desc.IsRaw(image) ? VK_FORMAT_R32_UINT : Vulkan::LiverpoolToVK::SurfaceFormat(dfmt, nfmt);
     if (desc.is_depth) {
-        format = Vulkan::LiverpoolToVK::PromoteFormatToDepth(format);
+        format = liverpool_vk_as_depth(format);
     }
 
     range.base.level = image.base_level;
@@ -114,13 +114,11 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     VkFormat format = info.format;
     const VkImageAspectFlags image_aspect = static_cast<VkImageAspectFlags>(image.aspect_mask);
     VkImageAspectFlags aspect = image_aspect;
-    if ((image_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
-        Vulkan::LiverpoolToVK::IsFormatDepthCompatible(format)) {
+    if ((image_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && liverpool_vk_is_like_depth(format)) {
         format = image.info.pixel_format;
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     }
-    if ((image_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) &&
-        Vulkan::LiverpoolToVK::IsFormatStencilCompatible(format)) {
+    if ((image_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && liverpool_vk_is_like_stencil(format)) {
         format = image.info.pixel_format;
         aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
     }

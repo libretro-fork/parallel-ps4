@@ -13,6 +13,7 @@
 #include <vulkan/vulkan.h>
 
 #include "video_core/amdgpu/image_layout.h"
+#include "video_core/amdgpu/targets.h"
 
 RETRO_BEGIN_DECLS
 
@@ -91,6 +92,25 @@ typedef enum image_shape_overlap {
     IMAGE_SHAPE_LARGER,     /* one as asked for is made and takes over what it has */
     IMAGE_SHAPE_DEPTH_AGAIN /* one of the larger of both counts is made of it: _of_both */
 } image_shape_overlap_t;
+
+/* --- What the game's registers and descriptors describe. @is_pro: the console is a PS4 Pro. Of the
+ * levels as many are set as there are. --- */
+
+/* A colour target (amdgpu/targets.h). @extent: its size as the game last said it, the height in the
+ * upper half; 0: as large as its tiles are. */
+void image_shape_of_colour(image_shape_t* shape, const uint32_t words[AMDGPU_COLOUR_WORDS],
+                           uint32_t extent, int is_pro);
+/* The depth target, or its stencil when there is no depth: the one that is read, or with
+ * @is_written the other. @htile_addr is taken when it has one. */
+void image_shape_of_depth(image_shape_t* shape, const uint32_t words[AMDGPU_DEPTH_WORDS],
+                          uint32_t layers, uint64_t htile_addr, uint32_t extent, int is_written);
+/* A T#, with @is_depth one that is compared with. Its tile mode is not
+ * AMDGPU_TILE_DISPLAY_LINEAR_GENERAL. */
+void image_shape_of_texture(image_shape_t* shape, const uint32_t words[8], int is_depth,
+                            int is_pro);
+/* A picture on the display, of 32 bits a texel */
+void image_shape_of_shown(image_shape_t* shape, uint64_t address, uint32_t width, uint32_t height,
+                          VkFormat format, int is_tiled, int is_pro);
 
 /* guest_size, micro_tiled_mips and mips_layout from the rest */
 void image_shape_lay_out(image_shape_t* shape);

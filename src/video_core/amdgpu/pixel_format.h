@@ -133,10 +133,12 @@ union CompMapping {
         data[3] = ApplySingle(in, a);
     }
 
+    /// Which components of a target whose components are these of the shader's are written, where
+    /// @mask says which of the shader's are
     [[nodiscard]] u32 ApplyMask(u32 mask) const {
         u32 swizzled_mask{};
         for (u32 i = 0; i < 4; ++i) {
-            swizzled_mask |= ((mask >> i) & 1) << Map(i);
+            swizzled_mask |= ((mask >> Map(i)) & 1) << i;
         }
         return swizzled_mask;
     }

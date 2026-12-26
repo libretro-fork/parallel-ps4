@@ -5,6 +5,7 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "video_core/amdgpu/targets.h"
 #include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
@@ -224,6 +225,11 @@ struct DepthBuffer {
         u32 tile_max : 22;
     } depth_slice;
 
+    /// The registers as words (targets.h)
+    const u32* Words() const {
+        return reinterpret_cast<const u32*>(this);
+    }
+
     bool DepthValid() const {
         return DepthAddress() != 0 && z_info.format != ZFormat::Invalid;
     }
@@ -303,5 +309,6 @@ struct DepthBuffer {
                GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL;
     }
 };
+static_assert(sizeof(DepthBuffer) == AMDGPU_DEPTH_WORDS * sizeof(u32));
 
 } // namespace AmdGpu

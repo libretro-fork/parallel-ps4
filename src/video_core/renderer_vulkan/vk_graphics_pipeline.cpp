@@ -70,18 +70,6 @@ static bool IsScaledMinMax(VkBlendOp op, VkBlendFactor src, VkBlendFactor dst) {
            (src != VK_BLEND_FACTOR_ONE || dst != VK_BLEND_FACTOR_ONE);
 }
 
-/// LiverpoolToVK's min/max normalisation of one blend, on the C API's enums
-static void NormalizeMinMaxBlend(VkBlendOp& op, VkBlendFactor& src, VkBlendFactor& dst,
-                                 AmdGpu::NumberFormat num_format) {
-    VkBlendOp vk_op = static_cast<VkBlendOp>(op);
-    VkBlendFactor vk_src = static_cast<VkBlendFactor>(src);
-    VkBlendFactor vk_dst = static_cast<VkBlendFactor>(dst);
-    LiverpoolToVK::NormalizeMinMaxBlend(vk_op, vk_src, vk_dst, num_format);
-    op = static_cast<VkBlendOp>(vk_op);
-    src = static_cast<VkBlendFactor>(vk_src);
-    dst = static_cast<VkBlendFactor>(vk_dst);
-}
-
 GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& scheduler,
                                    DescriptorHeap& desc_heap, const Shader::Profile& profile,
                                    const GraphicsPipelineKey& key_, VkPipelineCache pipeline_cache,
@@ -185,8 +173,8 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         sdata.multisampling = VkPipelineMultisampleStateCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
             .rasterizationSamples = static_cast<VkSampleCountFlagBits>(
-                LiverpoolToVK::NumSamples(key.num_samples, instance.GetColorSampleCounts() &
-                                                               instance.GetDepthSampleCounts())),
+                liverpool_vk_samples(key.num_samples, instance.GetColorSampleCounts() &
+                                                          instance.GetDepthSampleCounts())),
             .sampleShadingEnable = addressed.persp_sample_ena || addressed.linear_sample_ena,
         };
     }
@@ -320,17 +308,16 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     VkSampleCountFlagBits color_samples[AmdGpu::NUM_COLOR_BUFFERS];
     for (u32 i = 0; i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
         const u8 num_samples = key.color_samples[i];
-        color_samples[i] = num_samples
-                               ? static_cast<VkSampleCountFlagBits>(LiverpoolToVK::NumSamples(
-                                     num_samples, instance.GetColorSampleCounts()))
-                               : VK_SAMPLE_COUNT_1_BIT;
+        color_samples[i] = num_samples ? static_cast<VkSampleCountFlagBits>(liverpool_vk_samples(
+                                             num_samples, instance.GetColorSampleCounts()))
+                                       : VK_SAMPLE_COUNT_1_BIT;
     }
     const VkAttachmentSampleCountInfoAMD mixed_samples = {
         .sType = VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD,
         .colorAttachmentCount = key.num_color_attachments,
         .pColorAttachmentSamples = color_samples,
         .depthStencilAttachmentSamples = static_cast<VkSampleCountFlagBits>(
-            LiverpoolToVK::NumSamples(key.depth_samples, instance.GetDepthSampleCounts())),
+            liverpool_vk_samples(key.depth_samples, instance.GetDepthSampleCounts())),
     };
 
     const VkPipelineRenderingCreateInfo pipeline_rendering_ci = {
@@ -415,10 +402,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
                                                  : VK_BLEND_FACTOR_ZERO; // 1-A
         }
 
-        NormalizeMinMaxBlend(attachment.colorBlendOp, attachment.srcColorBlendFactor,
-                             attachment.dstColorBlendFactor, key.color_buffers[i].num_format);
-        NormalizeMinMaxBlend(attachment.alphaBlendOp, attachment.srcAlphaBlendFactor,
-                             attachment.dstAlphaBlendFactor, key.color_buffers[i].num_format);
+        const u32 num_format = static_cast<u32>(key.color_buffers[i].num_format);
+        liverpool_vk_plain_blend(&attachment.colorBlendOp, &attachment.srcColorBlendFactor,
+                                 &attachment.dstColorBlendFactor, num_format);
+        liverpool_vk_plain_blend(&attachment.alphaBlendOp, &attachment.srcAlphaBlendFactor,
+                                 &attachment.dstAlphaBlendFactor, num_format);
 
         if (control.enable &&
             (IsScaledMinMax(attachment.colorBlendOp, attachment.srcColorBlendFactor,

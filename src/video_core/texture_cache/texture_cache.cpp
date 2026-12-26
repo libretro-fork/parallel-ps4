@@ -984,7 +984,7 @@ void TextureCache::AssociateStencil(ImageId depth_id, const ImageInfo& depth_inf
                 return;
             }
             if (image.info.pixel_format == VK_FORMAT_UNDEFINED ||
-                Vulkan::LiverpoolToVK::IsFormatStencilCompatible(image.info.pixel_format)) {
+                liverpool_vk_is_like_stencil(image.info.pixel_format)) {
                 stencil_id = image_id;
             }
         });

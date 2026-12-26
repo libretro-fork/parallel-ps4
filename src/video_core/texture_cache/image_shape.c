@@ -1,6 +1,14 @@
 /* SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <stddef.h>
+#include <string.h>
+
+#include "shader_recompiler/gcn_sharp.h"
+#include "video_core/amdgpu/data_format.h"
+#include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/tiling.h"
+#include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_shape.h"
 
@@ -65,6 +73,184 @@ void image_shape_lay_out(image_shape_t* shape) {
     shape->guest_size = layout.size;
     shape->micro_tiled_mips = layout.micro_tiled_levels;
 }
+
+/* --- From registers and descriptors --- */
+
+/* All nought but the levels, one of each part, and a target cleared as nothing says yet */
+static void shape_begin(image_shape_t* shape, uint32_t tile_mode) {
+    memset(shape, 0, offsetof(image_shape_t, mips_layout));
+    shape->resources.levels = 1;
+    shape->resources.layers = 1;
+    shape->size.depth = 1;
+    shape->num_samples = 1;
+    shape->image_type = IMAGE_SHAPE_2D;
+    shape->meta_info.htile_clear_mask = -1;
+    shape->tile_mode = tile_mode;
+    shape->array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
+    shape->props.is_tiled = tile_mode != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED &&
+                            tile_mode != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL;
+}
+
+static void shape_set_extent(image_shape_t* shape, uint32_t extent, uint32_t width,
+                             uint32_t height) {
+    shape->pitch = width;
+    shape->size.width = extent ? extent & 0xFFFFu : width;
+    shape->size.height = extent ? extent >> 16 : height;
+}
+
+/* A target's one level: @tiles of 8 by 8 texels a layer when it is tiled, else rows. Returns its
+ * bytes. */
+static uint32_t shape_target_bytes(const image_shape_t* shape, uint32_t tiles, uint32_t bits) {
+    const uint32_t bytes =
+        shape->props.is_tiled
+            ? bits / 8u * tiles * 64u * shape->num_samples
+            : image_layout_rows(shape->pitch, shape->size.height, bits, shape->num_samples);
+    return bytes * shape->resources.layers;
+}
+
+static void shape_set_level(image_shape_t* shape, uint32_t bytes, uint32_t tiled_height) {
+    shape->guest_size = bytes;
+    shape->mips_layout[0].size = bytes;
+    shape->mips_layout[0].pitch = (uint16_t)shape->pitch;
+    shape->mips_layout[0].height =
+        (uint16_t)(shape->props.is_tiled ? tiled_height : shape->size.height);
+    shape->mips_layout[0].offset = 0;
+}
+
+void image_shape_of_colour(image_shape_t* shape, const uint32_t words[AMDGPU_COLOUR_WORDS],
+                           uint32_t extent, int is_pro) {
+    const uint32_t data = AMDGPU_COLOUR_FORMAT(words);
+    const uint32_t pitch = AMDGPU_COLOUR_PITCH(words);
+    const uint32_t tiles = AMDGPU_COLOUR_TILES(words);
+    const uint32_t height = tiles * 64u / pitch;
+    const int is_general = (int)AMDGPU_COLOUR_IS_LINEAR_GENERAL(words);
+    shape_begin(shape,
+                is_general ? AMDGPU_TILE_DISPLAY_LINEAR_GENERAL : AMDGPU_COLOUR_TILE_MODE(words));
+    shape_set_extent(shape, extent, pitch, height);
+    shape->guest_address =
+        AMDGPU_COLOUR_BASE(words) | (is_general ? AMDGPU_COLOUR_FIRST_SLICE(words) & 0xFFu : 0u);
+    shape->pixel_format = liverpool_vk_surface_format_or_near(
+        gcn_map_data_format(data), gcn_map_number_format(amdgpu_colour_number(words), data));
+    shape->num_samples = AMDGPU_COLOUR_SAMPLES(words);
+    shape->num_bits = amdgpu_data_formats[data].block_bits;
+    shape->resources.layers = (uint16_t)(AMDGPU_COLOUR_LAST_SLICE(words) + 1u);
+    shape->alt_tile = is_pro && AMDGPU_COLOUR_IS_ALT_TILED(words);
+    if (AMDGPU_COLOUR_IS_FAST_CLEAR(words)) {
+        shape->meta_info.cmask_addr = AMDGPU_COLOUR_CMASK(words);
+    }
+    if (AMDGPU_COLOUR_IS_COMPRESSED(words)) {
+        shape->meta_info.fmask_addr = AMDGPU_COLOUR_FMASK(words);
+    }
+    shape_set_level(shape, shape_target_bytes(shape, tiles, shape->num_bits), height);
+}
+
+void image_shape_of_depth(image_shape_t* shape, const uint32_t words[AMDGPU_DEPTH_WORDS],
+                          uint32_t layers, uint64_t htile_addr, uint32_t extent, int is_written) {
+    const uint32_t format = AMDGPU_DEPTH_FORMAT(words);
+    const uint32_t tiles = AMDGPU_DEPTH_TILES(words);
+    const uint32_t height = AMDGPU_DEPTH_HEIGHT(words);
+    shape_begin(shape, AMDGPU_DEPTH_TILE_MODE(words));
+    shape_set_extent(shape, extent, AMDGPU_DEPTH_PITCH(words), height);
+    shape->pixel_format = liverpool_vk_depth_format(format, AMDGPU_DEPTH_STENCIL_FORMAT(words));
+    shape->props.is_depth = 1;
+    shape->props.has_stencil = AMDGPU_DEPTH_STENCIL_FORMAT(words) == LIVERPOOL_STENCIL_FORMAT_8;
+    shape->num_samples = AMDGPU_DEPTH_SAMPLES(words);
+    shape->num_bits = format == LIVERPOOL_Z_32_FLOAT ? 32u : format == LIVERPOOL_Z_16 ? 16u : 0u;
+    shape->resources.layers = (uint16_t)layers;
+    if (AMDGPU_DEPTH_HAS_HTILE(words)) {
+        shape->meta_info.htile_addr = htile_addr;
+    }
+    shape->stencil_addr = AMDGPU_DEPTH_STENCIL(words, is_written);
+    if (shape->props.has_stencil) {
+        shape->stencil_size = shape_target_bytes(shape, tiles, 8);
+    }
+    if (format != LIVERPOOL_Z_INVALID) {
+        shape->guest_address = AMDGPU_DEPTH_ADDRESS(words, is_written);
+        shape_set_level(shape, shape_target_bytes(shape, tiles, shape->num_bits), height);
+    } else {
+        /* The stencil alone */
+        shape->guest_address = shape->stencil_addr;
+        shape->num_bits = 8;
+        shape_set_level(shape, shape->stencil_size, height);
+    }
+}
+
+void image_shape_of_texture(image_shape_t* shape, const uint32_t words[8], int is_depth,
+                            int is_pro) {
+    const uint32_t raw_data = GCN_IMAGE_DATA_FORMAT(words);
+    const uint32_t data = gcn_map_data_format(raw_data);
+    const uint32_t type = GCN_IMAGE_TYPE(words);
+    const uint32_t last_level = GCN_IMAGE_LAST_LEVEL(words);
+    const uint32_t depth = (words[4] & 0x1FFFu) + 1u;
+    const int is_multisampled = type == 14u || type == 15u;
+    shape_begin(shape, words[3] >> 20 & 31u);
+    shape->guest_address = (uint64_t)(words[1] & 0x3Fu) << 40 | (uint64_t)words[0] << 8;
+    shape->pixel_format = liverpool_vk_surface_format_or_near(
+        data, gcn_map_number_format(GCN_IMAGE_NUMBER_FORMAT(words), raw_data));
+    if (is_depth) {
+        shape->pixel_format = liverpool_vk_as_depth(shape->pixel_format);
+        shape->props.is_depth = 1;
+    }
+    /* Lines in layers are lines, and all of pictures but volumes are pictures */
+    shape->image_type = type == 12u                                   ? IMAGE_SHAPE_1D
+                        : type == 11u || (type >= 13u && type <= 15u) ? IMAGE_SHAPE_2D
+                                                                      : type;
+    shape->props.is_volume = shape->image_type == IMAGE_SHAPE_3D;
+    shape->props.is_pow2 = words[3] >> 25 & 1u;
+    shape->props.is_block = data >= LIVERPOOL_FORMAT_BC1 && data <= LIVERPOOL_FORMAT_BC7;
+    shape->size.width = GCN_IMAGE_WIDTH(words) + 1u;
+    shape->size.height = GCN_IMAGE_HEIGHT(words) + 1u;
+    shape->pitch = (words[4] >> 13 & 0x3FFFu) + 1u;
+    shape->num_bits = amdgpu_data_formats[data].block_bits;
+    if (is_multisampled) {
+        shape->num_samples = 1u << last_level;
+    } else {
+        shape->resources.levels = (uint16_t)(last_level + 1u);
+    }
+    if (shape->props.is_volume) {
+        shape->size.depth = depth;
+    } else {
+        /* Of cubes it says how many there are */
+        shape->resources.layers = (uint16_t)(type == 11u ? depth * 6u : depth);
+    }
+    if (shape->props.is_pow2) {
+        uint32_t layers = 1;
+        while (layers < shape->resources.layers) {
+            layers *= 2u;
+        }
+        shape->resources.layers = (uint16_t)layers;
+    }
+    if (words[6] >> 24 & 1u) {
+        /* Tiled as only a Pro does */
+        if (data != LIVERPOOL_FORMAT_INVALID && amdgpu_tile_mode(shape->tile_mode)->is_macro) {
+            const uint32_t banks =
+                amdgpu_macro_mode(shape->tile_mode, amdgpu_data_formats[data].texel_bits,
+                                  shape->num_samples)
+                    ->alt_banks;
+            shape->bank_swizzle = (uint8_t)(((banks - 1u) << 4 & words[0]) >> 4);
+        }
+        shape->alt_tile = is_pro != 0;
+    }
+    image_shape_lay_out(shape);
+}
+
+void image_shape_of_shown(image_shape_t* shape, uint64_t address, uint32_t width, uint32_t height,
+                          VkFormat format, int is_tiled, int is_pro) {
+    shape_begin(shape, is_tiled ? AMDGPU_TILE_DISPLAY_2D_THIN : AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED);
+    shape->guest_address = address;
+    shape->pixel_format = format;
+    shape->size.width = width;
+    shape->size.height = height;
+    shape->pitch = is_tiled ? (width + 127u) & ~127u : width;
+    shape->num_bits = 32;
+    /* On a PS4 Pro the tiled display buffers use the alternate tiling, as the colour buffers the
+     * game renders into them do: without it the two are different images at one address, and what
+     * the game drew was not what was shown (Shadow of the Colossus, as its PC port has it) */
+    shape->alt_tile = is_pro && is_tiled;
+    image_shape_lay_out(shape);
+}
+
+/* --- Of two --- */
 
 int image_shape_is(const image_shape_t* kept, const image_shape_t* asked, int is_same_format) {
     if (kept->guest_address != asked->guest_address || kept->guest_size != asked->guest_size ||

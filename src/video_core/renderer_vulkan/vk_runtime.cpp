@@ -1129,7 +1129,7 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
         const u64 previous_size = Common::AlignUp(image->SizeBytes(), 1024);
         VkImageCreateInfo new_image_ci = backing->image.image_ci;
         new_image_ci.samples = static_cast<VkSampleCountFlagBits>(
-            LiverpoolToVK::NumSamples(num_samples, VkSampleCountFlags{image->supported_samples}));
+            liverpool_vk_samples(num_samples, VkSampleCountFlags{image->supported_samples}));
 
         new_backing = &backing_images.emplace_back();
         new_backing->num_samples = num_samples;

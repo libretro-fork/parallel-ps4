@@ -112,7 +112,7 @@ endif
 # ----------------------------------------------------------------------------
 CORE_SOURCES_CXX :=
 CORE_SOURCES_CXX += $(addprefix src/common/,assert.cpp c_bridge.cpp \
-	embedded_resources.cpp error.cpp io_file.cpp memory_patcher.cpp native_clock.cpp ntapi.cpp number_utils.cpp \
+	embedded_resources.cpp error.cpp io_file.cpp memory_patcher.cpp native_clock.cpp ntapi.cpp \
 	path_util.cpp rdtsc.cpp signal_context.cpp slot_vector.cpp \
 	string_util.cpp xml.cpp)
 CORE_SOURCES_CXX += $(addprefix src/common/logging/,classes.cpp log.cpp)
@@ -171,7 +171,7 @@ CORE_SOURCES_CXX += $(addprefix src/video_core/buffer_cache/,buffer.cpp buffer_c
 	fault_manager.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/,cache_storage.cpp page_manager.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/renderer_vulkan/host_passes/,pp_pass.cpp)
-CORE_SOURCES_CXX += $(addprefix src/video_core/renderer_vulkan/,liverpool_to_vk.cpp \
+CORE_SOURCES_CXX += $(addprefix src/video_core/renderer_vulkan/,\
 	vk_compute_pipeline.cpp vk_graphics_pipeline.cpp vk_instance.cpp vk_memory.cpp \
 	vk_output_images.cpp vk_pipeline_cache.cpp vk_pipeline_common.cpp \
 	vk_pipeline_serialization.cpp vk_platform.cpp vk_presenter.cpp vk_rasterizer.cpp \
@@ -279,7 +279,8 @@ CORE_SOURCES_C += src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_
 	src/video_core/amdgpu/draw_match.c src/video_core/amdgpu/depth_pick.c \
 	src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
 	src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c \
-	src/video_core/amdgpu/data_format.c \
+	src/video_core/amdgpu/data_format.c src/video_core/amdgpu/targets.c \
+	src/video_core/renderer_vulkan/liverpool_vk.c \
 	src/video_core/texture_cache/host_compatibility.c
 CORE_SOURCES_C += $(addprefix src/video_core/buffer_cache/,write_snapshots.c guest_import.c hot_windows.c)
 CORE_SOURCES_C += src/video_core/texture_cache/evictions.c

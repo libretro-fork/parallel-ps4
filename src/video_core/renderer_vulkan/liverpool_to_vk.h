@@ -3,176 +3,114 @@
 
 #pragma once
 
-#include <span>
-#include "common/assert.h"
+#include <string.h>
+
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
 #include "video_core/amdgpu/regs_vertex.h"
 #include "video_core/amdgpu/resource.h"
+#include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
+/// liverpool_vk.h for the registers' own types
 namespace Vulkan::LiverpoolToVK {
 
-VkStencilOp StencilOp(AmdGpu::StencilFunc op);
-
-VkCompareOp CompareOp(AmdGpu::CompareFunc func);
-
-bool IsPrimitiveCulled(AmdGpu::PrimitiveType type);
-
-VkPrimitiveTopology PrimitiveType(AmdGpu::PrimitiveType type);
-
-VkPolygonMode PolygonMode(AmdGpu::PolygonMode mode);
-
-VkCullModeFlags CullMode(AmdGpu::CullMode mode);
-
-VkFrontFace FrontFace(AmdGpu::FrontFace mode);
-
-VkBlendFactor BlendFactor(AmdGpu::BlendControl::BlendFactor factor);
-
-bool IsDualSourceBlendFactor(AmdGpu::BlendControl::BlendFactor factor);
-
-VkBlendOp BlendOp(AmdGpu::BlendControl::BlendFunc func);
-
-void NormalizeMinMaxBlend(VkBlendOp& op, VkBlendFactor& src, VkBlendFactor& dst,
-                          AmdGpu::NumberFormat format);
-
-VkLogicOp LogicOp(AmdGpu::ColorControl::LogicOp logic_op);
-
-VkSamplerAddressMode ClampMode(AmdGpu::ClampMode mode);
-
-VkCompareOp DepthCompare(AmdGpu::DepthCompare comp);
-
-VkFilter Filter(AmdGpu::Filter filter);
-
-VkSamplerReductionMode FilterMode(AmdGpu::FilterMode mode);
-
-VkSamplerMipmapMode MipFilter(AmdGpu::MipFilter filter);
-
-VkBorderColor BorderColor(AmdGpu::BorderColor color);
-
-VkComponentSwizzle ComponentSwizzle(AmdGpu::CompSwizzle comp_swizzle);
-
-VkComponentMapping ComponentMapping(AmdGpu::CompMapping comp_mapping);
-
-/// A run of table entries, walked with a range for
-template <typename T>
-struct TableView {
-    const T* items;
-    u32 count;
-
-    const T* begin() const {
-        return items;
-    }
-    const T* end() const {
-        return items + count;
-    }
-};
-
-struct SurfaceFormatInfo {
-    AmdGpu::DataFormat data_format;
-    AmdGpu::NumberFormat number_format;
-    VkFormat vk_format;
-    VkFormatFeatureFlags2 flags;
-};
-TableView<SurfaceFormatInfo> SurfaceFormats();
-
-struct DepthFormatInfo {
-    AmdGpu::DepthBuffer::ZFormat z_format;
-    AmdGpu::DepthBuffer::StencilFormat stencil_format;
-    VkFormat vk_format;
-    VkFormatFeatureFlags2 flags;
-};
-TableView<DepthFormatInfo> DepthFormats();
-
-VkFormat DepthFormat(AmdGpu::DepthBuffer::ZFormat z_format,
-                     AmdGpu::DepthBuffer::StencilFormat stencil_format);
-
-VkClearValue ColorBufferClearValue(const AmdGpu::ColorBuffer& color_buffer);
-
-VkSampleCountFlagBits NumSamples(u32 num_samples, VkSampleCountFlags supported_flags);
-
-// Table 8.13 Data and Image Formats [Sea Islands Series Instruction Set Architecture]
-constexpr size_t amd_gpu_data_format_bit_size = 6;   // All values are under 64
-constexpr size_t amd_gpu_number_format_bit_size = 4; // All values are under 16
-constexpr size_t surface_format_table_size =
-    (1u << amd_gpu_data_format_bit_size) * (1u << amd_gpu_number_format_bit_size);
-
-/// The Vulkan format of each data and number format pair (GetSurfaceFormatTableIndex)
-struct SurfaceFormatTable {
-    VkFormat formats[surface_format_table_size];
-};
-extern const SurfaceFormatTable surface_format_table;
-
-constexpr size_t GetSurfaceFormatTableIndex(AmdGpu::DataFormat data_format,
-                                            AmdGpu::NumberFormat num_format) {
-    DEBUG_ASSERT(u32(data_format) < 1 << amd_gpu_data_format_bit_size);
-    DEBUG_ASSERT(u32(num_format) < 1 << amd_gpu_number_format_bit_size);
-    size_t result = static_cast<size_t>(num_format) |
-                    (static_cast<size_t>(data_format) << amd_gpu_number_format_bit_size);
-    return result;
+inline VkStencilOp StencilOp(AmdGpu::StencilFunc op) {
+    return liverpool_vk_stencil_op(static_cast<u32>(op));
 }
 
-constexpr VkFormat SurfaceFormat(AmdGpu::DataFormat data_format,
-                                 AmdGpu::NumberFormat num_format) noexcept {
-    VkFormat result =
-        surface_format_table.formats[GetSurfaceFormatTableIndex(data_format, num_format)];
-    if (result != VK_FORMAT_UNDEFINED || data_format == AmdGpu::DataFormat::FormatInvalid) {
-        return result;
-    }
-    // The descriptor of a binding the shader never uses can hold a pair no real resource has.
-    // The bit layout is kept with another number format, and the core stays up.
-    result = surface_format_table
-                 .formats[GetSurfaceFormatTableIndex(data_format, AmdGpu::NumberFormat::Unorm)];
-    if (result == VK_FORMAT_UNDEFINED) {
-        result = surface_format_table
-                     .formats[GetSurfaceFormatTableIndex(data_format, AmdGpu::NumberFormat::Uint)];
-    }
-    if (result == VK_FORMAT_UNDEFINED) {
-        result = surface_format_table
-                     .formats[GetSurfaceFormatTableIndex(data_format, AmdGpu::NumberFormat::Float)];
-    }
-    if (result == VK_FORMAT_UNDEFINED) {
-        result = VK_FORMAT_R8G8B8A8_UNORM;
-    }
-    return result;
+inline VkCompareOp CompareOp(AmdGpu::CompareFunc func) {
+    return liverpool_vk_compare(static_cast<u32>(func));
 }
 
-static inline bool IsFormatDepthCompatible(VkFormat fmt) {
-    switch (fmt) {
-    // 32-bit float compatible
-    case VK_FORMAT_D32_SFLOAT:
-    case VK_FORMAT_R32_SFLOAT:
-    case VK_FORMAT_R32_UINT:
-    // 16-bit unorm compatible
-    case VK_FORMAT_D16_UNORM:
-    case VK_FORMAT_R16_UNORM:
-        return true;
-    default:
-        return false;
-    }
+inline bool IsPrimitiveCulled(AmdGpu::PrimitiveType type) {
+    return liverpool_vk_primitive_culled(static_cast<u32>(type));
 }
 
-static inline bool IsFormatStencilCompatible(VkFormat fmt) {
-    switch (fmt) {
-    // 8-bit uint compatible
-    case VK_FORMAT_S8_UINT:
-    case VK_FORMAT_R8_UINT:
-    case VK_FORMAT_R8_UNORM:
-        return true;
-    default:
-        return false;
-    }
+inline VkPrimitiveTopology PrimitiveType(AmdGpu::PrimitiveType type) {
+    return liverpool_vk_topology(static_cast<u32>(type));
 }
 
-static inline VkFormat PromoteFormatToDepth(VkFormat fmt) {
-    if (fmt == VK_FORMAT_R32_SFLOAT || fmt == VK_FORMAT_R32_UINT) {
-        return VK_FORMAT_D32_SFLOAT;
-    } else if (fmt == VK_FORMAT_R16_UNORM) {
-        return VK_FORMAT_D16_UNORM;
-    }
-    UNREACHABLE_MSG("Unexpected depth format %d", static_cast<int>(fmt));
+inline VkPolygonMode PolygonMode(AmdGpu::PolygonMode mode) {
+    return liverpool_vk_polygon_mode(static_cast<u32>(mode));
+}
+
+inline VkCullModeFlags CullMode(AmdGpu::CullMode mode) {
+    return liverpool_vk_cull_mode(static_cast<u32>(mode));
+}
+
+inline VkFrontFace FrontFace(AmdGpu::FrontFace face) {
+    return liverpool_vk_front_face(static_cast<u32>(face));
+}
+
+inline VkBlendFactor BlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
+    return liverpool_vk_blend_factor(static_cast<u32>(factor));
+}
+
+inline bool IsDualSourceBlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
+    return liverpool_vk_is_dual_source(static_cast<u32>(factor));
+}
+
+inline VkBlendOp BlendOp(AmdGpu::BlendControl::BlendFunc func) {
+    return liverpool_vk_blend_op(static_cast<u32>(func));
+}
+
+inline VkLogicOp LogicOp(AmdGpu::ColorControl::LogicOp logic_op) {
+    return liverpool_vk_logic_op(static_cast<u32>(logic_op));
+}
+
+inline VkSamplerAddressMode ClampMode(AmdGpu::ClampMode mode) {
+    return liverpool_vk_address_mode(static_cast<u32>(mode));
+}
+
+inline VkCompareOp DepthCompare(AmdGpu::DepthCompare comp) {
+    return liverpool_vk_compare(static_cast<u32>(comp));
+}
+
+inline VkFilter Filter(AmdGpu::Filter filter) {
+    return liverpool_vk_filter(static_cast<u32>(filter));
+}
+
+inline VkSamplerReductionMode FilterMode(AmdGpu::FilterMode mode) {
+    return liverpool_vk_reduction(static_cast<u32>(mode));
+}
+
+inline VkSamplerMipmapMode MipFilter(AmdGpu::MipFilter filter) {
+    return liverpool_vk_mip_filter(static_cast<u32>(filter));
+}
+
+inline VkBorderColor BorderColor(AmdGpu::BorderColor color) {
+    return liverpool_vk_border(static_cast<u32>(color));
+}
+
+inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat number_format) {
+    return liverpool_vk_surface_format_or_near(static_cast<u32>(data_format),
+                                               static_cast<u32>(number_format));
+}
+
+inline VkFormat DepthFormat(AmdGpu::DepthBuffer::ZFormat z_format,
+                            AmdGpu::DepthBuffer::StencilFormat stencil_format) {
+    return liverpool_vk_depth_format(static_cast<u32>(z_format), static_cast<u32>(stencil_format));
+}
+
+inline VkComponentMapping ComponentMapping(AmdGpu::CompMapping mapping) {
+    return VkComponentMapping{
+        .r = liverpool_vk_swizzle(static_cast<u32>(mapping.r)),
+        .g = liverpool_vk_swizzle(static_cast<u32>(mapping.g)),
+        .b = liverpool_vk_swizzle(static_cast<u32>(mapping.b)),
+        .a = liverpool_vk_swizzle(static_cast<u32>(mapping.a)),
+    };
+}
+
+inline VkClearValue ColorBufferClearValue(const AmdGpu::ColorBuffer& color_buffer) {
+    amdgpu_clear_t clear;
+    amdgpu_clear_colour(color_buffer.Words(), &clear);
+    VkClearValue value;
+    static_assert(sizeof(value.color) == sizeof(clear));
+    memcpy(&value.color, &clear, sizeof(clear));
+    return value;
 }
 
 } // namespace Vulkan::LiverpoolToVK
