@@ -114,6 +114,14 @@ typedef struct d3d12_texture_retired {
     uint64_t mark; /* 0: the batch being recorded */
 } d3d12_texture_retired_t;
 
+#define D3D12_TEXTURES_ASKED 64u /* a power of two */
+
+typedef struct d3d12_textures_asked {
+    uint64_t address;
+    uint32_t version;
+    uint32_t last;
+} d3d12_textures_asked_t;
+
 typedef struct d3d12_textures {
     const d3d12_textures_host_t* host;
     d3d12_texture_t* textures;
@@ -134,6 +142,9 @@ typedef struct d3d12_textures {
     int unaligned_blocks;   /* the device takes compressed images of any size */
     uint32_t written_count; /* textures shaders have written, since the start */
     uint32_t written_last;  /* the last draw or dispatch that wrote one */
+    /* What d3d12_textures_last_written said, while the textures shaders wrote are the same */
+    uint32_t written_version;
+    d3d12_textures_asked_t asked[D3D12_TEXTURES_ASKED];
     /* Told of what d3d12_textures_update is told of, and of pages watched no more: for others
      * that watch the same memory. May be NULL. */
     void (*tell)(void* ctx, uint64_t address, uint64_t size, int is_gone);
@@ -208,7 +219,7 @@ d3d12_texture_t* d3d12_textures_find(d3d12_textures_t* textures, const uint64_t 
 d3d12_texture_t* d3d12_textures_of(d3d12_image_t* image);
 
 /* The last draw or dispatch that wrote a texture at @address; 0 for none */
-uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address);
+uint32_t d3d12_textures_last_written(d3d12_textures_t* textures, uint64_t address);
 
 /* The batch being recorded was given to the GPU, which is done with it at @mark */
 void d3d12_textures_commit(d3d12_textures_t* textures, uint64_t mark);

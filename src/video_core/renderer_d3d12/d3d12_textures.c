@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "video_core/renderer_d3d12/d3d12_lookup.h"
 #include "video_core/renderer_d3d12/d3d12_textures.h"
 
 #include <stddef.h>
@@ -92,6 +93,7 @@ static int d3d12_textures_drop(d3d12_textures_t* textures, uint32_t number) {
         textures->retired_count++;
         textures->bytes -= texture->desc.bytes;
     }
+    textures->written_version += texture->written_number != 0;
     memset(texture, 0, sizeof(*texture));
     textures->begins[number] = 0;
     textures->ends[number] = 0;
@@ -475,14 +477,27 @@ static int d3d12_textures_make_written(d3d12_textures_t* textures, d3d12_device_
     return 1;
 }
 
-uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address) {
+uint32_t d3d12_textures_last_written(d3d12_textures_t* textures, uint64_t address) {
+    d3d12_textures_asked_t* const asked =
+        &textures->asked[(address >> 8 ^ address >> 16) & (D3D12_TEXTURES_ASKED - 1u)];
     uint32_t last = 0;
     uint32_t i;
-    for (i = 0; textures->written_count != 0 && i < textures->count; i++) {
+    if (textures->written_count == 0) {
+        return 0;
+    }
+    if (asked->address == address && asked->version == textures->written_version) {
+        return asked->last;
+    }
+    for (i = 0; (i = d3d12_lookup_next(textures->begins, textures->ends, textures->count, address,
+                                       address, i)) < textures->count;
+         i++) {
         if (textures->begins[i] == address && textures->textures[i].written_number > last) {
             last = textures->textures[i].written_number;
         }
     }
+    asked->address = address;
+    asked->version = textures->written_version;
+    asked->last = last;
     return last;
 }
 
@@ -596,6 +611,7 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
                                          (uint32_t)(texture - textures->textures))) {
             return NULL;
         }
+        textures->written_version += texture->written_number != written_number;
         texture->written_number = written_number;
         textures->written_last = written_number;
     }

@@ -23,6 +23,7 @@
 #ifndef SHADPS4_VIDEO_CORE_RENDERER_D3D12_BUFFERS_H
 #define SHADPS4_VIDEO_CORE_RENDERER_D3D12_BUFFERS_H
 
+#include "video_core/renderer_d3d12/d3d12_lookup.h"
 #include "video_core/renderer_d3d12/d3d12_ring.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
 #include "video_core/renderer_d3d12/d3d12_textures.h"
@@ -60,6 +61,7 @@ typedef struct d3d12_buffers {
     const d3d12_textures_host_t* host; /* NULL: the game's memory is this process's, unwatched */
     d3d12_buffer_t* buffers;
     uint32_t count;
+    d3d12_spans_t spans; /* where they are: no two have a byte in common */
     /* Where what is read is put when it cannot be read where it is: the same draw writes the
      * buffer, or it does not start where a view can */
     d3d12_buffer_t scratch;

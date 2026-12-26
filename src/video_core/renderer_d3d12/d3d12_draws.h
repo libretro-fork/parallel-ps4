@@ -32,6 +32,7 @@
 #include "video_core/renderer_d3d12/d3d12_image.h"
 #include "video_core/renderer_d3d12/d3d12_landing.h"
 #include "video_core/renderer_d3d12/d3d12_layers.h"
+#include "video_core/renderer_d3d12/d3d12_lookup.h"
 #include "video_core/renderer_d3d12/d3d12_motion.h"
 #include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
@@ -357,6 +358,7 @@ typedef struct d3d12_draws {
     /* Colour and depth targets both, those in use first */
     d3d12_drawn_target_t* targets;
     uint32_t target_count;
+    d3d12_places_t places; /* where they are */
     int targets_pending; /* there may be one that its memory is newer than */
     uint32_t frame;
     uint32_t draw_count;

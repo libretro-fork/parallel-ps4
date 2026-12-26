@@ -192,19 +192,42 @@ void d3d12_draws_keep(d3d12_draws_t* draws, const d3d12_kept_host_t* host,
     d3d12_kept_load(&draws->pipelines, &draws->maker, host, &draws->passes, counts);
 }
 
+/* The first target from number @from on that has a layer at @address, or its stencil; target_count
+ * for none. Every texture of every draw asks. */
+static uint32_t d3d12_draws_next_at(d3d12_draws_t* draws, uint64_t address, uint32_t from) {
+    return d3d12_places_next(&draws->places, draws->target_count, address, from);
+}
+
+/* Where the target is was set, or changed */
+static void d3d12_draws_target_placed(d3d12_draws_t* draws, const d3d12_drawn_target_t* target) {
+    d3d12_places_set(&draws->places, (uint32_t)(target - draws->targets), target->address,
+                     target->layers, target->layer_bytes, target->stencil_address);
+}
+
+static void d3d12_draws_target_stencil(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                       uint64_t address) {
+    if (target->stencil_address != address) {
+        target->stencil_address = address;
+        draws->targets_version++;
+        d3d12_draws_target_placed(draws, target);
+    }
+}
+
 /* The same of the targets that have memory under them */
 static void d3d12_draws_targets_told(d3d12_draws_t* draws, uint64_t address, uint64_t size,
                                      int is_gone) {
     const uint64_t last = size > ~(uint64_t)0 - address ? ~(uint64_t)0 : address + size - 1u;
     const uint64_t first_page = address / D3D12_DRAWS_PAGE;
-    const uint64_t last_page = last / D3D12_DRAWS_PAGE;
+    const d3d12_places_t* const places = &draws->places;
     uint32_t i;
-    for (i = 0; i < draws->target_count; i++) {
+    for (i = 0; (i = d3d12_lookup_next(places->memory_begins, places->memory_ends,
+                                       draws->target_count, first_page * D3D12_DRAWS_PAGE,
+                                       last | (D3D12_DRAWS_PAGE - 1u), i)) < draws->target_count;
+         i++) {
         d3d12_texture_t* const memory = &draws->targets[i].memory;
         const uint64_t begin = memory->desc.address;
         const uint64_t end = begin + memory->desc.bytes;
-        if (memory->desc.bytes == 0 || memory->is_dirty || begin / D3D12_DRAWS_PAGE > last_page ||
-            (end - 1u) / D3D12_DRAWS_PAGE < first_page) {
+        if (memory->is_dirty) {
             continue;
         }
         draws->targets_pending = 1;
@@ -703,6 +726,7 @@ static void d3d12_draws_target_drop(d3d12_draws_t* draws, uint32_t number) {
     draws->bound_any = 0; /* another target can have its view's place */
     draws->targets_layered -= target->layers > 1u;
     draws->targets_version++;
+    d3d12_places_drop(&draws->places, number, draws->target_count);
     draws->target_count--;
     if (number != draws->target_count) {
         *target = draws->targets[draws->target_count];
@@ -800,6 +824,8 @@ static void d3d12_draws_target_lies(d3d12_draws_t* draws, d3d12_drawn_target_t* 
     }
     memory->serial = ++draws->textures.next_serial;
     memory->is_dirty = 1;
+    d3d12_places_set_memory(&draws->places, (uint32_t)(target - draws->targets),
+                            memory->desc.address, memory->desc.bytes);
 }
 
 /* The host is asked how memory has the picture, once by each of the two ways there are */
@@ -829,11 +855,18 @@ static void d3d12_draws_target_ask(d3d12_draws_t* draws, d3d12_drawn_target_t* t
 /* A shader, or the emulated GPU, wrote a buffer that begins at @address. One that begins
  * elsewhere and reaches over a target is not taken as writing it: games bind all they have. */
 static void d3d12_draws_buffer_written(d3d12_draws_t* draws, uint64_t address, uint64_t size) {
+    const d3d12_places_t* const places = &draws->places;
     uint32_t i;
     for (i = 0; i < draws->target_count; i++) {
+        const uint64_t begin = places->memory_begins[i];
+        const uint64_t end = places->memory_ends[i];
         d3d12_drawn_target_t* const target = &draws->targets[i];
         const d3d12_texture_desc_t* const desc = &target->memory.desc;
         uint32_t layer = 0;
+        /* (what most of them are, without a look at the target) */
+        if (end != 0 ? address - begin >= end - begin : address != places->begins[i]) {
+            continue;
+        }
         if (desc->bytes != 0 && address - desc->address < desc->bytes && target->layers > 1u) {
             /* From one of its layers on, as far as the buffer goes */
             const uint32_t on = (uint32_t)(address - desc->address);
@@ -961,12 +994,15 @@ static d3d12_texture_t* d3d12_draws_texture_there(d3d12_draws_t* draws,
     uint32_t i;
     *part = 0;
     *number = 0;
-    for (i = 0; draws->textures.written_count != 0 && i < draws->textures.count; i++) {
+    for (i = 0;
+         draws->textures.written_count != 0 &&
+         (i = d3d12_lookup_next(draws->textures.begins, draws->textures.ends, draws->textures.count,
+                                address, address, i)) < draws->textures.count;
+         i++) {
         d3d12_texture_t* const texture = &draws->textures.textures[i];
         uint32_t at = 0;
         uint32_t when = texture->written_number;
-        if (when <= *number || address < texture->desc.address ||
-            address - texture->desc.address >= texture->desc.bytes) {
+        if (when <= *number) {
             continue;
         }
         if (d3d12_layers_parts(&texture->desc) != 0) {
@@ -1328,7 +1364,8 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     if (!wanted->is_of_several) {
         d3d12_draws_host_size(draws, wanted->width, wanted->height, &width, &height);
     }
-    for (i = 0; i < draws->target_count; i++) {
+    for (i = d3d12_draws_next_at(draws, wanted->address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, wanted->address, i + 1u)) {
         const d3d12_image_desc_t* const have = &draws->targets[i].image.desc;
         target = &draws->targets[i];
         if (target->address == wanted->address && target->width == wanted->width &&
@@ -1370,6 +1407,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     desc.height = height;
     target = &draws->targets[draws->target_count];
     memset(target, 0, sizeof(*target));
+    d3d12_places_set_memory(&draws->places, draws->target_count, 0, 0);
     if (width == 0 || height == 0 || !d3d12_image_create(&target->image, &draws->device, &desc)) {
         return D3D12_DRAWS_TARGETS;
     }
@@ -1397,6 +1435,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
             target->has_twin = draws->targets[i].has_twin = 1;
         }
     }
+    d3d12_draws_target_placed(draws, target);
     draws->targets_version++;
     draws->targets_layered += layers > 1u;
     return draws->target_count++;
@@ -1430,7 +1469,8 @@ void d3d12_draws_render_size(d3d12_draws_t* draws, uint32_t render_width, uint32
 d3d12_drawn_target_t* d3d12_draws_target_at(d3d12_draws_t* draws, uint64_t address) {
     d3d12_drawn_target_t* found = NULL;
     uint32_t i;
-    for (i = 0; i < draws->target_count; i++) {
+    for (i = d3d12_draws_next_at(draws, address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, address, i + 1u)) {
         d3d12_drawn_target_t* const target = &draws->targets[i];
         if (target->address == address && !(target->image.desc.usage & D3D12_IMAGE_DEPTH) &&
             (!found ||
@@ -1663,7 +1703,8 @@ static d3d12_drawn_target_t* d3d12_draws_find_drawn(d3d12_draws_t* draws,
     int found_fits = 0;
     uint32_t i;
     *layer = 0;
-    for (i = 0; i < draws->target_count; i++) {
+    for (i = d3d12_draws_next_at(draws, image->address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, image->address, i + 1u)) {
         d3d12_drawn_target_t* const target = &draws->targets[i];
         int is_there;
         int fits;
@@ -1685,7 +1726,7 @@ static d3d12_drawn_target_t* d3d12_draws_find_drawn(d3d12_draws_t* draws,
 
 /* Whether the image was written since the target there was drawn into: by shaders, as a texture or
  * its memory as a buffer, or by the game */
-static int d3d12_draws_written_after(const d3d12_draws_t* draws, const d3d12_draw_image_t* image,
+static int d3d12_draws_written_after(d3d12_draws_t* draws, const d3d12_draw_image_t* image,
                                      const d3d12_drawn_target_t* target) {
     return (draws->textures.host && (target->memory_buffer || target->memory.is_dirty)) ||
            (draws->textures.written_last > target->last_draw &&
@@ -1725,7 +1766,11 @@ static d3d12_drawn_target_t* d3d12_draws_latest(d3d12_draws_t* draws, uint64_t a
                                                 int is_depth) {
     d3d12_drawn_target_t* found = NULL;
     uint32_t i;
-    for (i = 0; address != 0 && i < draws->target_count; i++) {
+    if (address == 0) {
+        return NULL;
+    }
+    for (i = d3d12_draws_next_at(draws, address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, address, i + 1u)) {
         d3d12_drawn_target_t* const target = &draws->targets[i];
         if (target->address == address &&
             ((target->image.desc.usage & D3D12_IMAGE_DEPTH) != 0) == is_depth &&
@@ -2253,11 +2298,11 @@ static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_bin
 
 /* The format of the target that is where @image is, when it can be viewed as @image's: the image
  * is then that target under another number format. Else its own. */
-static uint16_t d3d12_draws_format_there(const d3d12_draws_t* draws,
-                                         const d3d12_draw_image_t* image) {
+static uint16_t d3d12_draws_format_there(d3d12_draws_t* draws, const d3d12_draw_image_t* image) {
     const d3d12_drawn_target_t* found = NULL;
     uint32_t i;
-    for (i = 0; i < draws->target_count; i++) {
+    for (i = d3d12_draws_next_at(draws, image->address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, image->address, i + 1u)) {
         const d3d12_drawn_target_t* const target = &draws->targets[i];
         const d3d12_image_desc_t* const desc = &target->image.desc;
         if (target->address == image->address && target->width == image->width &&
@@ -3417,8 +3462,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         target->is_carry_due = 0;
         draws->is_pass_smaller |= d3d12_draws_is_smaller(target);
         if (is_depth) {
-            draws->targets_version += target->stencil_address != draw->depth.stencil_address;
-            target->stencil_address = draw->depth.stencil_address;
+            d3d12_draws_target_stencil(draws, target, draw->depth.stencil_address);
             target->clear_depth = draw->depth_clear_value;
             if (depth_is_read) {
                 d3d12_image_transition(
@@ -4750,8 +4794,7 @@ static int d3d12_draws_pass_depth_copy(d3d12_draws_t* draws, const d3d12_draw_t*
     draws->draw_count++;
     from->last_mark = 0;
     from->used_frame = draws->frame;
-    draws->targets_version += to->stencil_address != wanted.stencil_address;
-    to->stencil_address = wanted.stencil_address;
+    d3d12_draws_target_stencil(draws, to, wanted.stencil_address);
     to->clear_depth = draw->depth_clear_value;
     d3d12_draws_passed(draws, to);
     return D3D12_DRAWN;

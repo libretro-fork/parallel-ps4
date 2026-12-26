@@ -578,7 +578,7 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_output_images.c \
                 d3d12_image.c d3d12_stream_buffer.c d3d12_descriptors.c d3d12_ring.c \
                 d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
-                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_results.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
+                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_lookup.c d3d12_planes.c d3d12_results.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
@@ -668,7 +668,7 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c \
-                d3d12_buffers.c d3d12_textures.c d3d12_kernel.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_buffers.c d3d12_textures.c d3d12_lookup.c d3d12_kernel.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
@@ -691,7 +691,7 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
-                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_results.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_lookup.c d3d12_planes.c d3d12_results.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
@@ -1625,6 +1625,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/early_use_test.c src/video_core/renderer_vulkan/early_use.c -o "$OUT/early_use_test"
 "$OUT/early_use_test"
+# What the Direct3D 12 renderer has at an address, beside a look at every one of them
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/d3d12_lookup_test.c \
+    src/video_core/renderer_d3d12/d3d12_lookup.c -o "$OUT/d3d12_lookup_test"
+"$OUT/d3d12_lookup_test"
 # What two images in the same memory of the game are to each other: as the C++ had it
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \

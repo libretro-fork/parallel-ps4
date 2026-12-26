@@ -48,7 +48,8 @@ int d3d12_buffers_create(d3d12_buffers_t* buffers, d3d12_device_t* device) {
     buffers->retired =
         (d3d12_buffers_retired_t*)calloc(D3D12_BUFFERS_RETIRED, sizeof(*buffers->retired));
     buffers->scratch.resource = d3d12_buffers_resource(device, D3D12_BUFFERS_SCRATCH_BYTES);
-    if (!buffers->buffers || !buffers->retired || !buffers->scratch.resource) {
+    if (!buffers->buffers || !buffers->retired || !buffers->scratch.resource ||
+        !d3d12_spans_create(&buffers->spans, D3D12_BUFFERS_MAX)) {
         d3d12_buffers_destroy(buffers);
         return 0;
     }
@@ -78,6 +79,7 @@ void d3d12_buffers_destroy(d3d12_buffers_t* buffers) {
     if (buffers->scratch.resource) {
         ID3D12Resource_Release(buffers->scratch.resource);
     }
+    d3d12_spans_destroy(&buffers->spans);
     free(buffers->retired);
     free(buffers->buffers);
     memset(buffers, 0, sizeof(*buffers));
@@ -125,9 +127,13 @@ static int d3d12_buffers_drop(d3d12_buffers_t* buffers, uint32_t number) {
     if (!d3d12_buffers_retire(buffers, buffers->buffers[number].resource)) {
         return 0;
     }
+    d3d12_spans_take(&buffers->spans, buffers->buffers[number].begin);
     d3d12_buffers_free(&buffers->buffers[number]);
     buffers->count--;
-    buffers->buffers[number] = buffers->buffers[buffers->count];
+    if (number != buffers->count) {
+        buffers->buffers[number] = buffers->buffers[buffers->count];
+        d3d12_spans_renumber(&buffers->spans, buffers->buffers[number].begin, number);
+    }
     memset(&buffers->buffers[buffers->count], 0, sizeof(d3d12_buffer_t));
     return 1;
 }
@@ -146,6 +152,7 @@ int d3d12_buffers_own(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t
     buffer->begin = address;
     buffer->end = address + size;
     buffer->is_own = 1;
+    d3d12_spans_put(&buffers->spans, buffer->begin, buffer->end, buffers->count);
     buffers->count++;
     return 1;
 }
@@ -170,9 +177,12 @@ static void d3d12_buffers_doubt(d3d12_buffer_t* buffer, uint64_t begin, uint64_t
 }
 
 void d3d12_buffers_written(d3d12_buffers_t* buffers, uint64_t address, uint64_t size) {
+    const d3d12_spans_t* const spans = &buffers->spans;
+    const uint64_t end = size > ~(uint64_t)0 - address ? ~(uint64_t)0 : address + size;
     uint32_t i;
-    for (i = 0; i < buffers->count; i++) {
-        d3d12_buffers_doubt(&buffers->buffers[i], address, address + size);
+    for (i = d3d12_spans_find(spans, address, end); i < spans->count && spans->begins[i] < end;
+         i++) {
+        d3d12_buffers_doubt(&buffers->buffers[spans->numbers[i]], address, end);
     }
 }
 
@@ -192,19 +202,15 @@ void d3d12_buffers_gone(d3d12_buffers_t* buffers, uint64_t address, uint64_t siz
 }
 
 int d3d12_buffers_has(const d3d12_buffers_t* buffers, uint64_t address, uint64_t size) {
-    uint32_t i;
-    for (i = 0; i < buffers->count; i++) {
-        if (buffers->buffers[i].begin < address + size && buffers->buffers[i].end > address) {
-            return 1;
-        }
-    }
-    return 0;
+    return d3d12_spans_find(&buffers->spans, address, address + size) != buffers->spans.count;
 }
 
 int d3d12_buffers_gpu_wrote(const d3d12_buffers_t* buffers, uint64_t address, uint64_t size) {
+    const d3d12_spans_t* const spans = &buffers->spans;
     uint32_t i;
-    for (i = 0; i < buffers->count; i++) {
-        const d3d12_buffer_t* const buffer = &buffers->buffers[i];
+    for (i = d3d12_spans_find(spans, address, address + size);
+         i < spans->count && spans->begins[i] < address + size; i++) {
+        const d3d12_buffer_t* const buffer = &buffers->buffers[spans->numbers[i]];
         const uint64_t begin = address > buffer->begin ? address : buffer->begin;
         const uint64_t end = address + size < buffer->end ? address + size : buffer->end;
         uint64_t page;
@@ -227,9 +233,11 @@ int d3d12_buffers_gpu_wrote(const d3d12_buffers_t* buffers, uint64_t address, ui
 uint32_t d3d12_buffers_written_since(const d3d12_buffers_t* buffers, uint64_t address,
                                      uint64_t size, uint32_t since) {
     uint32_t last = 0;
+    const d3d12_spans_t* const spans = &buffers->spans;
     uint32_t i;
-    for (i = 0; i < buffers->count; i++) {
-        const d3d12_buffer_t* const buffer = &buffers->buffers[i];
+    for (i = d3d12_spans_find(spans, address, address + size);
+         i < spans->count && spans->begins[i] < address + size; i++) {
+        const d3d12_buffer_t* const buffer = &buffers->buffers[spans->numbers[i]];
         const uint64_t begin = address > buffer->begin ? address : buffer->begin;
         const uint64_t end = address + size < buffer->end ? address + size : buffer->end;
         uint64_t page;
@@ -549,6 +557,7 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
         d3d12_buffers_drop(buffers, i);
     }
     buffers->buffers[buffers->count] = made;
+    d3d12_spans_put(&buffers->spans, begin, end, buffers->count);
     return buffers->count++;
 }
 
@@ -564,13 +573,12 @@ d3d12_buffer_t* d3d12_buffers_get(d3d12_buffers_t* buffers, d3d12_device_t* devi
     uint64_t last;
     uint32_t i;
     *needs_submit = 0;
-    for (i = 0; i < buffers->count; i++) {
-        const d3d12_buffer_t* const other = &buffers->buffers[i];
-        if (other->begin <= address && other->end >= address + size) {
-            number = i;
-            break;
+    i = d3d12_spans_find(&buffers->spans, address, address + size);
+    if (i != buffers->spans.count) {
+        touches = 1;
+        if (buffers->spans.begins[i] <= address && buffers->spans.ends[i] >= address + size) {
+            number = buffers->spans.numbers[i];
         }
-        touches |= other->begin < address + size && other->end > address;
     }
     if (number == ~0u) {
         if (use == D3D12_BUFFERS_READ && !touches) {
