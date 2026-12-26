@@ -2081,42 +2081,61 @@ static void D3D12LayTexture(const VideoCore::ImageInfo& info, u32 levels,
         static_cast<u16>(info.props.is_volume ? info.size.depth : info.resources.layers);
 }
 
-/// How the game's memory has the draw's depth, or its colour target @slot (from 1): its first slice, which is
-/// what is drawn into of one with several (D3D12DescribeColour has each as a target of its own)
+/// Only the slices from @first on: what is drawn into begins there (D3D12DescribeColour). False
+/// where slices do not lie one after the other.
+static bool D3D12LaySlicesFrom(u32 first, d3d12_texture_desc_t* desc) {
+    const u32 bytes = desc->levels[0].layer_bytes;
+    if (first == 0) {
+        return true;
+    }
+    if (first >= desc->image.depth_or_layers || bytes == 0) {
+        return false;
+    }
+    desc->address += u64(first) * bytes;
+    desc->bytes -= first * bytes;
+    desc->image.depth_or_layers -= static_cast<u16>(first);
+    desc->first_layer = first;
+    return true;
+}
+
+/// How the game's memory has the draw's depth, or its colour target @slot (from 1), from the first
+/// slice that is drawn into
 static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) {
     if (slot == D3D12_DRAW_SLOT_DEPTH) {
         // The depth; its stencil is in memory of its own, and is not read
         const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
         const AmdGpu::DepthBuffer& db = regs.depth_buffer;
-        if (!db.DepthValid() || db.NumSamples() != 1 || (regs.depth_view.slice_start & 0xffu)) {
+        const u32 first = regs.depth_view.slice_start & 0xffu;
+        const u32 slices = std::max<u32>(regs.depth_view.NumSlices(), first + 1);
+        if (!db.DepthValid() || db.NumSamples() != 1) {
             return 0;
         }
-        const VideoCore::ImageInfo info{db, 1, 0, d3d12_front.gpu->last_db_extent, false};
-        if (info.guest_size == 0) {
+        const VideoCore::ImageInfo info{db, slices, 0, d3d12_front.gpu->last_db_extent, false};
+        if (info.guest_size == 0 ||
+            (slices > 1 && AmdGpu::GetMicroTileThickness(info.array_mode) > 1)) {
             return 0;
         }
         D3D12LayTexture(info, 1, desc);
         desc->image.format = info.num_bits == 16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R32_FLOAT;
-        return 1;
+        return D3D12LaySlicesFrom(first, desc);
     }
     const AmdGpu::ColorBuffer& col_buf = d3d12_front.gpu->regs.color_buffers[slot - 1];
     liverpool_d3d12_format_t format;
-    if (!col_buf || col_buf.NumSamples() != 1 || col_buf.BaseSlice() != 0 ||
+    if (!col_buf || col_buf.NumSamples() != 1 ||
         !liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
                                         static_cast<u32>(col_buf.GetNumberFmt()), &format) ||
         format.swizzled) {
         // (one whose components Direct3D has elsewhere is not in memory as it is drawn)
         return 0;
     }
-    VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
-    if (info.guest_size == 0 || info.resources.layers == 0) {
+    const VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
+    if (info.guest_size == 0 || info.resources.layers == 0 ||
+        (info.resources.layers > 1 && AmdGpu::GetMicroTileThickness(info.array_mode) > 1)) {
         return 0;
     }
-    info.guest_size /= info.resources.layers;
-    info.resources.layers = 1;
     D3D12LayTexture(info, 1, desc);
     desc->image.format = static_cast<u16>(format.format);
-    return 1;
+    return D3D12LaySlicesFrom(col_buf.BaseSlice(), desc);
 }
 
 /// And of the picture it shows from @address

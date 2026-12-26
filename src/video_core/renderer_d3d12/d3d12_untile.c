@@ -187,6 +187,9 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_kernel_batch_t* batch
     slice.level.pitch = desc->levels[mip].pitch;
     slice.level.height = desc->levels[mip].height;
     slice.level.offset = desc->levels[mip].offset;
+    if (desc->is_tiled) {
+        slice.level.offset -= (uint64_t)desc->first_layer * desc->levels[mip].layer_bytes;
+    }
     slice.level.is_micro = (int)(desc->micro_tiled_levels >> mip & 1u);
     total = d3d12_image_upload_layout(image, batch->device, mip, layer, &rows);
     if (total == 0 || rows.row_count > D3D12_KERNEL_GROUPS_MAX ||
@@ -209,7 +212,9 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_kernel_batch_t* batch
         d3d12_kernel_buffer_t used[3];
         uint64_t table_at = 0;
         uint32_t* table;
-        slice.slice = desc->image.dimensions == 3 ? z : layer;
+        slice.slice = desc->image.dimensions == 3 ? z
+                      : desc->is_tiled            ? desc->first_layer + layer
+                                                  : layer;
         slice.words = UNTILE_ORDER;
         if (desc->is_tiled) {
             slice.pieces = detile_table_order(&slice.tiling, &slice.level, slice.slice, slice.order,

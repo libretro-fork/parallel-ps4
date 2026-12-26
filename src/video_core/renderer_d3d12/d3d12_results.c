@@ -52,7 +52,7 @@ int d3d12_results_fits(const d3d12_results_t* results, const d3d12_texture_desc_
     const uint64_t row = ((uint64_t)desc->image.width * (desc->texel_bits / 8u) + 255u) & ~255u;
     detile_t tiling;
     return results->resource != NULL && desc->bytes != 0 && !desc->is_block &&
-           row * desc->image.height <= results->bytes &&
+           desc->image.depth_or_layers == 1 && row * desc->image.height <= results->bytes &&
            (!desc->is_tiled || detile_init(&tiling, desc->texel_bits, desc->is_macro_tiled,
                                            desc->tiling, desc->bank_swizzle));
 }
@@ -90,17 +90,19 @@ static void results_write_tiled(const d3d12_results_t* results, const d3d12_resu
     }
     level.pitch = desc->levels[0].pitch;
     level.height = desc->levels[0].height;
-    level.offset = desc->levels[0].offset;
+    level.offset =
+        desc->levels[0].offset - (uint64_t)desc->first_layer * desc->levels[0].layer_bytes;
     level.is_micro = (int)(desc->micro_tiled_levels & 1u);
     for (y = 0; y < desc->image.height; y++) {
         const uint8_t* const row = results->mapped + result->at + (uint64_t)y * result->row_pitch;
         uint32_t x = 0;
         while (x < desc->image.width) {
             /* As many as lie one after the other there */
-            const uint64_t to = detile_texel(&tiling, &level, 0, x, y);
+            const uint64_t to = detile_texel(&tiling, &level, desc->first_layer, x, y);
             uint32_t run = 1;
             while (x + run < desc->image.width &&
-                   detile_texel(&tiling, &level, 0, x + run, y) == to + (uint64_t)run * bytes) {
+                   detile_texel(&tiling, &level, desc->first_layer, x + run, y) ==
+                       to + (uint64_t)run * bytes) {
                 run++;
             }
             if (to + (uint64_t)run * bytes <= desc->bytes) {

@@ -268,6 +268,9 @@ typedef struct d3d12_drawn_target {
     d3d12_texture_t memory;
     uint8_t memory_asked;  /* of the host: D3D12_DRAWS_ASKED_* */
     uint8_t memory_buffer; /* a shader wrote it as a buffer since */
+    uint8_t is_carry_due;  /* memory was read into it, and @carry_content was before that */
+    uint32_t carry_content;
+    uint32_t buffer_layers[4]; /* a bit for each of several layers that was written so */
     uint8_t is_new;        /* it holds nothing yet, not even nought */
     uint8_t has_twin;      /* there is, or was, a target of another format in its memory */
     uint8_t is_result;     /* D3D12_DRAWS_RESULT_: the game is to find it in its memory */
@@ -289,6 +292,8 @@ typedef struct d3d12_draws {
     uint32_t raw_serial; /* the texture that was copied last, which reading of it, and in which */
     uint32_t raw_upload; /* batch */
     uint32_t raw_batch;
+    uint64_t raw_first;   /* and from which of its bytes on */
+    uint32_t untile_most; /* bytes that are copied there at once */
     uint32_t heaps_batch; /* the last whose list before it has the descriptor heaps, plus one */
     d3d12_still_t still;  /* what draws read that the game does not write */
     d3d12_pipeline_cache_t pipelines;

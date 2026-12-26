@@ -229,15 +229,17 @@ static void d3d12_draws_memory_told(void* ctx, uint64_t address, uint64_t size, 
     }
 }
 
-/* A picture whose memory shaders wrote as a buffer is untiled from that buffer, by the GPU: 1.
+/* A picture whose memory shaders wrote as a buffer is untiled from that buffer, by the GPU: 1. Of
+ * several layers those @only has a bit for, or all of them (NULL).
  * 0: they did not, or it is not one the GPU untiles; -1 with *@needs_submit. */
 static int d3d12_draws_untile_buffer(d3d12_draws_t* draws, d3d12_texture_t* texture,
-                                     int* needs_submit) {
+                                     const uint32_t* only, int* needs_submit) {
     const d3d12_texture_desc_t* const desc = &texture->desc;
     const uint32_t layers = desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers;
     d3d12_kernel_batch_t batch;
     d3d12_buffer_t* buffer;
     uint32_t part;
+    int any;
     *needs_submit = 0;
     if (!d3d12_buffers_gpu_wrote(&draws->buffers, desc->address, desc->bytes)) {
         texture->looked_at = draws->draw_count;
@@ -263,20 +265,25 @@ static int d3d12_draws_untile_buffer(d3d12_draws_t* draws, d3d12_texture_t* text
         texture->is_untiling = 1;
         texture->next_part = 0;
     }
+    any = texture->next_part != 0;
     for (part = texture->next_part; part < desc->image.mip_count * layers; part++) {
+        const uint32_t layer = part / desc->image.mip_count;
+        if (only && !(only[layer / 32u] >> (layer % 32u) & 1u)) {
+            continue;
+        }
         if (!d3d12_untile_level(&draws->untile, &batch, desc, &texture->image, buffer,
-                                part % desc->image.mip_count, part / desc->image.mip_count,
-                                needs_submit)) {
+                                part % desc->image.mip_count, layer, needs_submit)) {
             if (*needs_submit) {
                 texture->next_part = part; /* from there on in the next batch */
                 return -1;
             }
             break;
         }
+        any = 1;
     }
     texture->is_untiling = 0;
     texture->looked_at = draws->draw_count;
-    if (part == 0) {
+    if (!any) {
         return 0;
     }
     d3d12_textures_filled(&draws->textures, texture);
@@ -298,7 +305,7 @@ static int d3d12_draws_fill_texture(void* ctx, d3d12_texture_t* texture, int* ne
         texture->looked_at = draws->draw_count;
         return 0;
     }
-    filled = d3d12_draws_untile_buffer(draws, texture, needs_submit);
+    filled = d3d12_draws_untile_buffer(draws, texture, NULL, needs_submit);
     if (filled == 0 && texture->image.resource &&
         d3d12_buffers_gpu_wrote(&draws->buffers, desc->address, desc->bytes)) {
         /* Not one the GPU untiles: as the CPU has it */
@@ -328,8 +335,13 @@ static int d3d12_draws_untile_texture(void* ctx, d3d12_texture_t* texture,
     d3d12_buffer_t* const raw = &draws->raw_tiles.scratch;
     d3d12_image_upload_t rows;
     d3d12_kernel_batch_t batch;
-    if (desc->bytes < D3D12_DRAWS_UNTILE_LEAST || desc->bytes > D3D12_DRAWS_UNTILE_MOST ||
-        !raw->resource ||
+    /* Of one that is too large the layers are copied one by one */
+    const int is_apart = desc->bytes > draws->untile_most && desc->image.mip_count == 1 &&
+                         desc->image.dimensions == 2 && desc->levels[0].layer_bytes != 0;
+    const uint32_t bytes = is_apart ? desc->levels[0].layer_bytes : desc->bytes;
+    const uint64_t first = is_apart ? (uint64_t)layer * bytes : 0u;
+    if (desc->bytes < D3D12_DRAWS_UNTILE_LEAST || bytes > draws->untile_most ||
+        first + bytes > desc->bytes || !raw->resource ||
         d3d12_image_upload_layout(&texture->image, &draws->device, mip, layer, &rows) == 0 ||
         !d3d12_buffers_has_room(&draws->rows, &draws->device,
                                 (uint64_t)rows.row_pitch * rows.row_count * rows.slice_count,
@@ -337,32 +349,33 @@ static int d3d12_draws_untile_texture(void* ctx, d3d12_texture_t* texture,
         return 0;
     }
     if (draws->raw_batch != draws->textures.batch || draws->raw_serial != texture->serial ||
-        draws->raw_upload != draws->textures.uploads) {
+        draws->raw_upload != draws->textures.uploads || draws->raw_first != first) {
         uint64_t from = 0;
         uint64_t at = 0;
         void* room;
-        if (!d3d12_buffers_has_room(&draws->raw_tiles, &draws->device, desc->bytes, 256u)) {
+        if (!d3d12_buffers_has_room(&draws->raw_tiles, &draws->device, bytes, 256u)) {
             return 0;
         }
-        room = d3d12_stream_buffer_take(&draws->stream, &draws->device, desc->bytes, 16u, &from,
+        room = d3d12_stream_buffer_take(&draws->stream, &draws->device, bytes, 16u, &from,
                                         needs_submit);
         if (!room) {
             return *needs_submit ? -1 : 0;
         }
-        if (!d3d12_buffers_room(&draws->raw_tiles, &draws->device, desc->bytes, 256u, &at,
+        if (!d3d12_buffers_room(&draws->raw_tiles, &draws->device, bytes, 256u, &at,
                                 needs_submit)) {
             return *needs_submit ? -1 : 0;
         }
-        memcpy(room, memory, desc->bytes);
+        memcpy(room, memory + first, bytes);
         d3d12_buffers_transition(raw, list, D3D12_RESOURCE_STATE_COPY_DEST);
         ID3D12GraphicsCommandList_CopyBufferRegion(list, raw->resource, at, draws->stream.resource,
-                                                   from, desc->bytes);
+                                                   from, bytes);
         /* The buffer is as if it lay where the texture then does in it */
-        raw->begin = desc->address - at;
+        raw->begin = desc->address + first - at;
         raw->end = raw->begin + D3D12_BUFFERS_SCRATCH_BYTES;
         draws->raw_batch = draws->textures.batch;
         draws->raw_serial = texture->serial;
         draws->raw_upload = draws->textures.uploads;
+        draws->raw_first = first;
     }
     if (draws->heaps_batch != draws->textures.batch + 1u) {
         ID3D12DescriptorHeap* heaps[2];
@@ -410,6 +423,7 @@ int d3d12_draws_textures(d3d12_draws_t* draws, const d3d12_textures_host_t* host
         draws->textures.untile = d3d12_draws_untile_texture;
     }
     draws->raw_batch = ~0u;
+    draws->untile_most = D3D12_DRAWS_UNTILE_MOST;
     draws->buffers.host = host;
     /* Without it everything read is copied each time */
     d3d12_still_create(&draws->still, &draws->device, host, d3d12_draws_still_bytes(memory));
@@ -744,6 +758,7 @@ static int d3d12_draws_target_written(d3d12_draws_t* draws, d3d12_drawn_target_t
 static void d3d12_draws_target_settle(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->is_new = 0;
     target->memory_buffer = 0;
+    memset(target->buffer_layers, 0, sizeof(target->buffer_layers));
     if (target->memory.desc.bytes != 0) {
         target->memory.is_untiling = 0;
         target->memory.looked_at = draws->draw_count;
@@ -756,9 +771,13 @@ static void d3d12_draws_target_lies(d3d12_draws_t* draws, d3d12_drawn_target_t* 
                                     const d3d12_texture_desc_t* desc) {
     d3d12_texture_t* const memory = &target->memory;
     d3d12_image_upload_t rows;
-    if (desc->bytes == 0 || desc->address != target->address || desc->image.dimensions != 2 ||
-        desc->is_block || desc->image.width != target->width ||
-        desc->image.height != target->height ||
+    /* (a layer of depth has its number in its target's address) */
+    if (desc->bytes == 0 ||
+        (desc->address != target->address && !(target->image.desc.usage & D3D12_IMAGE_DEPTH)) ||
+        desc->image.dimensions != 2 || desc->is_block ||
+        desc->image.depth_or_layers < target->layers ||
+        (desc->image.depth_or_layers > 1u && desc->levels[0].layer_bytes == 0) ||
+        desc->image.width != target->width || desc->image.height != target->height ||
         d3d12_image_upload_layout(&target->image, &draws->device, 0, 0, &rows) == 0 ||
         rows.row_bytes != target->image.desc.width * (desc->texel_bits / 8u)) {
         return;
@@ -766,7 +785,11 @@ static void d3d12_draws_target_lies(d3d12_draws_t* draws, d3d12_drawn_target_t* 
     memset(memory, 0, sizeof(*memory));
     memory->desc = *desc;
     memory->desc.image.mip_count = 1;
-    memory->desc.image.depth_or_layers = 1;
+    if (desc->image.depth_or_layers != target->layers) {
+        /* Not all that there are are drawn into at once */
+        memory->desc.image.depth_or_layers = (uint16_t)target->layers;
+        memory->desc.bytes = target->layers * desc->levels[0].layer_bytes;
+    }
     memory->serial = ++draws->textures.next_serial;
     memory->is_dirty = 1;
 }
@@ -780,7 +803,7 @@ static void d3d12_draws_target_ask(d3d12_draws_t* draws, d3d12_drawn_target_t* t
                                                : 0u;
     d3d12_texture_desc_t desc;
     if (!host || (target->memory_asked & way) == way || target->memory.desc.bytes != 0 ||
-        target->image.desc.sample_count > 1 || target->layers > 1u) {
+        target->image.desc.sample_count > 1) {
         return;
     }
     target->memory_asked |= (uint8_t)way;
@@ -797,15 +820,33 @@ static void d3d12_draws_target_ask(d3d12_draws_t* draws, d3d12_drawn_target_t* t
 
 /* A shader, or the emulated GPU, wrote a buffer that begins at @address. One that begins
  * elsewhere and reaches over a target is not taken as writing it: games bind all they have. */
-static void d3d12_draws_buffer_written(d3d12_draws_t* draws, uint64_t address) {
+static void d3d12_draws_buffer_written(d3d12_draws_t* draws, uint64_t address, uint64_t size) {
     uint32_t i;
     for (i = 0; i < draws->target_count; i++) {
-        if (draws->targets[i].address == address) {
-            draws->targets[i].memory_buffer = 1;
-            draws->targets_pending = 1;
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        const d3d12_texture_desc_t* const desc = &target->memory.desc;
+        uint32_t layer = 0;
+        if (desc->bytes != 0 && address - desc->address < desc->bytes && target->layers > 1u) {
+            /* From one of its layers on, as far as the buffer goes */
+            const uint32_t on = (uint32_t)(address - desc->address);
+            if (on % desc->levels[0].layer_bytes != 0) {
+                continue;
+            }
+            layer = on / desc->levels[0].layer_bytes;
+            while (layer < target->layers &&
+                   (uint64_t)layer * desc->levels[0].layer_bytes < on + size) {
+                target->buffer_layers[layer / 32u] |= 1u << (layer % 32u);
+                layer++;
+            }
+        } else if (address != (desc->bytes != 0 ? desc->address : target->address)) {
+            continue;
         }
+        target->memory_buffer = 1;
+        draws->targets_pending = 1;
     }
 }
+
+static uint32_t d3d12_draws_content(const d3d12_drawn_target_t* target);
 
 /* Whether what is in memory is to be looked at before the target is used */
 static int d3d12_draws_target_pending(const d3d12_drawn_target_t* target) {
@@ -910,7 +951,6 @@ static int d3d12_draws_is_twin(const d3d12_drawn_target_t* target,
 }
 
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target);
-static uint32_t d3d12_draws_content(const d3d12_drawn_target_t* target);
 
 /* What was drawn into the target's memory since, as a target of another format, into it: a depth
  * buffer the game fills as a colour, or a picture it draws on under another format. Returns
@@ -1067,7 +1107,10 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
         d3d12_textures_look(&draws->textures, memory);
         was_dirty = memory->is_dirty;
         if (draws->buffers.count != 0 && (target->memory_buffer || memory->is_dirty)) {
-            filled = d3d12_draws_untile_buffer(draws, memory, needs_submit);
+            /* What was drawn into the layers no shader wrote stays */
+            const int is_part = target->layers > 1u && !memory->is_dirty && !target->is_new;
+            filled = d3d12_draws_untile_buffer(
+                draws, memory, is_part ? target->buffer_layers : NULL, needs_submit);
         }
         if (filled == 0 && memory->is_dirty) {
             filled = d3d12_textures_refill(&draws->textures, &draws->device, draws->list,
@@ -1092,7 +1135,13 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
     }
     target->is_new = 0;
     target->memory_buffer = 0;
+    memset(target->buffer_layers, 0, sizeof(target->buffer_layers));
     if (filled > 0) {
+        if (!target->is_carry_due) {
+            /* Its layers can be newer in other targets still (d3d12_draws_layers_carry) */
+            target->is_carry_due = 1;
+            target->carry_content = d3d12_draws_content(target);
+        }
         target->filled_draw = draws->draw_count;
     }
     memory->looked_at = draws->draw_count;
@@ -2290,7 +2339,7 @@ static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buf
     ID3D12Device_CreateUnorderedAccessView(draws->device.device, made->resource, NULL, &desc,
                                            descriptor);
     draws->gds_is_new |= buffer->is_gds != 0;
-    d3d12_draws_buffer_written(draws, address);
+    d3d12_draws_buffer_written(draws, address, buffer->bytes);
     d3d12_buffers_use(&draws->buffers, made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     draws->writes = 1;
     return 1;
@@ -3041,7 +3090,9 @@ static int d3d12_draws_depth_is_read(const d3d12_draw_t* draw) {
  * is set yet. */
 static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     const d3d12_image_desc_t* const desc = &target->image.desc;
-    const uint32_t content = d3d12_draws_content(target);
+    /* (what memory had is older than what was drawn over it elsewhere) */
+    const uint32_t content =
+        target->is_carry_due ? target->carry_content : d3d12_draws_content(target);
     const uint32_t planes =
         (desc->usage & D3D12_IMAGE_DEPTH) && liverpool_d3d12_stencil_view_format(
                                                  (DXGI_FORMAT)desc->format) != DXGI_FORMAT_UNKNOWN
@@ -3069,6 +3120,12 @@ static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t*
                 have->width != desc->width || have->height != desc->height ||
                 have->format != desc->format || have->sample_count != desc->sample_count) {
                 continue;
+            }
+            if (!other->cleared && draws->textures.host) {
+                d3d12_textures_look(&draws->textures, &other->memory);
+                if (other->memory.is_dirty || other->memory_buffer) {
+                    continue; /* memory is newer, and was read */
+                }
             }
             if (!newest || d3d12_draws_content(other) > d3d12_draws_content(newest)) {
                 newest = other;
@@ -3186,6 +3243,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         target->last_mark = 0;
         target->last_draw = draws->draw_count;
         target->drawn_frame = draws->frame;
+        target->is_carry_due = 0;
         draws->is_pass_smaller |= d3d12_draws_is_smaller(target);
         if (is_depth) {
             draws->targets_version += target->stencil_address != draw->depth.stencil_address;
@@ -4607,7 +4665,7 @@ static void d3d12_draws_fill_it(d3d12_draws_t* draws, uint64_t address, uint32_t
     if (bytes == 0 || !d3d12_buffers_has(&draws->buffers, address, bytes)) {
         return;
     }
-    d3d12_draws_buffer_written(draws, address);
+    d3d12_draws_buffer_written(draws, address, bytes);
     while (done < bytes) {
         const uint32_t piece =
             bytes - done < D3D12_DRAWS_PIECE_BYTES ? bytes - done : D3D12_DRAWS_PIECE_BYTES;
@@ -4640,7 +4698,7 @@ static int d3d12_draws_copy_it(d3d12_draws_t* draws, uint64_t to, uint64_t from,
     if (!from_gpu && !d3d12_buffers_has(&draws->buffers, to, bytes)) {
         return 1;
     }
-    d3d12_draws_buffer_written(draws, to);
+    d3d12_draws_buffer_written(draws, to, bytes);
     while (done < bytes) {
         const uint32_t piece =
             bytes - done < D3D12_DRAWS_PIECE_BYTES ? bytes - done : D3D12_DRAWS_PIECE_BYTES;

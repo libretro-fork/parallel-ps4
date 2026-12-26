@@ -276,10 +276,12 @@ static int d3d12_textures_read(const d3d12_texture_desc_t* desc, const uint8_t* 
         }
         from.pitch = level->pitch;
         from.height = level->height;
-        from.offset = level->offset;
+        /* (from where the first of all layers would be: it wraps, and back again) */
+        from.offset = level->offset - (uint64_t)desc->first_layer * level->layer_bytes;
         from.is_micro = (int)(desc->micro_tiled_levels >> mip & 1u);
         for (z = 0; z < upload->slice_count; z++) {
-            detile_slice(&tiling, &from, desc->image.dimensions == 3 ? z : layer, memory, there,
+            detile_slice(&tiling, &from,
+                         desc->image.dimensions == 3 ? z : desc->first_layer + layer, memory, there,
                          upload->row_bytes / texel_bytes, upload->row_count,
                          upload->texels + z * slice_pitch, upload->row_pitch);
         }

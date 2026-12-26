@@ -55,6 +55,9 @@ typedef struct d3d12_texture_desc {
     uint32_t micro_tiled_levels; /* a bit for each level too small for macro tiles */
     uint32_t tiling[12];         /* detile_init's */
     d3d12_texture_level_t levels[D3D12_TEXTURES_LEVELS];
+    /* What @address is the start of is this layer of the console's, whose tiles lie in an order of
+     * its own. It has one level then. */
+    uint32_t first_layer;
 } d3d12_texture_desc_t;
 
 typedef struct d3d12_textures_host {
@@ -69,7 +72,7 @@ typedef struct d3d12_textures_host {
     /* Whether they can be: all of it is memory whose writes are told of. NULL: not known, and
      * nothing is kept that would have to be sure (d3d12_still.h) */
     int (*is_watchable)(uint64_t address, uint64_t size);
-    /* The same as describe of the draw's colour target @slot (from 1), one picture of it, and of
+    /* The same as describe of the draw's colour target @slot (from 1), from its first layer, and of
      * the picture the game shows from @address, which @group (a BufferAttributeGroup) says. NULL:
      * what memory has under what is drawn is not known (d3d12_draws.h) */
     int (*describe_target)(uint32_t slot, d3d12_texture_desc_t* desc);

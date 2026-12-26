@@ -1382,7 +1382,7 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 80u
+#define TEXTURE_PAGES 96u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -2212,6 +2212,9 @@ static void draw_tiled(void) {
     uint8_t* const rows = (uint8_t*)malloc(TILES_READBACK);
     ID3D12Resource* const back = readback_create(&draws.device, TILES_READBACK);
     const uint32_t untiled = draws.textures.untiled;
+    const uint32_t untile_most = draws.untile_most;
+    uint32_t from_second = 0;
+    uint32_t by_layers = 0;
     uint32_t wanted = 0;
     uint32_t compared = 0;
     uint32_t round;
@@ -2226,11 +2229,13 @@ static void draw_tiled(void) {
         const uint32_t bits = kinds[kind].bits;
         const uint32_t texels = kinds[kind].is_block ? 4u : 1u;
         const int is_macro = round % 3u != 0;
-        const uint32_t layers = 1u + tiles_pick(3u);
+        uint32_t layers = 1u + tiles_pick(3u);
         const uint32_t mips = is_macro ? 1u + tiles_pick(2u) : 1u;
         d3d12_texture_desc_t* const desc =
             texture_plain(7, memory + tiles_pick(64) * 256u, kinds[kind].format, bits, 8, 8);
         uint64_t end = 0;
+        const uint8_t* all;
+        uint64_t all_bytes;
         d3d12_image_t* made = NULL;
         ID3D12GraphicsCommandList* list;
         int needs_submit = 0;
@@ -2276,6 +2281,25 @@ static void draw_tiled(void) {
         if (end > TILES_BYTES - 64u * 256u) {
             continue;
         }
+        all = (const uint8_t*)(size_t)desc->address;
+        all_bytes = desc->bytes;
+        /* Every other one of several layers begins at its second, as a target can */
+        if (mips == 1 && layers > 1) {
+            desc->levels[0].layer_bytes =
+                desc->levels[0].pitch * desc->levels[0].height * (bits / 8u);
+            if (round & 1u) {
+                desc->first_layer = 1;
+                desc->address += desc->levels[0].layer_bytes;
+                desc->bytes -= desc->levels[0].layer_bytes;
+                desc->image.depth_or_layers = (uint16_t)(--layers);
+                from_second++;
+            }
+        }
+        /* And half of them are too large to be copied whole */
+        draws.untile_most = desc->levels[0].layer_bytes != 0 && round % 4u < 2u
+                                ? desc->levels[0].layer_bytes
+                                : untile_most;
+        by_layers += draws.untile_most < desc->bytes;
         texture_name(&image, 7);
         image.words[0] = desc->address;
         image.words[2] = 1000u + round;
@@ -2313,8 +2337,8 @@ static void draw_tiled(void) {
                 level.pitch = desc->levels[mip].pitch;
                 level.height = desc->levels[mip].height;
                 level.offset = desc->levels[mip].offset;
-                detile_slice(&tiling, &level, layer, (const void*)(size_t)desc->address,
-                             desc->bytes, width, height, rows, width * (bits / 8u));
+                detile_slice(&tiling, &level, desc->first_layer + layer, all, all_bytes, width,
+                             height, rows, width * (bits / 8u));
                 range.Begin = 0;
                 range.End = (SIZE_T)placed.Footprint.RowPitch * height;
                 if (FAILED(ID3D12Resource_Map(back, 0, &range, &mapped)) || !mapped) {
@@ -2343,7 +2367,9 @@ static void draw_tiled(void) {
     }
     printf("d3d12_draws_test: %u levels compared, %u put in rows by the GPU\n", (unsigned)compared,
            (unsigned)(draws.textures.untiled - untiled));
+    draws.untile_most = untile_most;
     check(compared > 60u, "tiled textures were compared");
+    check(from_second > 8u && by_layers > 5u, "some from their second layer, some layer by layer");
     check(draws.textures.untiled - untiled >= wanted, "the GPU untiled those it should");
     if (back) {
         d3d12_device_wait(&draws.device, d3d12_draws_submit(&draws));
@@ -2435,6 +2461,8 @@ static void draw_part(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
 
 /* Layers @first to @last of the target at @address, @layer_bytes apart, in one draw: all of each of
  * its red. With @is_depth, of the depth there, half way, all cleared to one before. */
+static uint32_t at_once_slot; /* how memory has it is known, and nothing is cleared */
+
 static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t layer_bytes,
                          uint32_t first, uint32_t last, const float* reds, int is_depth,
                          const char* what) {
@@ -2471,10 +2499,126 @@ static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t
         draw.depth.width = draw.depth.height = LAYERED_SIDE;
         draw.depth.layers = 4;
         draw.depth.layer_bytes = 1;
-        draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+        draw.depth_clears = at_once_slot ? 0 : D3D12_DRAW_CLEAR_DEPTH;
         draw.depth_clear_value = 1.0f;
+        draw.depth.memory_slot = at_once_slot;
+    } else {
+        draw.targets[0].memory_slot = at_once_slot;
     }
     draw_it(&draw, what);
+}
+
+/* Four layers in rows at @memory, as texture @number and, from layer @first on, as the target
+ * whose memory slot has @target_number */
+static void layers_lie(uint8_t* memory, unsigned number, unsigned target_number, uint32_t first,
+                       uint16_t format, uint32_t bits) {
+    const uint32_t layer_bytes = LAYERED_SIDE * LAYERED_SIDE * bits / 8u;
+    d3d12_texture_desc_t* desc =
+        texture_plain(number, memory, format, bits, LAYERED_SIDE, LAYERED_SIDE);
+    desc->image.depth_or_layers = 4;
+    desc->levels[0].layer_bytes = layer_bytes;
+    desc->bytes = 4u * layer_bytes;
+    texture_descs[target_number] = *desc;
+    desc = &texture_descs[target_number];
+    desc->address += (uint64_t)first * layer_bytes;
+    desc->bytes -= first * layer_bytes;
+    desc->image.depth_or_layers = (uint16_t)(4u - first);
+    desc->first_layer = first;
+}
+
+/* What memory has under layers that are drawn into, at once and by themselves, and what was drawn
+ * into them the other way */
+static void draw_layers_over_memory(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                                    const d3d12_shader_t* adding, ID3D12Resource* readback) {
+    static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    static const float had[4] = {0.1875f, 0.3125f, 0.4375f, 0.5625f};
+    static const float wrote[4] = {0.28125f, 0.40625f, 0.53125f, 0.65625f};
+    float reds[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+    float want[4];
+    d3d12_draw_image_t image;
+    d3d12_draw_buffer_t buffers[2];
+    unsigned round;
+    uint32_t i;
+    texture_is_there = 1;
+    memset(buffers, 0, sizeof(buffers));
+    for (round = 0; round < 3; round++) {
+        uint8_t* const memory = texture_memory + (80u + 5u * round) * PAGE;
+        const uint64_t base = (uint64_t)(size_t)memory;
+        const int is_depth = round == 2;
+        const uint32_t layer_bytes = LAYERED_SIDE * LAYERED_SIDE * (is_depth ? 4u : 16u);
+        for (i = 0; i < 4u * LAYERED_SIDE * LAYERED_SIDE; i++) {
+            memcpy(memory + (size_t)i * (layer_bytes / (LAYERED_SIDE * LAYERED_SIDE)),
+                   &had[i / (LAYERED_SIDE * LAYERED_SIDE)], 4);
+        }
+        memcpy(want, had, sizeof(want));
+        layers_lie(memory, 8, is_depth ? 11 : 7, 0,
+                   is_depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT,
+                   is_depth ? 32u : 128u);
+        texture_name(&image, 8);
+        image.number_format = LIVERPOOL_NUMBER_FLOAT;
+        image.layer_count = 4;
+        at_once_slot = is_depth ? D3D12_DRAW_SLOT_DEPTH : 1u;
+        if (round == 1) {
+            /* One by itself first: it is newer than memory when all of them are drawn into */
+            want[1] = 0.8125f;
+            draw_part(vertex, pixel, base + layer_bytes, LAYERED_SIDE, want[1], "one of memory's");
+        }
+        draw_at_once(pixel, base, layer_bytes, 3, 3, reds, is_depth, "the last, over memory");
+        want[3] = is_depth ? 0.5f : reds[3];
+        layered_to += is_depth ? 0x10000u : 0u;
+        expect_layers(vertex, &image, layers_at, want, readback,
+                      is_depth ? "layers of depth over memory" : "layers over memory");
+        if (is_depth) {
+            at_once_slot = 0;
+            continue;
+        }
+        /* A quarter of the third by itself, whose memory is known as well: the rest of it is
+         * what was drawn with the others */
+        draw_at_once(pixel, base, layer_bytes, 2, 2, reds, 0, "the third");
+        want[2] = reds[2];
+        layers_lie(memory, 8, 7, 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 128);
+        {
+            d3d12_draw_t draw;
+            put_quarter(6590, 0, 0.0625f);
+            describe(&draw, vertex[0], pixel, base + 2u * layer_bytes);
+            draw.vertex_offset = 6590;
+            draw.targets[0].memory_slot = 1;
+            draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+            draw_it(&draw, "a quarter of the third by itself");
+        }
+        expect_layers(vertex, &image, layers_at, want, readback,
+                      "a layer by itself has what was drawn with the others, not memory");
+        layers_lie(memory, 8, 7, 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 128);
+        /* One that a shader writes as a buffer: the others stay as they were drawn */
+        {
+            static const float filled = 0.9375f;
+            uint32_t word;
+            memcpy(&word, &filled, 4);
+            buffers[0].data = texture_memory + 95u * PAGE;
+            buffers[0].bytes = 256;
+            buffers[1].data = memory + layer_bytes;
+            buffers[1].bytes = 256;
+            dispatch_it(adding, buffers, NULL, 0, 0, "a layer written as a buffer");
+            d3d12_draws_fill(&draws, base + layer_bytes, layer_bytes, word);
+            want[1] = filled;
+        }
+        reds[0] = 0.6875f;
+        want[0] = reds[0];
+        draw_at_once(pixel, base, layer_bytes, 0, 0, reds, 0, "the first, after that");
+        expect_layers(vertex, &image, layers_at, want, readback,
+                      "a layer written as a buffer, and the others as they were");
+        /* And the game's own write, which is all of them again */
+        for (i = 0; i < 4u * LAYERED_SIDE * LAYERED_SIDE; i++) {
+            texture_write(memory + (size_t)i * 16u, &wrote[i / (LAYERED_SIDE * LAYERED_SIDE)], 4);
+        }
+        memcpy(want, wrote, sizeof(want));
+        want[2] = reds[2];
+        draw_at_once(pixel, base, layer_bytes, 2, 2, reds, 0, "the third, after the game's write");
+        expect_layers(vertex, &image, layers_at, want, readback, "layers the game wrote since");
+        at_once_slot = 0;
+    }
+    texture_descs[7].bytes = 0;
+    texture_descs[11].bytes = 0;
 }
 
 static void draw_layered(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
@@ -2967,6 +3111,8 @@ static void bring_results(d3d12_shader_t* const* vertex, const d3d12_shader_t* p
     desc = texture_plain(7, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, 8, 8);
     desc->is_tiled = 1;
     desc->tiling[0] = desc->tiling[1] = desc->tiling[2] = 1;
+    desc->first_layer = 1; /* (thin tiles are the same in each) */
+    desc->levels[0].layer_bytes = 1024;
     memset(&level, 0, sizeof(level));
     level.pitch = level.height = 8;
     for (i = 0; i < 64 * 4; i++) {
@@ -4462,6 +4608,7 @@ int main(void) {
         draw_tiled();
         draw_layers(vertex, pixel, halving, readback);
         draw_layered(vertex, pixel, readback);
+        draw_layers_over_memory(vertex, pixel, adding, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         bring_results(vertex, pixel);

@@ -783,7 +783,7 @@ the held/busy protocol do not change.
    the batch has used it yet, which is nearly always: a pass is not broken into when a texture
    comes in. The game's own tiled textures are put in rows by the GPU there, by the same
    shaders as the ones shaders wrote (`d3d12_untile.c`): the CPU copies the texture as it is
-   and writes the table of its tiles. Those under 32 KiB or over 24 MiB, and those that come
+   and writes the table of its tiles. Those under 32 KiB or over 24 MiB (a layer, of one with several), and those that come
    when the two buffers for it (32 MiB each) are in use, the CPU untiles as before: neither
    waits for the other.
 
@@ -840,8 +840,12 @@ the held/busy protocol do not change.
    by a texture of its size, or shown. A buffer that begins elsewhere and only reaches over it is
    not taken for that, as games bind a whole heap to write a little of it. Where shaders wrote a
    texture with levels there last, its first level is what the target starts as.
-   A target with its tiles described elsewhere starts cleared, as before. Not read: more samples
-   than one, slices after the first, and formats that have their components elsewhere in
+   A target with its tiles described elsewhere starts cleared, as before. One of
+   several layers has each of them from there; it can begin at any (`first_layer`: the tiles of
+   each layer lie in an order of its own). What was drawn into a layer as another target is newer
+   than what memory had, and copied over it (`carry_content`), and where a shader wrote a buffer
+   only the layers it reaches are read again. Not read: more samples
+   than one, and formats that have their components elsewhere in
    memory (`4_4_4_4`).
 
    **In the tree, textures drawn into a part at a time** (`d3d12_layers.c`, C89): a shadow
