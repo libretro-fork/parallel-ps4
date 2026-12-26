@@ -209,8 +209,6 @@ d3d12_texture_t* d3d12_textures_of(d3d12_image_t* image);
 
 /* The last draw or dispatch that wrote a texture at @address; 0 for none */
 uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address);
-/* And the texture itself, NULL for none */
-d3d12_texture_t* d3d12_textures_written_at(d3d12_textures_t* textures, uint64_t address);
 
 /* The batch being recorded was given to the GPU, which is done with it at @mark */
 void d3d12_textures_commit(d3d12_textures_t* textures, uint64_t mark);

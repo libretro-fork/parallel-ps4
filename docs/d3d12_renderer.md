@@ -741,7 +741,11 @@ the held/busy protocol do not change.
    (`d3d12_draws_target_from_twin`, `d3d12_planes.c`): only when something was drawn between, and
    not when it is cleared first. What a shader wrote there as an image goes the same way. Depth
    also has what the game's memory has under it, as colour does, at first and after the game or
-   a shader wrote it. Left out: more samples than one, several layers, two sizes, the stencil,
+   a shader wrote it. Layers are matched by where
+   memory has them, as depth's are numbered and colour's are not, and copied one by one; when the
+   scratch buffer is full the draw is tried again in the next batch and goes on from there
+   (`resume_layer`). Colour and depth of as many samples a pixel are copied as they are. Left
+   out: a colour of one sample that is depth of several in another order, two sizes, the stencil,
    and from memory depth of 16 bits beside a stencil; depth that is drawn smaller is not read
    from memory. With a hierarchical depth buffer it starts cleared, as before.
 

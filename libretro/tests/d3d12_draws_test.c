@@ -1382,7 +1382,7 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 96u
+#define TEXTURE_PAGES 100u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -2439,6 +2439,8 @@ static void expect_layers(d3d12_shader_t* const* vertex, d3d12_draw_image_t* ima
     }
 }
 
+static uint16_t part_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+
 /* All of the target at @address, @side wide, of @red */
 static void draw_part(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel, uint64_t address,
                       uint32_t side, float red, const char* what) {
@@ -2456,11 +2458,19 @@ static void draw_part(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     describe(&draw, vertex[0], pixel, address);
     draw.vertex_offset = 6540;
     draw.targets[0].width = draw.targets[0].height = side;
+    draw.key.target_formats[0] = part_format;
+    draw.key.target_number_formats[0] =
+        part_format == DXGI_FORMAT_R16_UNORM ? LIVERPOOL_NUMBER_UNORM : LIVERPOOL_NUMBER_FLOAT;
+    draw.viewports[0].y = draw.viewports[0].width = (float)side;
+    draw.viewports[0].height = -(float)side;
+    draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = side;
     draw_it(&draw, what);
 }
 
 /* Layers @first to @last of the target at @address, @layer_bytes apart, in one draw: all of each of
  * its red. With @is_depth, of the depth there, half way, all cleared to one before. */
+static uint32_t at_once_side = LAYERED_SIDE;
+static uint16_t at_once_depth = DXGI_FORMAT_D32_FLOAT;
 static uint32_t at_once_slot; /* how memory has it is known, and nothing is cleared */
 
 static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t layer_bytes,
@@ -2488,15 +2498,15 @@ static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t
     draw.indices = indices + first * 5u;
     draw.index_size = 2;
     draw.vertex_count = (last - first + 1u) * 5u;
-    draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+    draw.targets[0].width = draw.targets[0].height = at_once_side;
     draw.targets[0].layers = 4;
     draw.targets[0].layer_bytes = is_depth ? 4096u : layer_bytes;
     if (is_depth) {
-        draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+        draw.key.depth_format = at_once_depth;
         draw.key.depth_present = 1;
         draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4);
         draw.depth.address = address;
-        draw.depth.width = draw.depth.height = LAYERED_SIDE;
+        draw.depth.width = draw.depth.height = at_once_side;
         draw.depth.layers = 4;
         draw.depth.layer_bytes = 1;
         draw.depth_clears = at_once_slot ? 0 : D3D12_DRAW_CLEAR_DEPTH;
@@ -2505,6 +2515,9 @@ static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t
     } else {
         draw.targets[0].memory_slot = at_once_slot;
     }
+    draw.viewports[0].y = draw.viewports[0].width = (float)at_once_side;
+    draw.viewports[0].height = -(float)at_once_side;
+    draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = at_once_side;
     draw_it(&draw, what);
 }
 
@@ -3275,6 +3288,118 @@ static void twin_expect(d3d12_shader_t* const* vertex, const d3d12_shader_t* sam
     twin_to += 0x10000u;
 }
 
+/* The same for layers: of an array filled one by one as a colour and drawn into at once as depth,
+ * and back; the last so large that a batch has not the room for all of it */
+static void draw_layered_twins(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                               ID3D12Resource* readback) {
+    static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    static const float reds[4] = {0.125f, 0.25f, 0.75f, 0.875f};
+    static const struct {
+        uint16_t colour;
+        uint16_t depth;
+        uint32_t bits;
+        uint32_t side;
+    } kinds[3] = {{DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_D32_FLOAT, 32, LAYERED_SIDE},
+                  {DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, 16, LAYERED_SIDE},
+                  {DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, 16, 2048}};
+    uint8_t* const large = (uint8_t*)calloc(1, 4u * 2048u * 2048u * 2u + 256u);
+    unsigned kind;
+    check(large != NULL, "memory for large layers");
+    texture_is_there = 1;
+    for (kind = 0; large && kind < 3; kind++) {
+        const uint32_t side = kinds[kind].side;
+        const uint32_t layer_bytes = side * side * kinds[kind].bits / 8u;
+        const uint64_t base = kind == 2 ? ((uint64_t)(size_t)large + 255u) & ~(uint64_t)255u
+                                        : (uint64_t)(size_t)(texture_memory + (96u + kind) * PAGE);
+        const uint32_t copies = draws.twins_copied;
+        const uint64_t batches = draws.device.fence_submitted;
+        d3d12_texture_desc_t* const desc = texture_plain(
+            8, (const void*)(size_t)base, kinds[kind].colour, kinds[kind].bits, side, side);
+        d3d12_draw_image_t image;
+        float want[4];
+        uint32_t i;
+        desc->image.depth_or_layers = 4;
+        desc->levels[0].layer_bytes = layer_bytes;
+        desc->bytes = 4u * layer_bytes;
+        texture_descs[11] = *desc;
+        texture_name(&image, 8);
+        image.number_format =
+            kinds[kind].bits == 16 ? LIVERPOOL_NUMBER_UNORM : LIVERPOOL_NUMBER_FLOAT;
+        image.layer_count = 4;
+        part_format = kinds[kind].colour;
+        for (i = 0; i < 4; i++) {
+            draw_part(vertex, pixel, base + i * layer_bytes, side, reds[i], "a layer as a colour");
+            want[i] = reds[i];
+        }
+        at_once_slot = D3D12_DRAW_SLOT_DEPTH;
+        at_once_side = side;
+        at_once_depth = kinds[kind].depth;
+        draw_at_once(pixel, base, 1, 3, 3, reds, 1, "the last as depth, of all");
+        want[3] = 0.5f;
+        layered_to += 0x10000u;
+        check(draws.twins_copied - copies >= 4u, "each layer is copied");
+        if (kind == 2) {
+            check(draws.device.fence_submitted - batches >= 2u, "in more batches than one");
+        }
+        expect_layers(vertex, &image, layers_at, want, readback, "layers as depth");
+        {
+            /* A quarter of the last as a colour again, that the sample is not in */
+            d3d12_draw_t draw;
+            put_quarter(6590, 0, 0.0625f);
+            describe(&draw, vertex[0], pixel, base + 3u * layer_bytes);
+            draw.vertex_offset = 6590;
+            draw.key.target_formats[0] = kinds[kind].colour;
+            draw.key.target_number_formats[0] = image.number_format;
+            draw.targets[0].width = draw.targets[0].height = side;
+            draw_it(&draw, "a quarter as a colour again");
+        }
+        expect_layers(vertex, &image, layers_at, want, readback, "a layer as a colour again");
+        at_once_slot = 0;
+        at_once_side = LAYERED_SIDE;
+        at_once_depth = DXGI_FORMAT_D32_FLOAT;
+        part_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        texture_descs[11].bytes = 0;
+        if (kind == 2) {
+            d3d12_draws_submit(&draws);
+            d3d12_textures_gone(&draws.textures, base, desc->bytes);
+        }
+    }
+    free(large);
+}
+
+/* Four samples a pixel as a colour and as depth */
+static void draw_sampled_twins(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                               ID3D12Resource* readback) {
+    static const float both[4][2] = {{0.75f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.625f, 0.0f}};
+    const uint64_t at = COLOUR_ADDRESS + 0x1f000000u;
+    d3d12_draw_t draw;
+    put_quarter(6590, 0, 0.75f);
+    describe(&draw, vertex[0], pixel, at);
+    draw.vertex_offset = 6590;
+    draw.key.sample_count = 4;
+    draw.key.target_formats[0] = DXGI_FORMAT_R32_FLOAT;
+    draw_it(&draw, "four samples as a colour");
+    put_quarter(6600, 3, 0.0f);
+    describe(&draw, vertex[0], pixel, at + 0x10000u);
+    draw.vertex_offset = 6600;
+    draw.key.sample_count = 4;
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4);
+    draw.depth.address = at;
+    draw.depth.width = draw.depth.height = TARGET_SIZE;
+    vertex_constants[1] = 0.625f;
+    draw_it(&draw, "four samples as depth");
+    vertex_constants[1] = 0.5f;
+    describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_TO_COLOUR);
+    draw.depth.address = at;
+    draw.targets[0].address = at + 0x20000u;
+    draw.key.target_write_masks[0] = 1;
+    draw.pass_sample = 2;
+    draw_it(&draw, "that depth to colour");
+    expect_pairs(at + 0x20000u, readback, both, "four samples filled as a colour, as depth");
+}
+
 /* What a game draws or writes under one format is there under another: drawn on in linear and then
  * in stored numbers, depth filled as a colour and read back as one, and depth as memory has it */
 static void draw_twins(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
@@ -3374,6 +3499,32 @@ static void draw_twins(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixe
         vertex_constants[1] = 0.5f;
         twin_expect(vertex, sampling, at, DXGI_FORMAT_R32_FLOAT, 4, both, readback,
                     kind ? "depth a shader wrote as a texture" : "depth a shader wrote");
+    }
+    /* And into one of its layers, drawn into by itself */
+    {
+        const uint64_t at = (uint64_t)(size_t)(memory + PAGE + 3072u);
+        d3d12_texture_desc_t* const desc =
+            texture_plain(10, (const void*)(size_t)at, DXGI_FORMAT_R32_FLOAT, 32, 4, 4);
+        d3d12_draw_t draw;
+        desc->image.depth_or_layers = 3;
+        desc->levels[0].layer_bytes = 256; /* (as far apart as the console has them) */
+        desc->levels[0].height = 16;
+        desc->bytes = 768;
+        texture_name(&image, 10);
+        image.number_format = LIVERPOOL_NUMBER_FLOAT;
+        image.first_layer = 1;
+        dispatch_it(writing, buffers, &image, 1, 0, "a layer written as an image");
+        put_quarter(6570, 0, 0.125f);
+        describe(&draw, vertex[0], pixel, at + 256u);
+        draw.vertex_offset = 6570;
+        draw.key.target_formats[0] = DXGI_FORMAT_R32_FLOAT;
+        draw.targets[0].width = draw.targets[0].height = 4;
+        draw.viewports[0].y = draw.viewports[0].width = 4.0f;
+        draw.viewports[0].height = -4.0f;
+        draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = 4;
+        draw_it(&draw, "a layer a shader wrote, drawn on");
+        twin_expect(vertex, sampling, at + 256u, DXGI_FORMAT_R32_FLOAT, 4, both, readback,
+                    "a layer a shader wrote, drawn on");
     }
     /* Depth as memory has it: at first, when the game wrote it since, and when a shader wrote it
      * as a buffer; and not when it is cleared */
@@ -4613,6 +4764,8 @@ int main(void) {
         bring_back(adding);
         bring_results(vertex, pixel);
         draw_twins(vertex, pixel, sampling, adding, writing, readback);
+        draw_layered_twins(vertex, pixel, readback);
+        draw_sampled_twins(vertex, pixel, readback);
         draw_standing_still(vertex, pixel, readback);
         draw_smaller(vertex, pixel, readback);
         draw_motion(vertex, pixel, readback);

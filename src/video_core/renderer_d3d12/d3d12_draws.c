@@ -771,6 +771,11 @@ static void d3d12_draws_target_lies(d3d12_draws_t* draws, d3d12_drawn_target_t* 
                                     const d3d12_texture_desc_t* desc) {
     d3d12_texture_t* const memory = &target->memory;
     d3d12_image_upload_t rows;
+    if (desc->bytes != 0 && (target->image.desc.usage & D3D12_IMAGE_DEPTH)) {
+        /* Where it is, whether or not it can be read */
+        target->memory_address = desc->address;
+        target->memory_apart = desc->levels[0].layer_bytes;
+    }
     /* (a layer of depth has its number in its target's address) */
     if (desc->bytes == 0 ||
         (desc->address != target->address && !(target->image.desc.usage & D3D12_IMAGE_DEPTH)) ||
@@ -875,28 +880,33 @@ static void d3d12_draws_depth_start(d3d12_draws_t* draws, d3d12_drawn_target_t* 
     }
 }
 
-/* All of @from, one picture, copied into @to, of its size and of as many bits a texel. Returns 0
+/* Whether the device copies texels of one to the other as they are, of several samples too */
+static int d3d12_draws_is_family(const d3d12_image_desc_t* one, const d3d12_image_desc_t* other) {
+    const DXGI_FORMAT format = (one->usage & D3D12_IMAGE_DEPTH)
+                                   ? liverpool_d3d12_depth_resource_format((DXGI_FORMAT)one->format)
+                                   : liverpool_d3d12_typeless_format((DXGI_FORMAT)one->format);
+    return format == ((other->usage & D3D12_IMAGE_DEPTH)
+                          ? liverpool_d3d12_depth_resource_format((DXGI_FORMAT)other->format)
+                          : liverpool_d3d12_typeless_format((DXGI_FORMAT)other->format));
+}
+
+/* Layer @from_part of @from (or level and layer: d3d12_image_subresource) copied into layer
+ * @to_layer of @to, of its size, as many samples and as many bits a texel. Returns 0
  * when it can not be, or with *@needs_submit. Nothing of a draw is set on the list yet. */
-static int d3d12_draws_copy_over(d3d12_draws_t* draws, d3d12_image_t* from, d3d12_image_t* to,
-                                 int* needs_submit) {
-    const DXGI_FORMAT from_format =
-        (from->desc.usage & D3D12_IMAGE_DEPTH)
-            ? liverpool_d3d12_depth_resource_format((DXGI_FORMAT)from->desc.format)
-            : liverpool_d3d12_typeless_format((DXGI_FORMAT)from->desc.format);
-    const DXGI_FORMAT to_format =
-        (to->desc.usage & D3D12_IMAGE_DEPTH)
-            ? liverpool_d3d12_depth_resource_format((DXGI_FORMAT)to->desc.format)
-            : liverpool_d3d12_typeless_format((DXGI_FORMAT)to->desc.format);
+static int d3d12_draws_copy_over(d3d12_draws_t* draws, d3d12_image_t* from, uint32_t from_part,
+                                 d3d12_image_t* to, uint32_t to_layer, int* needs_submit) {
     *needs_submit = 0;
-    if (from_format == to_format) {
+    if (d3d12_draws_is_family(&from->desc, &to->desc)) {
         /* (of depth with a stencil the depth: the stencil's memory is another) */
         D3D12_TEXTURE_COPY_LOCATION source;
         D3D12_TEXTURE_COPY_LOCATION at;
         memset(&source, 0, sizeof(source));
         source.pResource = from->resource;
         source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        source.SubresourceIndex = from_part;
         at = source;
         at.pResource = to->resource;
+        at.SubresourceIndex = to_layer;
         d3d12_image_transition(from, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
         d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
         ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &source, NULL);
@@ -910,44 +920,139 @@ static int d3d12_draws_copy_over(d3d12_draws_t* draws, d3d12_image_t* from, d3d1
         batch.descriptors = &draws->descriptors;
         batch.buffers = &draws->buffers;
         draws->pipeline = NULL; /* not set after this */
-        return d3d12_planes_copy(&draws->planes, &batch, from, 0, 0, to, 0, 0, needs_submit);
+        return d3d12_planes_copy(&draws->planes, &batch, from, from_part, 0, to, 0, to_layer,
+                                 needs_submit);
     }
 }
 
-/* What the levels' first of a texture that shaders wrote since has, into the target there.
- * Returns whether there is such a one; 0 with *@needs_submit. */
+/* Layers that are copied through the scratch buffer can be more than a batch has room for: a draw
+ * that is tried again goes on from there */
+static uint32_t d3d12_draws_resumed(const d3d12_draws_t* draws,
+                                    const d3d12_drawn_target_t* target) {
+    return target->resume_layer != 0 && draws->draw_count - target->resume_draw <= 2u
+               ? target->resume_layer
+               : 0u;
+}
+
+static void d3d12_draws_resume_at(const d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                  uint32_t layer) {
+    target->resume_layer = layer;
+    target->resume_draw = draws->draw_count;
+}
+
+/* Where the game's memory has the target's layer: a target of depth has the layer's number in
+ * its address, so where its memory is known that is asked */
+static uint64_t d3d12_draws_layer_memory(const d3d12_drawn_target_t* target, uint32_t layer) {
+    return target->memory_address != 0
+               ? target->memory_address + (uint64_t)layer * target->memory_apart
+               : target->address + (uint64_t)layer * target->layer_bytes;
+}
+
+/* The texture shaders wrote last that has the target's first layer, in *@part which of its parts
+ * that is, and in *@number when that level of it was written. NULL for none. */
+static d3d12_texture_t* d3d12_draws_texture_there(d3d12_draws_t* draws,
+                                                  const d3d12_drawn_target_t* target,
+                                                  uint32_t* part, uint32_t* number) {
+    const uint64_t address = d3d12_draws_layer_memory(target, 0);
+    d3d12_texture_t* found = NULL;
+    uint32_t i;
+    *part = 0;
+    *number = 0;
+    for (i = 0; draws->textures.written_count != 0 && i < draws->textures.count; i++) {
+        d3d12_texture_t* const texture = &draws->textures.textures[i];
+        uint32_t at = 0;
+        uint32_t when = texture->written_number;
+        if (when <= *number || address < texture->desc.address ||
+            address - texture->desc.address >= texture->desc.bytes) {
+            continue;
+        }
+        if (d3d12_layers_parts(&texture->desc) != 0) {
+            at = address == texture->desc.address && target->width == texture->desc.image.width &&
+                         target->height == texture->desc.image.height
+                     ? 0u
+                     : d3d12_layers_part(&texture->desc, address, target->width, target->height);
+            if (at == D3D12_LAYERS_PARTS) {
+                continue;
+            }
+            when = texture->level_numbers[at % texture->desc.image.mip_count];
+            if (when == 0 && target->is_new) {
+                /* Not a level that was written, but its image has what was there */
+                when = texture->written_number;
+            }
+        } else if (address != texture->desc.address) {
+            continue;
+        }
+        if (when > *number) {
+            found = texture;
+            *part = at;
+            *number = when;
+        }
+    }
+    return found;
+}
+
+/* What a texture that shaders wrote since has of the target, into it. Returns whether there is
+ * such a one; 0 with *@needs_submit. */
 static int d3d12_draws_target_from_texture(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
                                            int* needs_submit) {
-    d3d12_texture_t* const texture = d3d12_textures_written_at(&draws->textures, target->address);
     const uint32_t bits = liverpool_d3d12_texel_bits((DXGI_FORMAT)target->image.desc.format);
+    uint32_t part;
+    uint32_t number;
+    uint32_t levels;
+    uint32_t mip;
+    uint32_t layer;
+    d3d12_texture_t* const texture = d3d12_draws_texture_there(draws, target, &part, &number);
     *needs_submit = 0;
-    if (!texture || texture->written_number <= target->last_draw ||
-        texture->written_number == draws->draw_count || texture->is_dirty ||
-        !texture->image.resource || texture->image.desc.dimensions != 2 ||
-        texture->image.desc.width != target->image.desc.width ||
-        texture->image.desc.height != target->image.desc.height ||
-        target->image.desc.sample_count > 1 || target->layers > 1u || bits == 0 ||
-        liverpool_d3d12_texel_bits((DXGI_FORMAT)texture->image.desc.format) != bits ||
-        !d3d12_draws_copy_over(draws, &texture->image, &target->image, needs_submit)) {
+    if (!texture || number <= target->last_draw || number == draws->draw_count ||
+        texture->is_dirty || !texture->image.resource || texture->image.desc.dimensions != 2 ||
+        target->image.desc.sample_count > 1 || bits == 0 ||
+        liverpool_d3d12_texel_bits((DXGI_FORMAT)texture->image.desc.format) != bits) {
         return 0;
+    }
+    levels = texture->image.desc.mip_count;
+    mip = part % levels;
+    layer = part / levels;
+    if ((texture->image.desc.width >> mip ? texture->image.desc.width >> mip : 1u) !=
+            target->image.desc.width ||
+        (texture->image.desc.height >> mip ? texture->image.desc.height >> mip : 1u) !=
+            target->image.desc.height ||
+        layer + target->layers > texture->image.desc.depth_or_layers) {
+        return 0;
+    }
+    for (part = d3d12_draws_resumed(draws, target); part < target->layers; part++) {
+        if (!d3d12_draws_copy_over(draws, &texture->image,
+                                   d3d12_image_subresource(&texture->image, mip, layer + part),
+                                   &target->image, part, needs_submit)) {
+            d3d12_draws_resume_at(draws, target, *needs_submit ? part : 0);
+            return 0;
+        }
     }
     texture->used_batch = draws->textures.batch;
     texture->used_frame = draws->frame;
-    target->last_draw = texture->written_number;
+    target->last_draw = number;
     return 1;
 }
 
-/* Whether the two are one picture of the game's under two formats, of as many bits a texel */
-static int d3d12_draws_is_twin(const d3d12_drawn_target_t* target,
-                               const d3d12_drawn_target_t* other) {
+/* Whether what one has can be copied over the other as another format of the game's: of the same
+ * size and as many bits a texel; and of several samples where the device copies them */
+static int d3d12_draws_is_alias(const d3d12_drawn_target_t* target,
+                                const d3d12_drawn_target_t* other) {
     const d3d12_image_desc_t* const desc = &target->image.desc;
     const d3d12_image_desc_t* const have = &other->image.desc;
     const uint32_t bits = liverpool_d3d12_texel_bits((DXGI_FORMAT)desc->format);
-    return other != target && other->address == target->address && other->width == target->width &&
-           other->height == target->height && other->layers == 1u && target->layers == 1u &&
-           have->sample_count <= 1 && desc->sample_count <= 1 && have->width == desc->width &&
-           have->height == desc->height && bits != 0 &&
-           liverpool_d3d12_texel_bits((DXGI_FORMAT)have->format) == bits;
+    return other->width == target->width && other->height == target->height &&
+           have->width == desc->width && have->height == desc->height &&
+           have->sample_count == desc->sample_count && bits != 0 &&
+           liverpool_d3d12_texel_bits((DXGI_FORMAT)have->format) == bits &&
+           (desc->sample_count <= 1 || d3d12_draws_is_family(desc, have));
+}
+
+/* Whether the two are one picture of the game's under two formats */
+static int d3d12_draws_is_twin(const d3d12_drawn_target_t* target,
+                               const d3d12_drawn_target_t* other) {
+    return other != target && other->layers == 1u && target->layers == 1u &&
+           d3d12_draws_layer_memory(other, 0) == d3d12_draws_layer_memory(target, 0) &&
+           d3d12_draws_is_alias(target, other);
 }
 
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target);
@@ -974,16 +1079,21 @@ static int d3d12_draws_target_from_twin(d3d12_draws_t* draws, d3d12_drawn_target
     if (draws->textures.host) {
         /* What was written there after it was drawn is newer still */
         d3d12_textures_look(&draws->textures, &newest->memory);
-        if (newest->memory.is_dirty || newest->memory_buffer ||
-            (draws->textures.written_last > content &&
-             d3d12_textures_last_written(&draws->textures, target->address) > content)) {
+        if (newest->memory.is_dirty || newest->memory_buffer) {
             return 0;
+        }
+        if (draws->textures.written_last > content) {
+            uint32_t part;
+            uint32_t number;
+            if (d3d12_draws_texture_there(draws, target, &part, &number) && number > content) {
+                return 0;
+            }
         }
     }
     if (newest->cleared) {
         d3d12_draws_clear_pending(draws, newest);
     }
-    if (!d3d12_draws_copy_over(draws, &newest->image, &target->image, needs_submit)) {
+    if (!d3d12_draws_copy_over(draws, &newest->image, 0, &target->image, 0, needs_submit)) {
         return 0;
     }
     newest->last_mark = 0;
@@ -1065,6 +1175,7 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
         }
         target->filled_draw = draws->draw_count;
         target->single_draw = target->written_draw - 1u;
+        target->resume_layer = 0;
         d3d12_draws_target_settle(draws, target);
         return 1;
     }
@@ -3085,10 +3196,25 @@ static int d3d12_draws_depth_is_read(const d3d12_draw_t* draw) {
     return 0;
 }
 
+/* The same by where the game's memory has it, which is one place for depth and colour */
+static uint32_t d3d12_draws_layer_at_memory(const d3d12_drawn_target_t* target, uint64_t address,
+                                            int* is_there) {
+    uint32_t layer;
+    for (layer = 0; layer < target->layers; layer++) {
+        if (d3d12_draws_layer_memory(target, layer) == address) {
+            *is_there = 1;
+            return layer;
+        }
+    }
+    *is_there = 0;
+    return 0;
+}
+
 /* What was drawn since into other targets of the same memory, which have another number of layers
- * or begin at another of them, is copied into @target before it is drawn into. Nothing of the draw
- * is set yet. */
-static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
+ * or begin at another of them, or are of another format, is copied into @target before it is drawn
+ * into. Nothing of the draw is set yet. Returns 0 with *@needs_submit. */
+static int d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                    int* needs_submit) {
     const d3d12_image_desc_t* const desc = &target->image.desc;
     /* (what memory had is older than what was drawn over it elsewhere) */
     const uint32_t content =
@@ -3100,11 +3226,15 @@ static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t*
             : 1u;
     int any = 0;
     uint32_t layer;
+    *needs_submit = 0;
     if (target->cleared) {
-        return; /* before it is drawn into */
+        return 1; /* before it is drawn into */
     }
-    for (layer = 0; layer < target->layers; layer++) {
+    layer = d3d12_draws_resumed(draws, target);
+    any = layer != 0;
+    for (; layer < target->layers; layer++) {
         const uint64_t address = target->address + (uint64_t)layer * target->layer_bytes;
+        const uint64_t memory = d3d12_draws_layer_memory(target, layer);
         d3d12_drawn_target_t* newest = NULL;
         uint32_t newest_layer = 0;
         uint32_t plane;
@@ -3112,13 +3242,18 @@ static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t*
         for (i = 0; i < draws->target_count; i++) {
             d3d12_drawn_target_t* const other = &draws->targets[i];
             const d3d12_image_desc_t* const have = &other->image.desc;
+            const int is_same = have->format == desc->format &&
+                                ((have->usage ^ desc->usage) & D3D12_IMAGE_DEPTH) == 0;
             int is_there;
-            const uint32_t at = d3d12_draws_layer_at(other, address, &is_there);
-            if (!is_there || other == target || (other->layers == 1u && target->layers == 1u) ||
+            uint32_t at;
+            if (other == target || (other->layers == 1u && target->layers == 1u) ||
                 (!other->cleared && d3d12_draws_content(other) <= content) ||
-                other->width != target->width || other->height != target->height ||
-                have->width != desc->width || have->height != desc->height ||
-                have->format != desc->format || have->sample_count != desc->sample_count) {
+                !d3d12_draws_is_alias(target, other)) {
+                continue;
+            }
+            at = is_same ? d3d12_draws_layer_at(other, address, &is_there)
+                         : d3d12_draws_layer_at_memory(other, memory, &is_there);
+            if (!is_there) {
                 continue;
             }
             if (!other->cleared && draws->textures.host) {
@@ -3138,6 +3273,19 @@ static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t*
         if (newest->cleared) {
             d3d12_draws_clear_pending(draws, newest);
         }
+        newest->last_mark = 0;
+        newest->used_frame = draws->frame;
+        any = 1;
+        if (newest->image.desc.format != desc->format) {
+            if (d3d12_draws_copy_over(draws, &newest->image, newest_layer, &target->image, layer,
+                                      needs_submit)) {
+                draws->twins_copied++;
+            } else if (*needs_submit) {
+                d3d12_draws_resume_at(draws, target, layer);
+                return 0;
+            }
+            continue;
+        }
         d3d12_image_transition(&newest->image, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
         d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
         for (plane = 0; plane < planes; plane++) {
@@ -3152,15 +3300,14 @@ static void d3d12_draws_layers_carry(d3d12_draws_t* draws, d3d12_drawn_target_t*
             to.SubresourceIndex = layer + plane * target->layers;
             ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &to, 0, 0, 0, &from, NULL);
         }
-        newest->last_mark = 0;
-        newest->used_frame = draws->frame;
-        any = 1;
     }
+    target->resume_layer = 0;
     if (any) {
         target->filled_draw = draws->draw_count;
         target->single_draw = target->written_draw - 1u;
         d3d12_draws_target_settle(draws, target);
     }
+    return 1;
 }
 
 /* Its targets, found or made, in the state to be drawn into, and bound. Returns 0 when there is
@@ -3225,8 +3372,9 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     }
     for (i = 0; draws->targets_layered != 0 && i <= D3D12_PIPELINE_TARGETS; i++) {
         if ((i < key->target_count || i == D3D12_PIPELINE_TARGETS) &&
-            numbers[i] != D3D12_DRAWS_TARGETS) {
-            d3d12_draws_layers_carry(draws, &draws->targets[numbers[i]]);
+            numbers[i] != D3D12_DRAWS_TARGETS &&
+            !d3d12_draws_layers_carry(draws, &draws->targets[numbers[i]], needs_submit)) {
+            return 0;
         }
     }
     if (has_depth) {

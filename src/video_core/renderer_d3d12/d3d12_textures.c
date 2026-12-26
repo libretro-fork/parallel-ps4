@@ -486,19 +486,6 @@ uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t 
     return last;
 }
 
-d3d12_texture_t* d3d12_textures_written_at(d3d12_textures_t* textures, uint64_t address) {
-    d3d12_texture_t* found = NULL;
-    uint32_t i;
-    for (i = 0; textures->written_count != 0 && i < textures->count; i++) {
-        d3d12_texture_t* const texture = &textures->textures[i];
-        if (textures->begins[i] == address && texture->written_number != 0 &&
-            (!found || texture->written_number > found->written_number)) {
-            found = texture;
-        }
-    }
-    return found;
-}
-
 /* The place of the texture @desc describes, taken for it if it has none */
 static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_texture_desc_t* desc,
                                      uint32_t frame) {

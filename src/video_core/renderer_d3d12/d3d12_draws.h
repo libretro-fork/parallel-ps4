@@ -266,10 +266,14 @@ typedef struct d3d12_drawn_target {
      * buffer that begins there by a shader. It is then read before the target is used. (The
      * image in it is the target's own, and only there while that is done.) */
     d3d12_texture_t memory;
+    uint64_t memory_address; /* depth's first layer, and from one to the next; 0: not known */
+    uint32_t memory_apart;
     uint8_t memory_asked;  /* of the host: D3D12_DRAWS_ASKED_* */
     uint8_t memory_buffer; /* a shader wrote it as a buffer since */
     uint8_t is_carry_due;  /* memory was read into it, and @carry_content was before that */
     uint32_t carry_content;
+    uint32_t resume_layer; /* the first that was not copied yet when the batch was full, at the */
+    uint32_t resume_draw;  /* draw that is tried again */
     uint32_t buffer_layers[4]; /* a bit for each of several layers that was written so */
     uint8_t is_new;        /* it holds nothing yet, not even nought */
     uint8_t has_twin;      /* there is, or was, a target of another format in its memory */
