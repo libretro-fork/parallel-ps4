@@ -329,9 +329,9 @@ bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_off
         info.props.has_stencil || info.num_samples != 1 || image.IsScaled()) {
         return false;
     }
-    const bool volume = info.type == AmdGpu::ImageType::Color3D;
-    if (!volume && info.type != AmdGpu::ImageType::Color2D &&
-        info.type != AmdGpu::ImageType::Color1D) {
+    const bool volume = info.Type() == AmdGpu::ImageType::Color3D;
+    if (!volume && info.Type() != AmdGpu::ImageType::Color2D &&
+        info.Type() != AmdGpu::ImageType::Color1D) {
         return false;
     }
     // A texel is written as a uint of its whole width, into a view of the image of that width

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <string.h>
-
 #include "common/assert.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/videoout/buffer.h"
@@ -11,7 +9,6 @@
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
-#include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
 
 namespace VideoCore {
@@ -36,7 +33,18 @@ static VkFormat ConvertPixelFormat(const VideoOutPixelFormat format) {
     return {};
 }
 
+static_assert(static_cast<u32>(AmdGpu::ImageType::Color1D) == IMAGE_SHAPE_1D &&
+              static_cast<u32>(AmdGpu::ImageType::Color2D) == IMAGE_SHAPE_2D &&
+              static_cast<u32>(AmdGpu::ImageType::Color3D) == IMAGE_SHAPE_3D);
+
+static void LayOut(ImageInfo& info) {
+    ASSERT_MSG(info.array_mode != AMDGPU_ARRAY_LINEAR_GENERAL,
+               "Unhandled array mode: ArrayLinearGeneral");
+    image_shape_lay_out(&info);
+}
+
 ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexcept {
+    Begin();
     const BufferAttribute& attrib = group.attrib;
     props = ImageProperties{
         .is_tiled = attrib.tiling_mode == VIDEO_OUT_TILING_MODE_TILE,
@@ -45,7 +53,7 @@ ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexc
     array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = ConvertPixelFormat(attrib.pixel_format);
     num_samples = 1;
-    type = AmdGpu::ImageType::Color2D;
+    image_type = IMAGE_SHAPE_2D;
     size.width = attrib.width;
     size.height = attrib.height;
     size.depth = 1;
@@ -59,10 +67,11 @@ ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexc
     alt_tile = Libraries::Kernel::sceKernelIsNeoMode() && props.is_tiled;
 
     guest_address = cpu_address;
-    UpdateSize();
+    LayOut(*this);
 }
 
 ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint) noexcept {
+    Begin();
     props = ImageProperties{
         .is_tiled = buffer.IsTiled(),
     };
@@ -71,7 +80,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
     pixel_format = LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
     num_samples = buffer.NumSamples();
     num_bits = NumBitsPerBlock(buffer.GetDataFmt());
-    type = AmdGpu::ImageType::Color2D;
+    image_type = IMAGE_SHAPE_2D;
     size.width = hint.Valid() ? hint.width : buffer.Pitch();
     size.height = hint.Valid() ? hint.height : buffer.Height();
     size.depth = 1;
@@ -94,10 +103,11 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
 
 ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr htile_address,
                      AmdGpu::CbDbExtent hint, bool write_buffer) noexcept {
+    Begin();
     tile_mode = buffer.GetTileMode();
     array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = LiverpoolToVK::DepthFormat(buffer.z_info.format, buffer.stencil_info.format);
-    type = AmdGpu::ImageType::Color2D;
+    image_type = IMAGE_SHAPE_2D;
     props = ImageProperties{
         .is_tiled = buffer.IsTiled(),
         .is_depth = true,
@@ -142,6 +152,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
 }
 
 ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept {
+    Begin();
     const bool is_depth = desc.is_depth;
     const AmdGpu::Image image = sharp;
     const AmdGpu::DataFormat data_fmt = image.GetDataFmt();
@@ -151,9 +162,9 @@ ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& de
     if (is_depth) {
         pixel_format = LiverpoolToVK::PromoteFormatToDepth(pixel_format);
     }
-    type = image.GetBaseType();
+    image_type = static_cast<u32>(image.GetBaseType());
     props = ImageProperties{
-        .is_volume = type == AmdGpu::ImageType::Color3D,
+        .is_volume = image_type == IMAGE_SHAPE_3D,
         .is_tiled = image.IsTiled(),
         .is_pow2 = static_cast<u32>(image.pow2pad),
         .is_block = AmdGpu::IsBlockCoded(data_fmt),
@@ -172,136 +183,7 @@ ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& de
         bank_swizzle = sharp.GetBankSwizzle();
         alt_tile = Libraries::Kernel::sceKernelIsNeoMode();
     }
-    UpdateSize();
-}
-
-bool ImageInfo::IsCompatible(const ImageInfo& info) const {
-    const VkFormat format = pixel_format;
-    const VkFormat info_format = info.pixel_format;
-    return (host_formats_compatible(format, info_format) ||
-            host_formats_compatible(info_format, format)) &&
-           num_samples == info.num_samples && num_bits == info.num_bits;
-}
-
-void ImageInfo::UpdateSize() noexcept {
-    ASSERT_MSG(array_mode != AMDGPU_ARRAY_LINEAR_GENERAL,
-               "Unhandled array mode: ArrayLinearGeneral");
-    image_layout_request_t request{};
-    request.pitch = pitch;
-    request.height = size.height;
-    request.depth = size.depth;
-    request.levels = resources.levels;
-    request.layers = resources.layers;
-    request.bits = num_bits;
-    request.samples = num_samples;
-    request.tile_mode = tile_mode;
-    request.is_block = props.is_block;
-    request.is_pow2 = props.is_pow2;
-    request.is_alt = alt_tile;
-    const image_layout_t layout = image_layout_make(&request, mips_layout);
-    guest_size = layout.size;
-    micro_tiled_mips = layout.micro_tiled_levels;
-}
-
-s32 ImageInfo::MipOf(const ImageInfo& info) const {
-    if (!IsCompatible(info)) {
-        return -1;
-    }
-
-    if (info.array_mode != array_mode) {
-        return -1;
-    }
-
-    // Currently we expect only one level to be copied.
-    if (resources.levels != 1) {
-        return -1;
-    }
-
-    const u32 info_dim = info.props.is_block ? 2 : 0;
-    const u32 this_dim = props.is_block ? 2 : 0;
-
-    // Find mip
-    s32 mip = -1;
-    for (s32 m = 0; m < static_cast<s32>(info.resources.levels); ++m) {
-        const u32 mip_size = info.mips_layout[m].size;
-        const u32 mip_pitch = info.mips_layout[m].pitch;
-        const u32 mip_ofs = info.mips_layout[m].offset;
-        const VAddr mip_base = info.guest_address + mip_ofs;
-        const VAddr mip_end = mip_base + mip_size;
-        const u32 slice_size = mip_size / info.resources.layers;
-        if (guest_address >= mip_base && guest_address < mip_end &&
-            (guest_address - mip_base) % slice_size == 0 &&
-            (pitch >> this_dim) == (mip_pitch >> info_dim)) {
-            mip = m;
-            break;
-        }
-    }
-
-    if (mip < 0) {
-        return -1;
-    }
-
-    // 2D block dimensions of both images should be the same.
-    const u32 mip_w = Common::Max(info.size.width >> (mip + info_dim), 1u);
-    const u32 mip_h = Common::Max(info.size.height >> (mip + info_dim), 1u);
-    const u32 this_w = Common::Max(size.width >> this_dim, 1u);
-    const u32 this_h = Common::Max(size.height >> this_dim, 1u);
-    if ((this_w != mip_w) || (this_h != mip_h)) {
-        return -1;
-    }
-
-    const u32 mip_d = Common::Max(info.size.depth >> mip, 1u);
-    if (info.type == AmdGpu::ImageType::Color3D && type == AmdGpu::ImageType::Color2D) {
-        // In case of 2D array to 3D copy, make sure we have proper number of layers.
-        if (resources.layers != mip_d) {
-            return -1;
-        }
-    } else {
-        if (type != info.type) {
-            return -1;
-        }
-    }
-
-    return mip;
-}
-
-s32 ImageInfo::SliceOf(const ImageInfo& info, s32 mip) const {
-    if (!IsCompatible(info)) {
-        return -1;
-    }
-
-    // Array slices should be of the same type.
-    if (type != info.type) {
-        return -1;
-    }
-
-    // 2D block dimensions of both images should be the same.
-    const u32 info_dim = info.props.is_block ? 2 : 0;
-    const u32 mip_w = Common::Max(info.size.width >> (mip + info_dim), 1u);
-    const u32 mip_h = Common::Max(info.size.height >> (mip + info_dim), 1u);
-    const u32 mip_p = Common::Max<u32>(info.mips_layout[mip].pitch >> info_dim, 1u);
-
-    const u32 this_dim = props.is_block ? 2 : 0;
-    const u32 this_w = Common::Max(size.width >> this_dim, 1u);
-    const u32 this_h = Common::Max(size.height >> this_dim, 1u);
-    const u32 this_p = Common::Max(pitch >> this_dim, 1u);
-    if ((this_w != mip_w) || (this_h != mip_h) || (this_p != mip_p)) {
-        return -1;
-    }
-
-    // Check for size alignment.
-    const u32 slice_size = info.mips_layout[mip].size / info.resources.layers;
-    if (guest_size % slice_size != 0) {
-        return -1;
-    }
-
-    // Ensure that address is aligned too.
-    const VAddr addr_diff = guest_address - (info.guest_address + info.mips_layout[mip].offset);
-    if ((addr_diff % guest_size) != 0) {
-        return -1;
-    }
-
-    return addr_diff / guest_size;
+    LayOut(*this);
 }
 
 } // namespace VideoCore

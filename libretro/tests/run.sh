@@ -1625,6 +1625,13 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/early_use_test.c src/video_core/renderer_vulkan/early_use.c -o "$OUT/early_use_test"
 "$OUT/early_use_test"
+# What two images in the same memory of the game are to each other: as the C++ had it
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -Isrc -I$L/include libretro/tests/image_shape_test.c \
+    src/video_core/texture_cache/image_shape.c src/video_core/texture_cache/host_compatibility.c \
+    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c -o "$OUT/image_shape_test"
+"$OUT/image_shape_test"
 # The descriptions worked out from textures' T#s, kept by the T#
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"

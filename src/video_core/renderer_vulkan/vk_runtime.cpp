@@ -36,8 +36,8 @@ static VkImageType ConvertImageType(AmdGpu::ImageType type) noexcept {
 static void SanitizeCopyLayers(const VideoCore::ImageInfo& src_info,
                                const VideoCore::ImageInfo& dst_info, const u32 depth,
                                u32* out_src_layers, u32* out_dst_layers) {
-    const VkImageType vk_src_type = ConvertImageType(src_info.type);
-    const VkImageType vk_dst_type = ConvertImageType(dst_info.type);
+    const VkImageType vk_src_type = ConvertImageType(src_info.Type());
+    const VkImageType vk_dst_type = ConvertImageType(dst_info.Type());
 
     u32 src_layers = src_info.resources.layers;
     u32 dst_layers = dst_info.resources.layers;
@@ -524,8 +524,8 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 
     const u32 base_width = src->HostSize().width;
     const u32 base_height = src->HostSize().height;
-    const u32 base_depth =
-        dst->info.type == AmdGpu::ImageType::Color3D ? dst->info.size.depth : src->info.size.depth;
+    const u32 base_depth = dst->info.Type() == AmdGpu::ImageType::Color3D ? dst->info.size.depth
+                                                                          : src->info.size.depth;
 
     // Match sample count before copying
     SetBackingSamples(dst, dst->info.num_samples, false);
@@ -536,11 +536,11 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
     const VkImageAspectFlags src_aspect = src->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT;
     const VkImageAspectFlags dst_aspect = dst->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT;
 
-    const bool src_is_2d = ConvertImageType(src->info.type) == VK_IMAGE_TYPE_2D;
-    const bool src_is_3d = ConvertImageType(src->info.type) == VK_IMAGE_TYPE_3D;
+    const bool src_is_2d = ConvertImageType(src->info.Type()) == VK_IMAGE_TYPE_2D;
+    const bool src_is_3d = ConvertImageType(src->info.Type()) == VK_IMAGE_TYPE_3D;
 
-    const bool dst_is_2d = ConvertImageType(dst->info.type) == VK_IMAGE_TYPE_2D;
-    const bool dst_is_3d = ConvertImageType(dst->info.type) == VK_IMAGE_TYPE_3D;
+    const bool dst_is_2d = ConvertImageType(dst->info.Type()) == VK_IMAGE_TYPE_2D;
+    const bool dst_is_3d = ConvertImageType(dst->info.Type()) == VK_IMAGE_TYPE_3D;
 
     const bool is_2d_to_3d = src_is_2d && dst_is_3d;
     const bool is_3d_to_2d = src_is_3d && dst_is_2d;

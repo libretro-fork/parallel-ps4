@@ -47,11 +47,13 @@ int main(void) {
         if (info_memo_find(&memo, b, &slot))
             found++;
     }
+    info_memo_begin(&memo);
     CHECK(found == 0, "a key differing in one word is not found");
 
     /* Many keys: the ones kept last are all still found (two ways a set) */
     for (i = 0; i < 4 * INFO_MEMO_SLOTS; i++) {
         make_key(b, 100 + i);
+        info_memo_begin(&memo);
         if (!info_memo_find(&memo, b, &slot))
             info_memo_store(&memo, slot, b);
     }
@@ -70,12 +72,14 @@ int main(void) {
     slot_a = slot;
     for (i = 0; i < 100000; i++) {
         make_key(b, 1000 + i);
+        info_memo_begin(&memo);
         info_memo_find(&memo, b, &slot);
         if (slot / 2 == slot_a / 2 && slot != slot_a)
             break;
     }
     CHECK(i < 100000, "another key of a's set");
     info_memo_store(&memo, slot, b);
+    info_memo_begin(&memo);
     CHECK(info_memo_find(&memo, a, &slot) && slot == slot_a, "a found, used last");
     {
         uint32_t c[INFO_MEMO_KEY_WORDS];
@@ -87,6 +91,20 @@ int main(void) {
                 break;
         }
         CHECK(j < 1000000 && slot != slot_a, "a third key of the set takes the way used longer ago");
+        info_memo_store(&memo, slot, c);
+        /* Both of the set are lent now: neither is given to another key until they are back */
+        for (i = 0; i < INFO_MEMO_SPARES; i++) {
+            CHECK(!info_memo_find(&memo, b, &slot) && slot == INFO_MEMO_SLOTS + i,
+                  "a spare one while both are lent");
+            info_memo_store(&memo, slot, b);
+        }
+        CHECK(!info_memo_find(&memo, b, &slot) && slot < INFO_MEMO_SLOTS + INFO_MEMO_SPARES,
+              "never past the spare ones");
+        CHECK(info_memo_find(&memo, a, &slot) && slot == slot_a, "a is where it was lent");
+        CHECK(info_memo_find(&memo, c, &slot) && slot / 2 == slot_a / 2, "and so is the other");
+        info_memo_begin(&memo);
+        CHECK(!info_memo_find(&memo, b, &slot) && slot == slot_a,
+              "the one used longer ago goes once they are back");
     }
 
     if (failures) {

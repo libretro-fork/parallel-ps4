@@ -5,6 +5,18 @@
 
 #include "common/slot_vector.h"
 #include "common/types.h"
+#include "video_core/texture_cache/image_shape.h"
+
+inline bool operator==(const image_shape_extent_t& a, const image_shape_extent_t& b) {
+    return a.width == b.width && a.height == b.height && a.depth == b.depth;
+}
+inline bool operator==(const image_shape_parts_t& a, const image_shape_parts_t& b) {
+    return a.levels == b.levels && a.layers == b.layers;
+}
+/// Ordered by levels, then layers
+inline bool operator<(const image_shape_parts_t& a, const image_shape_parts_t& b) {
+    return a.levels != b.levels ? a.levels < b.levels : a.layers < b.layers;
+}
 
 namespace VideoCore {
 
@@ -37,15 +49,7 @@ struct Extent2D {
     }
 };
 
-struct Extent3D {
-    u32 width;
-    u32 height;
-    u32 depth;
-
-    bool operator==(const Extent3D& other) const {
-        return width == other.width && height == other.height && depth == other.depth;
-    }
-};
+using Extent3D = image_shape_extent_t;
 
 struct SubresourceLayers {
     s32 base_level = 0;
@@ -60,30 +64,11 @@ struct SubresourceBase {
     bool operator==(const SubresourceBase&) const = default;
 };
 
-struct SubresourceExtent {
-    u16 levels = 1;
-    u16 layers = 1;
-
-    bool operator==(const SubresourceExtent&) const = default;
-
-    /// Ordered by levels, then layers, as the defaulted <=> ordered them
-    bool operator<(const SubresourceExtent& other) const {
-        return levels != other.levels ? levels < other.levels : layers < other.layers;
-    }
-    bool operator>(const SubresourceExtent& other) const {
-        return other < *this;
-    }
-    bool operator<=(const SubresourceExtent& other) const {
-        return !(other < *this);
-    }
-    bool operator>=(const SubresourceExtent& other) const {
-        return !(*this < other);
-    }
-};
+using SubresourceExtent = image_shape_parts_t;
 
 struct SubresourceRange {
     SubresourceBase base;
-    SubresourceExtent extent;
+    SubresourceExtent extent{1, 1};
 
     bool operator==(const SubresourceRange&) const = default;
 };

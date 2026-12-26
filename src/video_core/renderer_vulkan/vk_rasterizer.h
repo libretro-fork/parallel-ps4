@@ -309,7 +309,7 @@ private:
         struct Binding {
             VideoCore::ImageId found_id;
             VideoCore::ImageId image_id;
-            VideoCore::TextureCache::ImageDesc desc;
+            VideoCore::ImageViewInfo view_info;
             VkImageView view;
             const void* backing;
         };
@@ -370,7 +370,11 @@ private:
         VideoCore::ImageId image_id;
         VideoCore::TextureCache::ImageDesc desc;
     };
-    ImageBinding image_bindings[Shader::NUM_IMAGES];
+    struct TextureBinding {
+        VideoCore::ImageId image_id;
+        VideoCore::TextureCache::TextureDesc desc;
+    };
+    TextureBinding image_bindings[Shader::NUM_IMAGES];
     ImageBinding cb_descs[AmdGpu::NUM_COLOR_BUFFERS];
     ImageBinding db_desc;
 

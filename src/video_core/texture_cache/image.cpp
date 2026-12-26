@@ -154,7 +154,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     VkPhysicalDeviceImageFormatInfo2 format_info{};
     format_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
     format_info.format = supported_format;
-    format_info.type = ConvertImageType(info.type);
+    format_info.type = ConvertImageType(info.Type());
     format_info.tiling = tiling;
     format_info.usage = usage_flags;
     format_info.flags = flags;
@@ -163,10 +163,10 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     const VkResult format_result = vkGetPhysicalDeviceImageFormatProperties2(
         instance.GetPhysicalDevice(), &format_info, &image_format_properties);
     if (format_result == VK_ERROR_FORMAT_NOT_SUPPORTED) {
-        LOG_ERROR(Render_Vulkan,
-                  "image format %d type %d is not supported (flags 0x%x, usage 0x%x)",
-                  static_cast<int>(supported_format), static_cast<int>(ConvertImageType(info.type)),
-                  static_cast<unsigned>(flags), static_cast<unsigned>(usage_flags));
+        LOG_ERROR(
+            Render_Vulkan, "image format %d type %d is not supported (flags 0x%x, usage 0x%x)",
+            static_cast<int>(supported_format), static_cast<int>(ConvertImageType(info.Type())),
+            static_cast<unsigned>(flags), static_cast<unsigned>(usage_flags));
     }
     supported_samples = format_result == VK_SUCCESS
                             ? image_format_properties.imageFormatProperties.sampleCounts
@@ -175,7 +175,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     const VkImageCreateInfo image_ci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = flags,
-        .imageType = ConvertImageType(info.type),
+        .imageType = ConvertImageType(info.Type()),
         .format = supported_format,
         .extent{
             .width = HostSize().width,

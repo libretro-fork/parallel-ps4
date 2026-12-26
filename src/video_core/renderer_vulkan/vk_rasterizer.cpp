@@ -1985,17 +1985,12 @@ bool Rasterizer::BindTexturesFromMemo(TextureSetMemo& m, const Shader::Info& sta
     for (u32 i = 0; i < m.num_images; ++i) {
         const TextureSetMemo::Binding& b = m.bindings[i];
         image_bindings[i].image_id = b.image_id;
-        image_bindings[i].desc.type = b.desc.type;
+        image_bindings[i].desc.type = VideoCore::TextureCache::BindingType::Texture;
         if (!b.image_id) {
             continue;
         }
+        // (a stencil read through its depth image is kept as recently used too)
         texture_cache.GetImage(b.found_id).tick_accessed_last = tick;
-        if (b.found_id != b.image_id) {
-            // The stencil image read through its depth image is kept as recently used, as
-            // finding it keeps it (FindImage's memo: the same answer)
-            VideoCore::TextureCache::ImageDesc desc = b.desc;
-            (void)texture_cache.FindImage(desc);
-        }
         texture_cache.GetImage(b.image_id).binding.is_bound = 1u;
     }
 
@@ -2014,7 +2009,10 @@ bool Rasterizer::BindTexturesFromMemo(TextureSetMemo& m, const Shader::Info& sta
         texture_cache.UpdateImage(b.image_id);
         VkImageView view = b.view;
         if (static_cast<const void*>(image.backing) != b.backing) {
-            view = texture_cache.FindTexture(b.image_id, b.desc).Handle();
+            view = texture_cache
+                       .FindTexture(b.image_id, b.view_info,
+                                    VideoCore::TextureCache::BindingType::Texture)
+                       .Handle();
             still_holds = false;
         }
         const bool was_general = image.binding.force_general;
@@ -2027,15 +2025,15 @@ bool Rasterizer::BindTexturesFromMemo(TextureSetMemo& m, const Shader::Info& sta
             } else {
                 needs_barrier |= runtime.Transit(
                     &image, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                    VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
-                    &b.desc.view_info.range);
+                    VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT, &b.view_info.range);
             }
         } else {
             const VkImageLayout new_layout = image.info.props.is_depth
                                                  ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                                                  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            needs_barrier |= runtime.Transit(&image, new_layout, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                             VK_ACCESS_2_SHADER_READ_BIT, &b.desc.view_info.range);
+            needs_barrier |=
+                runtime.Transit(&image, new_layout, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                VK_ACCESS_2_SHADER_READ_BIT, &b.view_info.range);
         }
         image.usage.texture |= 1u;
         image_infos.emplace_back(VK_NULL_HANDLE, view,
@@ -2084,6 +2082,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
     VkImageView views[Shader::NUM_IMAGES];
     const void* backings[Shader::NUM_IMAGES];
 
+    if (!memo_hit) {
+        texture_cache.BeginTextureDescs();
+    }
     u32 resource_index = 0;
     for (const Shader::ImageResource& image_desc : stage.Images()) {
         if (memo_hit) {
@@ -2096,9 +2097,14 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             lod_stats_mark(static_cast<unsigned>(tsharp.counter_bank_id));
         }
         memo_store &= !image_desc.is_written;
+        // What the shader has there, with no image too: the pipeline was made for it
+        const auto image_type = image_desc.is_written
+                                    ? VideoCore::TextureCache::BindingType::Storage
+                                    : VideoCore::TextureCache::BindingType::Texture;
         const AmdGpu::DataFormat data_fmt = tsharp.GetDataFmt();
         const AmdGpu::NumberFormat num_fmt = tsharp.GetNumberFmt();
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
+            image_bindings[num_images].desc.type = image_type;
             image_bindings[num_images++].image_id = {};
             image_descriptor_array_sizes.push_back(1);
             continue;
@@ -2114,6 +2120,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                         static_cast<unsigned long long>(tsharp.width), static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt));
             memo_store = false;
+            image_bindings[num_images].desc.type = image_type;
             image_bindings[num_images++].image_id = {};
             image_descriptor_array_sizes.push_back(1);
             continue;
@@ -2124,7 +2131,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
 
         for (u32 i = 0; i < num_bindings; i++) {
             VideoCore::ImageId& image_id = image_bindings[num_images].image_id;
-            VideoCore::TextureCache::ImageDesc& desc = image_bindings[num_images].desc;
+            VideoCore::TextureCache::TextureDesc& desc = image_bindings[num_images].desc;
             ++num_images;
             texture_cache.MakeTextureDesc(desc, tsharp, image_desc);
 
@@ -2137,7 +2144,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                 desc.view_info.range.extent.levels = 1;
             }
 
-            image_id = texture_cache.FindImage(desc);
+            image_id = texture_cache.FindImage(*desc.info, desc.view_info, desc.type);
             const VideoCore::ImageId found_id = image_id;
             found_ids[num_images - 1] = found_id;
             VideoCore::Image* image = &texture_cache.GetImage(image_id);
@@ -2160,11 +2167,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             instance.Note("texture: asked at, format|samples<<16|type<<20|storage<<24|levels<<28|"
                           "w<<32|h<<48, bound image at, format|samples<<16|backing samples<<20|is "
                           "the depth buffer of its stencil<<24|flags<<32",
-                          desc.info.guest_address,
-                          u64(desc.info.pixel_format) | u64(desc.info.num_samples) << 16 |
+                          desc.info->guest_address,
+                          u64(desc.info->pixel_format) | u64(desc.info->num_samples) << 16 |
                               u64(desc.view_info.type) << 20 | u64(image_desc.is_written) << 24 |
-                              u64(desc.info.resources.levels) << 28 |
-                              u64(desc.info.size.width) << 32 | u64(desc.info.size.height) << 48,
+                              u64(desc.info->resources.levels) << 28 |
+                              u64(desc.info->size.width) << 32 | u64(desc.info->size.height) << 48,
                           image->info.guest_address,
                           u64(image->info.pixel_format) | u64(image->info.num_samples) << 16 |
                               u64(image->backing ? image->backing->num_samples : 0) << 20 |
@@ -2177,7 +2184,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                 u64(image->info.size.width) | u64(image->info.size.height) << 16 |
                     u64(image->info.resources.levels) << 32 |
                     u64(image->info.resources.layers) << 40,
-                u64(image->info.guest_size) | u64(desc.info.guest_size) << 32);
+                u64(image->info.guest_size) | u64(desc.info->guest_size) << 32);
         }
 
         image_descriptor_array_sizes.push_back(num_bindings);
@@ -2186,7 +2193,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
     // Second pass to re-bind images that were updated after binding
     for (u32 i = 0; i < (memo_hit ? 0u : num_images); ++i) {
         VideoCore::ImageId& image_id = image_bindings[i].image_id;
-        VideoCore::TextureCache::ImageDesc& desc = image_bindings[i].desc;
+        VideoCore::TextureCache::TextureDesc& desc = image_bindings[i].desc;
         const bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
         if (!image_id) {
             image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
@@ -2194,14 +2201,15 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             if (VideoCore::Image& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
                 old_image.binding = {};
-                image_id = texture_cache.FindImage(desc);
+                image_id = texture_cache.FindImage(*desc.info, desc.view_info, desc.type);
                 memo_store = false;
             }
 
             bound_images.emplace_back(image_id);
 
             VideoCore::Image& image = texture_cache.GetImage(image_id);
-            VideoCore::ImageView& image_view = texture_cache.FindTexture(image_id, desc);
+            VideoCore::ImageView& image_view =
+                texture_cache.FindTexture(image_id, desc.view_info, desc.type);
             // As the image was bound before this one changes it
             const bool was_general = image.binding.force_general;
             const bool was_target = image.binding.is_target;
@@ -2259,7 +2267,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             b.image_id = image_bindings[i].image_id;
             b.found_id = b.image_id ? found_ids[i] : VideoCore::ImageId{};
             if (b.image_id) {
-                b.desc = image_bindings[i].desc;
+                b.view_info = image_bindings[i].desc.view_info;
                 b.view = views[i];
                 b.backing = backings[i];
             }
@@ -2276,7 +2284,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
     u32 image_info_idx = first_image_idx;
     u32 image_binding_idx = 0;
     for (u32 array_size : image_descriptor_array_sizes) {
-        const VideoCore::TextureCache::ImageDesc& desc = image_bindings[image_binding_idx].desc;
+        const VideoCore::TextureCache::TextureDesc& desc = image_bindings[image_binding_idx].desc;
         const bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
         VkWriteDescriptorSet& set_write = set_writes[set_write_index++];
         set_write.dstSet = VK_NULL_HANDLE;

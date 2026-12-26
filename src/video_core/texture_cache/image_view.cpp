@@ -143,10 +143,10 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     image_view_ci.subresourceRange.levelCount = info.range.extent.levels;
     image_view_ci.subresourceRange.baseArrayLayer = info.range.base.layer;
     image_view_ci.subresourceRange.layerCount = info.range.extent.layers;
-    if (!IsViewTypeCompatible(info.type, image.info.type)) {
+    if (!IsViewTypeCompatible(info.type, image.info.Type())) {
         LOG_ERROR(Render_Vulkan, "image view type %s is incompatible with image type %s",
                   enum_name(&enum_names_AmdGpu_ImageType, static_cast<s64>(info.type)),
-                  enum_name(&enum_names_AmdGpu_ImageType, static_cast<s64>(image.info.type)));
+                  enum_name(&enum_names_AmdGpu_ImageType, static_cast<s64>(image.info.Type())));
     }
 
     device = instance.GetDevice();

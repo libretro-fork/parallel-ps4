@@ -111,6 +111,20 @@ public:
     };
     static_assert(__is_trivially_destructible(ImageDesc));
 
+    /// The same of a texture a draw reads: what the image is, is lent by info_memo_infos until
+    /// the next BeginTextureDescs
+    struct TextureDesc {
+        const ImageInfo* info;
+        ImageViewInfo view_info;
+        BindingType type;
+    };
+
+    static_assert(u32(BindingType::Texture) == IMAGE_SHAPE_USE_TEXTURE &&
+                  u32(BindingType::Storage) == IMAGE_SHAPE_USE_STORAGE &&
+                  u32(BindingType::RenderTarget) == IMAGE_SHAPE_USE_COLOUR &&
+                  u32(BindingType::DepthTarget) == IMAGE_SHAPE_USE_DEPTH &&
+                  u32(BindingType::VideoOut) == IMAGE_SHAPE_USE_SHOWN);
+
 public:
     TextureCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
                  Vulkan::Runtime& runtime, AmdGpu::Liverpool* liverpool, BufferCache& buffer_cache,
@@ -141,13 +155,18 @@ public:
     bool DumpImagePixels(ImageId image_id, u32 seq);
 
     /// Retrieves the image handle of the image with the provided attributes.
-    [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
+    [[nodiscard]] ImageId FindImage(const ImageInfo& info, ImageViewInfo& view_info,
+                                    BindingType type, bool exact_fmt = false);
+    [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false) {
+        return FindImage(desc.info, desc.view_info, desc.type, exact_fmt);
+    }
 
     /// Retrieves image whose address matches provided
     [[nodiscard]] ImageId FindImageFromRange(VAddr address, size_t size, bool ensure_valid = true);
 
     /// Retrieves an image view with the properties of the specified image id.
-    [[nodiscard]] ImageView& FindTexture(ImageId image_id, const ImageDesc& desc);
+    [[nodiscard]] ImageView& FindTexture(ImageId image_id, const ImageViewInfo& view_info,
+                                         BindingType type);
 
     /// Retrieves the render target with specified properties
     [[nodiscard]] ImageView& FindRenderTarget(ImageId image_id, const ImageDesc& desc);
@@ -169,10 +188,15 @@ public:
     /// Links the stencil plane of a depth surface to its depth image.
     void AssociateStencil(ImageId depth_id, const ImageInfo& depth_info);
 
+    /// The descriptions lent before are given back: those of another stage's textures follow
+    void BeginTextureDescs() {
+        info_memo_begin(&info_memo);
+    }
+
     /// The description of a texture bound by @sharp as @res, as ImageDesc(sharp, res): its
     /// image's (ImageInfo) is the one worked out before for the same T#, when there is one
-    /// (info_memo). One thread: the GPU's.
-    void MakeTextureDesc(ImageDesc& desc, const AmdGpu::Image& sharp,
+    /// (info_memo), and is lent, not copied. One thread: the GPU's.
+    void MakeTextureDesc(TextureDesc& desc, const AmdGpu::Image& sharp,
                          const Shader::ImageResource& res);
 
     /// Changes whenever an image is registered or unregistered: the images found for a
@@ -205,21 +229,15 @@ public:
     [[nodiscard]] OverlapResult ResolveOverlap(const ImageInfo& info, BindingType binding,
                                                ImageId cache_img_id, ImageId merged_image_id);
 
-    /// Resolves depth overlap and either re-creates the image or returns existing one
-    [[nodiscard]] ImageId ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
-                                              ImageId cache_img_id);
-
-    /// Whether a target of layers asked for where @cached, a volume of one level, is can be
-    /// drawn into the volume itself: the layers are its slices (a view of a volume as an
-    /// array, which a volume is always made to allow)
-    static bool VolumeAsLayers(const ImageInfo& cached, const ImageInfo& requested,
-                               BindingType binding);
+    /// Makes an image again as what is asked for, where one of the two is depth, with what it had
+    [[nodiscard]] ImageId RemakeDepth(const ImageInfo& requested_info, ImageId cache_img_id);
 
     /// Creates a new image with provided image info and copies subresources from image_id
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 
     /// FindImage, but for the frame's size
-    [[nodiscard]] ImageId FindImageAsItIs(ImageDesc& desc, bool exact_fmt);
+    [[nodiscard]] ImageId FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view_info,
+                                          BindingType type, bool exact_fmt);
 
     /// Whether an image of the game's is one its frame is drawn in, and that is drawn smaller
     bool IsMadeSmaller(const ImageInfo& info) const;
@@ -509,7 +527,7 @@ private:
         u32 guest_size;
         Extent3D size;
         VkFormat pixel_format;
-        AmdGpu::ImageType type;
+        u32 image_type;
         SubresourceExtent resources;
         bool exact_fmt;
         u64 generation;
@@ -521,7 +539,7 @@ private:
     // The ImageInfo of each T# a texture was bound by lately (MakeTextureDesc): a pure
     // function of its eight words and the resource's depth flag
     info_memo_t info_memo;
-    ImageInfo info_memo_infos[INFO_MEMO_SLOTS];
+    ImageInfo info_memo_infos[INFO_MEMO_SLOTS + INFO_MEMO_SPARES];
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
     BlitHelper blit_helper;
