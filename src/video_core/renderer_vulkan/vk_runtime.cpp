@@ -311,7 +311,7 @@ void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
 
 bool Runtime::Transit(VideoCore::Image* image, VkImageLayout dst_layout,
                       VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access,
-                      const VideoCore::SubresourceRange* subres_range) {
+                      const view_shape_range_t* subres_range) {
     image->tick_recorded = scheduler.CurrentTick();
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());
     image->GetBarriers(image_barriers, dst_layout, dst_access, dst_stage, subres_range);
@@ -805,7 +805,7 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
 }
 
 void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
-                               const VideoCore::SubresourceRange& sub_range) {
+                               const view_shape_range_t& sub_range) {
     if (src->HostSize() != dst->HostSize()) {
         BlitScaled(src, dst);
         return;
@@ -969,8 +969,8 @@ void Runtime::DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage m
 }
 
 void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
-                           const VideoCore::SubresourceRange& src_range,
-                           const VideoCore::SubresourceRange& dst_range) {
+                           const view_shape_range_t& src_range,
+                           const view_shape_range_t& dst_range) {
     if (src->HostSize() != dst->HostSize() && src->backing->num_samples == 1) {
         BlitScaled(src, dst, dst_range.base.level, dst_range.base.layer);
         return;
@@ -1052,7 +1052,7 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
+void Runtime::ClearImage(VideoCore::Image* dst, const view_shape_range_t& range,
                          const VkClearValue& clear_value) {
     scheduler.EndRendering();
 
@@ -1082,8 +1082,7 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::ClearStencil(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
-                           u32 stencil) {
+void Runtime::ClearStencil(VideoCore::Image* dst, const view_shape_range_t& range, u32 stencil) {
     scheduler.EndRendering();
 
     const bool needs_flush =

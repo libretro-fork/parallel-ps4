@@ -79,8 +79,7 @@ public:
     void InlineData(VideoCore::Buffer* dst, u64 offset, u32 value);
 
     bool Transit(VideoCore::Image* image, VkImageLayout dst_layout, VkPipelineStageFlags2 dst_stage,
-                 VkAccessFlags2 dst_access,
-                 const VideoCore::SubresourceRange* subres_range = nullptr);
+                 VkAccessFlags2 dst_access, const view_shape_range_t* subres_range = nullptr);
 
     /// Copies @num_copies regions at @copies of @src into @dst; when @early in
     /// EarlyCommandBuffer (CanUploadEarly)
@@ -103,16 +102,14 @@ public:
     void CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst);
 
     void CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
-                          const VideoCore::SubresourceRange& sub_range);
+                          const view_shape_range_t& sub_range);
 
     void ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
-                      const VideoCore::SubresourceRange& src_range,
-                      const VideoCore::SubresourceRange& dst_range);
-    void ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
+                      const view_shape_range_t& src_range, const view_shape_range_t& dst_range);
+    void ClearImage(VideoCore::Image* dst, const view_shape_range_t& range,
                     const VkClearValue& clear_value);
     /// The stencil plane of a depth image, every pixel to one value; its depth is left as it is
-    void ClearStencil(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
-                      u32 stencil);
+    void ClearStencil(VideoCore::Image* dst, const view_shape_range_t& range, u32 stencil);
 
     /// One plane of a depth buffer, from one of its samples, into a colour image
     void CopyDepthToColor(VideoCore::Image* src, VideoCore::Image* dst, bool stencil, bool uint_out,

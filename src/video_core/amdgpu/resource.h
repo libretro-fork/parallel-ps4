@@ -389,10 +389,6 @@ enum class Filter : u64 {
     AnisoLinear = 3,
 };
 
-constexpr bool IsAnisoFilter(const Filter filter) {
-    return filter == Filter::AnisoPoint || filter == Filter::AnisoLinear;
-}
-
 enum class MipFilter : u64 {
     None = 0,
     Point = 1,
@@ -455,36 +451,6 @@ struct Sampler {
 
     bool operator==(const Sampler& other) const noexcept {
         return memcmp(this, &other, sizeof(Sampler)) == 0;
-    }
-
-    float LodBias() const noexcept {
-        return static_cast<float>(static_cast<s16>((lod_bias.Value() ^ 0x2000u) - 0x2000u)) /
-               256.0f;
-    }
-
-    float MinLod() const noexcept {
-        return static_cast<float>(min_lod.Value()) / 256.0f;
-    }
-
-    float MaxLod() const noexcept {
-        return static_cast<float>(max_lod.Value()) / 256.0f;
-    }
-
-    float MaxAniso() const {
-        switch (max_aniso.Value()) {
-        case AnisoRatio::One:
-            return 1.0f;
-        case AnisoRatio::Two:
-            return 2.0f;
-        case AnisoRatio::Four:
-            return 4.0f;
-        case AnisoRatio::Eight:
-            return 8.0f;
-        case AnisoRatio::Sixteen:
-            return 16.0f;
-        default:
-            UNREACHABLE();
-        }
     }
 };
 

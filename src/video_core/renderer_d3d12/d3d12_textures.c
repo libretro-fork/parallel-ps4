@@ -593,7 +593,15 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
                                   const uint64_t words[4], uint32_t frame, uint32_t written_number,
                                   int* needs_submit) {
-    d3d12_texture_t* const texture = d3d12_textures_find(textures, words, frame);
+    return d3d12_textures_get_found(textures, device, list, stream,
+                                    d3d12_textures_find(textures, words, frame), written_number,
+                                    needs_submit);
+}
+
+d3d12_image_t* d3d12_textures_get_found(d3d12_textures_t* textures, d3d12_device_t* device,
+                                        ID3D12GraphicsCommandList* list,
+                                        d3d12_stream_buffer_t* stream, d3d12_texture_t* texture,
+                                        uint32_t written_number, int* needs_submit) {
     *needs_submit = 0;
     if (!texture || texture->is_refused) {
         return NULL;

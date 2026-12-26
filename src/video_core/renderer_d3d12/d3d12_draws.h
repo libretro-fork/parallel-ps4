@@ -282,6 +282,18 @@ typedef struct d3d12_drawn_target {
     target_frames_t frames; /* of the game's, that it was drawn into */
 } d3d12_drawn_target_t;
 
+/* The texture an image of the draw being recorded is: looked for before anything of the draw is
+ * set, and used when it is bound */
+#define D3D12_DRAWS_FOUND 64u
+typedef struct d3d12_draws_found {
+    const d3d12_draw_image_t* image;
+    d3d12_texture_t* texture; /* NULL: none */
+    uint32_t serial;          /* the texture's: another once it is let go */
+    uint32_t found_draw;
+    uint32_t found_batch; /* one that is begun again in the next batch looks again */
+    int is_ready;         /* it holds what it is to be read as */
+} d3d12_draws_found_t;
+
 typedef struct d3d12_draws {
     d3d12_device_t device;
     d3d12_commands_t commands;
@@ -309,6 +321,7 @@ typedef struct d3d12_draws {
     d3d12_textures_t textures;
     d3d12_buffers_t buffers;
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
+    d3d12_draws_found_t found[D3D12_DRAWS_FOUND];
     d3d12_layers_table_t layers;
     d3d12_planes_t planes;
     d3d12_results_t brought;

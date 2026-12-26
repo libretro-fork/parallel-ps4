@@ -194,13 +194,6 @@ private:
     }
 };
 
-static constexpr CompMapping IdentityMapping = {
-    .r = CompSwizzle::Red,
-    .g = CompSwizzle::Green,
-    .b = CompSwizzle::Blue,
-    .a = CompSwizzle::Alpha,
-};
-
 // The host's formats for the console's: gcn_sharp.h has them
 
 inline DataFormat RemapDataFormat(const DataFormat format) {

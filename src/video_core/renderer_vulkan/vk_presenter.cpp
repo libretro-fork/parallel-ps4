@@ -7,9 +7,11 @@
 #include "common/singleton.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "core/libraries/pad/pad.h"
 #include "core/libraries/system/systemservice.h"
 #include "input/controller.h"
+#include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/guest_import.h"
 #include "video_core/overlay/ovl.h"
@@ -17,7 +19,6 @@
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/vk_memory.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
-#include "core/libraries/gnmdriver/gnm_gpu_c.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_vertex_capture.h"
@@ -904,7 +905,7 @@ Frame* Presenter::PrepareFrame(const BufferAttributeGroup& attribute, VAddr cpu_
     VideoCore::ImageViewInfo view_info{};
     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
     // Exclude alpha from output frame to avoid blending with UI.
-    view_info.mapping.a = AmdGpu::CompSwizzle::One;
+    view_info.selectors = (view_info.selectors & 0777u) | LIVERPOOL_SWIZZLE_ONE << 9;
 
     VideoCore::Image& image = texture_cache.GetImage(image_id);
     const VkImageView image_view = image.FindView(view_info).Handle();

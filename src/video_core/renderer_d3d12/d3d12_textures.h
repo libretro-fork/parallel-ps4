@@ -213,6 +213,12 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
                                   const uint64_t words[4], uint32_t frame, uint32_t written_number,
                                   int* needs_submit);
 
+/* The same of a texture that was found (d3d12_textures_find) for this draw */
+d3d12_image_t* d3d12_textures_get_found(d3d12_textures_t* textures, d3d12_device_t* device,
+                                        ID3D12GraphicsCommandList* list,
+                                        d3d12_stream_buffer_t* stream, d3d12_texture_t* texture,
+                                        uint32_t written_number, int* needs_submit);
+
 /* The texture alone, with no image made or read. NULL for one that is not read. */
 d3d12_texture_t* d3d12_textures_find(d3d12_textures_t* textures, const uint64_t words[4],
                                      uint32_t frame);

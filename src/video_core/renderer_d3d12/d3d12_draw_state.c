@@ -9,6 +9,8 @@
 
 void d3d12_draw_state_invalidate(d3d12_draw_state_t* state) {
     state->dirty = D3D12_DRAW_STATE_ALL;
+    state->vertex_view_count = 0;
+    memset(&state->index_view, 0, sizeof(state->index_view));
 }
 
 void d3d12_draw_state_viewports(d3d12_draw_state_t* state, const amdgpu_viewport_t* viewports,
@@ -89,6 +91,30 @@ void d3d12_draw_state_topology(d3d12_draw_state_t* state, uint32_t topology) {
         state->topology = topology;
         state->dirty |= D3D12_DRAW_STATE_TOPOLOGY;
     }
+}
+
+int d3d12_draw_state_vertices(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list,
+                              const D3D12_VERTEX_BUFFER_VIEW* views, uint32_t count) {
+    if (count <= state->vertex_view_count &&
+        memcmp(state->vertex_views, views, count * sizeof(views[0])) == 0) {
+        return 0;
+    }
+    memcpy(state->vertex_views, views, count * sizeof(views[0]));
+    if (count > state->vertex_view_count) {
+        state->vertex_view_count = count;
+    }
+    ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, count, views);
+    return 1;
+}
+
+int d3d12_draw_state_indices(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list,
+                             const D3D12_INDEX_BUFFER_VIEW* view) {
+    if (memcmp(&state->index_view, view, sizeof(*view)) == 0) {
+        return 0;
+    }
+    state->index_view = *view;
+    ID3D12GraphicsCommandList_IASetIndexBuffer(list, view);
+    return 1;
 }
 
 uint32_t d3d12_draw_state_commit(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list) {

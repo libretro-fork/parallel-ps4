@@ -182,6 +182,12 @@ static void commit(void) {
     d3d12_device_t device;
     d3d12_commands_t commands;
     ID3D12GraphicsCommandList* list;
+    D3D12_VERTEX_BUFFER_VIEW views[3];
+    D3D12_INDEX_BUFFER_VIEW indices;
+    D3D12_HEAP_PROPERTIES heap;
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource* buffer = NULL;
+    unsigned i;
     amdgpu_viewport_t in;
     char why[96];
     why[0] = 0;
@@ -220,12 +226,54 @@ static void commit(void) {
     check(d3d12_draw_state_commit(&state, list) ==
               (D3D12_DRAW_STATE_STENCIL_REF | D3D12_DRAW_STATE_TOPOLOGY),
           "only what is other");
+    memset(views, 0, sizeof(views));
+    memset(&indices, 0, sizeof(indices));
+    memset(&heap, 0, sizeof(heap));
+    heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    memset(&desc, 0, sizeof(desc));
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 256;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(ID3D12Device_CreateCommittedResource(device.device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                    &desc, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
+                                                    &IID_ID3D12Resource, (void**)&buffer))) {
+        check(0, "a buffer");
+        return;
+    }
+    indices.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(buffer);
+    indices.SizeInBytes = 64;
+    for (i = 0; i < 3; i++) {
+        views[i].BufferLocation = indices.BufferLocation;
+        views[i].SizeInBytes = 256;
+    }
+    views[1].StrideInBytes = 12;
+    indices.Format = DXGI_FORMAT_R16_UINT;
+    check(d3d12_draw_state_vertices(&state, list, views, 2) &&
+              !d3d12_draw_state_vertices(&state, list, views, 2) &&
+              !d3d12_draw_state_vertices(&state, list, views, 1),
+          "the same vertex buffers, or fewer of them, are there");
+    check(d3d12_draw_state_vertices(&state, list, views, 3), "one more is not");
+    views[0].StrideInBytes = 8;
+    check(d3d12_draw_state_vertices(&state, list, views, 1) &&
+              !d3d12_draw_state_vertices(&state, list, views, 3),
+          "the first is another, the two behind it are as they were");
+    check(d3d12_draw_state_indices(&state, list, &indices) &&
+              !d3d12_draw_state_indices(&state, list, &indices),
+          "the index buffer the same");
+    indices.Format = DXGI_FORMAT_R32_UINT;
+    check(d3d12_draw_state_indices(&state, list, &indices), "and one of another size of index");
     d3d12_device_wait(&device, d3d12_commands_submit(&commands, &device));
     list = d3d12_commands_begin(&commands, &device);
     d3d12_draw_state_invalidate(&state);
+    check(d3d12_draw_state_vertices(&state, list, views, 3) &&
+              d3d12_draw_state_indices(&state, list, &indices),
+          "the next command list has none");
     check(d3d12_draw_state_commit(&state, list) == D3D12_DRAW_STATE_ALL,
           "the next command list all of it again");
     d3d12_device_wait(&device, d3d12_commands_submit(&commands, &device));
+    ID3D12Resource_Release(buffer);
     d3d12_commands_destroy(&commands);
     d3d12_device_destroy(&device);
 }

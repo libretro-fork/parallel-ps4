@@ -1796,6 +1796,40 @@ static int d3d12_draws_is_memory(d3d12_draws_t* draws, const d3d12_draw_image_t*
     return !target || d3d12_draws_written_after(draws, image, target);
 }
 
+/* Which texture the draw's image is; one look a draw. (The images of a stage are in a row: no two
+ * of one stage are in one place.) */
+static d3d12_draws_found_t* d3d12_draws_find_texture(d3d12_draws_t* draws,
+                                                     const d3d12_draw_image_t* image) {
+    d3d12_draws_found_t* const found =
+        &draws->found[(size_t)image / sizeof(*image) % D3D12_DRAWS_FOUND];
+    if (found->image != image || found->found_draw != draws->draw_count ||
+        found->found_batch != draws->textures.batch ||
+        (found->texture && found->texture->serial != found->serial)) {
+        found->texture = d3d12_textures_find(&draws->textures, image->words, draws->frame);
+        found->serial = found->texture ? found->texture->serial : 0;
+        found->image = image;
+        found->found_draw = draws->draw_count;
+        found->found_batch = draws->textures.batch;
+        found->is_ready = 0;
+    }
+    return found;
+}
+
+/* The texture's image, to be read by the draw. As d3d12_textures_get. */
+static d3d12_image_t* d3d12_draws_get_texture(d3d12_draws_t* draws, const d3d12_draw_image_t* image,
+                                              int* needs_submit) {
+    d3d12_draws_found_t* const found = d3d12_draws_find_texture(draws, image);
+    d3d12_image_t* made;
+    *needs_submit = 0;
+    if (found->is_ready) {
+        return &found->texture->image;
+    }
+    made = d3d12_textures_get_found(&draws->textures, &draws->device, draws->list, &draws->stream,
+                                    found->texture, 0, needs_submit);
+    found->is_ready = made != NULL;
+    return made;
+}
+
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->cleared = 0;
@@ -2034,8 +2068,7 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
         d3d12_textures_filled(&draws->textures, texture);
         texture->looked_at = draws->draw_count;
     }
-    to = d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
-                            image->words, draws->frame, 0, needs_submit);
+    to = d3d12_draws_get_texture(draws, image, needs_submit);
     if (!to) {
         return 0;
     }
@@ -2139,7 +2172,7 @@ static int d3d12_draws_layers(d3d12_draws_t* draws, const d3d12_draw_image_t* im
     if (!draws->textures.host || image->is_plain || draws->target_count == 0) {
         return D3D12_DRAWS_LAYERS_NONE;
     }
-    texture = d3d12_textures_find(&draws->textures, image->words, draws->frame);
+    texture = d3d12_draws_find_texture(draws, image)->texture;
     if (!texture || d3d12_layers_parts(&texture->desc) == 0) {
         return D3D12_DRAWS_LAYERS_NONE;
     }
@@ -2323,8 +2356,7 @@ static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_bin
     default:
         return 0;
     }
-    made = d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
-                              image->words, draws->frame, 0, needs_submit);
+    made = d3d12_draws_get_texture(draws, image, needs_submit);
     if (!made || (view.view_kind == D3D12_IMAGE_VIEW_3D) != (made->desc.dimensions == 3)) {
         return 0;
     }
@@ -2687,8 +2719,7 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
                 (way == D3D12_DRAWS_LAYERS_TEXTURE ||
                  (way == D3D12_DRAWS_LAYERS_NONE && d3d12_draws_is_memory(draws, image)))) {
                 draws->may_untile = 1;
-                d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
-                                   image->words, draws->frame, 0, needs_submit);
+                d3d12_draws_get_texture(draws, image, needs_submit);
                 draws->may_untile = 0;
                 if (*needs_submit) {
                     return 0;
@@ -3236,7 +3267,7 @@ static int d3d12_draws_put_vertices(d3d12_draws_t* draws, const d3d12_draw_t* dr
         ranges[i].gpu_address = place.gpu_address + skew;
     }
     d3d12_vertex_views(read, count, ranges, range_count, views);
-    ID3D12GraphicsCommandList_IASetVertexBuffers(draws->list, 0, count, views);
+    d3d12_draw_state_vertices(&draws->state, draws->list, views, count);
     return 1;
 }
 
@@ -3289,7 +3320,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
         view.BufferLocation = vertices->remade_indices;
         view.SizeInBytes = (UINT)vertices->index_count * 4u;
         view.Format = DXGI_FORMAT_R32_UINT;
-        ID3D12GraphicsCommandList_IASetIndexBuffer(draws->list, &view);
+        d3d12_draw_state_indices(&draws->state, draws->list, &view);
         return 1;
     }
     if (noted) {
@@ -3319,7 +3350,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
                 memcpy(to, draw->indices, (size_t)bytes);
             }
             noted->indices = view;
-            ID3D12GraphicsCommandList_IASetIndexBuffer(draws->list, &view);
+            d3d12_draw_state_indices(&draws->state, draws->list, &view);
             return 1;
         }
         noted->vertex_count = 0; /* no room: it is not in the pass */
@@ -3334,7 +3365,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
         view.BufferLocation = place.gpu_address;
         view.SizeInBytes = (UINT)bytes;
         view.Format = index_size == 2u ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-        ID3D12GraphicsCommandList_IASetIndexBuffer(draws->list, &view);
+        d3d12_draw_state_indices(&draws->state, draws->list, &view);
         return 1;
     }
     to = d3d12_stream_buffer_take(&draws->stream, &draws->device, bytes, 4u, &offset, needs_submit);
@@ -3345,7 +3376,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
     view.BufferLocation = draws->stream.gpu_address + offset;
     view.SizeInBytes = (UINT)bytes;
     view.Format = index_size == 2u ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-    ID3D12GraphicsCommandList_IASetIndexBuffer(draws->list, &view);
+    d3d12_draw_state_indices(&draws->state, draws->list, &view);
     return 1;
 }
 

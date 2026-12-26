@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: what a texture is looked at through (its view) is told apart by 20 bytes compared at once, where it was 32 compared field by field, for every texture of every draw. How views and samplers follow from the game's descriptors is C89 (`texture_cache/view_shape.c`), with a test; it was run beside the old code on three million random descriptors, with the same results. A view of an array of multisampled pictures no longer ends the run.
+- Direct3D 12:
+  - the vertex buffers and the index buffer are given to the command list when they are others than the last draw's;
+  - each texture of a draw is looked for and made ready once, not once before the draw is set and again when it is bound (15 nanoseconds each).
 - Direct3D 12: a draw no longer describes again what it reads that the draw before it read too:
   - each stage's descriptors are kept. One is written where the texture, buffer or part of it is another, and all go to the GPU's heap by one copy, or by none where nothing changed. A table of eight textures and a buffer that is another each time takes half the time (1.1 to 0.5 microseconds on a software GPU). With one texture a draw takes a tenth less;
   - the samplers are made and looked for when the game asks for others than the stage's last;

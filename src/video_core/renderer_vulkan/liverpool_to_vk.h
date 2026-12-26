@@ -61,30 +61,6 @@ inline VkLogicOp LogicOp(AmdGpu::ColorControl::LogicOp logic_op) {
     return liverpool_vk_logic_op(static_cast<u32>(logic_op));
 }
 
-inline VkSamplerAddressMode ClampMode(AmdGpu::ClampMode mode) {
-    return liverpool_vk_address_mode(static_cast<u32>(mode));
-}
-
-inline VkCompareOp DepthCompare(AmdGpu::DepthCompare comp) {
-    return liverpool_vk_compare(static_cast<u32>(comp));
-}
-
-inline VkFilter Filter(AmdGpu::Filter filter) {
-    return liverpool_vk_filter(static_cast<u32>(filter));
-}
-
-inline VkSamplerReductionMode FilterMode(AmdGpu::FilterMode mode) {
-    return liverpool_vk_reduction(static_cast<u32>(mode));
-}
-
-inline VkSamplerMipmapMode MipFilter(AmdGpu::MipFilter filter) {
-    return liverpool_vk_mip_filter(static_cast<u32>(filter));
-}
-
-inline VkBorderColor BorderColor(AmdGpu::BorderColor color) {
-    return liverpool_vk_border(static_cast<u32>(color));
-}
-
 inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat number_format) {
     return liverpool_vk_surface_format_or_near(static_cast<u32>(data_format),
                                                static_cast<u32>(number_format));
@@ -93,15 +69,6 @@ inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberForm
 inline VkFormat DepthFormat(AmdGpu::DepthBuffer::ZFormat z_format,
                             AmdGpu::DepthBuffer::StencilFormat stencil_format) {
     return liverpool_vk_depth_format(static_cast<u32>(z_format), static_cast<u32>(stencil_format));
-}
-
-inline VkComponentMapping ComponentMapping(AmdGpu::CompMapping mapping) {
-    return VkComponentMapping{
-        .r = liverpool_vk_swizzle(static_cast<u32>(mapping.r)),
-        .g = liverpool_vk_swizzle(static_cast<u32>(mapping.g)),
-        .b = liverpool_vk_swizzle(static_cast<u32>(mapping.b)),
-        .a = liverpool_vk_swizzle(static_cast<u32>(mapping.a)),
-    };
 }
 
 inline VkClearValue ColorBufferClearValue(const AmdGpu::ColorBuffer& color_buffer) {

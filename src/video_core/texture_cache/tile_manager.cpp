@@ -354,7 +354,7 @@ bool TileManager::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_off
     VkImageView views[MAX_MIPS];
     for (u32 mip = 0; mip < num_mips; ++mip) {
         ImageViewInfo view_info;
-        view_info.type = volume ? AmdGpu::ImageType::Color3D : AmdGpu::ImageType::Color2DArray;
+        view_info.view_type = volume ? IR_IMAGE_3D : IR_IMAGE_2D_ARRAY;
         view_info.format = view_format;
         view_info.range.base.level = static_cast<u16>(mip);
         view_info.range.extent.levels = 1;

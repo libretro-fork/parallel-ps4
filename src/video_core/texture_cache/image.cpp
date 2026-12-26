@@ -224,13 +224,13 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
 }
 
 void Image::GetBarriers(Barriers& barriers, VkImageLayout dst_layout, VkAccessFlags2 dst_mask,
-                        VkPipelineStageFlags2 dst_stage, const SubresourceRange* subres_range) {
+                        VkPipelineStageFlags2 dst_stage, const view_shape_range_t* subres_range) {
     State& last_state = backing->state;
 
     // A volume has no layers: the layers of a range are its slices (a target drawn into
     // through a view of the slices as layers), which are all in the one subresource of
     // the level
-    SubresourceRange volume_range;
+    view_shape_range_t volume_range;
     if (subres_range && info.props.is_volume) {
         volume_range = *subres_range;
         volume_range.base.layer = 0;

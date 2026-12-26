@@ -3,11 +3,11 @@
 
 #pragma once
 
-#include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/types.h"
+#include "video_core/texture_cache/view_shape.h"
 
 namespace AmdGpu {
 struct ColorBuffer;
@@ -24,22 +24,21 @@ class Scheduler;
 
 namespace VideoCore {
 
-struct ImageViewInfo {
-    ImageViewInfo() = default;
+/// How an image is looked at (view_shape.h)
+struct ImageViewInfo : view_shape_t {
+    ImageViewInfo() noexcept {
+        view_shape_init(this);
+    }
     ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageResource& desc) noexcept;
     ImageViewInfo(const AmdGpu::ColorBuffer& col_buffer) noexcept;
     ImageViewInfo(const AmdGpu::DepthBuffer& depth_buffer, AmdGpu::DepthView view,
-                  AmdGpu::DepthControl ctl);
+                  AmdGpu::DepthControl ctl) noexcept;
 
-    AmdGpu::ImageType type = AmdGpu::ImageType::Color2D;
-    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-    SubresourceRange range;
-    AmdGpu::CompMapping mapping{AmdGpu::IdentityMapping};
-    u32 min_lod = 0;
-    bool is_storage = false;
-
-    bool operator==(const ImageViewInfo&) const = default;
+    bool operator==(const ImageViewInfo& other) const noexcept {
+        return view_shape_same(this, &other) != 0;
+    }
 };
+static_assert(sizeof(ImageViewInfo) == sizeof(view_shape_t));
 
 struct Image;
 

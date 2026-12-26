@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /* What a draw sets on the command list beside its pipeline and its tables: viewports and
- * scissors, the blend factor, the stencil reference and the topology; and its vertex
- * inputs, from the attributes the fetch shader names.
+ * scissors, the blend factor, the stencil reference, the topology, and where its vertices
+ * and indices are; and its vertex inputs, from the attributes the fetch shader names.
  *
  * The state is kept as the command list has it, and a draw gives the list only what is
  * other than the draw before had: most draws change none of it. A new command list has
@@ -39,6 +39,10 @@ typedef struct d3d12_draw_state {
     uint32_t stencil_ref;
     uint32_t topology; /* D3D12_PRIMITIVE_TOPOLOGY */
     uint32_t dirty;    /* D3D12_DRAW_STATE_*: what the list has yet to be given */
+    /* As the list has them; none and 0 for nothing it is known to have */
+    D3D12_VERTEX_BUFFER_VIEW vertex_views[D3D12_PIPELINE_VERTEX_INPUTS];
+    uint32_t vertex_view_count;
+    D3D12_INDEX_BUFFER_VIEW index_view;
 } d3d12_draw_state_t;
 
 /* Nothing is set on the command list: a new one, or one something else drew on */
@@ -51,6 +55,13 @@ void d3d12_draw_state_viewports(d3d12_draw_state_t* state, const amdgpu_viewport
 void d3d12_draw_state_blend_factor(d3d12_draw_state_t* state, const float* rgba);
 void d3d12_draw_state_stencil_ref(d3d12_draw_state_t* state, uint32_t ref);
 void d3d12_draw_state_topology(d3d12_draw_state_t* state, uint32_t topology);
+
+/* The first @count vertex buffers, and the index buffer: given to @list at once, if it has others.
+ * Return whether they were. */
+int d3d12_draw_state_vertices(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list,
+                              const D3D12_VERTEX_BUFFER_VIEW* views, uint32_t count);
+int d3d12_draw_state_indices(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list,
+                             const D3D12_INDEX_BUFFER_VIEW* view);
 
 /* Gives @list what it has not got. Returns what was given (D3D12_DRAW_STATE_*). */
 uint32_t d3d12_draw_state_commit(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list);

@@ -173,7 +173,7 @@ struct Image : public Common::LRUNode<> {
     using Barriers = Common::SmallVector<VkImageMemoryBarrier2, 32>;
     void GetBarriers(Barriers& out_barriers, VkImageLayout dst_layout, VkAccessFlags2 dst_mask,
                      VkPipelineStageFlags2 dst_stage,
-                     const SubresourceRange* subres_range = nullptr);
+                     const view_shape_range_t* subres_range = nullptr);
 
 public:
     Vulkan::Runtime* runtime;

@@ -6,6 +6,7 @@
 #include "common/slot_vector.h"
 #include "common/types.h"
 #include "video_core/texture_cache/image_shape.h"
+#include "video_core/texture_cache/view_shape.h"
 
 inline bool operator==(const image_shape_extent_t& a, const image_shape_extent_t& b) {
     return a.width == b.width && a.height == b.height && a.depth == b.depth;
@@ -16,6 +17,9 @@ inline bool operator==(const image_shape_parts_t& a, const image_shape_parts_t& 
 /// Ordered by levels, then layers
 inline bool operator<(const image_shape_parts_t& a, const image_shape_parts_t& b) {
     return a.levels != b.levels ? a.levels < b.levels : a.layers < b.layers;
+}
+inline bool operator==(const view_shape_base_t& a, const view_shape_base_t& b) {
+    return a.level == b.level && a.layer == b.layer;
 }
 
 namespace VideoCore {
@@ -57,20 +61,15 @@ struct SubresourceLayers {
     s32 num_layers = 1;
 };
 
-struct SubresourceBase {
-    u16 level = 0;
-    u16 layer = 0;
-
-    bool operator==(const SubresourceBase&) const = default;
-};
+using SubresourceBase = view_shape_base_t;
 
 using SubresourceExtent = image_shape_parts_t;
 
-struct SubresourceRange {
-    SubresourceBase base;
-    SubresourceExtent extent{1, 1};
-
-    bool operator==(const SubresourceRange&) const = default;
+/// view_shape_range_t, which is what is asked for of the ranges below, of one level and layer
+struct SubresourceRange : view_shape_range_t {
+    SubresourceRange() : view_shape_range_t{{0, 0}, {1, 1}} {}
+    SubresourceRange(SubresourceBase base, SubresourceExtent extent)
+        : view_shape_range_t{base, extent} {}
 };
 
 struct ImageCopy {

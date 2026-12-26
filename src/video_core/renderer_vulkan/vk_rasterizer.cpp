@@ -1761,7 +1761,7 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
     clear.color.float32[1] = values[1];
     clear.color.float32[2] = values[2];
     clear.color.float32[3] = values[3];
-    const VideoCore::SubresourceRange range = {
+    const view_shape_range_t range = {
         .base =
             {
                 .level = 0,
@@ -2169,7 +2169,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                           "the depth buffer of its stencil<<24|flags<<32",
                           desc.info->guest_address,
                           u64(desc.info->pixel_format) | u64(desc.info->num_samples) << 16 |
-                              u64(desc.view_info.type) << 20 | u64(image_desc.is_written) << 24 |
+                              u64(desc.view_info.view_type) << 20 |
+                              u64(image_desc.is_written) << 24 |
                               u64(desc.info->resources.levels) << 28 |
                               u64(desc.info->size.width) << 32 | u64(desc.info->size.height) << 48,
                           image->info.guest_address,
