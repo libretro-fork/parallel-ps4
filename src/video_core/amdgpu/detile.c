@@ -319,6 +319,19 @@ static void detile_pieces(const detile_t* t, const detile_level_t* level,
     }
 }
 
+uint64_t detile_texel(const detile_t* t, const detile_level_t* level, uint32_t slice, uint32_t x,
+                      uint32_t y) {
+    uint64_t pieces[DETILE_PIECES];
+    uint16_t order[64];
+    detile_shape_t shape;
+    uint32_t in_tile;
+    detile_shape_of(t, level, &shape);
+    detile_order(t, shape.thickness, slice, order);
+    detile_pieces(t, level, &shape, slice, x / DETILE_SIDE, y / DETILE_SIDE, pieces);
+    in_tile = order[y % DETILE_SIDE * DETILE_SIDE + x % DETILE_SIDE];
+    return pieces[in_tile >> shape.shift] + (in_tile & ((1u << shape.shift) - 1u));
+}
+
 uint32_t detile_table_order(const detile_t* t, const detile_level_t* level, uint32_t slice,
                             uint16_t order[64], uint32_t* shift) {
     detile_shape_t shape;

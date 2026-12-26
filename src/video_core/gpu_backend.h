@@ -368,6 +368,11 @@ typedef struct gpu_d3d12_host {
     /* The result of an occlusion query was written into the game's memory: a thread of the
      * game's may wait for that. From a thread of the renderer's own. NULL: nobody is told. */
     void (*query_answered)(void);
+    /* Writes what the GPU drew into the game's memory, for the game to read with the CPU, whatever
+     * watches the pages (d3d12_results.h); and whether all that is in rows there, or no wider
+     * than a tile, is to be there each time (Readback Linear Images). NULL: none is. */
+    void (*write_result)(uint64_t address, const void* from, uint64_t size);
+    int (*results_are_all)(void);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,

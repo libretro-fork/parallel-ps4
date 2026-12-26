@@ -1382,7 +1382,7 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 64u
+#define TEXTURE_PAGES 80u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -2908,6 +2908,135 @@ static void bring_back(const d3d12_shader_t* adding) {
     expect_memory(data_store, in, "the data store read back");
 }
 
+/* --- Results the game reads with the CPU --- */
+
+/* The target's quarters in memory, each texel where @places has it. @row: texels between rows */
+static void expect_result(const uint8_t* memory, const uint32_t* places, uint32_t size,
+                          uint32_t row, const float* reds, const char* what) {
+    uint32_t wrong = 0;
+    uint32_t i;
+    for (i = 0; i < size * size; i++) {
+        const uint32_t at = places ? places[i] : i / size * row + i % size;
+        float texel[4];
+        memcpy(texel, memory + (size_t)at * 16u, sizeof(texel));
+        if (texel[0] != reds[i % size * 4u / size]) {
+            if (wrong++ == 0) {
+                printf("d3d12_draws_test: %s: texel %u is %g\n", what, i, texel[0]);
+            }
+        }
+    }
+    check(wrong == 0, what);
+}
+
+static void draw_result(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                        const uint8_t* memory, uint32_t size, const float* reds, const char* what) {
+    d3d12_draw_t draw;
+    unsigned quarter;
+    for (quarter = 0; quarter < 4; quarter++) {
+        put_quarter(7200u + quarter * 100u, quarter, reds[quarter]);
+        describe(&draw, vertex[0], pixel, (uint64_t)(size_t)memory);
+        draw.vertex_offset = 7200u + quarter * 100u;
+        draw.targets[0].memory_slot = 1;
+        draw.targets[0].width = draw.targets[0].height = size;
+        draw.viewports[0].y = draw.viewports[0].width = (float)size;
+        draw.viewports[0].height = -(float)size;
+        draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = size;
+        draw_it(&draw, what);
+    }
+}
+
+static void bring_results(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel) {
+    static const float first[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+    static const float second[4] = {0.625f, 0.75f, 0.875f, 1.0f};
+    static const float third[4] = {2.0f, 3.0f, 4.0f, 5.0f};
+    static const float game[4] = {9.0f, 9.0f, 9.0f, 9.0f};
+    uint8_t* const memory = texture_memory + 66u * PAGE;
+    uint8_t* const rows = texture_memory + 70u * PAGE;
+    static uint32_t numbers[64 * 4];
+    static uint32_t places[64 * 4];
+    d3d12_texture_desc_t* desc;
+    detile_level_t level;
+    detile_t tiling;
+    uint64_t mark;
+    uint32_t uploads;
+    uint32_t i;
+    texture_is_there = 1;
+    memset(memory, 0x11, 8u * PAGE);
+    check(d3d12_draws_results(&draws, landed_write, 0), "results are brought back");
+    desc = texture_plain(7, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, 8, 8);
+    desc->is_tiled = 1;
+    desc->tiling[0] = desc->tiling[1] = desc->tiling[2] = 1;
+    memset(&level, 0, sizeof(level));
+    level.pitch = level.height = 8;
+    for (i = 0; i < 64 * 4; i++) {
+        numbers[i] = i / 4u;
+    }
+    check(detile_init(&tiling, 128, 0, desc->tiling, 0), "a result's tiling");
+    detile_slice(&tiling, &level, 0, numbers, sizeof(numbers), 8, 8, places, 128);
+    for (i = 0; i < 64; i++) {
+        places[i] = places[i * 4u];
+    }
+    draw_result(vertex, pixel, memory, 8, first, "a result");
+    check(memory[0] == 0x11, "not there before the game is told");
+    d3d12_draws_bring_results(&draws);
+    expect_result(memory, places, 8, 8, first, "a result in tiles");
+    check(memory[64 * 16] == 0x11 && texture_watched[66], "nothing beside it");
+    /* It is not taken for a write of the game's, with one beside it in the page either */
+    uploads = draws.textures.uploads;
+    texture_write(memory + 2048, game, sizeof(game));
+    d3d12_draws_frame(&draws);
+    draw_result(vertex, pixel, memory, 8, second, "a result every frame");
+    check(draws.textures.uploads == uploads, "the target is not read of memory again");
+    mark = d3d12_draws_submit(&draws);
+    d3d12_draws_bring_results(&draws);
+    expect_result(memory, places, 8, 8, first, "one drawn every frame is not brought back");
+    check(draws.device.fence_submitted == mark, "and nothing is given to the GPU for it");
+    for (i = 0; i < 62; i++) {
+        d3d12_draws_frame(&draws);
+    }
+    draw_result(vertex, pixel, memory, 8, third, "a result now and then");
+    d3d12_draws_bring_results(&draws);
+    expect_result(memory, places, 8, 8, third, "one drawn now and then is");
+    /* What the game writes over it after it was drawn is newer */
+    for (i = 0; i < 62; i++) {
+        d3d12_draws_frame(&draws);
+    }
+    draw_result(vertex, pixel, memory, 8, first, "a result the game writes over");
+    for (i = 0; i < 64; i++) {
+        texture_write(memory + (size_t)i * 16u, game, sizeof(game));
+    }
+    d3d12_draws_bring_results(&draws);
+    expect_result(memory, places, 8, 8, game, "the game's own write stays");
+    /* More than a few texels, in rows: only when all are asked for, and then each time */
+    desc = texture_plain(7, rows, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, TARGET_SIZE, TARGET_SIZE);
+    desc->levels[0].pitch = 24;
+    desc->levels[0].offset = 256;
+    desc->bytes = 256u + 24u * TARGET_SIZE * 16u;
+    draw_result(vertex, pixel, rows, TARGET_SIZE, first, "a picture in rows");
+    d3d12_draws_bring_results(&draws);
+    check(rows[256] == 0x11, "a larger picture is left where it was drawn");
+    d3d12_results_destroy(&draws.brought);
+    check(d3d12_draws_results(&draws, landed_write, 1), "all are brought back");
+    draw_result(vertex, pixel, rows, TARGET_SIZE, second, "a picture in rows, wanted");
+    d3d12_draws_bring_results(&draws);
+    expect_result(rows + 256, NULL, TARGET_SIZE, 24, second, "a picture in rows");
+    check(rows[255] == 0x11 && rows[256 + 16 * 16] == 0x11 && rows[256 + 24 * 16 - 1] == 0x11,
+          "and nothing between its rows");
+    draw_result(vertex, pixel, rows, TARGET_SIZE, third, "a picture in rows, again");
+    d3d12_draws_bring_results(&draws);
+    expect_result(rows + 256, NULL, TARGET_SIZE, 24, third, "each time");
+    /* No room beside another: that one goes first */
+    texture_plain(7, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, 8, 8)->is_tiled = 0;
+    draws.brought.bytes = 256u * TARGET_SIZE;
+    draw_result(vertex, pixel, rows, TARGET_SIZE, first, "one of two");
+    draw_result(vertex, pixel, memory, 8, second, "two of two");
+    d3d12_draws_bring_results(&draws);
+    expect_result(rows + 256, NULL, TARGET_SIZE, 24, first, "the first of two");
+    expect_result(memory, places, 8, 8, second, "the second of two");
+    d3d12_results_destroy(&draws.brought);
+    texture_descs[7].bytes = 0;
+}
+
 /* --- Indirect draws --- */
 
 #define ARGUMENTS_PAGE (WORDS_PAGE + 20u)
@@ -4077,6 +4206,7 @@ int main(void) {
         draw_layered(vertex, pixel, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
+        bring_results(vertex, pixel);
         draw_standing_still(vertex, pixel, readback);
         draw_smaller(vertex, pixel, readback);
         draw_motion(vertex, pixel, readback);

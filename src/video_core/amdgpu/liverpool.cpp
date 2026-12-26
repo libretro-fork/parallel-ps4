@@ -2248,6 +2248,10 @@ static const d3d12_landing_host_t* D3D12Readbacks(void) {
     }
 }
 
+static int D3D12ResultsAreAll(void) {
+    return emu_settings_get_readback_linear_images_enabled();
+}
+
 static void D3D12RunWithDraws(void (*fn)(void* ctx), void* ctx) {
     AmdGpu::Liverpool* const gpu = d3d12_front.gpu;
     if (sthread_get_current_thread_id() == gpu->GetGpuCommandProcessorThread()) {
@@ -2871,6 +2875,7 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
     D3D12RenderWidth,      D3D12UpscalerPicture,  D3D12UpscalerReady,       D3D12FramesRestart,
     D3D12RetryGameSize,    D3D12PositionsFor,     D3D12QueryAnswered,
+    D3D12LandMemory,       D3D12ResultsAreAll,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

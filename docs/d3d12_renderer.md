@@ -731,7 +731,18 @@ the held/busy protocol do not change.
    with every batch that writes them, and land when the GPU is done, so the game mostly finds
    them there; if it comes too soon it waits for that batch, not for all that is recorded. The
    global data store is read back when the emulated GPU reads it, whatever the option says.
-   Images and targets are not brought back.
+   Images are not brought back so.
+
+   **In the tree, results the game reads** (`d3d12_results.c`, C89), by the Vulkan renderer's
+   rules. A target of 64 texels at most that was not drawn into for 60 frames is a result the
+   game computes and reads with the CPU (Unreal Engine's sky light is one), and is brought back
+   whatever the options say. With Readback Linear Images so is all that is in rows in memory or
+   at most 8 wide, each time it is drawn into or written by a shader. It is copied out when the
+   game is about to be told that the GPU is done, the drawing thread waits for that, and each
+   texel goes where memory has it, in rows or in tiles, past the pages' watch: it is not taken
+   for a write of the game's. What the game wrote there after the draw stays. Not brought back:
+   what is drawn smaller, depth, samples, layers, blocks, and textures with levels or layers
+   that shaders write.
 
    **In the tree, the warm-up** (`d3d12_kept.c`, C89). The pipelines of the runs before are made
    as the game starts, from what the driver had made of them, so that a draw finds its pipeline

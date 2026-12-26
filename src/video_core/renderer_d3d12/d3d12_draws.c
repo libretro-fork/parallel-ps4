@@ -424,6 +424,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_draws_submit(draws);
     d3d12_device_wait(&draws->device, draws->device.fence_submitted);
     d3d12_counting_destroy(&draws->counting);
+    d3d12_results_destroy(&draws->brought);
     d3d12_pipeline_maker_stop(&draws->maker);
     d3d12_pipeline_cache_destroy(&draws->pipelines);
     d3d12_pipeline_destroy(&draws->show_pipeline);
@@ -1976,6 +1977,29 @@ static uint32_t d3d12_draws_picture(d3d12_draws_t* draws, const d3d12_draw_image
                               is_refreshed);
 }
 
+/* A few texels the game draws now and then are a result it reads with the CPU: Unreal Engine's sky
+ * light is nine, computed when a level starts and read from the target's memory, and all that
+ * moves is lit by them. One drawn into every frame or every few is not: that is the option's
+ * (results_are_all), as is what shaders write (@is_written). The same rule as the Vulkan
+ * renderer's (texture_cache.cpp: FindRenderTarget). */
+#define D3D12_DRAWS_RESULT_TEXELS 64u
+#define D3D12_DRAWS_RESULT_FRAMES 60u
+static void d3d12_draws_note_result(d3d12_draws_t* draws, d3d12_drawn_target_t* target,
+                                    int is_written) {
+    const uint32_t frame = draws->frame + 1u; /* (they count from 1) */
+    const d3d12_texture_desc_t* const desc = &target->memory.desc;
+    const int is_rare = !is_written &&
+                        (uint64_t)target->width * target->height <= D3D12_DRAWS_RESULT_TEXELS &&
+                        target_frames_rare(&target->frames, frame, D3D12_DRAWS_RESULT_FRAMES);
+    target_frames_draw(&target->frames, frame);
+    if ((is_rare || (draws->results_are_all && (!desc->is_tiled || target->width <= 8u))) &&
+        target->is_result == D3D12_DRAWS_RESULT_NONE && desc->bytes != 0 &&
+        !d3d12_draws_is_smaller(target) && d3d12_results_fits(&draws->brought, desc)) {
+        target->is_result = D3D12_DRAWS_RESULT_WANTED;
+        draws->results_wanted++;
+    }
+}
+
 /* A view of an image for a shader to write. One of a single picture is a target, as what is
  * drawn into is; one with levels, layers or depth is a texture. Returns 0 for none, or with
  * *@needs_submit. */
@@ -2015,6 +2039,9 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
         target->written_draw = draws->draw_count;
         if (target->image.desc.format == image->format) {
             target->number_format = image->number_format;
+        }
+        if (draws->brought.resource) {
+            d3d12_draws_note_result(draws, target, 1);
         }
         if (d3d12_draws_is_smaller(target)) {
             draws->smaller_images |= 1u << resource->lower;
@@ -3009,6 +3036,9 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
                    sizeof(target->clear_colour));
         }
         target->written_draw = draws->draw_count;
+        if (!is_depth && draws->brought.resource) {
+            d3d12_draws_note_result(draws, target, 0);
+        }
         d3d12_image_transition(&target->image, draws->list,
                                is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE
                                         : D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -4511,6 +4541,82 @@ int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t 
 }
 
 /* --- Brought back --- */
+
+/* --- What the game reads of what was drawn --- */
+
+/* Room for the small ones, and for all */
+#define D3D12_DRAWS_RESULTS_BYTES ((uint64_t)1024 * 1024)
+#define D3D12_DRAWS_RESULTS_BYTES_ALL ((uint64_t)32 * 1024 * 1024)
+
+int d3d12_draws_results(d3d12_draws_t* draws,
+                        void (*write)(uint64_t address, const void* from, uint64_t size),
+                        int are_all) {
+    draws->results_are_all = are_all;
+    return d3d12_results_create(&draws->brought, &draws->device,
+                                are_all ? D3D12_DRAWS_RESULTS_BYTES_ALL : D3D12_DRAWS_RESULTS_BYTES,
+                                write);
+}
+
+/* The batch is given to the GPU and waited for, and what it copied out written */
+static void d3d12_draws_write_results(d3d12_draws_t* draws) {
+    uint32_t i;
+    d3d12_device_wait(&draws->device, d3d12_draws_submit(draws));
+    d3d12_results_write(&draws->brought);
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        if (target->is_result != D3D12_DRAWS_RESULT_TAKEN) {
+            continue;
+        }
+        target->is_result = D3D12_DRAWS_RESULT_NONE;
+        /* Memory has what the target has: it is not the game that wrote it */
+        target->memory.is_dirty = 1;
+        d3d12_draws_target_settle(draws, target);
+        if (draws->buffers.count != 0) {
+            /* A shader that reads that memory as a buffer finds it too */
+            d3d12_buffers_written(&draws->buffers, target->memory.desc.address,
+                                  target->memory.desc.bytes);
+        }
+    }
+}
+
+void d3d12_draws_bring_results(d3d12_draws_t* draws) {
+    uint32_t i;
+    if (draws->results_wanted == 0) {
+        return;
+    }
+    draws->results_wanted = 0;
+    d3d12_textures_update(&draws->textures); /* what the game has written by now */
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        int again;
+        if (target->is_result != D3D12_DRAWS_RESULT_WANTED) {
+            continue;
+        }
+        target->is_result = D3D12_DRAWS_RESULT_NONE;
+        d3d12_textures_look(&draws->textures, &target->memory);
+        if (target->memory.is_dirty || target->memory_buffer || d3d12_draws_is_smaller(target)) {
+            continue; /* something newer was written there, or it is not what the game asked for */
+        }
+        for (again = 0; again < 2; again++) {
+            if (!d3d12_draws_begin(draws)) {
+                break;
+            }
+            if (target->cleared) {
+                d3d12_draws_clear_pending(draws, target);
+            }
+            if (d3d12_results_take(&draws->brought, &draws->device, draws->list, &target->image,
+                                   &target->memory.desc)) {
+                target->last_mark = 0;
+                target->is_result = D3D12_DRAWS_RESULT_TAKEN;
+                break;
+            }
+            d3d12_draws_write_results(draws); /* room for it */
+        }
+    }
+    if (draws->brought.count != 0) {
+        d3d12_draws_write_results(draws);
+    }
+}
 
 int d3d12_draws_readbacks(d3d12_draws_t* draws, const d3d12_landing_host_t* host) {
     d3d12_landing_destroy(&draws->landing);

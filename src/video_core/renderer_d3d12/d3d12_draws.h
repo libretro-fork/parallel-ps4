@@ -22,6 +22,7 @@
 #ifndef SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
 #define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
 
+#include "common/target_frames.h"
 #include "video_core/amdgpu/viewports.h"
 #include "video_core/renderer_d3d12/d3d12_buffers.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
@@ -37,6 +38,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
 #include "video_core/renderer_d3d12/d3d12_planes.h"
 #include "video_core/renderer_d3d12/d3d12_remake.h"
+#include "video_core/renderer_d3d12/d3d12_results.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
 #include "video_core/renderer_d3d12/d3d12_still.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
@@ -221,6 +223,10 @@ typedef struct d3d12_dispatch {
 
 #define D3D12_DRAWS_TARGETS 256u
 
+#define D3D12_DRAWS_RESULT_NONE 0u
+#define D3D12_DRAWS_RESULT_WANTED 1u /* with this batch */
+#define D3D12_DRAWS_RESULT_TAKEN 2u  /* copied out, not written yet */
+
 typedef struct d3d12_drawn_target {
     uint64_t address;
     d3d12_image_t image;
@@ -260,6 +266,8 @@ typedef struct d3d12_drawn_target {
     uint8_t memory_asked;  /* of the host: D3D12_DRAWS_ASKED_* */
     uint8_t memory_buffer; /* a shader wrote it as a buffer since */
     uint8_t is_new;        /* it holds nothing yet, not even nought */
+    uint8_t is_result;     /* D3D12_DRAWS_RESULT_: the game is to find it in its memory */
+    target_frames_t frames; /* of the game's, that it was drawn into */
 } d3d12_drawn_target_t;
 
 typedef struct d3d12_draws {
@@ -288,6 +296,9 @@ typedef struct d3d12_draws {
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
     d3d12_layers_table_t layers;
     d3d12_planes_t planes;
+    d3d12_results_t brought;
+    uint32_t results_wanted;   /* targets that are to be brought back with this batch */
+    int results_are_all;       /* what memory has in rows or is no wider than a tile, each time */
     d3d12_counting_t counting; /* the game's occlusion queries */
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
     uint32_t targets_layered; /* targets there are of more than one layer */
@@ -422,6 +433,16 @@ int d3d12_draws_gds(d3d12_draws_t* draws, const void* memory, uint32_t bytes);
 
 /* What shaders write is brought back to the game's memory from here on, for the game to find
  * there; @host is kept. Before the first draw. Returns 0 if out of memory: it is not then. */
+/* What was drawn is brought back to the game's memory through @write where the game reads it with
+ * the CPU: a few texels it draws now and then, a result it computes; and with @are_all, all that
+ * is in rows there or no wider than a tile. Returns 0 if the device gives no room for it. */
+int d3d12_draws_results(d3d12_draws_t* draws,
+                        void (*write)(uint64_t address, const void* from, uint64_t size),
+                        int are_all);
+/* Such as were drawn since are there when this returns: before the game is told that the GPU is
+ * done. Gives the batch to the GPU and waits for it, if there are any. */
+void d3d12_draws_bring_results(d3d12_draws_t* draws);
+
 int d3d12_draws_readbacks(d3d12_draws_t* draws, const d3d12_landing_host_t* host);
 /* The game touches its memory at @address, where d3d12_landing_is_wanted (any thread's to ask):
  * what the GPU has written there is there when this returns. Waits for the GPU if it is not

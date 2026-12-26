@@ -256,7 +256,7 @@ CORE_SOURCES_C += $(addprefix src/shader_recompiler/backend/spirv/,spirv_attribu
 # The Direct3D 12 renderer: Windows' (the test suite runs these files elsewhere, on vkd3d)
 ifeq ($(OS_WIN),1)
 CORE_SOURCES_C += $(addprefix src/video_core/renderer_d3d12/,d3d12_commands.c d3d12_descriptors.c \
-	d3d12_device.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_guids.c d3d12_image.c d3d12_ring.c \
+	d3d12_device.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_results.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_guids.c d3d12_image.c d3d12_ring.c \
 	d3d12_stream_buffer.c \
 	d3d12_output_images.c d3d12_lent_images.c d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
 	d3d12_presenter.c \

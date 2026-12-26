@@ -227,7 +227,35 @@ static void host_watch(uint64_t address, uint64_t size, int on) {
     unwatched = on ? 0 : address + size;
 }
 
-static const d3d12_textures_host_t textures_host = {host_describe_texture, host_lend, host_watch};
+/* A few texels that are drawn once, for the game to read: in rows of 16 */
+static uint8_t result_memory[8 * 16 * 4];
+static int is_result;
+
+static int host_describe_target(uint32_t slot, d3d12_texture_desc_t* desc) {
+    if (!is_result || slot != 1) {
+        return 0;
+    }
+    memset(desc, 0, sizeof(*desc));
+    desc->address = (uint64_t)(uintptr_t)result_memory;
+    desc->bytes = sizeof(result_memory);
+    desc->texel_bits = 32;
+    desc->image.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    desc->image.dimensions = 2;
+    desc->image.sample_count = 1;
+    desc->image.mip_count = 1;
+    desc->image.depth_or_layers = 1;
+    desc->image.width = desc->image.height = 8;
+    desc->levels[0].pitch = 16;
+    desc->levels[0].height = 8;
+    return 1;
+}
+
+static void host_write_result(uint64_t address, const void* from, uint64_t size) {
+    memcpy((void*)(uintptr_t)address, from, (size_t)size);
+}
+
+static const d3d12_textures_host_t textures_host = {host_describe_texture, host_lend, host_watch,
+                                                    NULL, host_describe_target};
 
 static void host_memory_changes(gpu_rasterizer_t* r, uint64_t address, uint64_t size, int what) {
     check(r != NULL, "whose memory it is");
@@ -534,6 +562,16 @@ static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t 
     draw->instance_count = 1;
     if (is_moving) {
         describe_moving(draw);
+    }
+    if (is_result) {
+        draw->targets[0].address = (uint64_t)(uintptr_t)result_memory;
+        draw->targets[0].meta_address = 0;
+        draw->targets[0].memory_slot = 1;
+        draw->targets[0].width = draw->targets[0].height = 8;
+        draw->viewports[0].y = draw->viewports[0].width = 8.0f;
+        draw->viewports[0].height = -8.0f;
+        draw->viewports[0].scissor_width = 4;
+        draw->viewports[0].scissor_height = 8;
     }
     return D3D12_DRAWN;
 }
@@ -941,6 +979,30 @@ static void run_queries(gpu_rasterizer_t* rasterizer) {
           "each result is told of once");
 }
 
+/* --- What the game reads of what was drawn --- */
+
+static void run_result(gpu_rasterizer_t* rasterizer) {
+    /* As the target has it: the frontend is shown blue first */
+    static const uint8_t drawn[3] = {255, 188, 0};
+    unsigned wrong = 0;
+    unsigned i;
+    unsigned c;
+    memset(result_memory, 0x11, sizeof(result_memory));
+    is_result = 1;
+    gpu_rasterizer_draw(rasterizer, 0, 0);
+    is_result = 0;
+    gpu_rasterizer_on_fence(rasterizer);
+    for (i = 0; i < 8 * 16; i++) {
+        for (c = 0; c < 3; c++) {
+            const int texel = result_memory[i * 4u + c];
+            const int want = i % 16 < 4 ? drawn[c] : i % 16 < 8 ? 0 : 0x11;
+            /* The sRGB curve may round either way */
+            wrong += texel - want > 1 || want - texel > 1;
+        }
+    }
+    check(wrong == 0, "a few texels drawn once are in the game's memory at the next fence");
+}
+
 static void run_drawing(void) {
     static const uint32_t sizes[6][3] = {{50, 20, 0},  {200, 80, 0}, {100, 100, 0},
                                          {240, 80, 0}, {50, 20, 50}, {200, 80, 75}};
@@ -967,6 +1029,7 @@ static void run_drawing(void) {
     drawing.memory_touches_mapped = host_memory_touches_mapped;
     drawing.render_width = host_render_width;
     drawing.query_answered = host_query_answered;
+    drawing.write_result = host_write_result;
     retro_eventcount_init(&queries_answered);
     game_size_new = 0;
     presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
@@ -1024,6 +1087,7 @@ static void run_drawing(void) {
                           gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
     check(shown_halves(drawn, cleared), "cleared and drawn again");
     run_queries(rasterizer);
+    run_result(rasterizer);
     /* The frontend's image is of another size, as the Resolution option has it, and the frame
      * drawn at that size or another */
     for (i = 0; i < 6; i++) {

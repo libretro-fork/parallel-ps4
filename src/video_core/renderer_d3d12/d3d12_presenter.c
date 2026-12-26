@@ -424,12 +424,20 @@ static void gpu_d3d12_rasterizer_finish(gpu_rasterizer_t* r) {
     d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
 }
 
+/* The game is about to be told that the GPU is done: what it drew for the game to read is there */
+static void d3d12_presenter_done(d3d12_presenter_t* presenter) {
+    if (presenter->draws) {
+        d3d12_draws_bring_results(presenter->draws);
+    }
+    d3d12_presenter_submit(presenter);
+}
+
 static void gpu_d3d12_rasterizer_on_submit(gpu_rasterizer_t* r) {
-    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
+    d3d12_presenter_done(d3d12_presenter_of_rasterizer(r));
 }
 
 static void gpu_d3d12_rasterizer_on_fence(gpu_rasterizer_t* r) {
-    d3d12_presenter_submit(d3d12_presenter_of_rasterizer(r));
+    d3d12_presenter_done(d3d12_presenter_of_rasterizer(r));
 }
 
 static void gpu_d3d12_rasterizer_before_memory_read(gpu_rasterizer_t* r) {
@@ -1236,6 +1244,11 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
             d3d12_draws_gds(presenter->draws, presenter->gds, D3D12_PRESENTER_GDS_BYTES);
             if (host->textures && host->readbacks && host->readbacks()) {
                 d3d12_draws_readbacks(presenter->draws, host->readbacks());
+            }
+            if (host->textures && host->write_result) {
+                /* Without room for them the game reads what its memory had */
+                d3d12_draws_results(presenter->draws, host->write_result,
+                                    host->results_are_all && host->results_are_all());
             }
             if (host->keeps_pipelines && host->keeps_pipelines()) {
                 d3d12_kept_counts_t counts;

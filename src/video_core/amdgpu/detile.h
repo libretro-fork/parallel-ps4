@@ -57,6 +57,10 @@ int detile_init(detile_t* t, uint32_t bits, int is_macro, const uint32_t params[
 void detile_slice(const detile_t* t, const detile_level_t* level, uint32_t slice, const void* tiled,
                   uint64_t size, uint32_t width, uint32_t height, void* rows, size_t row_pitch);
 
+/* How many bytes from the image's start texel @x, @y of the slice is: for writing a few back */
+uint64_t detile_texel(const detile_t* t, const detile_level_t* level, uint32_t slice, uint32_t x,
+                      uint32_t y);
+
 /* The same for a shader, which reads the texels by a table of where the tiles are: tile @i of
  * the slice, row after row of them, is in @count pieces of 1 << *@shift bytes, piece @p of it
  * at pieces[i * count + p]; and texel x, y of a tile is order[y * 8 + x] bytes into the tile.

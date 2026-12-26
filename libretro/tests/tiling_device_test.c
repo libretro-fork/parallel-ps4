@@ -573,7 +573,8 @@ static int same_as_shader(int is_macro) {
                 const uint32_t from = pieces[(y / 8 * across + x / 8) * count + (in >> shift)] +
                                       (in & ((1u << shift) - 1));
                 ok = memcmp((const unsigned char*)tiled + from,
-                            want + ((size_t)y * pitch + x) * texel_bytes, texel_bytes) == 0;
+                            want + ((size_t)y * pitch + x) * texel_bytes, texel_bytes) == 0 &&
+                     detile_texel(&detile, &level, slice, x, y) == from;
             }
         }
     }
