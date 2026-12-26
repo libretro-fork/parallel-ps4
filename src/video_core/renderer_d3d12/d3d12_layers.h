@@ -32,6 +32,7 @@ typedef struct d3d12_layers {
     uint32_t drawn_parts; /* of them that are a target */
     int has_twins;        /* a part is more than one, and the last drawn into can change */
     uint16_t targets[D3D12_LAYERS_PARTS]; /* by level + layer * levels */
+    uint8_t target_layers[D3D12_LAYERS_PARTS]; /* and which layer of the target it is */
     uint32_t copied[D3D12_LAYERS_PARTS];  /* the draw whose picture was copied; 0: none */
 } d3d12_layers_t;
 

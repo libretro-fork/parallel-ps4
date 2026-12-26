@@ -110,6 +110,11 @@ typedef struct d3d12_draw_target {
     uint64_t stencil_address; /* where a depth target has its stencil; 0 for none */
     uint32_t width;
     uint32_t height;
+    /* How many layers can be drawn into from @address on, each @layer_bytes further than the one
+     * before (by its address, of which a depth layer's number is a part). They are one target if
+     * the shader says which layer it draws into, and else it is the first alone. 0 is 1. */
+    uint32_t layers;
+    uint32_t layer_bytes;
     float clear_colour[4];
     /* What the host knows a colour target by, to say how the game's memory has it
      * (describe_target); 0: it does not. Or an image's descriptor, filled in here. */
@@ -222,6 +227,8 @@ typedef struct d3d12_drawn_target {
     /* Memory was newer than one that is smaller: it is as large as the game has it, to hold what
      * is there, until this frame; 0: never so */
     uint32_t full_until;
+    uint32_t layers; /* it has, @layer_bytes apart: 1, or more for one drawn into all at once */
+    uint32_t layer_bytes;
     uint32_t view; /* its descriptor in the pool of its kind */
     uint32_t used_frame;
     uint32_t drawn_frame;
@@ -277,6 +284,7 @@ typedef struct d3d12_draws {
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
     d3d12_layers_table_t layers;
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
+    uint32_t targets_layered; /* targets there are of more than one layer */
     uint32_t targets_version; /* another when a target comes, goes or is of another size */
     d3d12_remake_t remake; /* draws the GPU alone knows, of what Direct3D 12 does not draw */
     d3d12_landing_t landing;

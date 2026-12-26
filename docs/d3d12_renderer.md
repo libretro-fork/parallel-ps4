@@ -830,8 +830,14 @@ the held/busy protocol do not change.
    were). Where only one part is looked at, that target itself is sampled and nothing is copied.
    Which level a shader wrote is remembered, so that a first level that was drawn and the others
    made of it by dispatches are both there. Levels nothing was made of are left out of the view.
-   Not done: a draw into several layers at once (only the first is drawn into); parts with more
-   samples than one, of another texel layout, with a stencil, or drawn smaller for an upscaler
+   Where the last shader before the rasterizer says which layer it draws into, all the layers the
+   view has are one target, an array of the same number for each target of the draw; else the
+   first is drawn into alone, as on the console. The same memory drawn into both ways is two
+   targets: what is newer in the other is copied across, by layer, before one is drawn into, and
+   a texture that begins at any of the layers finds it. An array starts as nought, not as what
+   memory has.
+   Not done: the console's own passes over more than the first layer; parts with more samples than
+   one, of another texel layout, with a stencil, or drawn smaller for an upscaler
    (then the first level of the first layer is what is seen, as before); and a part past the first
    layer that the game writes again after it was drawn.
 

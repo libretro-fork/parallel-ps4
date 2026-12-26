@@ -262,8 +262,8 @@ void d3d12_image_view_sampled(const d3d12_image_t* image, d3d12_device_t* device
     default:
         if (d3d12_image_multisampled(image)) {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
-        } else if (view->first_layer != 0 || image->desc.depth_or_layers > 1) {
-            /* One layer of several: an array of one */
+        } else if (view->first_layer != 0) {
+            /* A layer past the first: an array of one */
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             desc.Texture2DArray.MostDetailedMip = view->first_mip;
             desc.Texture2DArray.MipLevels = view->mip_count;

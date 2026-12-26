@@ -105,7 +105,8 @@ static void set(unsigned attribute, dxil_ir_value_t value, unsigned component) {
 
 /* The position: attribute 0's two floats, x moved by attribute 2's first, the depth the
  * second word of the shader's buffer 0. The colour, attribute 1's four floats, handed on;
- * with @numbered 1, its red is the vertex's number, with 2, where an indirect draw starts.
+ * with @numbered 1, its red is the vertex's number, with 2, where an indirect draw starts. With 3
+ * its alpha is the layer it is drawn into.
  * @changes: what is done to the position (DXIL_IR_POSITION_*). */
 static void build_vertex_program(int numbered, uint32_t changes) {
     dxil_ir_value_t x;
@@ -134,7 +135,10 @@ static void build_vertex_program(int numbered, uint32_t changes) {
             part = INST(add(DXIL_IR_OP_ReadConstBuffer, DXIL_IR_TYPE_U32, 2, U32(2), U32(0)));
             part = INST(add(DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, 2, part, instance));
             part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
-        } else if (numbered && i == 0) {
+        } else if (numbered == 3 && i == 3) {
+            set(DXIL_IR_ATTRIBUTE_RENDER_TARGET_INDEX,
+                INST(add(DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, 1, part)), 0);
+        } else if (numbered == 1 && i == 0) {
             part = INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
                             ATTRIBUTE(DXIL_IR_ATTRIBUTE_VERTEX_ID), U32(0)));
             part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
@@ -2347,6 +2351,7 @@ static void draw_tiled(void) {
 #define LAYERED_SIDE 16u
 
 static const d3d12_shader_t* layered_shader;
+static const d3d12_shader_t* layering_shader; /* a vertex shader that says which layer */
 static uint64_t layered_to;
 
 /* The layers and levels @at says, a quarter each, sampled from @image: @reds are there */
@@ -2414,6 +2419,124 @@ static void draw_part(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     draw.vertex_offset = 6540;
     draw.targets[0].width = draw.targets[0].height = side;
     draw_it(&draw, what);
+}
+
+/* Layers @first to @last of the target at @address, @layer_bytes apart, in one draw: all of each of
+ * its red. With @is_depth, of the depth there, half way, all cleared to one before. */
+static void draw_at_once(const d3d12_shader_t* pixel, uint64_t address, uint32_t layer_bytes,
+                         uint32_t first, uint32_t last, const float* reds, int is_depth,
+                         const char* what) {
+    static uint16_t indices[20];
+    d3d12_draw_t draw;
+    uint32_t layer;
+    uint32_t i;
+    for (layer = 0; layer < 4; layer++) {
+        for (i = 0; i < 4; i++) {
+            test_vertex_t* const at = &vertex_memory[6560 + layer * 4u + i];
+            at->position[0] = (i >> 1) ? 1.0f : -1.0f;
+            at->position[1] = (i & 1) ? 1.0f : -1.0f;
+            at->colour[0] = reds[layer];
+            at->colour[1] = at->colour[2] = 0.0f;
+            at->colour[3] = (float)layer;
+            indices[layer * 5u + i] = (uint16_t)(layer * 4u + i);
+        }
+        indices[layer * 5u + 4u] = 0xffffu;
+    }
+    describe(&draw, layering_shader, pixel, is_depth ? layered_to + 0x10000u : address);
+    draw.vertex_offset = 6560;
+    draw.key.strip_cut = D3D12_PIPELINE_STRIP_CUT_16;
+    draw.indices = indices + first * 5u;
+    draw.index_size = 2;
+    draw.vertex_count = (last - first + 1u) * 5u;
+    draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+    draw.targets[0].layers = 4;
+    draw.targets[0].layer_bytes = is_depth ? 4096u : layer_bytes;
+    if (is_depth) {
+        draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+        draw.key.depth_present = 1;
+        draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4);
+        draw.depth.address = address;
+        draw.depth.width = draw.depth.height = LAYERED_SIDE;
+        draw.depth.layers = 4;
+        draw.depth.layer_bytes = 1;
+        draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+        draw.depth_clear_value = 1.0f;
+    }
+    draw_it(&draw, what);
+}
+
+static void draw_layered(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                         ID3D12Resource* readback) {
+    static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    uint8_t* const memory = texture_memory + (LAYERED_PAGE + 12u) * PAGE;
+    const uint64_t base = (uint64_t)(size_t)memory;
+    float reds[4] = {0.125f, 0.25f, 0.375f, 0.5f};
+    float same[4];
+    d3d12_texture_desc_t* desc;
+    d3d12_draw_image_t image;
+    d3d12_draw_image_t plain;
+    d3d12_draw_t draw;
+    uint32_t i;
+    memset(memory, 0, 5u * PAGE);
+    desc =
+        texture_plain(8, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, LAYERED_SIDE, LAYERED_SIDE);
+    desc->image.depth_or_layers = 4;
+    desc->levels[0].layer_bytes = 4096;
+    desc->bytes = 4u * 4096u;
+    texture_name(&image, 8);
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    image.layer_count = 4;
+    draw_at_once(pixel, base, 4096, 0, 3, reds, 0, "four layers in one draw");
+    expect_layers(vertex, &image, layers_at, reds, readback, "four layers drawn into at once");
+    /* One by itself, and then all of them again but only one drawn */
+    reds[2] = 0.75f;
+    draw_part(vertex, pixel, base + 2u * 4096u, LAYERED_SIDE, reds[2], "the third by itself");
+    expect_layers(vertex, &image, layers_at, reds, readback, "one of them drawn by itself");
+    reds[1] = 0.875f;
+    draw_at_once(pixel, base, 4096, 1, 1, reds, 0, "the second, of all");
+    expect_layers(vertex, &image, layers_at, reds, readback, "what was drawn by itself is kept");
+    /* A quarter of one by itself: the rest of it is what was drawn with the others */
+    put_quarter(6590, 0, 0.0625f);
+    describe(&draw, vertex[0], pixel, base + 4096u);
+    draw.vertex_offset = 6590;
+    draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+    draw_it(&draw, "a quarter of the second by itself");
+    expect_layers(vertex, &image, layers_at, reds, readback, "and what was drawn with the others");
+    /* A texture that begins at a layer */
+    draw_at_once(pixel, base, 4096, 3, 3, reds, 0, "the last, of all");
+    desc = texture_plain(9, memory + 3u * 4096u, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, LAYERED_SIDE,
+                         LAYERED_SIDE);
+    texture_name(&plain, 9);
+    plain.number_format = LIVERPOOL_NUMBER_FLOAT;
+    plain.is_plain = 1;
+    same[0] = same[1] = same[2] = same[3] = reds[3];
+    expect_layers(vertex, &plain, layers_at, same, readback, "a texture that begins at a layer");
+    /* A shader that does not say which layer draws into the first alone */
+    describe(&draw, vertex[0], pixel, base);
+    for (i = 0; i < 4; i++) {
+        vertex_memory[6540 + i].colour[0] = 0.6875f;
+    }
+    draw.vertex_offset = 6540;
+    draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+    draw.targets[0].layers = 4;
+    draw.targets[0].layer_bytes = 4096;
+    draw_it(&draw, "no layer said");
+    reds[0] = 0.6875f;
+    expect_layers(vertex, &image, layers_at, reds, readback, "the first alone, no layer said");
+    /* Depth */
+    desc = texture_plain(10, memory + 4u * PAGE, DXGI_FORMAT_R32_FLOAT, 32, LAYERED_SIDE,
+                         LAYERED_SIDE);
+    desc->image.depth_or_layers = 4;
+    desc->levels[0].layer_bytes = 1024;
+    desc->bytes = 4096;
+    draw_at_once(pixel, desc->address, 1, 1, 2, reds, 1, "two layers of depth");
+    layered_to += 0x10000u;
+    texture_name(&image, 10);
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    image.layer_count = 4;
+    reds[0] = reds[3] = 1.0f;
+    reds[1] = reds[2] = 0.5f;
+    expect_layers(vertex, &image, layers_at, reds, readback, "layers of depth drawn into at once");
 }
 
 static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
@@ -3800,6 +3923,8 @@ int main(void) {
     sampling = translate();
     build_layered_program();
     layered_shader = translate();
+    build_vertex_program(3, 0);
+    layering_shader = translate();
     build_adding_program();
     adding = translate();
     build_writing_program(0);
@@ -3811,7 +3936,7 @@ int main(void) {
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
               sampling && adding && writing && halving && starting && geometry && hull && domain &&
-              readback,
+              layered_shader && layering_shader && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -3839,6 +3964,7 @@ int main(void) {
         draw_over_memory(vertex, pixel, sampling, adding, readback, &device);
         draw_tiled();
         draw_layers(vertex, pixel, halving, readback);
+        draw_layered(vertex, pixel, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);

@@ -2421,6 +2421,11 @@ static bool D3D12DescribeColour(const AmdGpu::Regs& regs, u32 cb, d3d12_draw_t* 
     const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_cb_extent[cb];
     // Each slice of an array is a target of its own
     target.address = col_buf.Address() + u64(col_buf.BaseSlice()) * col_buf.GetColorSliceSize();
+    // As many as the view has, for a shader that says which it draws into
+    target.layer_bytes = col_buf.GetColorSliceSize();
+    target.layers = !col_buf.info.linear_general && col_buf.NumSlices() > col_buf.BaseSlice()
+                        ? col_buf.NumSlices() - col_buf.BaseSlice()
+                        : 1;
     target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
     target.width = hint.Valid() ? hint.width : col_buf.Pitch();
     target.height = hint.Valid() ? hint.height : col_buf.Height();
@@ -2440,7 +2445,12 @@ static void D3D12DescribeDepth(const AmdGpu::Regs& regs, bool is_written,
     const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_db_extent;
     target->address = db.DepthValid() ? depth : stencil;
     // A slice of a depth array too: its own number in the address's low bits, which are nought
-    target->address |= regs.depth_view.slice_start & 0xffu;
+    const u32 first = regs.depth_view.slice_start & 0xffu;
+    target->address |= first;
+    target->layer_bytes = 1;
+    target->layers = regs.depth_view.NumSlices() > first
+                         ? std::min<u32>(regs.depth_view.NumSlices() - first, 0x100u - first)
+                         : 1;
     target->stencil_address = db.StencilValid() ? stencil : 0;
     target->meta_address =
         db.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
