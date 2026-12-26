@@ -2037,7 +2037,7 @@ bool Rasterizer::BindTexturesFromMemo(TextureSetMemo& m, const Shader::Info& sta
         }
         image.usage.texture |= 1u;
         image_infos.emplace_back(VK_NULL_HANDLE, view,
-                                 static_cast<VkImageLayout>(image.backing->state.layout));
+                                 static_cast<VkImageLayout>(image.backing->states.whole.layout));
     }
     m.valid = still_holds;
 
@@ -2247,8 +2247,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             image.usage.storage |= is_storage;
             image.usage.texture |= !is_storage;
 
-            image_infos.emplace_back(VK_NULL_HANDLE, image_view.Handle(),
-                                     static_cast<VkImageLayout>(image.backing->state.layout));
+            image_infos.emplace_back(
+                VK_NULL_HANDLE, image_view.Handle(),
+                static_cast<VkImageLayout>(image.backing->states.whole.layout));
             views[i] = image_view.Handle();
             backings[i] = image.backing;
         }
@@ -2348,7 +2349,7 @@ bool Rasterizer::BeginRenderingFromMemo(RenderState& state) {
         const VideoCore::Image& image = texture_cache.GetImage(image_id);
         if (image.binding.is_bound || image.binding.needs_rebind ||
             static_cast<const void*>(image.backing) != target_memo.backings[i] ||
-            static_cast<u32>(image.backing->state.layout) != target_memo.layouts[i]) {
+            static_cast<u32>(image.backing->states.whole.layout) != target_memo.layouts[i]) {
             return false;
         }
         // A fast clear since: the pass begins again with it
@@ -2447,7 +2448,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             is_clear ? LiverpoolToVK::ColorBufferClearValue(col_buf) : VkClearValue{};
         Vulkan::RenderAttachment& attachment = state.color_attachments[cb];
         attachment.image_view = image_view.Handle();
-        attachment.image_layout = static_cast<VkImageLayout>(image->backing->state.layout);
+        attachment.image_layout = static_cast<VkImageLayout>(image->backing->states.whole.layout);
         memcpy(attachment.clear_value, clear_value.color.uint32, sizeof(attachment.clear_value));
         attachment.is_clear = is_clear;
 
@@ -2518,7 +2519,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 
         Vulkan::RenderAttachment& attachment = state.depth_stencil_attachment;
         attachment.image_view = image_view.Handle();
-        attachment.image_layout = static_cast<VkImageLayout>(image.backing->state.layout);
+        attachment.image_layout = static_cast<VkImageLayout>(image.backing->states.whole.layout);
         memset(attachment.clear_value, 0, sizeof(attachment.clear_value));
         attachment.is_clear = 0;
         instance.Note("depth target 2: z info|stencil info<<32, depth read at, stencil read at, "
@@ -2600,7 +2601,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             if (image_id) {
                 const VideoCore::Image& image = texture_cache.GetImage(image_id);
                 m.backings[i] = image.backing;
-                m.layouts[i] = static_cast<u32>(image.backing->state.layout);
+                m.layouts[i] = static_cast<u32>(image.backing->states.whole.layout);
             }
         }
         memcpy(&m.key, &target_key, sizeof(m.key));

@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: what an image was last used as, and the barriers to its next use, are C89 (`texture_cache/image_states.c`), as is what Vulkan is asked for to hold one (`texture_cache/image_ask.c`). A test has the barriers against a model of what each shader stage can see, over thousands of random uses:
+  - an image that was read by the pixel shader alone (by the picture shown, and by the draws that turn one format into another) and then by a compute or vertex shader was taken as ready for those too. They now wait for what was written to it. Whether a game showed it is not known;
+  - levels and layers that go from one state to another together do so in one barrier, not one each;
+  - an image that is ready as it is costs one look.
 - Vulkan: what a texture is looked at through (its view) is told apart by 20 bytes compared at once, where it was 32 compared field by field, for every texture of every draw. How views and samplers follow from the game's descriptors is C89 (`texture_cache/view_shape.c`), with a test; it was run beside the old code on three million random descriptors, with the same results. A view of an array of multisampled pictures no longer ends the run.
 - Direct3D 12:
   - the vertex buffers and the index buffer are given to the command list when they are others than the last draw's;

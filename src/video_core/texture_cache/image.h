@@ -12,7 +12,9 @@
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/image_ask.h"
 #include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/image_states.h"
 #include "video_core/texture_cache/image_view.h"
 
 namespace Vulkan {
@@ -130,14 +132,9 @@ struct Image : public Common::LRUNode<> {
     }
 
     Extent3D HostSize() const {
-        if (!IsScaled()) {
-            return info.size;
-        }
-        u32 width = static_cast<u32>(u64(info.size.width) * scale_num / scale_den);
-        u32 height = static_cast<u32>(u64(info.size.height) * scale_num / scale_den);
-        width = width ? width : 1;
-        height = height ? height : 1;
-        return Extent3D{width, height, info.size.depth};
+        Extent3D size;
+        image_ask_size(&info, scale_num, scale_den, &size);
+        return size;
     }
 
     bool HasGpuValidData() const {
@@ -199,43 +196,30 @@ public:
 
     VkImageUsageFlags usage_flags;
     VkFormatFeatureFlags2 format_features;
-    struct State {
-        VkPipelineStageFlags2 pl_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        VkAccessFlags2 access_mask = VK_ACCESS_2_NONE;
-        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    };
     struct BackingImage {
-        BackingImage() = default;
+        BackingImage() {
+            image_states_init(&states);
+        }
         ~BackingImage() {
-            delete[] subresource_states;
+            image_states_free(&states);
         }
         BackingImage(const BackingImage&) = delete;
         BackingImage& operator=(const BackingImage&) = delete;
         BackingImage(BackingImage&& other) noexcept
-            : image{static_cast<UniqueImage&&>(other.image)}, state{other.state},
-              subresource_states{other.subresource_states},
-              subresource_capacity{other.subresource_capacity},
-              num_subresource_states{other.num_subresource_states},
+            : image{static_cast<UniqueImage&&>(other.image)}, states{other.states},
               image_view_infos{
                   static_cast<Common::SmallVector<ImageViewInfo, 2>&&>(other.image_view_infos)},
               image_view_ids{
                   static_cast<Common::SmallVector<ImageViewId, 2>&&>(other.image_view_ids)},
               num_samples{other.num_samples} {
-            other.subresource_states = nullptr;
-            other.subresource_capacity = 0;
-            other.num_subresource_states = 0;
+            image_states_init(&other.states);
         }
         BackingImage& operator=(BackingImage&& other) noexcept {
             if (this != &other) {
                 image = static_cast<UniqueImage&&>(other.image);
-                state = other.state;
-                delete[] subresource_states;
-                subresource_states = other.subresource_states;
-                subresource_capacity = other.subresource_capacity;
-                num_subresource_states = other.num_subresource_states;
-                other.subresource_states = nullptr;
-                other.subresource_capacity = 0;
-                other.num_subresource_states = 0;
+                image_states_free(&states);
+                states = other.states;
+                image_states_init(&other.states);
                 image_view_infos =
                     static_cast<Common::SmallVector<ImageViewInfo, 2>&&>(other.image_view_infos);
                 image_view_ids =
@@ -246,13 +230,7 @@ public:
         }
 
         UniqueImage image;
-        State state;
-        /// Each mip's and layer's state, while they are not all in one: made on the first
-        /// partial transition, kept for the image's life, in use while num_subresource_states
-        /// is not 0
-        State* subresource_states{};
-        u32 subresource_capacity{};
-        u32 num_subresource_states{};
+        image_states_t states;
         Common::SmallVector<ImageViewInfo, 2> image_view_infos;
         Common::SmallVector<ImageViewId, 2> image_view_ids;
         u32 num_samples;

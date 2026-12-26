@@ -1193,9 +1193,9 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
             static_cast<VkImage>(new_backing->image));
 
         // Update current layout in tracker to new backings layout
-        new_backing->state.layout = dst_layout;
-        new_backing->state.access_mask = dst_access;
-        new_backing->state.pl_stage = dst_stage;
+        new_backing->states.whole.layout = dst_layout;
+        new_backing->states.whole.access_mask = dst_access;
+        new_backing->states.whole.pl_stage = dst_stage;
     }
 
     backing = new_backing;
