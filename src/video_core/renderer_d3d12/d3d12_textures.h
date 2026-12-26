@@ -38,6 +38,7 @@ typedef struct d3d12_texture_level {
     uint32_t pitch; /* texels, or blocks, with the padding */
     uint32_t height;
     uint32_t offset; /* bytes from the texture's start */
+    uint32_t layer_bytes; /* from a layer of it to the next; 0: not known (d3d12_layers.h) */
 } d3d12_texture_level_t;
 
 /* The image a descriptor describes, and how the game has it. All nought but what is set: it
@@ -90,6 +91,13 @@ typedef struct d3d12_texture {
     uint64_t edge_hash;      /* of its bytes in the pages it shares */
     uint32_t used_batch;     /* the last its image was used in, or written by the list itself */
     uint32_t looked_at; /* by fill's owner: when it last saw what shaders wrote of its memory */
+    uint32_t fills;     /* times it was read, or filled: all of it is another each time */
+    /* The draw or dispatch that last wrote each level, by those who write them; since it was read
+     */
+    uint32_t level_numbers[D3D12_TEXTURES_LEVELS];
+    uint32_t targets_version; /* the user's, of when it last knew this: */
+    uint16_t layers_place;    /* where d3d12_layers.h last had it */
+    uint8_t is_drawn;         /* a target is a part of it */
 } d3d12_texture_t;
 
 typedef struct d3d12_texture_words {
@@ -189,6 +197,12 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
                                   ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
                                   const uint64_t words[4], uint32_t frame, uint32_t written_number,
                                   int* needs_submit);
+
+/* The texture alone, with no image made or read. NULL for one that is not read. */
+d3d12_texture_t* d3d12_textures_find(d3d12_textures_t* textures, const uint64_t words[4],
+                                     uint32_t frame);
+/* The texture whose image d3d12_textures_get gave */
+d3d12_texture_t* d3d12_textures_of(d3d12_image_t* image);
 
 /* The last draw or dispatch that wrote a texture at @address; 0 for none */
 uint32_t d3d12_textures_last_written(const d3d12_textures_t* textures, uint64_t address);

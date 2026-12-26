@@ -29,6 +29,7 @@
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
 #include "video_core/renderer_d3d12/d3d12_landing.h"
+#include "video_core/renderer_d3d12/d3d12_layers.h"
 #include "video_core/renderer_d3d12/d3d12_motion.h"
 #include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
@@ -230,6 +231,7 @@ typedef struct d3d12_drawn_target {
     uint32_t view_read_only; /* a depth target's, for a draw that samples it as well */
     uint32_t last_draw;      /* the last draw it was drawn into in: d3d12_draws_t's count */
     uint32_t written_draw;   /* the last that could write it */
+    uint32_t filled_draw;    /* the last before which it was cleared, or given what memory has */
     uint8_t number_format;
     /* What a clear by its metadata makes of it, as the last draw into it had it */
     float clear_colour[4];
@@ -273,6 +275,9 @@ typedef struct d3d12_draws {
     d3d12_textures_t textures;
     d3d12_buffers_t buffers;
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
+    d3d12_layers_table_t layers;
+    uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
+    uint32_t targets_version; /* another when a target comes, goes or is of another size */
     d3d12_remake_t remake; /* draws the GPU alone knows, of what Direct3D 12 does not draw */
     d3d12_landing_t landing;
     int is_busy;    /* a draw, a dispatch or a copy is being recorded */

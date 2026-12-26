@@ -3,6 +3,7 @@
 
 #include "video_core/renderer_d3d12/d3d12_textures.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -324,6 +325,8 @@ int d3d12_textures_image(d3d12_textures_t* textures, d3d12_device_t* device,
 void d3d12_textures_filled(d3d12_textures_t* textures, d3d12_texture_t* texture) {
     const d3d12_texture_desc_t* const desc = &texture->desc;
     texture->is_doubtful = 0;
+    texture->fills++;
+    memset(texture->level_numbers, 0, sizeof(texture->level_numbers));
     texture->next_part =
         desc->image.mip_count * (desc->image.dimensions == 3 ? 1u : desc->image.depth_or_layers);
     if (texture->is_dirty) {
@@ -360,6 +363,8 @@ static int d3d12_textures_fill(d3d12_textures_t* textures, d3d12_device_t* devic
         texture->is_dirty = 0;
         texture->is_doubtful = 0;
         texture->next_part = 0;
+        texture->fills++;
+        memset(texture->level_numbers, 0, sizeof(texture->level_numbers));
         textures->host->watch(desc->address, desc->bytes, 1);
         texture->edge_hash = d3d12_textures_edges(desc, memory, there);
         textures->uploads++;
@@ -529,14 +534,11 @@ static uint32_t d3d12_textures_place(d3d12_textures_t* textures, const d3d12_tex
     return free_place;
 }
 
-d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* device,
-                                  ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
-                                  const uint64_t words[4], uint32_t frame, uint32_t written_number,
-                                  int* needs_submit) {
+d3d12_texture_t* d3d12_textures_find(d3d12_textures_t* textures, const uint64_t words[4],
+                                     uint32_t frame) {
     d3d12_texture_words_t* const known =
         &textures->words[xxh3_64(words, 32, 0) & (D3D12_TEXTURES_WORDS - 1u)];
     d3d12_texture_t* texture = NULL;
-    *needs_submit = 0;
     if (known->number != 0 && memcmp(known->words, words, 32) == 0) {
         if (known->number == D3D12_TEXTURES_NONE) {
             return NULL;
@@ -571,7 +573,20 @@ d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* de
         known->serial = texture->serial;
     }
     texture->used_frame = frame;
-    if (texture->is_refused) {
+    return texture;
+}
+
+d3d12_texture_t* d3d12_textures_of(d3d12_image_t* image) {
+    return (d3d12_texture_t*)(void*)((char*)image - offsetof(d3d12_texture_t, image));
+}
+
+d3d12_image_t* d3d12_textures_get(d3d12_textures_t* textures, d3d12_device_t* device,
+                                  ID3D12GraphicsCommandList* list, d3d12_stream_buffer_t* stream,
+                                  const uint64_t words[4], uint32_t frame, uint32_t written_number,
+                                  int* needs_submit) {
+    d3d12_texture_t* const texture = d3d12_textures_find(textures, words, frame);
+    *needs_submit = 0;
+    if (!texture || texture->is_refused) {
         return NULL;
     }
     d3d12_textures_look(textures, texture);

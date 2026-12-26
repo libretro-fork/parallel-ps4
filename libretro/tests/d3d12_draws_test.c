@@ -320,6 +320,27 @@ static void build_sampling_program(void) {
     }
 }
 
+/* The middle of the layer its first colour says, at the level its second does */
+static void build_layered_program(void) {
+    const dxil_ir_value_t half = F32(0x3f000000u);
+    dxil_ir_value_t place;
+    dxil_ir_value_t texel;
+    unsigned i;
+    program_begin(DXIL_SHADER_PIXEL);
+    sampled_image.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
+    sampled_image.component = DXIL_SIGNATURE_FLOAT32;
+    program.images = &sampled_image;
+    program.image_count = 1;
+    place = INST(add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, half, half,
+                     get(DXIL_IR_ATTRIBUTE_PARAM0, 0)));
+    texel = INST(add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0), place,
+                     get(DXIL_IR_ATTRIBUTE_PARAM0, 1), value_of(DXIL_IR_TYPE_VOID, 0)));
+    for (i = 0; i < 4; i++) {
+        set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0,
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i))), i);
+    }
+}
+
 static dxil_ir_value_t thread_id(unsigned way) {
     return INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID), U32(way)));
@@ -1350,16 +1371,16 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 40u
+#define TEXTURE_PAGES 60u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
 static int texture_is_there;
-static d3d12_texture_desc_t texture_descs[8];
+static d3d12_texture_desc_t texture_descs[11];
 
 /* A descriptor's words are the address and which of texture_descs it is */
 static int texture_describe(const uint64_t words[4], d3d12_texture_desc_t* desc) {
-    if (words[1] >= 8u) {
+    if (words[1] >= sizeof(texture_descs) / sizeof(texture_descs[0])) {
         return 0;
     }
     *desc = texture_descs[words[1]];
@@ -2318,6 +2339,217 @@ static void draw_tiled(void) {
     }
     free(rows);
     free(memory);
+}
+
+/* --- Textures drawn into a part at a time --- */
+
+#define LAYERED_PAGE 40u
+#define LAYERED_SIDE 16u
+
+static const d3d12_shader_t* layered_shader;
+static uint64_t layered_to;
+
+/* The layers and levels @at says, a quarter each, sampled from @image: @reds are there */
+static void expect_layers(d3d12_shader_t* const* vertex, d3d12_draw_image_t* image,
+                          const float (*at)[2], const float* reds, ID3D12Resource* readback,
+                          const char* what) {
+    d3d12_draw_sampler_t sampler;
+    d3d12_draw_t draw;
+    uint32_t wrong = 0;
+    uint32_t row_pitch = 0;
+    const d3d12_drawn_target_t* target;
+    const uint8_t* pixels;
+    unsigned i;
+    unsigned corner;
+    memset(&sampler, 0, sizeof(sampler));
+    sampler.words[0] = (uint64_t)0xfffu << 44; /* no least detailed level but the image's */
+    sampler.words[1] = 1u << 26;               /* the nearest */
+    layered_to += 0x10000u;
+    for (i = 0; i < 4; i++) {
+        put_quarter(6500 + i * 4u, i, at[i][0]);
+        for (corner = 0; corner < 4; corner++) {
+            vertex_memory[6500 + i * 4u + corner].colour[1] = at[i][1];
+        }
+        describe(&draw, vertex[0], layered_shader, layered_to);
+        draw.vertex_offset = 6500 + i * 4u;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = image;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+        draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+        draw_it(&draw, what);
+    }
+    target = d3d12_draws_target_at(&draws, layered_to);
+    pixels = target ? look((d3d12_image_t*)&target->image, readback, &row_pitch) : NULL;
+    check(pixels != NULL, what);
+    for (i = 0; pixels && i < 4; i++) {
+        float red;
+        memcpy(&red, pixels + (size_t)row_pitch * 5u + (i * TARGET_SIZE / 4u + 1u) * 16u, 4);
+        if (red != reds[i]) {
+            printf("d3d12_draws_test: %s: layer %g, level %g is %g, not %g\n", what, at[i][0],
+                   at[i][1], red, reds[i]);
+            wrong++;
+        }
+    }
+    check(wrong == 0, what);
+    if (pixels) {
+        ID3D12Resource_Unmap(readback, 0, NULL);
+    }
+}
+
+/* All of the target at @address, @side wide, of @red */
+static void draw_part(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel, uint64_t address,
+                      uint32_t side, float red, const char* what) {
+    d3d12_draw_t draw;
+    unsigned i;
+    for (i = 0; i < 4; i++) {
+        test_vertex_t* const at = &vertex_memory[6540 + i];
+        at->position[0] = (i >> 1) ? 1.0f : -1.0f;
+        at->position[1] = (i & 1) ? 1.0f : -1.0f;
+        at->colour[0] = red;
+        at->colour[1] = 0.5f;
+        at->colour[2] = 0.0f;
+        at->colour[3] = 1.0f;
+    }
+    describe(&draw, vertex[0], pixel, address);
+    draw.vertex_offset = 6540;
+    draw.targets[0].width = draw.targets[0].height = side;
+    draw_it(&draw, what);
+}
+
+static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                        const d3d12_shader_t* halving, ID3D12Resource* readback) {
+    static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    static const float levels_at[4][2] = {{1, 0}, {1, 1}, {1, 2}, {3, 1}};
+    static const float only_at[4][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
+    static const float firsts_at[4][2] = {{0, 0}, {0, 1}, {0, 0}, {0, 1}};
+    uint8_t* const memory = texture_memory + LAYERED_PAGE * PAGE;
+    const uint64_t base = (uint64_t)(size_t)memory;
+    d3d12_texture_desc_t* desc;
+    d3d12_draw_image_t image;
+    float reds[4];
+    uint32_t copied;
+    uint32_t i;
+    layered_to = COLOUR_ADDRESS + 0x30000000u;
+    memset(memory, 0, 16u * PAGE);
+    /* Four layers of three levels: 4096 bytes a layer, 1024 and 256 */
+    desc =
+        texture_plain(8, memory, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, LAYERED_SIDE, LAYERED_SIDE);
+    desc->image.depth_or_layers = 4;
+    desc->image.mip_count = 3;
+    desc->bytes = 0;
+    for (i = 0; i < 3; i++) {
+        desc->levels[i].pitch = desc->levels[i].height = LAYERED_SIDE >> i;
+        desc->levels[i].offset = desc->bytes;
+        desc->levels[i].layer_bytes = 4096u >> (2u * i);
+        desc->bytes += 4u * desc->levels[i].layer_bytes;
+    }
+    texture_name(&image, 8);
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    image.mip_count = 3;
+    image.layer_count = 4;
+    /* The third layer is the game's own; the others are drawn */
+    for (i = 0; i < LAYERED_SIDE * LAYERED_SIDE; i++) {
+        const float texel = 0.875f;
+        texture_write(memory + 2u * 4096u + i * 16u, &texel, 4);
+    }
+    for (i = 0; i < 4; i++) {
+        reds[i] = i == 2 ? 0.875f : 0.125f * (float)(i + 1u);
+        if (i != 2) {
+            draw_part(vertex, pixel, base + i * 4096u, LAYERED_SIDE, reds[i], "a layer drawn");
+        }
+    }
+    expect_layers(vertex, &image, layers_at, reds, readback, "layers drawn one by one");
+    copied = draws.parts_copied;
+    expect_layers(vertex, &image, layers_at, reds, readback, "and sampled again");
+    check(draws.parts_copied == copied, "which copies nothing");
+    /* One drawn again is copied alone */
+    reds[1] = 0.75f;
+    draw_part(vertex, pixel, base + 4096u, LAYERED_SIDE, reds[1], "a layer drawn again");
+    expect_layers(vertex, &image, layers_at, reds, readback, "a layer drawn again");
+    check(draws.parts_copied == copied + 1u, "which copies that one");
+    /* Its levels, each into the next: one of a layer alone is looked at where it is */
+    draw_part(vertex, pixel, base + desc->levels[1].offset + 1024u, 8, 0.625f, "a level drawn");
+    draw_part(vertex, pixel, base + desc->levels[2].offset + 256u, 4, 0.5f, "the last drawn");
+    draw_part(vertex, pixel, base + desc->levels[1].offset + 3u * 1024u, 8, 0.375f,
+              "another layer's level drawn");
+    reds[1] = 0.625f;
+    reds[2] = 0.5f;
+    reds[3] = 0.375f;
+    reds[0] = 0.75f;
+    expect_layers(vertex, &image, levels_at, reds, readback, "levels drawn one by one");
+    copied = draws.parts_copied;
+    draw_part(vertex, pixel, base + desc->levels[1].offset + 1024u, 8, 0.6875f, "and once more");
+    image.first_mip = image.first_layer = 1;
+    image.mip_count = image.layer_count = 1;
+    reds[0] = reds[1] = reds[2] = reds[3] = 0.6875f;
+    expect_layers(vertex, &image, only_at, reds, readback, "one level of one layer");
+    check(draws.parts_copied == copied, "which is looked at where it was drawn");
+    /* One that was not drawn is not the first of all */
+    image.first_mip = 0;
+    image.first_layer = 2;
+    reds[0] = reds[1] = reds[2] = reds[3] = 0.875f;
+    expect_layers(vertex, &image, only_at, reds, readback, "a layer that was not drawn");
+
+    /* The first level drawn and the next made of it by a shader: both are there after */
+    desc = texture_plain(9, memory + 8u * PAGE, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, 8, 8);
+    desc->image.mip_count = 2;
+    desc->levels[0].layer_bytes = 1024;
+    desc->levels[1].pitch = desc->levels[1].height = 4;
+    desc->levels[1].offset = 1024;
+    desc->levels[1].layer_bytes = 256;
+    desc->bytes = 1024 + 256;
+    draw_part(vertex, pixel, desc->address, 8, 0.5f, "a first level drawn");
+    {
+        static float words[64];
+        d3d12_draw_buffer_t buffers[2];
+        d3d12_draw_image_t pair[2];
+        memset(buffers, 0, sizeof(buffers));
+        buffers[0].data = buffers[1].data = words;
+        buffers[0].bytes = buffers[1].bytes = 256;
+        buffers[0].is_host = buffers[1].is_host = 1;
+        for (i = 0; i < 2; i++) {
+            texture_name(&pair[i], 9);
+            pair[i].number_format = LIVERPOOL_NUMBER_FLOAT;
+        }
+        pair[0].first_mip = 1;
+        dispatch_it(halving, buffers, pair, 2, 0, "a level made of one that was drawn");
+        pair[1].mip_count = 2;
+        reds[0] = reds[2] = 0.5f;
+        reds[1] = reds[3] = 0.25f;
+        expect_layers(vertex, &pair[1], firsts_at, reds, readback,
+                      "a level drawn and one made of it");
+        draw_part(vertex, pixel, desc->address, 8, 0.75f, "the first drawn again");
+        reds[0] = reds[2] = 0.75f;
+        expect_layers(vertex, &pair[1], firsts_at, reds, readback,
+                      "the first drawn again, the one made of it kept");
+    }
+
+    /* Depth, whose layers are told apart by a number in their address */
+    desc = texture_plain(10, memory + 10u * PAGE, DXGI_FORMAT_R32_FLOAT, 32, LAYERED_SIDE,
+                         LAYERED_SIDE);
+    desc->image.depth_or_layers = 4;
+    desc->levels[0].layer_bytes = 1024;
+    desc->bytes = 4096;
+    for (i = 0; i < 4; i++) {
+        d3d12_draw_t draw;
+        reds[i] = 0.25f * (float)(i + 1u) - 0.125f;
+        describe(&draw, vertex[0], pixel, layered_to + 0x10000u);
+        draw.vertex_offset = 6540;
+        draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+        draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+        draw.key.depth_present = 1;
+        draw.key.depth_control = (1u << 1) | (7u << 4);
+        draw.depth.address = desc->address | i;
+        draw.depth.width = draw.depth.height = LAYERED_SIDE;
+        draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+        draw.depth_clear_value = reds[i];
+        draw_it(&draw, "a layer of depth");
+    }
+    layered_to += 0x10000u;
+    texture_name(&image, 10);
+    image.number_format = LIVERPOOL_NUMBER_FLOAT;
+    image.layer_count = 4;
+    expect_layers(vertex, &image, layers_at, reds, readback, "layers of depth");
 }
 
 /* --- Brought back to the game's memory --- */
@@ -3566,6 +3798,8 @@ int main(void) {
     domain = translate();
     build_sampling_program();
     sampling = translate();
+    build_layered_program();
+    layered_shader = translate();
     build_adding_program();
     adding = translate();
     build_writing_program(0);
@@ -3604,6 +3838,7 @@ int main(void) {
         draw_untiled(vertex, sampling, adding, readback);
         draw_over_memory(vertex, pixel, sampling, adding, readback, &device);
         draw_tiled();
+        draw_layers(vertex, pixel, halving, readback);
         draw_indirect(vertex, starting, pixel, adding, readback);
         bring_back(adding);
         draw_standing_still(vertex, pixel, readback);

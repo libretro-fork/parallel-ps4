@@ -821,6 +821,20 @@ the held/busy protocol do not change.
    than one, depth, slices after the first, and formats that have their components elsewhere in
    memory (`4_4_4_4`).
 
+   **In the tree, textures drawn into a part at a time** (`d3d12_layers.c`, C89): a shadow
+   map's cascades, a cube's faces, a picture made smaller level by level. Each level of each
+   layer a game draws into is a target of its own. When the whole is sampled, it is worked out
+   from the texture's layout which targets are parts of it, once for as long as the targets stay
+   the same, and what was drawn since the last time is copied on the GPU into the texture's
+   image, which has the parts that were not drawn from memory (it is not read where all of them
+   were). Where only one part is looked at, that target itself is sampled and nothing is copied.
+   Which level a shader wrote is remembered, so that a first level that was drawn and the others
+   made of it by dispatches are both there. Levels nothing was made of are left out of the view.
+   Not done: a draw into several layers at once (only the first is drawn into); parts with more
+   samples than one, of another texel layout, with a stencil, or drawn smaller for an upscaler
+   (then the first level of the first layer is what is seen, as before); and a part past the first
+   layer that the game writes again after it was drawn.
+
    *The picture shown* where nothing was drawn is made of the memory too (`describe_shown`): a
    game's own picture, from the CPU or a shader's buffer. The formats with blue first are shown
    with red and blue changed over, for targets are drawn as memory has them.

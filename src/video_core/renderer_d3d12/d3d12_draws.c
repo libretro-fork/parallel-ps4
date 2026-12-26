@@ -151,6 +151,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
+        !d3d12_layers_create(&draws->layers) ||
         !d3d12_untile_create(&draws->untile, &draws->device) ||
         !d3d12_remake_create(&draws->remake, &draws->device) ||
         !d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, NULL) ||
@@ -444,6 +445,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     }
     d3d12_motion_destroy(&draws->motion);
     d3d12_landing_destroy(&draws->landing);
+    d3d12_layers_destroy(&draws->layers);
     d3d12_untile_destroy(&draws->untile);
     d3d12_remake_destroy(&draws->remake);
     d3d12_buffers_destroy(&draws->buffers);
@@ -672,6 +674,7 @@ static void d3d12_draws_target_drop(d3d12_draws_t* draws, uint32_t number) {
         d3d12_draws_let_go(draws, &target->single);
     }
     draws->bound_any = 0; /* another target can have its view's place */
+    draws->targets_version++;
     draws->target_count--;
     if (number != draws->target_count) {
         *target = draws->targets[draws->target_count];
@@ -865,6 +868,7 @@ static int d3d12_draws_target_resize(d3d12_draws_t* draws, d3d12_drawn_target_t*
     }
     target->image = made;
     target->last_mark = 0;
+    draws->targets_version++;
     d3d12_draws_target_views(draws, target);
     return 1;
 }
@@ -890,6 +894,7 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
     }
     if (draws->textures.written_last > target->last_draw &&
         d3d12_draws_target_from_texture(draws, target)) {
+        target->filled_draw = draws->draw_count;
         d3d12_draws_target_settle(draws, target);
         return 1;
     }
@@ -948,6 +953,9 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
     }
     target->is_new = 0;
     target->memory_buffer = 0;
+    if (filled > 0) {
+        target->filled_draw = draws->draw_count;
+    }
     memory->looked_at = draws->draw_count;
     return 1;
 }
@@ -1052,6 +1060,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     }
     d3d12_draws_target_views(draws, target);
     d3d12_draws_target_start(draws, target, wanted, clear_depth, is_refreshed);
+    draws->targets_version++;
     return draws->target_count++;
 }
 
@@ -1333,6 +1342,7 @@ static int d3d12_draws_is_memory(d3d12_draws_t* draws, const d3d12_draw_image_t*
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target) {
     target->cleared = 0;
+    target->filled_draw = draws->draw_count;
     d3d12_draws_target_settle(draws, target);
     target->single_draw = target->written_draw - 1u;
     if (target->image.desc.usage & D3D12_IMAGE_DEPTH) {
@@ -1415,15 +1425,263 @@ static d3d12_image_t* d3d12_draws_single(d3d12_draws_t* draws, d3d12_drawn_targe
     return &target->single;
 }
 
-/* A view of what was drawn where the texture is, in the state to be read. Returns 0 when there
+/* --- Textures drawn into a part at a time --- */
+
+#define D3D12_DRAWS_LAYERS_NONE 0    /* nothing is known of its parts: by its address */
+#define D3D12_DRAWS_LAYERS_TEXTURE 1 /* the texture's image has all of it */
+#define D3D12_DRAWS_LAYERS_TARGET 2  /* all that is looked at is one target */
+
+/* The draw before which what the target holds came there */
+static uint32_t d3d12_draws_content(const d3d12_drawn_target_t* target) {
+    return target->written_draw > target->filled_draw ? target->written_draw : target->filled_draw;
+}
+
+/* Whether a target can be copied into the texture: as many bits a texel in the same order, and
+ * as large as the game has it */
+static int d3d12_draws_is_part(const d3d12_drawn_target_t* target, const d3d12_texture_desc_t* desc,
+                               uint32_t part) {
+    const DXGI_FORMAT format = (DXGI_FORMAT)target->image.desc.format;
+    const int is_depth = (target->image.desc.usage & D3D12_IMAGE_DEPTH) != 0;
+    const uint32_t mip = part % desc->image.mip_count;
+    const uint32_t width = desc->image.width >> mip;
+    const uint32_t height = desc->image.height >> mip;
+    if (target->image.desc.sample_count > 1 || d3d12_draws_is_smaller(target) ||
+        liverpool_d3d12_typeless_format((DXGI_FORMAT)desc->image.format) !=
+            (is_depth ? liverpool_d3d12_depth_resource_format(format)
+                      : liverpool_d3d12_typeless_format(format))) {
+        return 0;
+    }
+    /* Depth is copied whole or not at all */
+    return !is_depth ||
+           (target->width == (width ? width : 1u) && target->height == (height ? height : 1u));
+}
+
+/* Which targets are parts of the texture. NULL when none is. */
+static d3d12_layers_t* d3d12_draws_layers_map(d3d12_draws_t* draws, d3d12_texture_t* texture) {
+    d3d12_layers_t* layers;
+    uint32_t i;
+    if (texture->targets_version == draws->targets_version && !texture->is_drawn) {
+        return NULL;
+    }
+    if (texture->targets_version != draws->targets_version) {
+        texture->targets_version = draws->targets_version;
+        texture->is_drawn = 0;
+        for (i = 0; i < draws->target_count && !texture->is_drawn; i++) {
+            texture->is_drawn =
+                draws->targets[i].address >= texture->desc.address &&
+                draws->targets[i].address - texture->desc.address < texture->desc.bytes;
+        }
+        if (!texture->is_drawn) {
+            return NULL;
+        }
+    }
+    layers = d3d12_layers_of(&draws->layers, texture, draws->targets_version, draws->frame);
+    if (layers->drawn_parts == ~0u) {
+        layers->drawn_parts = 0;
+        for (i = 0; i < draws->target_count; i++) {
+            const d3d12_drawn_target_t* const target = &draws->targets[i];
+            const uint32_t part =
+                d3d12_layers_part(&texture->desc, target->address, target->width, target->height);
+            if (part == D3D12_LAYERS_PARTS || !d3d12_draws_is_part(target, &texture->desc, part)) {
+                continue;
+            }
+            if (layers->targets[part] != D3D12_LAYERS_NO_TARGET) {
+                layers->has_twins = 1;
+                if (d3d12_draws_content(&draws->targets[layers->targets[part]]) >=
+                    d3d12_draws_content(target)) {
+                    continue;
+                }
+            } else {
+                layers->drawn_parts++;
+            }
+            layers->targets[part] = (uint16_t)i;
+        }
+    }
+    return layers->drawn_parts != 0 ? layers : NULL;
+}
+
+/* The target that is @part and newer than what shaders wrote of its level; NULL for none */
+static d3d12_drawn_target_t* d3d12_draws_layers_target(d3d12_draws_t* draws,
+                                                       const d3d12_layers_t* layers,
+                                                       const d3d12_texture_t* texture,
+                                                       uint32_t part) {
+    const uint32_t number = layers->targets[part];
+    d3d12_drawn_target_t* const target =
+        number != D3D12_LAYERS_NO_TARGET ? &draws->targets[number] : NULL;
+    return target && (target->cleared ||
+                      d3d12_draws_content(target) >
+                          texture->level_numbers[part % texture->desc.image.mip_count])
+               ? target
+               : NULL;
+}
+
+/* What was drawn since is copied into the texture's image, of the levels from @first on. Returns 0
+ * when there is no such image, or with *@needs_submit. */
+static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_t* image,
+                                   d3d12_layers_t* layers, d3d12_texture_t* texture,
+                                   uint32_t first_mip, uint32_t mip_count, uint32_t first_layer,
+                                   uint32_t layer_count, int* needs_submit) {
+    const uint32_t levels = texture->desc.image.mip_count;
+    d3d12_image_t* to;
+    uint32_t mip;
+    uint32_t layer;
+    if (!texture->image.resource && layers->drawn_parts == d3d12_layers_parts(&texture->desc) &&
+        d3d12_textures_image(&draws->textures, &draws->device, texture)) {
+        /* All of it was drawn: what memory has there is not wanted */
+        d3d12_textures_filled(&draws->textures, texture);
+        texture->looked_at = draws->draw_count;
+    }
+    to = d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
+                            image->words, draws->frame, 0, needs_submit);
+    if (!to) {
+        return 0;
+    }
+    if (layers->texture_fills != texture->fills) {
+        memset(layers->copied, 0, sizeof(layers->copied));
+        layers->texture_fills = texture->fills;
+    }
+    for (mip = first_mip; mip < first_mip + mip_count; mip++) {
+        for (layer = first_layer; layer < first_layer + layer_count; layer++) {
+            const uint32_t part = mip + layer * levels;
+            d3d12_drawn_target_t* const target =
+                d3d12_draws_layers_target(draws, layers, texture, part);
+            D3D12_TEXTURE_COPY_LOCATION from;
+            D3D12_TEXTURE_COPY_LOCATION at;
+            D3D12_BOX box;
+            int is_whole;
+            if (!target || target->last_draw == draws->draw_count) {
+                /* (what this draw is drawn into is as it was before) */
+                continue;
+            }
+            target->used_frame = draws->frame;
+            if (target->cleared) {
+                d3d12_draws_clear_pending(draws, target);
+            } else if (draws->may_untile && d3d12_draws_target_pending(target) &&
+                       !d3d12_draws_target_refresh(draws, target, needs_submit)) {
+                return 0;
+            }
+            if (layers->copied[part] == d3d12_draws_content(target)) {
+                continue;
+            }
+            layers->copied[part] = d3d12_draws_content(target);
+            target->last_mark = 0;
+            memset(&from, 0, sizeof(from));
+            from.pResource = target->image.resource;
+            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            at = from;
+            at.pResource = to->resource;
+            at.SubresourceIndex = d3d12_image_subresource(to, mip, layer);
+            memset(&box, 0, sizeof(box));
+            box.right = texture->desc.image.width >> mip;
+            box.bottom = texture->desc.image.height >> mip;
+            box.right = box.right ? box.right : 1u;
+            box.bottom = box.bottom ? box.bottom : 1u;
+            box.back = 1;
+            is_whole = target->width == box.right && target->height == box.bottom;
+            d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+            ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &from,
+                                                        is_whole ? NULL : &box);
+            draws->parts_copied++;
+        }
+    }
+    return 1;
+}
+
+/* How a texture of several levels or layers, that was drawn into, is to be looked at:
+ * D3D12_DRAWS_LAYERS_*, with the one target it is all in in *@part, or in how many levels from its
+ * first there is something in *@drawn_mips, if any was drawn. What was drawn is then in the
+ * texture's image. With *@needs_submit as elsewhere. */
+static int d3d12_draws_layers(d3d12_draws_t* draws, const d3d12_draw_image_t* image, int is_written,
+                              d3d12_drawn_target_t** part, uint32_t* drawn_mips,
+                              int* needs_submit) {
+    d3d12_texture_t* texture;
+    d3d12_layers_t* layers;
+    d3d12_drawn_target_t* only = NULL;
+    uint32_t drawn = 0;
+    uint32_t levels;
+    uint32_t first_mip;
+    uint32_t mip_count;
+    uint32_t first_layer;
+    uint32_t layer_count;
+    uint32_t mip;
+    uint32_t layer;
+    *needs_submit = 0;
+    if (!draws->textures.host || image->is_plain || draws->target_count == 0) {
+        return D3D12_DRAWS_LAYERS_NONE;
+    }
+    texture = d3d12_textures_find(&draws->textures, image->words, draws->frame);
+    if (!texture || d3d12_layers_parts(&texture->desc) == 0) {
+        return D3D12_DRAWS_LAYERS_NONE;
+    }
+    layers = d3d12_draws_layers_map(draws, texture);
+    if (!layers) {
+        return D3D12_DRAWS_LAYERS_NONE;
+    }
+    /* What of it is looked at, as d3d12_draws_memory_view has it */
+    levels = texture->desc.image.mip_count;
+    layer_count = texture->desc.image.depth_or_layers;
+    first_mip = image->first_mip < levels ? image->first_mip : levels - 1u;
+    mip_count = is_written ? 1u : levels - first_mip;
+    if (!is_written && image->mip_count != 0 && image->mip_count < mip_count) {
+        mip_count = image->mip_count;
+    }
+    first_layer = 0;
+    if (!is_written) {
+        first_layer = image->first_layer < layer_count ? image->first_layer : layer_count - 1u;
+        layer_count -= first_layer;
+        if (image->layer_count != 0 && image->layer_count < layer_count) {
+            layer_count = image->layer_count;
+        }
+    }
+    for (mip = first_mip; mip < first_mip + mip_count; mip++) {
+        int is_there = texture->level_numbers[mip] != 0;
+        for (layer = first_layer; layer < first_layer + layer_count; layer++) {
+            d3d12_drawn_target_t* const target =
+                d3d12_draws_layers_target(draws, layers, texture, mip + layer * levels);
+            if (target) {
+                only = target;
+                drawn++;
+                is_there = 1;
+            }
+        }
+        if (!is_there && mip != first_mip) {
+            /* A level nothing was made of: the game does not get as far, or has not yet */
+            break;
+        }
+    }
+    if (drawn == 0) {
+        /* Its parts elsewhere are not what is looked at */
+        return first_mip == 0 && first_layer == 0 ? D3D12_DRAWS_LAYERS_NONE
+                                                  : D3D12_DRAWS_LAYERS_TEXTURE;
+    }
+    mip_count = mip - first_mip;
+    if (!is_written && drawn == 1u && mip_count == 1u && layer_count == 1u &&
+        only->last_draw != draws->draw_count) {
+        *part = only;
+        if (draws->may_untile && !only->cleared && d3d12_draws_target_pending(only)) {
+            d3d12_draws_target_refresh(draws, only, needs_submit);
+        }
+        return D3D12_DRAWS_LAYERS_TARGET;
+    }
+    if (!d3d12_draws_layers_copy(draws, image, layers, texture, first_mip, mip_count, first_layer,
+                                 layer_count, needs_submit)) {
+        return D3D12_DRAWS_LAYERS_NONE;
+    }
+    *drawn_mips = mip_count;
+    return D3D12_DRAWS_LAYERS_TEXTURE;
+}
+
+/* A view of what was drawn where the texture is, or of @part if that is not NULL
+ * (d3d12_draws_layers), in the state to be read. Returns 0 when there
  * is none the shader can read: nothing drawn there, a texture of another kind, or one this
  * draw writes. */
 static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
-                                  const d3d12_draw_image_t* image,
+                                  const d3d12_draw_image_t* image, d3d12_drawn_target_t* part,
                                   D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
     /* Red is the second component; the rest nought, nought and one */
     static const uint8_t from_green[4] = {1, 4, 4, 5};
-    d3d12_drawn_target_t* const target = d3d12_draws_find_drawn(draws, image);
+    d3d12_drawn_target_t* const target = part ? part : d3d12_draws_find_drawn(draws, image);
     /* A target was written with its components where the format has them, so they are read
      * from there: the texture's own order in the format is for what the game's memory holds */
     const uint8_t* order = NULL;
@@ -1434,10 +1692,11 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     if (!target || target->written_draw == draws->draw_count) {
         return 0;
     }
-    if (d3d12_draws_written_after(draws, image, target)) {
+    if (!part && d3d12_draws_written_after(draws, image, target)) {
         return 0;
     }
-    if (draws->textures.host && draws->frame - target->drawn_frame > D3D12_DRAWS_STALE_FRAMES &&
+    if (!part && draws->textures.host &&
+        draws->frame - target->drawn_frame > D3D12_DRAWS_STALE_FRAMES &&
         (target->width != image->width || target->height != image->height)) {
         return 0;
     }
@@ -1505,9 +1764,10 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
 }
 
 /* A view of the texture as the game's memory has it, read from there first if it has to be.
+ * With @drawn_mips it holds what was drawn into it (d3d12_draws_layers), in that many levels.
  * Returns 0 for none, or with *@needs_submit. */
 static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
-                                   const d3d12_draw_image_t* image,
+                                   const d3d12_draw_image_t* image, uint32_t drawn_mips,
                                    D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
     d3d12_image_view_desc_t view;
     d3d12_image_t* made;
@@ -1541,13 +1801,16 @@ static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_bin
     if (view.mip_count == 0 || view.mip_count > made->desc.mip_count - view.first_mip) {
         view.mip_count = (uint8_t)(made->desc.mip_count - view.first_mip);
     }
+    if (drawn_mips != 0 && view.mip_count > drawn_mips) {
+        view.mip_count = (uint8_t)drawn_mips;
+    }
     view.first_layer = image->first_layer < layers ? image->first_layer : (uint16_t)(layers - 1u);
     view.layer_count = image->layer_count;
     if (view.layer_count == 0 || view.layer_count > layers - view.first_layer) {
         view.layer_count = (uint16_t)(layers - view.first_layer);
     }
-    view.component_mapping =
-        liverpool_d3d12_component_mapping(image->swizzle, image->format_swizzle);
+    view.component_mapping = liverpool_d3d12_component_mapping(
+        image->swizzle, drawn_mips ? NULL : image->format_swizzle);
     if (made->desc.usage & D3D12_IMAGE_MUTABLE) {
         view.format = image->format;
     }
@@ -1654,6 +1917,9 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
             return 0;
         }
         view.first_mip = image->first_mip;
+        if (view.first_mip < D3D12_TEXTURES_LEVELS) {
+            d3d12_textures_of(made)->level_numbers[view.first_mip] = draws->draw_count;
+        }
         if (made->desc.dimensions == 3) {
             const uint32_t depth = (uint32_t)made->desc.depth_or_layers >> view.first_mip;
             view.layer_count = (uint16_t)(depth ? depth : 1u);
@@ -1825,8 +2091,8 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
         }
     }
     /* Textures of such memory, while nothing of the draw is set: to fill one is a dispatch */
-    for (i = 0; !writes && draws->buffers.count != 0 && draws->textures.host && stage->shader &&
-                i < stage->shader->resource_count;
+    for (i = 0; !writes && (draws->buffers.count != 0 || draws->target_count != 0) &&
+                draws->textures.host && stage->shader && i < stage->shader->resource_count;
          i++) {
         const dxil_resource_binding_t* const resource = &stage->shader->resources[i];
         if (resource->space == 1 && resource->lower < stage->image_count &&
@@ -1834,8 +2100,21 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
              resource->type == DXIL_RESOURCE_UAV_TYPED)) {
             const d3d12_draw_image_t* const image = &stage->images[resource->lower];
             const int is_written = resource->type == DXIL_RESOURCE_UAV_TYPED;
-            if (image->address != 0 && !(is_written && image->is_plain) &&
-                d3d12_draws_is_memory(draws, image)) {
+            d3d12_drawn_target_t* part = NULL;
+            uint32_t drawn_mips = 0;
+            int way;
+            if (image->address == 0) {
+                continue;
+            }
+            draws->may_untile = 1;
+            way = d3d12_draws_layers(draws, image, is_written, &part, &drawn_mips, needs_submit);
+            draws->may_untile = 0;
+            if (*needs_submit) {
+                return 0;
+            }
+            if (draws->buffers.count != 0 && !(is_written && image->is_plain) &&
+                (way == D3D12_DRAWS_LAYERS_TEXTURE ||
+                 (way == D3D12_DRAWS_LAYERS_NONE && d3d12_draws_is_memory(draws, image)))) {
                 draws->may_untile = 1;
                 d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
                                    image->words, draws->frame, 0, needs_submit);
@@ -2003,8 +2282,17 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                 resource->lower < stage->image_count &&
                 stage->images[resource->lower].address != 0) {
                 const d3d12_draw_image_t* const image = &stage->images[resource->lower];
-                if (d3d12_draws_drawn_view(draws, resource, image, descriptor) ||
-                    d3d12_draws_memory_view(draws, resource, image, descriptor, needs_submit)) {
+                d3d12_drawn_target_t* part = NULL;
+                uint32_t drawn_mips = 0;
+                const int way =
+                    d3d12_draws_layers(draws, image, 0, &part, &drawn_mips, needs_submit);
+                if (*needs_submit) {
+                    return 0;
+                }
+                if ((way != D3D12_DRAWS_LAYERS_TEXTURE &&
+                     d3d12_draws_drawn_view(draws, resource, image, part, descriptor)) ||
+                    d3d12_draws_memory_view(draws, resource, image, drawn_mips, descriptor,
+                                            needs_submit)) {
                     continue;
                 }
                 if (*needs_submit) {

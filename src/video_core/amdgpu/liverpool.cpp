@@ -2052,6 +2052,8 @@ static void D3D12LayTexture(const VideoCore::ImageInfo& info, u32 levels,
         desc->levels[mip].pitch = std::max<u32>((from.pitch + dim - 1) / dim, 1);
         desc->levels[mip].height = std::max<u32>((from.height + dim - 1) / dim, 1);
         desc->levels[mip].offset = from.offset;
+        desc->levels[mip].layer_bytes =
+            info.props.is_volume ? 0 : from.size / std::max<u32>(info.resources.layers, 1);
     }
     desc->image.dimensions = info.props.is_volume ? 3 : 2;
     desc->image.sample_count = 1;

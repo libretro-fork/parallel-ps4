@@ -578,7 +578,7 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_output_images.c \
                 d3d12_image.c d3d12_stream_buffer.c d3d12_descriptors.c d3d12_ring.c \
                 d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
-                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
+                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
@@ -679,7 +679,7 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
-                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
