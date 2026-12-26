@@ -509,6 +509,10 @@ void BufferCache::TakeGpuWritten(const Buffer* arena, VAddr device_addr, u64 siz
 
 Vulkan::StagingBufferRef BufferCache::RecordCopies(const Buffer* arena, copy_list_t* copies,
                                                    bool deferred) {
+    // In order: from the first to the end of the last
+    const VkBufferCopy& last = copies->copies[copies->copy_count - 1];
+    texture_cache.NoteMemoryBefore(copies->copies[0].dstOffset,
+                                   last.dstOffset + last.size - copies->copies[0].dstOffset);
     CopyToGuest(arena, copies);
     ASSERT_MSG(!copies->is_short, "Out of memory for the lists of copies");
     Vulkan::StagingBufferRef download{};
@@ -905,33 +909,12 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     }
     EnsureResident(arena, device_addr >> block_shift,
                    (device_addr + image.info.guest_size - 1) >> block_shift);
-    Common::SmallVector<VkBufferImageCopy, 8> buffer_copies;
-    for (u32 mip = 0; mip < image.info.resources.levels; mip++) {
-        const MipInfo& mip_info = image.info.mips_layout[mip];
-        const u32 width = static_cast<u32>(MaxU64(image.info.size.width >> mip, 1u));
-        const u32 height = static_cast<u32>(MaxU64(image.info.size.height >> mip, 1u));
-        const u32 depth = static_cast<u32>(MaxU64(image.info.size.depth >> mip, 1u));
-        if (arena_offset + mip_info.offset + mip_info.size > arena->size_bytes) {
-            break;
-        }
-        VkBufferImageCopy copy{};
-        copy.bufferOffset = mip_info.offset;
-        copy.bufferRowLength = mip_info.pitch;
-        copy.bufferImageHeight = mip_info.height;
-        copy.imageSubresource.aspectMask =
-            static_cast<VkImageAspectFlags>(image.aspect_mask) & ~VK_IMAGE_ASPECT_STENCIL_BIT;
-        copy.imageSubresource.mipLevel = mip;
-        copy.imageSubresource.baseArrayLayer = 0;
-        copy.imageSubresource.layerCount = image.info.resources.layers;
-        copy.imageOffset = {0, 0, 0};
-        copy.imageExtent = {width, height, depth};
-        buffer_copies.push_back(copy);
-    }
-    if (buffer_copies.empty()) {
+    VkBufferImageCopy copies[MAX_MIPS];
+    const u32 num_copies = image_copies_levels(&image.info, image.aspect_mask, 0, copies);
+    if (num_copies == 0) {
         return false;
     }
-    texture_cache.TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
-                            arena, arena_offset);
+    texture_cache.TileImage(image, copies, num_copies, arena, arena_offset);
     return true;
 }
 

@@ -275,7 +275,51 @@ static void colour_and_depth(void) {
           "the bytes of depth");
 }
 
+/* An image's levels in its memory */
+static void in_memory(void) {
+    VkBufferImageCopy copies[IMAGE_LAYOUT_LEVELS];
+    uint32_t round, i;
+    for (round = 0; round < 5000; round++) {
+        const VkImageAspectFlags both = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+        const int is_depth = pick(2) != 0;
+        const uint64_t offset = (uint64_t)pick(99) << 34;
+        image_copies_side_t side;
+        image_shape_t shape;
+        random_image(&shape, &side);
+        shape.props.is_volume = shape.image_type == IMAGE_SHAPE_3D;
+        for (i = 0; i < shape.resources.levels; i++) {
+            shape.mips_layout[i].offset = i * 1000u + pick(900);
+            /* Wider than the level, as a rule; not said, or less, for one that is not whole */
+            shape.mips_layout[i].pitch = (uint16_t)pick(100);
+            shape.mips_layout[i].height = (uint16_t)pick(100);
+        }
+        check(image_copies_levels(&shape, is_depth ? both : VK_IMAGE_ASPECT_COLOR_BIT, offset,
+                                  copies) == shape.resources.levels,
+              "each level");
+        for (i = 0; i < shape.resources.levels; i++) {
+            const image_layout_level_t* const at = &shape.mips_layout[i];
+            const VkBufferImageCopy* const c = &copies[i];
+            const uint32_t width = at_least_1(shape.size.width >> i);
+            const uint32_t height = at_least_1(shape.size.height >> i);
+            check(c->bufferOffset == offset + at->offset && c->bufferRowLength == at->pitch &&
+                      c->bufferImageHeight == at->height && c->imageSubresource.mipLevel == i &&
+                      c->imageSubresource.baseArrayLayer == 0 &&
+                      c->imageSubresource.layerCount == shape.resources.layers &&
+                      c->imageSubresource.aspectMask ==
+                          (VkImageAspectFlags)(is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                        : VK_IMAGE_ASPECT_COLOR_BIT),
+                  "where it is");
+            check(c->imageOffset.x == 0 && c->imageOffset.y == 0 && c->imageOffset.z == 0 &&
+                      c->imageExtent.width == (at->pitch ? least(at->pitch, width) : width) &&
+                      c->imageExtent.height == (at->height ? least(at->height, height) : height) &&
+                      c->imageExtent.depth == at_least_1(shape.size.depth >> i),
+                  "and how much of it");
+        }
+    }
+}
+
 int main(void) {
+    in_memory();
     whole();
     levels();
     colour_and_depth();

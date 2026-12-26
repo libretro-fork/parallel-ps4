@@ -242,3 +242,32 @@ uint64_t image_copies_through(const image_copies_side_t* from, const image_copie
     }
     return end - offset;
 }
+
+static uint32_t copies_extent(uint32_t size, uint32_t level, uint32_t most) {
+    size = size >> level ? size >> level : 1u;
+    return most != 0 && most < size ? most : size;
+}
+
+uint32_t image_copies_levels(const image_shape_t* shape, VkImageAspectFlags aspect, uint64_t offset,
+                             VkBufferImageCopy* copies) {
+    const uint32_t count = shape->resources.levels < IMAGE_LAYOUT_LEVELS ? shape->resources.levels
+                                                                         : IMAGE_LAYOUT_LEVELS;
+    uint32_t level;
+    memset(copies, 0, count * sizeof(*copies));
+    for (level = 0; level < count; level++) {
+        const image_layout_level_t* const at = &shape->mips_layout[level];
+        VkBufferImageCopy* const copy = &copies[level];
+        copy->bufferOffset = offset + at->offset;
+        copy->bufferRowLength = at->pitch;
+        copy->bufferImageHeight = at->height;
+        copy->imageSubresource.aspectMask =
+            aspect & ~(VkImageAspectFlags)VK_IMAGE_ASPECT_STENCIL_BIT;
+        copy->imageSubresource.mipLevel = level;
+        copy->imageSubresource.layerCount = shape->resources.layers;
+        copy->imageExtent.width = copies_extent(shape->size.width, level, at->pitch);
+        copy->imageExtent.height = copies_extent(shape->size.height, level, at->height);
+        copy->imageExtent.depth =
+            shape->props.is_volume ? copies_extent(shape->size.depth, level, 0) : 1u;
+    }
+    return count;
+}

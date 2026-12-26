@@ -47,6 +47,12 @@ uint64_t image_copies_through(const image_copies_side_t* from, const image_copie
                               const VkImageCopy* regions, uint32_t count, uint64_t offset,
                               VkBufferImageCopy* out, VkBufferImageCopy* in);
 
+/* Each level of an image, all its layers, to or from its place in the game's memory, which is at
+ * @offset. Of @aspect but the stencil. @copies has room for IMAGE_LAYOUT_LEVELS. Returns how many
+ * there are; the levels are one after another, and all of guest_size. */
+uint32_t image_copies_levels(const image_shape_t* shape, VkImageAspectFlags aspect, uint64_t offset,
+                             VkBufferImageCopy* copies);
+
 /* From the first byte of a buffer that is copied to the last */
 uint64_t image_copies_bytes(const VkBufferImageCopy* copy, VkFormat format);
 

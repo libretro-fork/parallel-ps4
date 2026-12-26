@@ -16,6 +16,7 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_states.h"
 #include "video_core/texture_cache/image_view.h"
+#include "video_core/texture_cache/image_watch.h"
 
 namespace Vulkan {
 class Instance;
@@ -30,13 +31,12 @@ class MemoryAllocator;
 
 namespace VideoCore {
 
+/// What the thread that draws knows of an image. What the CPU writes is in its image_watch_t, as
+/// any thread tells of that.
 enum ImageFlagBits : u32 {
     Empty = 0,
-    MaybeCpuDirty = 1 << 0, ///< The page this image is in was touched before the image address
-    CpuDirty = 1 << 1,      ///< Contents have been modified from the CPU
-    GpuDirty = 1 << 2, ///< Image contents have been modified from the GPU (valid data in buffer
-                       ///< cache)
-    Dirty = MaybeCpuDirty | CpuDirty | GpuDirty,
+    GpuDirty = 1 << 2,    ///< Image contents have been modified from the GPU (valid data in buffer
+                          ///< cache)
     GpuModified = 1 << 3, ///< Contents have been modified from the GPU
     Registered = 1 << 6,  ///< True when the image is registered
 };
@@ -120,10 +120,6 @@ struct Image : public Common::LRUNode<> {
         return backing->image.image;
     }
 
-    bool IsUntracked() {
-        return track_addr == 0 || track_addr_end == 0;
-    }
-
     // The libretro core's Resolution below the game's: a render target of the game's frame
     // size is made scale_num / scale_den of it on the GPU (HostSize), while info keeps what
     // the game sees. Such an image is never uploaded from or downloaded to guest memory.
@@ -137,8 +133,19 @@ struct Image : public Common::LRUNode<> {
         return size;
     }
 
+    /// Whether its memory, or a buffer over it, has something newer
+    bool IsDirty() const {
+        return True(flags & ImageFlagBits::GpuDirty) || image_watch_is_written(&watch);
+    }
+
+    /// It has what is newest: what is in its memory is read after this, if at all
+    void MarkClean() {
+        flags &= ~ImageFlagBits::GpuDirty;
+        (void)image_watch_take_written(&watch, nullptr);
+    }
+
     bool HasGpuValidData() const {
-        return True(flags & ImageFlagBits::GpuModified) && False(flags & ImageFlagBits::Dirty);
+        return True(flags & ImageFlagBits::GpuModified) && !IsDirty();
     }
 
     bool CanBeDownloaded() {
@@ -175,17 +182,14 @@ struct Image : public Common::LRUNode<> {
 public:
     Vulkan::Runtime* runtime;
     Common::SlotVector<ImageView>* slot_image_views;
-    // The image's tracking changes one at a time here (the fault handler's thread and the GPU
-    // thread both change it)
-    Common::Combiner combiner;
     ImageInfo info;
     u32 scale_num = 1;
     u32 scale_den = 1;
     VkImageAspectFlags aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT;
     VkSampleCountFlags supported_samples = VK_SAMPLE_COUNT_1_BIT;
-    ImageFlagBits flags = ImageFlagBits::Dirty;
-    VAddr track_addr = 0;
-    VAddr track_addr_end = 0;
+    ImageFlagBits flags = ImageFlagBits::GpuDirty;
+    /// Whether the CPU has written its memory
+    image_watch_t watch;
     ImageId depth_id{};
     /// The sample positions a depth buffer was last drawn with, when they were the game's own:
     /// side of the pixel block (0: Vulkan's positions), samples, and x, y in sixteenths
@@ -247,8 +251,10 @@ public:
     u32 frame_accessed_last{};
     /// The game's frames it was last drawn into (asynchronous shader compilation)
     target_frames_t drawn_frames{};
-    u64 cpu_hash{};
-    u64 gpu_hash{};
+    /// The GPU has written a buffer over its memory since it was last used, and what that memory
+    /// held before any of that was read back, once something was
+    bool has_buffer_over{};
+    u64 memory_hash{};
 
     struct {
         u32 texture : 1;

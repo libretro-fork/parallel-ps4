@@ -1693,6 +1693,15 @@ for san in address,undefined thread; do
         -o "$OUT/image_places_test_${san%,*}"
     "$OUT/image_places_test_${san%,*}"
 done
+# What the CPU writes of an image is seen, by one thread and with one that writes while another
+# uploads
+for san in address,undefined thread; do
+    build $CC -std=c89 -O2 -g -Wall -Wextra -Wno-long-long -fsanitize=$san -DHAVE_THREADS -Isrc \
+        -I$L/include libretro/tests/image_watch_test.c src/common/combine.c \
+        src/video_core/texture_cache/image_watch.c $COMMON \
+        -o "$OUT/image_watch_test_${san%,*}" -lpthread
+    "$OUT/image_watch_test_${san%,*}"
+done
 # When images that are not used are let go, and a game played with that
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/image_budget_test.c \

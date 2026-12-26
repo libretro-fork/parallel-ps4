@@ -30,32 +30,6 @@ static constexpr u32 MAX_IMAGES = 0xffff;
 static constexpr u32 MAX_IMAGE_VIEWS = 0xffff;
 static constexpr u32 MAX_SAMPLERS = 0xffff;
 
-/// The copy of mip @mip of @image between it and its layout in the guest's memory (offset 0),
-/// all its layers, the stencil aspect left out
-static VkBufferImageCopy MipCopy(const Image& image, u32 mip) {
-    const u32 width = Common::Max(image.info.size.width >> mip, 1u);
-    const u32 height = Common::Max(image.info.size.height >> mip, 1u);
-    const u32 depth =
-        image.info.props.is_volume ? Common::Max(image.info.size.depth >> mip, 1u) : 1u;
-    const MipInfo& layout = image.info.mips_layout[mip];
-    const u32 mip_pitch = layout.pitch;
-    const u32 mip_height = layout.height;
-    const u32 extent_width = mip_pitch ? Common::Min<u32>(mip_pitch, width) : width;
-    const u32 extent_height = mip_height ? Common::Min<u32>(mip_height, height) : height;
-    VkBufferImageCopy copy{};
-    copy.bufferOffset = layout.offset;
-    copy.bufferRowLength = mip_pitch;
-    copy.bufferImageHeight = mip_height;
-    copy.imageSubresource.aspectMask =
-        static_cast<VkImageAspectFlags>(image.aspect_mask) & ~VK_IMAGE_ASPECT_STENCIL_BIT;
-    copy.imageSubresource.mipLevel = mip;
-    copy.imageSubresource.baseArrayLayer = 0;
-    copy.imageSubresource.layerCount = image.info.resources.layers;
-    copy.imageOffset = {0, 0, 0};
-    copy.imageExtent = {extent_width, extent_height, depth};
-    return copy;
-}
-
 static u64 HashBackingMemory(VAddr virtual_addr, u64 size) {
     static constexpr u8 zeros[Core::GUEST_PAGE_SIZE]{};
     xxh3_state_t state;
@@ -77,13 +51,25 @@ static u64 HashBackingMemory(VAddr virtual_addr, u64 size) {
     return xxh3_digest(&state);
 }
 
+/// The image_watch.h functions, by the page manager and the texture cache
+static void WatchPages(void* ctx, uint64_t address, uint64_t size, int by) {
+    static_cast<TextureCache*>(ctx)->WatchPages(address, size, by);
+}
+static uint64_t HashPages(void*, uint64_t address, uint64_t size) {
+    return HashBackingMemory(address, size);
+}
+static int IsGone(void* ctx, uint64_t address, uint64_t size) {
+    return static_cast<const TextureCache*>(ctx)->IsUnmapped(address, size);
+}
+
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
                            BufferCache& buffer_cache_, PageManager& page_manager_)
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, liverpool{liverpool_},
       buffer_cache{buffer_cache_}, page_manager{page_manager_}, slot_images{MAX_IMAGES},
       slot_image_views{MAX_IMAGE_VIEWS}, slot_samplers{MAX_SAMPLERS},
-      readback_linear_images{emu_settings_get_readback_linear_images_enabled()} {
+      readback_linear_images{emu_settings_get_readback_linear_images_enabled()},
+      watch_host{VideoCore::WatchPages, HashPages, IsGone, this} {
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     info_memo_init(&info_memo);
@@ -217,58 +203,37 @@ bool TextureCache::RecordDownload(ImageId image_id, bool discards_buffer, bool i
         return false;
     }
     const VAddr image_addr = image.info.guest_address;
-    const u32 image_mips = image.info.resources.levels;
-
-    u32 copy_size = 0;
-    Common::SmallVector<VkBufferImageCopy, 8> buffer_copies;
-    for (u32 mip = 0; mip < image_mips; ++mip) {
-        buffer_copies.push_back(MipCopy(image, mip));
-        copy_size += image.info.mips_layout[mip].size;
-    }
-    if (buffer_copies.empty()) {
+    // Its levels are one after another in it
+    const u32 image_size = image.info.guest_size;
+    VkBufferImageCopy copies[MAX_MIPS];
+    const u32 num_copies = image_copies_levels(&image.info, image.aspect_mask, 0, copies);
+    if (num_copies == 0) {
         return false;
     }
-    ASSERT(copy_size <= image.info.guest_size);
+    // What the memory changes by from here on is not the CPU's
+    image_watch_land(&image.watch, &watch_host, 1);
+    *landing = ImageLanding{
+        .image_id = image_id,
+        .discards_buffer = discards_buffer,
+        .is_deferred = is_deferred,
+        .writeback = is_deferred ? buffer_cache.BeginWriteback(image_addr, image_size) : -1,
+    };
 
-    // Straight into the game's memory where it is lent to the GPU (guest_import.h). The tiler
-    // writes all of the image's memory, so only when all of it is read back; a copy writes the
-    // levels' texels, at offsets a texel's size divides.
-    const bool tiled = image.info.props.is_tiled;
-    if ((!tiled || copy_size == image.info.guest_size) &&
-        Common::HasSingleBit(image.info.num_bits)) {
-        const u64 alignment = tiled ? Common::Max<u64>(256, instance.StorageMinAlignment()) : 256;
+    // Straight into the game's memory where it is lent to the GPU (guest_import.h), at offsets a
+    // texel's size divides. Landing when the GPU is done: until then the CPU waits for it there.
+    if (Common::HasSingleBit(image.info.num_bits)) {
+        const u64 alignment =
+            image.info.props.is_tiled ? Common::Max<u64>(256, instance.StorageMinAlignment()) : 256;
         u64 target_offset = 0;
-        const Buffer* target = buffer_cache.GuestTarget(
-            image_addr, tiled ? image.info.guest_size : copy_size, alignment, &target_offset);
-        if (target) {
-            // Landing when the GPU is done: until then the CPU waits for it there
-            *landing = ImageLanding{
-                .addr = image_addr,
-                .size = copy_size,
-                .discards_buffer = discards_buffer,
-                .is_deferred = is_deferred,
-                .writeback = is_deferred
-                                 ? buffer_cache.BeginWriteback(
-                                       image_addr, tiled ? image.info.guest_size : copy_size)
-                                 : -1,
-            };
-            TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()), target,
-                      target_offset);
+        if (const Buffer* target =
+                buffer_cache.GuestTarget(image_addr, image_size, alignment, &target_offset)) {
+            TileImage(image, copies, num_copies, target, target_offset);
             return true;
         }
     }
-
-    *landing = ImageLanding{
-        .addr = image_addr,
-        .size = copy_size,
-        .discards_buffer = discards_buffer,
-        .is_deferred = is_deferred,
-        .writeback = is_deferred ? buffer_cache.BeginWriteback(image_addr, copy_size) : -1,
-    };
     landing->download =
-        runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, is_deferred);
-    TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
-              landing->download.buffer, landing->download.offset);
+        runtime.GetStagingPool().Request(image_size, MemoryType::HostCached, 16, is_deferred);
+    TileImage(image, copies, num_copies, landing->download.buffer, landing->download.offset);
     return true;
 }
 
@@ -281,13 +246,18 @@ void TextureCache::DiscardBufferUnder(VAddr image_addr, u32 copy_size) {
 }
 
 void TextureCache::Land(const ImageLanding& landing) {
+    // Still there, if dropped since: it goes when the GPU is done with what was recorded after this
+    Image& image = slot_images[landing.image_id];
+    const VAddr image_addr = image.info.guest_address;
+    const u32 image_size = image.info.guest_size;
     if (landing.download.buffer) {
         landing.download.Invalidate();
-        Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<u8*>(landing.addr),
-                                                  landing.download.mapped, landing.size);
+        Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<u8*>(image_addr),
+                                                  landing.download.mapped, image_size);
     }
+    image_watch_land(&image.watch, &watch_host, -1);
     if (landing.discards_buffer) {
-        DiscardBufferUnder(landing.addr, landing.size);
+        DiscardBufferUnder(image_addr, image_size);
     }
     if (landing.download.buffer && landing.is_deferred) {
         runtime.GetStagingPool().FreeDeferred(landing.download);
@@ -295,47 +265,15 @@ void TextureCache::Land(const ImageLanding& landing) {
     buffer_cache.EndWriteback(landing.writeback);
 }
 
-void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
-    if (image.cpu_hash == 0) {
-        // Initialize hash
-        const u8* addr = reinterpret_cast<const u8*>(image.info.guest_address);
-        image.cpu_hash = xxh3_64(addr, image.info.guest_size, 0);
-    }
-    image.flags |= ImageFlagBits::MaybeCpuDirty;
-    UntrackImage(image_id);
+void TextureCache::WatchPages(VAddr address, u64 size, int by) {
+    page_manager.UpdatePageWatchers(address, size, static_cast<PageOp>(by));
 }
 
 void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     const VAddr pages_start = PageManager::GetPageAddr(addr);
     const VAddr pages_end = PageManager::GetNextPageAddr(addr + size - 1);
-
-    ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
-        image.combiner.Run([&] {
-            const VAddr image_begin = image.info.guest_address;
-            const VAddr image_end = image.info.guest_address + image.info.guest_size;
-            if (image.Overlaps(addr, size)) {
-                // Modified region overlaps image, so the image was definitely accessed by this
-                // fault. Untrack the image, so that the range is unprotected and the guest can
-                // write freely.
-                image.flags |= ImageFlagBits::CpuDirty;
-                UntrackImage(image_id);
-            } else if (pages_end < image_end) {
-                // This page access may or may not modify the image.
-                // We should not mark it as dirty now. If it really was modified
-                // it will receive more invalidations on its other pages.
-                // Remove tracking from this page only.
-                UntrackImageHead(image_id);
-            } else if (image_begin < pages_start) {
-                // This page access does not modify the image but the page should be untracked.
-                // We should not mark this image as dirty now. If it really was modified
-                // it will receive more invalidations on its other pages.
-                UntrackImageTail(image_id);
-            } else {
-                // Image begins and ends on this page so it can not receive any more invalidations.
-                // We will check it's hash later to see if it really was modified.
-                MarkAsMaybeDirty(image_id, image);
-            }
-        });
+    ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId, Image& image) {
+        image_watch_cpu_writes(&image.watch, &watch_host, addr, size);
     });
 }
 
@@ -352,21 +290,27 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
 }
 
 void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
-    ForEachImageInRegion(addr, size, [&](ImageId image_id, Image& image) {
-        if (image.gpu_hash == 0) {
-            // Read backing pages directly, without faulting through the guest readback path.
-            image.gpu_hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
-        }
-    });
+    ForEachImageInRegion(addr, size, [&](ImageId, Image& image) { image.has_buffer_over = true; });
+}
+
+void TextureCache::NoteMemoryBefore(VAddr addr, size_t size) {
+    ForEachImageInRegion(addr, size, [&](ImageId, Image& image) { NoteMemory(image); });
+}
+
+void TextureCache::NoteMemory(Image& image) {
+    // Read straight from what is behind it, without a fault. All of it, so only when it can matter:
+    // that a buffer is over an image is most often the end of it
+    if (image.has_buffer_over && image.memory_hash == 0 && image.HasGpuValidData()) {
+        image.memory_hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
+    }
 }
 
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     // Left for the thread that draws, as all it has of its images is its own. First, so that it
     // does not watch the pages again (TrackImage)
     mpsc_stack_push(&unmapped, &(new UnmappedRange{{}, cpu_addr, size})->node);
-    ForEachImageInRegion(cpu_addr, size, [&](ImageId image_id, Image& image) {
-        image.combiner.Run([&] { UntrackImage(image_id); });
-    });
+    ForEachImageInRegion(
+        cpu_addr, size, [&](ImageId, Image& image) { image_watch_end(&image.watch, &watch_host); });
 }
 
 void TextureCache::DropUnmappedNow() {
@@ -380,13 +324,13 @@ void TextureCache::DropUnmappedNow() {
     }
 }
 
-bool TextureCache::IsUnmapped(const Image& image) const {
+bool TextureCache::IsUnmapped(VAddr address, u64 size) const {
     // The nodes are let go of by this thread alone
     const mpsc_stack_node_t* node =
         static_cast<const mpsc_stack_node_t*>(retro_atomic_load_acquire_ptr(&unmapped.head));
     for (; node; node = node->next) {
         const UnmappedRange* const range = reinterpret_cast<const UnmappedRange*>(node);
-        if (image.Overlaps(range->addr, range->size)) {
+        if (address < range->addr + range->size && range->addr < address + size) {
             return true;
         }
     }
@@ -406,9 +350,10 @@ ImageId TextureCache::RemakeDepth(const ImageInfo& requested_info, ImageId cache
     if (new_info.num_samples == 1 &&
         (new_info.resources.layers > cache_image.info.resources.layers ||
          new_info.resources.levels > cache_image.info.resources.levels)) {
+        TrackImage(new_image_id);
         RefreshImage(new_image);
     }
-    new_image.flags &= ~ImageFlagBits::Dirty;
+    new_image.MarkClean();
     // When creating a depth buffer through overlap resolution don't clear it on first use.
     new_image.info.meta_info.htile_clear_mask = 0;
     runtime.CopyColorAndDepth(&cache_image, &new_image);
@@ -445,14 +390,13 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
 
     // Equal address
     if (image_info.guest_address == cache_image.info.guest_address) {
-        // The CPU wrote an image the GPU drew, in the image's own range: MaybeCpuDirty is a write
-        // elsewhere in a page it shares, which leaves the image as the GPU drew it while its
-        // memory is stale. It must also be out of use: one the game used in the last frames is a
-        // live target, and a CPU write into it is not a new texture. Read from the game's memory,
-        // which holds none of what the GPU drew there, it came out as blocks of other data for a
-        // frame (Dead or Alive Xtreme 3, with read backs off too).
+        // The CPU wrote an image the GPU drew, in the image's own range. It must also be out of
+        // use: one the game used in the last frames is a live target, and a CPU write into it is
+        // not a new texture. Read from the game's memory, which holds none of what the GPU drew
+        // there, it came out as blocks of other data for a frame (Dead or Alive Xtreme 3, with read
+        // backs off too).
         const bool is_drawn = True(cache_image.flags & ImageFlagBits::GpuModified);
-        const bool is_rewritten = is_drawn && True(cache_image.flags & ImageFlagBits::CpuDirty) &&
+        const bool is_rewritten = is_drawn && image_watch_is_written(&cache_image.watch) &&
                                   frames_idle > IDLE_FRAMES_BEFORE_REUSE;
         switch (image_shape_overlap(&cache_image.info, &image_info,
                                     static_cast<image_shape_use_t>(binding), is_drawn,
@@ -544,8 +488,8 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
                     merged_image_id =
                         slot_images.Insert(instance, runtime, slot_image_views, image_info);
                     RegisterImage(merged_image_id);
-                    RefreshImage(slot_images[merged_image_id]);
                     TrackImage(merged_image_id);
+                    RefreshImage(slot_images[merged_image_id]);
                 }
                 Image& merged_image = slot_images[merged_image_id];
                 runtime.CopyMip(&cache_image, &merged_image, mip, slice);
@@ -569,14 +513,14 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     // copying it would overwrite the fresh upload with old data.
     const bool src_has_gpu_data = src_image.HasGpuValidData();
 
+    TrackImage(new_image_id);
     RefreshImage(new_image);
 
     if (src_image.binding.is_bound || src_image.binding.is_target) {
         src_image.binding.needs_rebind = 1u;
     }
 
-    TrackImage(new_image_id);
-    new_image.flags &= ~ImageFlagBits::Dirty;
+    new_image.MarkClean();
     if (src_has_gpu_data) {
         runtime.CopyImage(&src_image, &new_image);
     }
@@ -622,13 +566,13 @@ ImageId TextureCache::ScaleImage(ImageId image_id, u32 scale_num, u32 scale_den)
     }
     // Not to be uploaded over what it was given
     new_image.flags |= ImageFlagBits::GpuModified;
-    new_image.flags &= ~ImageFlagBits::Dirty;
+    new_image.MarkClean();
     FreeImage(image_id);
     return new_id;
 }
 
 void TextureCache::ClearNewImage(Image& image) {
-    image.flags &= ~ImageFlagBits::Dirty;
+    image.MarkClean();
     if (image.info.props.is_depth) {
         // The game clears its depth buffers itself
         return;
@@ -677,7 +621,7 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, view_shape_base_t& 
         Image& image = slot_images[ImageId{answer->image}];
         if (answer->is_exact ||
             (True(image.flags & ImageFlagBits::GpuModified) == (answer->was_drawn != 0) &&
-             False(image.flags & ImageFlagBits::CpuDirty))) {
+             !image_watch_is_written(&image.watch))) {
             found_at = answer->found_at;
             image.tick_accessed_last = scheduler.CurrentTick();
             TouchImage(image);
@@ -758,7 +702,7 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, view_shape_base_t& 
     // there. Others can make the answer another by what becomes of them.
     const bool is_exact = exact_id && image_id == exact_id;
     if (generation == image_generation &&
-        (is_exact || (image_ids.size() == 1 && False(image.flags & ImageFlagBits::CpuDirty)))) {
+        (is_exact || (image_ids.size() == 1 && !image_watch_is_written(&image.watch)))) {
         const image_asked_answer_t answer = {
             .image = image_id.index,
             .found_at = found_at,
@@ -991,7 +935,7 @@ void TextureCache::AssociateStencil(ImageId depth_id, const ImageInfo& depth_inf
 }
 
 void TextureCache::RefreshImage(Image& image) {
-    if (False(image.flags & ImageFlagBits::Dirty)) {
+    if (!image.IsDirty()) {
         return;
     }
     if (image.info.num_samples > 1) {
@@ -1008,41 +952,15 @@ void TextureCache::RefreshImage(Image& image) {
     }
     if (image.IsScaled()) {
         // Smaller than the guest's memory of it: the game's own draws fill it
-        image.flags &= ~ImageFlagBits::Dirty;
+        image.MarkClean();
         return;
     }
 
-    if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
-        False(image.flags & ImageFlagBits::CpuDirty)) {
-        // A write elsewhere in the one page the image lies in: whether it changed the image is
-        // told by the whole of it, as MarkAsMaybeDirty hashed it before the write (a page at
-        // most). Only the first pixels were told before, so a small texture the game wrote again
-        // with the same first block kept what it had until a load dropped it
-        const u8* addr = reinterpret_cast<const u8*>(image.info.guest_address);
-        const u64 hash = xxh3_64(addr, image.info.guest_size, 0);
-        if (image.cpu_hash == hash) {
-            image.flags &= ~ImageFlagBits::MaybeCpuDirty;
-            return;
-        }
-    }
-    // Taken again at the next write to its page, when the memory is what is uploaded now: one
-    // kept from before an upload could match a write back to older contents
-    image.cpu_hash = 0;
-
-    const u32 num_layers = image.info.resources.layers;
-    const u32 num_mips = image.info.resources.levels;
-    const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
-    const bool is_gpu_dirty = True(image.flags & ImageFlagBits::GpuDirty);
-
-    Common::SmallVector<VkBufferImageCopy, 14> image_copies;
-    for (u32 m = 0; m < num_mips; m++) {
-        image_copies.push_back(MipCopy(image, m));
-    }
-
-    if (image_copies.empty()) {
-        image.flags &= ~ImageFlagBits::Dirty;
-        return;
-    }
+    // Before its memory is read, and not after: what the CPU writes from here on is for the next
+    // time
+    image.flags &= ~ImageFlagBits::GpuDirty;
+    (void)image_watch_take_written(
+        &image.watch, True(image.flags & ImageFlagBits::Registered) ? &watch_host : nullptr);
 
     // A texture that comes in while a pass is open goes ahead of what is recorded, where it can:
     // the pass goes on, and a tile based GPU does not store and load its targets again
@@ -1063,12 +981,9 @@ void TextureCache::RefreshImage(Image& image) {
     }
     u64 offset = 0;
     const Buffer* const buffer = DetileImage(in_buffer, in_offset, image.info, &offset, early);
-    for (VkBufferImageCopy& copy : image_copies) {
-        copy.bufferOffset += offset;
-    }
-
-    runtime.UploadImage(&image, buffer, image_copies.data(), static_cast<u32>(image_copies.size()),
-                        early);
+    VkBufferImageCopy copies[MAX_MIPS];
+    const u32 num_copies = image_copies_levels(&image.info, image.aspect_mask, offset, copies);
+    runtime.UploadImage(&image, buffer, copies, num_copies, early);
 }
 
 vk_helpers_bytes_t TextureCache::WriteTiles(const ImageInfo& info, u32 num_mips) {
@@ -1196,7 +1111,6 @@ bool TextureCache::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_of
     if (early) {
         runtime.EarlyImageDone(&image);
     }
-    image.flags &= ~ImageFlagBits::Dirty;
     return true;
 }
 
@@ -1300,83 +1214,7 @@ void TextureCache::TrackImage(ImageId image_id) {
     if (False(image.flags & ImageFlagBits::Registered)) {
         return;
     }
-    const VAddr image_begin = image.info.guest_address;
-    const VAddr image_end = image.info.guest_address + image.info.guest_size;
-    if (image_begin == image.track_addr && image_end == image.track_addr_end) {
-        return;
-    }
-
-    image.combiner.Run([&] {
-        if (IsUnmapped(image)) [[unlikely]] {
-            return;
-        }
-        if (image.IsUntracked()) {
-            page_manager.UpdatePageWatchers(image_begin, image.info.guest_size, PageOp::Track);
-        } else {
-            if (image_begin < image.track_addr) {
-                page_manager.UpdatePageWatchers(image_begin, image.track_addr - image_begin,
-                                                PageOp::Track);
-            }
-            if (image.track_addr_end < image_end) {
-                page_manager.UpdatePageWatchers(image.track_addr_end,
-                                                image_end - image.track_addr_end, PageOp::Track);
-            }
-        }
-        image.track_addr = image_begin;
-        image.track_addr_end = image_end;
-    });
-}
-
-void TextureCache::UntrackImage(ImageId image_id) {
-    Image& image = slot_images[image_id];
-    if (image.IsUntracked()) {
-        return;
-    }
-    const VAddr addr = image.track_addr;
-    const u64 size = image.track_addr_end - image.track_addr;
-    if (size != 0) {
-        page_manager.UpdatePageWatchers(addr, size, PageOp::Untrack);
-    }
-    image.track_addr = 0;
-    image.track_addr_end = 0;
-}
-
-void TextureCache::UntrackImageHead(ImageId image_id) {
-    Image& image = slot_images[image_id];
-    const VAddr image_begin = image.info.guest_address;
-    if (image.IsUntracked() || image_begin < image.track_addr) {
-        return;
-    }
-    const VAddr addr = page_manager.GetNextPageAddr(image_begin);
-    const u64 size = addr - image_begin;
-    page_manager.UpdatePageWatchers(image_begin, size, PageOp::Untrack);
-
-    image.track_addr = addr;
-    if (image.track_addr == image.track_addr_end) {
-        // This image spans only 2 pages and both are modified,
-        // but the image itself was not directly affected.
-        // Cehck its hash later.
-        MarkAsMaybeDirty(image_id, image);
-    }
-}
-
-void TextureCache::UntrackImageTail(ImageId image_id) {
-    Image& image = slot_images[image_id];
-    const VAddr image_end = image.info.guest_address + image.info.guest_size;
-    if (image.IsUntracked() || image.track_addr_end < image_end) {
-        return;
-    }
-    ASSERT(image.track_addr_end != 0);
-    const VAddr addr = page_manager.GetPageAddr(image_end);
-    const u64 size = image_end - addr;
-    image.track_addr_end = addr;
-    if (image.track_addr == image.track_addr_end) {
-        // This image spans only 2 pages and both are modified,
-        // but the image itself was not directly affected.
-        // Cehck its hash later.
-        MarkAsMaybeDirty(image_id, image);
-    }
-    page_manager.UpdatePageWatchers(addr, size, PageOp::Untrack);
+    image_watch_begin(&image.watch, &watch_host);
 }
 
 void TextureCache::GarbageCollectImages() {
@@ -1409,7 +1247,7 @@ void TextureCache::GarbageCollectImages() {
         case IMAGE_BUDGET_READ_BACK:
             // It stays as it is until the game's memory has it, and nothing waits for that
             if (evictions_begin(&evictions, image_id.index, image.image_uid, image.tick, size,
-                                image.gpu_hash != 0 ? EVICTION_COMPARE : EVICTION_READ_BACK)) {
+                                image.has_buffer_over ? EVICTION_COMPARE : EVICTION_READ_BACK)) {
                 begun[num_begun++] = image_id;
                 ++num_gone;
             }
@@ -1426,7 +1264,7 @@ void TextureCache::GarbageCollectImages() {
         return false;
     });
     for (u32 i = 0; i < num_begun; ++i) {
-        ReadBackEvicted(begun[i], slot_images[begun[i]].gpu_hash != 0);
+        ReadBackEvicted(begun[i], slot_images[begun[i]].has_buffer_over);
     }
 }
 
@@ -1436,7 +1274,11 @@ void TextureCache::ReadBackEvicted(ImageId image_id, bool compare) {
     // A write of the game's to any of its memory has to be seen: it then waits for what is
     // landing there, and the image is no longer what is newest
     TrackImage(image_id);
-    if (compare) {
+    if (image_watch_is_written(&image.watch)) {
+        // It no longer has what is newest: nothing is read back over what the CPU wrote, and it is
+        // kept
+    } else if (compare) {
+        NoteMemory(image);
         buffer_cache.ReadMemory(image_addr, image.info.guest_size, false, true, true);
     } else if (!image.IsScaled()) {
         buffer_cache.ReadEdgeImagePages(image);
@@ -1473,7 +1315,7 @@ void TextureCache::ContinueEvictions() {
             evictions_end(&evictions, entry.eviction_uid);
             break;
         case EVICTION_STEP_COMPARE:
-            if (image.gpu_hash == HashBackingMemory(image_addr, image_size)) {
+            if (image.memory_hash == HashBackingMemory(image_addr, image_size)) {
                 evictions_next(&entry);
                 ReadBackEvicted(image_id, false);
                 break;
@@ -1573,12 +1415,13 @@ void TextureCache::TouchImage(Image& image) {
     image.frame_accessed_last = draw_frame;
 
     // Image is still valid
-    image.gpu_hash = 0;
+    image.has_buffer_over = false;
+    image.memory_hash = 0;
 }
 
 void TextureCache::DeleteImage(ImageId image_id) {
     Image& image = slot_images[image_id];
-    ASSERT_MSG(image.IsUntracked(), "Image was not untracked");
+    ASSERT_MSG(!image_watch_is_on(&image.watch), "Image was not untracked");
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered), "Image was not unregistered");
 
     // Remove any registered meta areas.

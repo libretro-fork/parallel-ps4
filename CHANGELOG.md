@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: whether the CPU has written an image's memory is C89 (`texture_cache/image_watch.c`), with a test that has one thread write while another uploads. Not run with a game. A write could be missed, and the texture then kept what it had until it was dropped from the cache:
+  - when a thread of the game's wrote to a texture while it was being uploaded, the texture was marked as up to date afterwards all the same;
+  - the two threads changed the same word of flags without knowing of each other, so that either's change could be lost;
+  - a page at the start or the end of a texture is let go of when the game writes something else in it. What the game then wrote of the texture itself in that page was not seen, unless it wrote to its other pages too. It is told by a hash of that part now, taken before the page is let go of;
+  - images made larger, or put together out of smaller ones, were uploaded before their memory was watched.
+- Vulkan: an image whose memory a compute shader's buffer is over was hashed whole by the CPU, again each time the image had been used since. That is only needed when something is read back over it or when it is let go of for want of memory, and is only done then.
+- Vulkan: an image being let go for want of memory is not read back over what the CPU has written there since.
+- Vulkan: the copies of an image's levels are C89 (`image_copies_levels`), one function for the three places that had it, with nothing allocated for one of many levels.
 - Vulkan: with readbacks off, a page the CPU writes to that holds what the GPU wrote in more than one place had all but the first of those replaced with what the game's memory has there, which is older. It looks like vertices thrown across the screen, or data that is a few frames old. How such a page was before the write was let go of after the first place in it. The pages are looked at once now, for all of them.
 - Vulkan: a shader that reads memory by address waits for what was written to buffers before it in the same submission. Nothing told it to.
 - Vulkan: pages such a shader missed are made resident before the next draw or submission that needs them. It was done wherever the CPU happened to be when the list of them came back, which could be in the middle of another upload, with the lists that upload was using changed under it. On a GPU with blocks of 16 KB a page missed by itself was never made resident, and was missed each time.

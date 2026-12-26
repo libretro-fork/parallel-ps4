@@ -370,7 +370,6 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
         vkCmdCopyBufferToImage(cmdbuf, src->Handle(), dst->GetImage(),
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_copies, copies);
         EarlyImageDone(dst);
-        dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
         return;
     }
     SetBackingSamples(dst, dst->info.num_samples, false);
@@ -402,8 +401,6 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
         AccessBuffer(src, copies[i].bufferOffset, copy_size, VK_PIPELINE_STAGE_2_COPY_BIT,
                      VK_ACCESS_2_TRANSFER_READ_BIT);
     }
-
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
 void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
@@ -492,7 +489,7 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
                        : VK_FILTER_LINEAR);
 
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
     return true;
 }
 
@@ -515,7 +512,7 @@ void Runtime::CopyWhole(VideoCore::Image* src, VideoCore::Image* dst) {
     VkImageCopy regions[IMAGE_LAYOUT_LEVELS];
     CopyRegions(src, from, dst, to, regions, image_copies_whole(&from, &to, regions));
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::CopyRegions(VideoCore::Image* src, const image_copies_side_t& from,
@@ -592,7 +589,7 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
     CopyRegions(src, from, dst, to, &region,
                 image_copies_level(&from, {}, &to, {u16(mip), u16(slice)}, UINT32_MAX, &region));
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
@@ -655,7 +652,7 @@ void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                                    sub_range.extent.layers, &region));
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::CopyDepthToColor(VideoCore::Image* src, VideoCore::Image* dst, bool stencil,
@@ -703,7 +700,7 @@ void Runtime::CopyDepthToColor(VideoCore::Image* src, VideoCore::Image* dst, boo
               dst->GetImage(), dst_layer);
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::CopyDepthToFrame(VideoCore::Image* src, VkImage dst) {
@@ -824,7 +821,7 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
     }
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::ClearImage(VideoCore::Image* dst, const view_shape_range_t& range,
@@ -854,7 +851,7 @@ void Runtime::ClearImage(VideoCore::Image* dst, const view_shape_range_t& range,
                          &clear_value.color, 1, &vk_range);
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    dst->MarkClean();
 }
 
 void Runtime::ClearStencil(VideoCore::Image* dst, const view_shape_range_t& range, u32 stencil) {

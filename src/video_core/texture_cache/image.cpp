@@ -51,6 +51,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
              u32 scale_num_, u32 scale_den_)
     : runtime{&runtime_}, slot_image_views{&slot_image_views_}, info{info_},
       scale_num{scale_num_}, scale_den{scale_den_} {
+    image_watch_init(&watch, info.guest_address, info.guest_size);
     if (info.pixel_format == VK_FORMAT_UNDEFINED) {
         return;
     }
@@ -108,7 +109,9 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         static_cast<unsigned>(info.num_samples));
 }
 
-Image::~Image() = default;
+Image::~Image() {
+    image_watch_free(&watch);
+}
 
 ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_samples) {
     if (ensure_guest_samples && backing->num_samples > 1 != info.num_samples > 1) {

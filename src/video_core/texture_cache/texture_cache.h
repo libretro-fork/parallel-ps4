@@ -112,6 +112,15 @@ public:
     /// Marks all images as maybe GPU dirty within the provided range.
     void MarkAsMaybeGpuDirty(VAddr addr, size_t size);
 
+    /// Something is about to be read back into the game's memory there: what it held is noted for
+    /// the images that need it to tell whether that is newer than they are
+    void NoteMemoryBefore(VAddr addr, size_t size);
+
+    /// Of its own to image_watch.h
+    void WatchPages(VAddr address, u64 size, int by);
+    /// Whether any of it is memory that went, with its images not dropped yet. Any thread.
+    bool IsUnmapped(VAddr address, u64 size) const;
+
     /// The game's memory there is about to go: no page of it is watched from here on, and the
     /// images in it are dropped by the thread that draws (DropUnmapped). Any thread.
     void UnmapMemory(VAddr cpu_addr, size_t size);
@@ -304,7 +313,7 @@ public:
     /// Returns true if a slice of the specified metadata surface has been cleared.
     bool IsMetaCleared(VAddr address, u32 slice) const {
         if (const MetaDataInfo* meta = FindMeta(address)) {
-            return meta->clear_mask & (1u << slice);
+            return slice < 32 && (meta->clear_mask & (1u << slice)) != 0;
         }
         return false;
     }
@@ -321,7 +330,9 @@ public:
     /// Updates the state of a slice of the specified metadata surface.
     bool TouchMeta(VAddr address, u32 slice, bool is_clear) {
         if (MetaDataInfo* meta = FindMeta(address)) {
-            if (is_clear) {
+            if (slice >= 32) {
+                // There is no bit for it: it never counts as cleared
+            } else if (is_clear) {
                 meta->clear_mask |= 1u << slice;
             } else {
                 meta->clear_mask &= ~(1u << slice);
@@ -412,13 +423,12 @@ private:
 
     void DropUnmappedNow();
 
-    /// Whether the image is in memory that went, and not dropped yet
-    bool IsUnmapped(const Image& image) const;
+    /// Has what its memory holds now to compare with, if a buffer over it makes that needed
+    void NoteMemory(Image& image);
 
     /// A read back of an image that is recorded: what is left to do when the GPU is done with it
     struct ImageLanding {
-        VAddr addr;
-        u32 size;
+        ImageId image_id;
         /// What it was read back through; none when straight into the game's memory
         Vulkan::StagingBufferRef download;
         /// The buffer over it is out of date then
@@ -441,13 +451,6 @@ private:
     /// Track CPU reads and writes for image
     void TrackImage(ImageId image_id);
 
-    /// Stop tracking CPU reads and writes for image
-    void UntrackImage(ImageId image_id);
-    void UntrackImageHead(ImageId image_id);
-    void UntrackImageTail(ImageId image_id);
-
-    void MarkAsMaybeDirty(ImageId image_id, Image& image);
-
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
 
@@ -459,7 +462,7 @@ private:
 
     /// Removes image from the cache and schedules it for deletion.
     void FreeImage(ImageId image_id) {
-        slot_images[image_id].combiner.Run([&] { UntrackImage(image_id); });
+        image_watch_end(&slot_images[image_id].watch, &watch_host);
         UnregisterImage(image_id);
         DeleteImage(image_id);
     }
@@ -528,6 +531,7 @@ private:
     Common::LRUCache<Image> image_lru_cache;
     Common::LRUCache<Sampler> sampler_lru_cache;
     const bool readback_linear_images;
+    const image_watch_host_t watch_host;
     /// A target of at most this many texels, last drawn into more than this many frames ago
     /// or never, is read back to the game's memory whatever the option says (FindRenderTarget)
     static constexpr u64 SMALL_RESULT_TEXELS = 64;

@@ -90,7 +90,7 @@ public:
                  VkAccessFlags2 dst_access, const view_shape_range_t* subres_range = nullptr);
 
     /// Copies @num_copies regions at @copies of @src into @dst; when @early in
-    /// EarlyCommandBuffer (CanUploadEarly)
+    /// EarlyCommandBuffer (CanUploadEarly). Image::MarkClean is for before @src was filled.
     void UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
                      const VkBufferImageCopy* copies, u32 num_copies, bool early = false);
     /// Copies @num_copies regions at @copies of @src into @dst
