@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <stdio.h>
 #include <string.h>
 
 #include "common/alignment.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_format_traits.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
-#include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
 
 namespace Vulkan {
@@ -102,7 +103,21 @@ static u32 BufferImageCopySize(const VkBufferImageCopy& copy, const VkFormat pix
 
 Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_}, staging_pool{instance_, scheduler_} {
-    blit_helper = new VideoCore::BlitHelper(instance, scheduler);
+    vk_helpers_device_t device{};
+    device.device = instance.GetDevice();
+    device.has_texels_8 = instance.IsStorageBuffer8BitAccessSupported();
+    device.has_texels_16 = instance.IsStorageBuffer16BitAccessSupported();
+    device.identity[0] = instance.GetVendorID();
+    device.identity[1] = instance.GetDeviceID();
+    for (u32 bits = 8; bits <= 128; bits *= 2) {
+        if (instance.IsFormatSupported(vk_helpers_texels(bits),
+                                       VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT) &&
+            (bits == 32 || bits == 128 || instance.IsStorageImageExtendedFormatsSupported())) {
+            device.image_texels |= VK_HELPERS_TEXELS(bits);
+        }
+    }
+    const bool is_made = vk_helpers_create(&helpers, &device) != 0;
+    ASSERT_MSG(is_made, "Failed to make what the renderer's own passes are made with");
 
     memory_barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     memory_barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -112,7 +127,71 @@ Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
 }
 
 Runtime::~Runtime() {
-    delete blit_helper;
+    vk_helpers_destroy(&helpers);
+}
+
+VkPipeline Runtime::HelperPipeline(u64 name) {
+    int is_made;
+    const VkPipeline pipeline = vk_helpers_get(&helpers, name, &is_made);
+    ASSERT_MSG(pipeline, "Failed to make the pipeline %016llx",
+               static_cast<unsigned long long>(name));
+    if (is_made) {
+        u32 note[VK_HELPERS_NOTE_WORDS];
+        char file[36];
+        vk_helpers_note(&helpers, name, note);
+        snprintf(file, sizeof(file), "%08x%08x%08x%08x", note[3], note[2], note[1], note[0]);
+        LOG_INFO(Render_Vulkan, "Made the pipeline %s", file);
+        SetObjectName(instance.GetDevice(), pipeline, "Helper %s", file);
+        Storage::DataBase::Instance().SaveCopy(Storage::BlobType::HelperNote, file, note,
+                                               sizeof(note));
+    }
+    return pipeline;
+}
+
+VkFormat Runtime::DepthFormat(VkFormat format) const {
+    return instance.GetSupportedFormat(format, VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT);
+}
+
+VkImageView Runtime::TransientView(VkImage image, VkFormat format, VkImageAspectFlags aspect,
+                                   VkImageUsageFlags usage, u32 layer) {
+    VkImageView view;
+    const VkResult result = vk_helpers_view(&helpers, image, format, aspect, usage, layer, &view);
+    ASSERT_MSG(result == VK_SUCCESS, "Failed to create image view: %s", ResultName(result));
+    scheduler.DeferOperation(
+        [device = instance.GetDevice(), view] { vkDestroyImageView(device, view, nullptr); });
+    return view;
+}
+
+void Runtime::DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageView from) {
+    scheduler.BeginRendering(state);
+    vk_helpers_draw(&helpers, scheduler.CommandBuffer(), pipeline, from, state.width, state.height);
+    scheduler.EndRendering();
+    scheduler.GetDynamicState().Invalidate();
+}
+
+/// One layer of @view, for a triangle over all of it
+static RenderState StateOfColour(u32 width, u32 height, VkImageView view) {
+    RenderState state{};
+    state.width = width;
+    state.height = height;
+    state.num_layers = 1;
+    state.num_color_attachments = 1;
+    state.color_attachments[0].image_view = view;
+    state.color_attachments[0].image_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    return state;
+}
+
+void Runtime::DrawPlane(u32 width, u32 height, const vk_helpers_plane_t& plane,
+                        VkFormat from_format, VkImage from, u32 from_layer, VkImage to,
+                        u32 to_layer) {
+    const VkImageView from_view =
+        TransientView(from, DepthFormat(from_format),
+                      plane.is_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT,
+                      VK_IMAGE_USAGE_SAMPLED_BIT, from_layer);
+    const VkImageView to_view = TransientView(to, plane.format, VK_IMAGE_ASPECT_COLOR_BIT,
+                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, to_layer);
+    DrawHelper(StateOfColour(width, height, to_view), HelperPipeline(vk_helpers_plane_name(&plane)),
+               from_view);
 }
 
 void Runtime::TickFrame() {
@@ -795,10 +874,22 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             FlushBarriers();
         }
 
-        blit_helper->ReinterpretColorAsMsDepth(
-            dst->HostSize().width, dst->HostSize().height, dst->info.num_samples,
-            src->info.pixel_format, dst->info.pixel_format, static_cast<VkImage>(src->GetImage()),
-            static_cast<VkImage>(dst->GetImage()));
+        const VkFormat format = DepthFormat(dst->info.pixel_format);
+        const VkImageView from =
+            TransientView(src->GetImage(), src->info.pixel_format, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_USAGE_SAMPLED_BIT, 0);
+        RenderState state{};
+        state.width = dst->HostSize().width;
+        state.height = dst->HostSize().height;
+        state.num_layers = 1;
+        state.depth_stencil_attachment.image_view =
+            TransientView(dst->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
+                          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0);
+        state.depth_stencil_attachment.image_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        state.depth_stencil_attachment.has_depth = true;
+        state.depth_stencil_attachment.depth_clear = true;
+        DrawHelper(state, HelperPipeline(vk_helpers_to_depth_name(format, dst->info.num_samples)),
+                   from);
     } else {
         LOG_WARNING(Render_Vulkan, "Unimplemented depth overlap copy");
     }
@@ -886,11 +977,17 @@ void Runtime::CopyDepthToColor(VideoCore::Image* src, VideoCore::Image* dst, boo
                   src->info.guest_address, dst->info.guest_address,
                   u64(stencil) | u64(sample) << 8 | u64(src_samples) << 16,
                   u64(width) | u64(height) << 16);
-    blit_helper->CopyDepthToColor(width, height, dst->backing->num_samples, src->info.pixel_format,
-                                  dst->info.pixel_format, src_samples > 1, stencil, uint_out,
-                                  write_mask, Common::Min(sample, src_samples - 1),
-                                  static_cast<VkImage>(src->GetImage()), src_layer,
-                                  static_cast<VkImage>(dst->GetImage()), dst_layer);
+    const vk_helpers_plane_t copied = {
+        .format = dst->info.pixel_format,
+        .samples = dst->backing->num_samples,
+        .write_mask = write_mask,
+        .from_sample = Common::Min(sample, src_samples - 1),
+        .from_several = src_samples > 1,
+        .is_stencil = stencil,
+        .is_whole = uint_out,
+    };
+    DrawPlane(width, height, copied, src->info.pixel_format, src->GetImage(), src_layer,
+              dst->GetImage(), dst_layer);
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
@@ -924,9 +1021,13 @@ void Runtime::CopyDepthToFrame(VideoCore::Image* src, VkImage dst) {
     vkCmdPipelineBarrier2(scheduler.CommandBuffer(), &dependency);
 
     const VideoCore::Extent3D size = src->HostSize();
-    blit_helper->CopyDepthToColor(size.width, size.height, 1, src->info.pixel_format,
-                                  VK_FORMAT_R32_SFLOAT, src->backing->num_samples > 1, false, false,
-                                  VK_COLOR_COMPONENT_R_BIT, 0, src->GetImage(), 0, dst, 0);
+    const vk_helpers_plane_t copied = {
+        .format = VK_FORMAT_R32_SFLOAT,
+        .samples = 1,
+        .write_mask = VK_COLOR_COMPONENT_R_BIT,
+        .from_several = src->backing->num_samples > 1,
+    };
+    DrawPlane(size.width, size.height, copied, src->info.pixel_format, src->GetImage(), 0, dst, 0);
 
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -951,12 +1052,10 @@ void Runtime::DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage m
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
     FlushBarriers();
     const VideoCore::Extent3D size = depth->HostSize();
-    const VkFormat format = static_cast<VkFormat>(instance.GetSupportedFormat(
-        depth->info.pixel_format, VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
+    const VkFormat format = DepthFormat(depth->info.pixel_format);
     const vk_motion_target_t target = {
-        .depth_view =
-            blit_helper->TransientView(depth->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
-                                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0),
+        .depth_view = TransientView(depth->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0),
         .depth_layout = layout,
         .depth_format = format,
         .motion_image = motion_image,
@@ -1187,10 +1286,18 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
                       info.guest_address, backing->num_samples, new_backing->num_samples,
                       u64(image->HostSize().width) | u64(image->HostSize().height) << 16);
         // Copy between ms and non ms backing images
-        blit_helper->CopyBetweenMsImages(
-            image->HostSize().width, image->HostSize().height, new_backing->num_samples,
-            info.pixel_format, backing->num_samples > 1, static_cast<VkImage>(backing->image),
-            static_cast<VkImage>(new_backing->image));
+        const VkImageView from =
+            TransientView(backing->image, info.pixel_format, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_USAGE_SAMPLED_BIT, 0);
+        const VkImageView to =
+            TransientView(new_backing->image, info.pixel_format, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
+        RenderState state = StateOfColour(image->HostSize().width, image->HostSize().height, to);
+        state.color_attachments[0].is_clear = true;
+        DrawHelper(state,
+                   HelperPipeline(vk_helpers_samples_name(
+                       info.pixel_format, new_backing->num_samples, backing->num_samples > 1)),
+                   from);
 
         // Update current layout in tracker to new backings layout
         new_backing->states.whole.layout = dst_layout;

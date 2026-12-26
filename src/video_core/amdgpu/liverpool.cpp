@@ -32,7 +32,6 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/texture_cache.h"
-#include "video_core/texture_cache/tile_manager.h"
 #endif
 
 namespace {

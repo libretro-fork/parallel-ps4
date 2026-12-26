@@ -17,12 +17,12 @@
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/frame_notes.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+#include "video_core/renderer_vulkan/vk_format_traits.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
-#include "video_core/texture_cache/tile_manager.h"
 
 namespace VideoCore {
 
@@ -83,8 +83,6 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, liverpool{liverpool_},
       buffer_cache{buffer_cache_}, page_manager{page_manager_}, slot_images{MAX_IMAGES},
       slot_image_views{MAX_IMAGE_VIEWS}, slot_samplers{MAX_SAMPLERS},
-      blit_helper{instance, scheduler},
-      tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
       readback_linear_images{emu_settings_get_readback_linear_images_enabled()} {
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
@@ -246,8 +244,8 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
                 is_sync ? -1
                         : buffer_cache.BeginWriteback(image_addr,
                                                       tiled ? image.info.guest_size : copy_size);
-            tile_manager.TileImage(image, buffer_copies.data(),
-                                   static_cast<u32>(buffer_copies.size()), target, target_offset);
+            TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()), target,
+                      target_offset);
             if (is_sync) {
                 scheduler.Finish();
                 EndImageWriteback(image_addr, copy_size, discard_buffer_cache, writeback);
@@ -270,8 +268,8 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
     const Vulkan::StagingBufferRef download =
         runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, !is_sync);
 
-    tile_manager.TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
-                           download.buffer, download.offset);
+    TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()), download.buffer,
+              download.offset);
 
     if (is_sync) {
         scheduler.Finish();
@@ -1069,18 +1067,185 @@ void TextureCache::RefreshImage(Image& image) {
                                                                 image.info.guest_size, &in_offset);
     // A tiled image the GPU can write as a storage image is detiled straight into it; the rest
     // are detiled into a buffer and copied in
-    if (tile_manager.DetileIntoImage(in_buffer, in_offset, image, early)) {
+    if (DetileIntoImage(in_buffer, in_offset, image, early)) {
         return;
     }
     u64 offset = 0;
-    const Buffer* const buffer =
-        tile_manager.DetileImage(in_buffer, in_offset, image.info, &offset, early);
+    const Buffer* const buffer = DetileImage(in_buffer, in_offset, image.info, &offset, early);
     for (VkBufferImageCopy& copy : image_copies) {
         copy.bufferOffset += offset;
     }
 
     runtime.UploadImage(&image, buffer, image_copies.data(), static_cast<u32>(image_copies.size()),
                         early);
+}
+
+vk_helpers_bytes_t TextureCache::WriteTiles(const ImageInfo& info, u32 num_mips) {
+    StreamBuffer& stream = buffer_cache.GetStreamBuffer();
+    vk_helpers_bytes_t where{};
+    u8* const data =
+        stream.Map(sizeof(vk_helpers_tiles_t), &where.offset, instance.UniformMinAlignment());
+    ASSERT_MSG(data, "Failed to map the tiling parameters");
+    vk_helpers_tiles_of(&info, num_mips, reinterpret_cast<vk_helpers_tiles_t*>(data));
+    stream.Commit();
+    where.buffer = stream.Handle();
+    return where;
+}
+
+VkPipeline TextureCache::TilingPipeline(const ImageInfo& info, u32 way) {
+    return runtime.HelperPipeline(
+        vk_helpers_tiling_name(way, info.tile_mode, info.num_bits, info.num_samples));
+}
+
+const Buffer* TextureCache::DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
+                                        const ImageInfo& info, u64* out_offset, bool early) {
+    if (!info.props.is_tiled) {
+        *out_offset = in_offset;
+        return in_buffer;
+    }
+
+    const u32 num_mips = info.resources.levels;
+    const vk_helpers_bytes_t tiles = WriteTiles(info, num_mips);
+
+    const Vulkan::StagingBufferRef staging = runtime.GetStagingPool().Request(
+        info.guest_size, MemoryType::DeviceLocal, 256, false, true);
+
+    VkCommandBuffer cmdbuf;
+    if (early) {
+        runtime.EarlyScratchBarrier();
+        cmdbuf = runtime.EarlyCommandBuffer();
+    } else {
+        scheduler.EndRendering();
+        runtime.FlushBarriers();
+        runtime.MarkUsed(in_buffer, in_offset, info.guest_size);
+        cmdbuf = scheduler.CommandBuffer();
+    }
+    instance.Mark(cmdbuf, "detile: image at, size, mode|bits<<8|mips<<16, w|h<<16|d<<32",
+                  info.guest_address, info.guest_size,
+                  u64(info.tile_mode) | u64(info.num_bits) << 8 | u64(info.resources.levels) << 16,
+                  u64(info.size.width) | u64(info.size.height) << 16 | u64(info.size.depth) << 32);
+    const vk_helpers_bytes_t tiled = {in_buffer->Handle(), in_offset};
+    const vk_helpers_bytes_t rows = {staging.buffer->Handle(), staging.offset};
+    vk_helpers_tile(&runtime.Helpers(), cmdbuf, TilingPipeline(info, VK_HELPERS_UNTILE), &info,
+                    &tiled, &rows, &tiles);
+
+    if (!early) {
+        runtime.AccessBuffer(staging.buffer, staging.offset, info.guest_size,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    }
+
+    *out_offset = staging.offset;
+    return staging.buffer;
+}
+
+bool TextureCache::DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image,
+                                   bool early) {
+    const ImageInfo& info = image.info;
+    if (!info.props.is_tiled || info.props.is_block || info.props.is_depth ||
+        info.props.has_stencil || info.num_samples != 1 || image.IsScaled()) {
+        return false;
+    }
+    const bool volume = info.Type() == AmdGpu::ImageType::Color3D;
+    if (!volume && info.Type() != AmdGpu::ImageType::Color2D &&
+        info.Type() != AmdGpu::ImageType::Color1D) {
+        return false;
+    }
+    // A texel is written as a uint of its whole width, into a view of the image of that width
+    const VkFormat view_format = vk_helpers_texels(info.num_bits);
+    if (view_format == VK_FORMAT_UNDEFINED ||
+        !(runtime.Helpers().made_on.image_texels & VK_HELPERS_TEXELS(info.num_bits)) ||
+        !(image.usage_flags & VK_IMAGE_USAGE_STORAGE_BIT) ||
+        vk_format_block_size(info.pixel_format) * 8 != info.num_bits ||
+        vk_format_block_size(image.backing->image.image_ci.format) * 8 != info.num_bits) {
+        return false;
+    }
+
+    const u32 num_mips = info.resources.levels;
+    const u32 num_layers = info.resources.layers;
+    if (!early) {
+        runtime.SetBackingSamples(&image, info.num_samples, false);
+    }
+    // A view of each mip, all its layers (cached on the image after the first time)
+    VkImageView views[MAX_MIPS];
+    for (u32 mip = 0; mip < num_mips; ++mip) {
+        ImageViewInfo view_info;
+        view_info.view_type = volume ? IR_IMAGE_3D : IR_IMAGE_2D_ARRAY;
+        view_info.format = view_format;
+        view_info.range.base.level = static_cast<u16>(mip);
+        view_info.range.extent.levels = 1;
+        view_info.range.extent.layers = static_cast<u16>(num_layers);
+        view_info.is_storage = true;
+        views[mip] = image.FindView(view_info, false).Handle();
+    }
+
+    const vk_helpers_bytes_t tiles = WriteTiles(info, num_mips);
+    const VkPipeline pipeline =
+        TilingPipeline(info, volume ? VK_HELPERS_UNTILE_VOLUME : VK_HELPERS_UNTILE_IMAGE);
+
+    VkCommandBuffer cmdbuf;
+    if (early) {
+        runtime.EarlyTransit(&image, VK_IMAGE_LAYOUT_GENERAL,
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+        cmdbuf = runtime.EarlyCommandBuffer();
+    } else {
+        scheduler.EndRendering();
+        runtime.Transit(&image, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_WRITE_BIT, nullptr);
+        runtime.FlushBarriers();
+        runtime.MarkUsed(in_buffer, in_offset, info.guest_size);
+        cmdbuf = scheduler.CommandBuffer();
+    }
+    instance.Mark(cmdbuf, "detile into image: image at, size, mode|bits<<8|mips<<16, w|h<<16|d<<32",
+                  info.guest_address, info.guest_size,
+                  u64(info.tile_mode) | u64(info.num_bits) << 8 | u64(num_mips) << 16,
+                  u64(info.size.width) | u64(info.size.height) << 16 | u64(info.size.depth) << 32);
+    const vk_helpers_bytes_t tiled = {in_buffer->Handle(), in_offset};
+    vk_helpers_untile_into(&runtime.Helpers(), cmdbuf, pipeline, &info, views, &tiled, &tiles);
+
+    if (early) {
+        runtime.EarlyImageDone(&image);
+    }
+    image.flags &= ~ImageFlagBits::Dirty;
+    return true;
+}
+
+void TextureCache::TileImage(Image& in_image, VkBufferImageCopy* buffer_copies, u32 num_copies,
+                             const VideoCore::Buffer* out_buffer, u64 out_offset) {
+    const ImageInfo& info = in_image.info;
+    if (!info.props.is_tiled) {
+        for (u32 i = 0; i < num_copies; ++i) {
+            buffer_copies[i].bufferOffset += out_offset;
+        }
+        runtime.DownloadImage(&in_image, out_buffer, buffer_copies, num_copies);
+        return;
+    }
+
+    const u32 num_mips = num_copies;
+    const vk_helpers_bytes_t tiles = WriteTiles(info, num_mips);
+
+    const Vulkan::StagingBufferRef staging = runtime.GetStagingPool().Request(
+        info.guest_size, MemoryType::DeviceLocal, 256, false, true);
+    for (u32 i = 0; i < num_copies; ++i) {
+        buffer_copies[i].bufferOffset += staging.offset;
+    }
+
+    runtime.DownloadImage(&in_image, staging.buffer, buffer_copies, num_copies);
+    runtime.FlushBarriers();
+
+    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
+    instance.Mark(cmdbuf, "tile: image at, size, mode|bits<<8|mips<<16, w|h<<16|d<<32",
+                  info.guest_address, info.guest_size,
+                  u64(info.tile_mode) | u64(info.num_bits) << 8 | u64(num_mips) << 16,
+                  u64(info.size.width) | u64(info.size.height) << 16 | u64(info.size.depth) << 32);
+    const vk_helpers_bytes_t tiled = {out_buffer->Handle(), out_offset};
+    const vk_helpers_bytes_t rows = {staging.buffer->Handle(), staging.offset};
+    vk_helpers_tile(&runtime.Helpers(), cmdbuf, TilingPipeline(info, VK_HELPERS_TILE), &info,
+                    &tiled, &rows, &tiles);
+
+    runtime.AccessBuffer(staging.buffer, staging.offset, info.guest_size,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    runtime.AccessBuffer(out_buffer, out_offset, info.guest_size,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 }
 
 VkSampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp,

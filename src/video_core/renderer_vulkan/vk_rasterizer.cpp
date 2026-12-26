@@ -76,6 +76,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       guest_markers_enabled{emu_settings_get_vkguest_markers()},
       early_flush{emu_settings_get_readbacks_mode() == EMU_READBACKS_PRECISE &&
                   instance_.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY} {
+    pipeline_cache.WarmHelpers(&runtime.Helpers());
     gpu.pipe_frame = 1;
     gpu.host_markers = host_markers_enabled;
     regs_view = &liverpool->regs;
@@ -103,6 +104,8 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
 Rasterizer::~Rasterizer() {
     PipeStop();
     OcclusionStop();
+    // The pipeline cache goes with this
+    runtime.Helpers().driver_cache = VK_NULL_HANDLE;
     vk_motion_destroy(&motion);
     draw_match_destroy(&motion_match);
     index_range_destroy(&motion_ranges);

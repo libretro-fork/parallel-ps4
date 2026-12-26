@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: tiling, untiling and the draws that turn depth into a colour or change the samples a pixel are C89 (`renderer_vulkan/vk_helpers.c`). `blit_helper.cpp` and `tile_manager.cpp` are gone:
+  - their shaders were compiled the first time a game needed each, while it ran, and again on every start. The 50 usual ones are now made before the first frame. Any other a game turns out to need is noted in its shader cache and is there before the first frame the next time. All go into the driver's own pipeline cache. A first start takes longer by as much as these 50 take to compile: 77 ms on a software GPU, not measured on a real one;
+  - the texture cache had a second set of the draws' shaders and layouts that nothing used;
+  - depth made from a colour of several components, in a format the GPU has not (NVIDIA has no 16-bit depth with stencil), was drawn with a pipeline for that format into a buffer of the one taken in its place, which is not valid;
+  - a test runs all of it on a device, against the CPU's untiler. Not run with a game.
 - Vulkan: what an image was last used as, and the barriers to its next use, are C89 (`texture_cache/image_states.c`), as is what Vulkan is asked for to hold one (`texture_cache/image_ask.c`). A test has the barriers against a model of what each shader stage can see, over thousands of random uses:
   - an image that was read by the pixel shader alone (by the picture shown, and by the draws that turn one format into another) and then by a compute or vertex shader was taken as ready for those too. They now wait for what was written to it. Whether a game showed it is not known;
   - levels and layers that go from one state to another together do so in one barrier, not one each;

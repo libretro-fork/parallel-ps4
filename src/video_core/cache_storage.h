@@ -23,6 +23,7 @@ enum class BlobType : u32 {
     PipelineKey,
     ShaderProfile,
     DriverCache, // the driver's own pipeline cache (vkGetPipelineCacheData)
+    HelperNote,  // a pipeline of the renderer's own (vk_helpers.h)
 };
 
 /// What Close calls first, while the cache still takes blobs: the last word of one that keeps

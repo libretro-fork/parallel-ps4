@@ -11,13 +11,12 @@
 #include "common/slot_vector.h"
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
-#include "video_core/texture_cache/blit_helper.h"
+#include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/texture_cache/evictions.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/info_memo.h"
 #include "video_core/texture_cache/sampler.h"
-#include "video_core/texture_cache/tile_manager.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -37,6 +36,7 @@ namespace VideoCore {
 // another scale are made again at it once a frame (TextureCache::RescaleTargets).
 inline retro_atomic_int_t render_width{0};
 
+class Buffer;
 class BufferCache;
 class PageManager;
 
@@ -131,9 +131,10 @@ public:
                  PageManager& page_manager);
     ~TextureCache();
 
-    TileManager& GetTileManager() noexcept {
-        return tile_manager;
-    }
+    /// Copies @in_image into @out_buffer at @out_offset, tiled as the guest has it. The
+    /// offsets of @buffer_copies are moved by where the copy lands.
+    void TileImage(Image& in_image, VkBufferImageCopy* buffer_copies, u32 num_copies,
+                   const VideoCore::Buffer* out_buffer, u64 out_offset);
 
     /// Invalidates any image in the logical page range.
     void InvalidateMemory(VAddr addr, size_t size);
@@ -430,6 +431,26 @@ public:
     }
 
 private:
+    /// The buffer holding the image at @in_offset of @in_buffer untiled, with the offset at
+    /// which it is in *@out_offset: @in_buffer itself for an image that is not tiled.
+    /// When @early, ahead of the submission's commands (Runtime::EarlyCommandBuffer).
+    const Buffer* DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
+                              const ImageInfo& info, u64* out_offset, bool early);
+
+    /// Detiles the image at @in_offset of @in_buffer straight into @image, each mip written by
+    /// a compute shader with no linear copy in between. False, with nothing done, for an image
+    /// that cannot be written so (block compressed, depth, multisampled, 96-bit, or without a
+    /// storage view of its pixel width): DetileImage and an upload are for that.
+    /// @early as for DetileImage.
+    bool DetileIntoImage(const VideoCore::Buffer* in_buffer, u64 in_offset, Image& image,
+                         bool early);
+
+    /// What the shaders that tile have to know of an image, where they read it from
+    vk_helpers_bytes_t WriteTiles(const ImageInfo& info, u32 num_mips);
+
+    /// @way: one of vk_helpers.h's for tiling
+    VkPipeline TilingPipeline(const ImageInfo& info, u32 way);
+
     /// Iterate over all page indices in a range
     template <typename Func>
     static void ForEachPage(PAddr addr, size_t size, Func&& func) {
@@ -542,8 +563,6 @@ private:
     ImageInfo info_memo_infos[INFO_MEMO_SLOTS + INFO_MEMO_SPARES];
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
-    BlitHelper blit_helper;
-    TileManager tile_manager;
     u64_map_t samplers{};        // sampler hash -> SamplerId
     u64_map_t download_images{}; // set of ImageId indices
     u64 total_used_memory = 0;

@@ -476,6 +476,26 @@ void PipelineCache::WarmUp() {
     }
 }
 
+void PipelineCache::WarmHelpers(vk_helpers_t* helpers) {
+    struct Warmed {
+        vk_helpers_t* helpers;
+        u32 noted;
+    } warmed{helpers, 0};
+    helpers->driver_cache = pipeline_cache;
+    const u32 usual = vk_helpers_make_usual(helpers);
+    if (Storage::DataBase::Instance().IsOpened()) {
+        Storage::DataBase::Instance().ForEachBlob(
+            Storage::BlobType::HelperNote,
+            [](void* user, Common::Span<const u8> note) {
+                Warmed& to = *static_cast<Warmed*>(user);
+                to.noted += vk_helpers_make_noted(to.helpers, note.data(), note.size());
+            },
+            &warmed);
+    }
+    LOG_INFO(Render_Vulkan, "Made %u usual pipelines of the renderer's own and %u noted", usual,
+             warmed.noted);
+}
+
 void PipelineCache::WarmUpBlob(void* user, Common::Span<const u8> data) {
     WarmUpCount& count = *static_cast<WarmUpCount*>(user);
     ++count.total;

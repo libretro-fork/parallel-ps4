@@ -46,7 +46,7 @@ typedef struct detile_level {
     int is_micro;
 } detile_level_t;
 
-/* From the values the tiling shader is made with (tile_manager.cpp: TilingParams): samples,
+/* From the values the tiling shader is made with (image_layout_tiling): samples,
  * micro tile mode, thickness, (not used), and for a macro tiled image array mode, pipe
  * config, bank width, height, count and bits, tile split bytes, macro tile aspect. @bits a
  * texel or block. Returns 0 for what it does not read: more than one sample, 96 bits (which

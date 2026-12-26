@@ -17,6 +17,7 @@
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 
 namespace AmdGpu {
@@ -178,6 +179,10 @@ public:
     ~PipelineCache();
 
     void WarmUp();
+    /// The pipelines of the renderer's own a game is likely to use, and those it was found to:
+    /// before the first frame, into the driver's cache. @helpers uses that until its owner
+    /// takes it back.
+    void WarmHelpers(vk_helpers_t* helpers);
     /// Opens the game's cache; false when it is off, or has nothing this build and device
     /// can use
     bool OpenKept();

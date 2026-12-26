@@ -1170,9 +1170,8 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     if (buffer_copies.empty()) {
         return false;
     }
-    TileManager& tile_manager = texture_cache.GetTileManager();
-    tile_manager.TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
-                           arena, arena_offset);
+    texture_cache.TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
+                            arena, arena_offset);
     return true;
 }
 

@@ -1717,6 +1717,21 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/
     src/shader_recompiler/backend/spirv/spv_positions.c \
     -o "$OUT/depth_to_color_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/depth_to_color_device_test"
+# The Vulkan renderer's own passes on a device, as it calls them: tiling against the CPU's, the draws
+# between depth, colour and samples, the pipelines made ahead and the notes of others
+build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -isystem externals/spirv-headers/include -Isrc \
+    -isystem $L/include libretro/tests/vk_helpers_device_test.c \
+    src/video_core/renderer_vulkan/vk_helpers.c src/video_core/renderer_vulkan/vk_format_traits.c \
+    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c \
+    src/video_core/amdgpu/detile.c src/video_core/amdgpu/data_format.c \
+    src/video_core/amdgpu/targets.c src/video_core/texture_cache/image_shape.c \
+    src/video_core/texture_cache/host_compatibility.c \
+    src/video_core/renderer_vulkan/liverpool_vk.c src/video_core/host_shaders/host_spirv.c \
+    src/shader_recompiler/backend/spirv/spv_module.c \
+    src/shader_recompiler/backend/spirv/spv_positions.c src/common/u64_map.c \
+    $L/vulkan/vulkan_symbol_wrapper.c -lm -o "$OUT/vk_helpers_device_test" -ldl
+ASAN_OPTIONS=detect_leaks=0 "$OUT/vk_helpers_device_test"
 # Motion vectors on a device: a vertex shader that stores its positions as the recompiler's does,
 # two frames of it, and the renderer's motion pass (vk_motion.c) over the second's depth; no store outside its run
 build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address,undefined \

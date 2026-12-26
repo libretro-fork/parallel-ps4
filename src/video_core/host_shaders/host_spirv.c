@@ -1264,7 +1264,7 @@ static uint32_t addr_macro_tiled(hspv_t* m, const tiling_t* t, uint32_t x, uint3
                        NUM_PIPE_INTERLEAVE_BITS + t->num_pipe_bits + t->num_bank_bits));
 }
 
-/* The image's tiling from @params, the values tile_manager.cpp folds into the
+/* The image's tiling from @params, the values image_layout_tiling folds into the
  * shader, in their order */
 static void tiling_from_params(tiling_t* t, unsigned bits_per_pixel, int macro_tiled,
                                const uint32_t* params, size_t num_params) {

@@ -7,19 +7,17 @@
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/early_use.h"
+#include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/types.h"
 
-namespace VideoCore {
-class BlitHelper;
-} // namespace VideoCore
-
 namespace Vulkan {
 
 class Instance;
 class Scheduler;
+struct RenderState;
 
 class Runtime {
 public:
@@ -35,6 +33,15 @@ public:
     }
 
     void TickFrame();
+
+    /// The renderer's own passes over images: what they are made with
+    vk_helpers_t& Helpers() {
+        return helpers;
+    }
+
+    /// The pipeline of a name (vk_helpers.h). One that has to be made is noted in the shader
+    /// cache, and is there from the start the next time.
+    VkPipeline HelperPipeline(u64 name);
 
     /// Copies @num_copies regions at @copies from @src to @dst
     void CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
@@ -137,6 +144,21 @@ public:
     void FlushBarriers();
 
 private:
+    /// A view of the first mip of a layer of @image, destroyed once the GPU is done with it
+    VkImageView TransientView(VkImage image, VkFormat format, VkImageAspectFlags aspect,
+                              VkImageUsageFlags usage, u32 layer);
+
+    /// The format a depth buffer of @format is of here: the one the cache took for it, where the
+    /// device has not that one (NVIDIA has no 16 bit depth with stencil)
+    VkFormat DepthFormat(VkFormat format) const;
+
+    /// Draws @pipeline's triangle from @from over all of @state, in a pass of its own
+    void DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageView from);
+
+    /// One plane of a depth buffer into a colour image, both ready for it
+    void DrawPlane(u32 width, u32 height, const vk_helpers_plane_t& plane, VkFormat from_format,
+                   VkImage from, u32 from_layer, VkImage to, u32 to_layer);
+
     /// The early list, if there is one, is about to end
     void EndEarly();
 
@@ -145,7 +167,7 @@ private:
 private:
     const Instance& instance;
     Scheduler& scheduler;
-    VideoCore::BlitHelper* blit_helper;
+    vk_helpers_t helpers;
     StagingBufferPool staging_pool;
     struct BufferBarriers {
         const VideoCore::Buffer* handle;

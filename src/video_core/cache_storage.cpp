@@ -74,6 +74,9 @@ static const char* GetBlobFileExtension(BlobType type) {
     case BlobType::DriverCache: {
         return "vkc";
     }
+    case BlobType::HelperNote: {
+        return "note";
+    }
     default:
         UNREACHABLE();
     }

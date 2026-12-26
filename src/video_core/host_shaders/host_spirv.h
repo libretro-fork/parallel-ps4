@@ -79,7 +79,7 @@ size_t host_spirv_fault_buffer_process_comp(uint32_t* out, size_t cap, uint32_t 
                                             uint32_t max_page_faults);
 
 /* Tiles or detiles one image: tiled data at binding 0, linear at 1, the
- * TilingInfo uniform at 2. @params are the values tile_manager.cpp passed as
+ * TilingInfo uniform at 2. @params are those of image_layout_tiling, once
  * specialization constants, in their order (@num_params is 4 for a micro
  * tiled image, 12 for a macro tiled one). @word_access moves 8- and 16-bit
  * texels inside 32-bit words, for GPUs without 8- or 16-bit storage buffer
