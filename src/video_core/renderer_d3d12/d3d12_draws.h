@@ -353,6 +353,7 @@ typedef struct d3d12_draws {
     void (*copy)(void* to, uint64_t address, uint64_t size);
     /* Whether a draw waits for its pipeline instead of being left out until it is made */
     int waits_for_pipelines;
+    int is_own_pending; /* a pipeline of the renderer's own that the draw needs is being made */
     /* Colour and depth targets both, those in use first */
     d3d12_drawn_target_t* targets;
     uint32_t target_count;
@@ -370,6 +371,7 @@ typedef struct d3d12_draws {
     d3d12_pipeline_t show_pipeline;
     uint16_t show_format;
     d3d12_passes_t passes;
+    uint32_t spread_most;   /* bytes of rows that are made samples of at once */
     uint32_t sample_counts; /* those the device has, a bit for each power of two */
     /* A colour target that is none, for the gaps between a draw's */
     uint32_t no_target_view;

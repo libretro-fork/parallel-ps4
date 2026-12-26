@@ -29,7 +29,12 @@ RETRO_BEGIN_DECLS
 #define D3D12_PASS_MOTION 12u
 /* The depth of image 0, of one sample, at the pixel */
 #define D3D12_PASS_DEPTH 13u
-#define D3D12_PASS_SHADERS 14u
+/* Depth of several samples of what was drawn as a wider colour: a sample's depth is the bits of
+ * its number in the texel. Buffer 1 has the colour's rows, as they are in memory; 0 how many
+ * words a row takes, the first row there, how many samples there are, and 1 where each is 16
+ * bits and not 32. */
+#define D3D12_PASS_SPREAD 14u
+#define D3D12_PASS_SHADERS 15u
 
 typedef struct d3d12_passes {
     d3d12_shader_t* shaders[D3D12_PASS_SHADERS];

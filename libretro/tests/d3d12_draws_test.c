@@ -603,7 +603,9 @@ static void describe(d3d12_draw_t* draw, const d3d12_shader_t* vertex, const d3d
 /* The draw made, once its pipeline is there */
 static void draw_it(d3d12_draw_t* draw, const char* what) {
     int result = d3d12_draws_draw(&draws, draw);
-    if (result == D3D12_DRAW_PIPELINE_WAITED) {
+    unsigned again;
+    /* Its own, and one the renderer needs to bring there what it is drawn over */
+    for (again = 0; again < 2u && result == D3D12_DRAW_PIPELINE_WAITED; again++) {
         d3d12_pipeline_maker_finish(&draws.maker);
         result = d3d12_draws_draw(&draws, draw);
     }
@@ -3400,6 +3402,96 @@ static void draw_sampled_twins(d3d12_shader_t* const* vertex, const d3d12_shader
     expect_pairs(at + 0x20000u, readback, both, "four samples filled as a colour, as depth");
 }
 
+/* A colour of one sample whose components are the samples of depth. The last is so large that it
+ * takes more than one batch. */
+static void draw_spread(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                        const d3d12_shader_t* sampling, ID3D12Resource* readback) {
+    static const float parts[4] = {0.25f, 0.5f, 0.75f, 1.0f}; /* what put_quarter's are, drawn */
+    static const struct {
+        uint16_t colour;
+        uint16_t depth;
+        uint8_t number_format;
+        uint8_t samples;
+        uint32_t side;
+    } kinds[7] = {
+        {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_D16_UNORM, LIVERPOOL_NUMBER_UNORM, 4, 16},
+        {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, LIVERPOOL_NUMBER_UNORM, 4,
+         16},
+        {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_D32_FLOAT, LIVERPOOL_NUMBER_FLOAT, 4, 16},
+        {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, LIVERPOOL_NUMBER_FLOAT,
+         4, 16},
+        {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_D32_FLOAT, LIVERPOOL_NUMBER_FLOAT, 2, 16},
+        {DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_D16_UNORM, LIVERPOOL_NUMBER_UNORM, 2, 16},
+        {DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_D16_UNORM, LIVERPOOL_NUMBER_UNORM, 4, 2304}};
+    const uint32_t spread_most = draws.spread_most;
+    unsigned kind;
+    for (kind = 0; kind < 7; kind++) {
+        const uint64_t at = COLOUR_ADDRESS + 0x1f800000u + kind * 0x40000u;
+        const uint64_t to = at + 0x20000u;
+        const uint32_t side = kinds[kind].side;
+        const uint32_t copies = draws.twins_copied;
+        uint32_t sample;
+        unsigned round;
+        d3d12_draw_t draw;
+        if (!(draws.sample_counts & kinds[kind].samples)) {
+            continue;
+        }
+        if (kind & 1u) {
+            draws.spread_most = 5u * 256u; /* a few rows at a time */
+        }
+        /* The third is drawn into as depth before there is a colour as well */
+        for (round = kind == 2 ? 0 : 1; round < 2; round++) {
+            if (round == 1) {
+                put_quarter(6590, 0, 0.25f);
+                describe(&draw, vertex[0], pixel, at);
+                draw.vertex_offset = 6590;
+                draw.key.target_formats[0] = kinds[kind].colour;
+                draw.key.target_number_formats[0] = kinds[kind].number_format;
+#define DRAW_SIDE()                                                                                \
+    draw.targets[0].width = draw.targets[0].height = side;                                         \
+    draw.viewports[0].y = draw.viewports[0].width = (float)side;                                   \
+    draw.viewports[0].height = -(float)side;                                                       \
+    draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = side
+                DRAW_SIDE();
+                draw_it(&draw, "samples as a colour");
+            }
+            put_quarter(6600, 3, 0.0f);
+            describe(&draw, vertex[0], pixel, at + 0x10000u);
+            DRAW_SIDE();
+            draw.vertex_offset = 6600;
+            draw.key.target_formats[0] = DXGI_FORMAT_R32_FLOAT;
+            draw.key.sample_count = kinds[kind].samples;
+            draw.key.depth_format = kinds[kind].depth;
+            draw.key.depth_present = 1;
+            draw.key.stencil_present = kinds[kind].depth == DXGI_FORMAT_D24_UNORM_S8_UINT ||
+                                       kinds[kind].depth == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+            draw.key.depth_control = (1u << 1) | (1u << 2) | (7u << 4);
+            draw.depth.address = at;
+            draw.depth.width = draw.depth.height = side;
+            vertex_constants[1] = 0.625f;
+            draw_it(&draw, "that as depth of several samples");
+            vertex_constants[1] = 0.5f;
+        }
+        check(draws.twins_copied == copies + 1u, "a colour made samples of");
+        for (sample = 0; sample < kinds[kind].samples; sample++) {
+            float want[4] = {0.0f, 0.0f, 0.0f, 0.625f};
+            want[0] = parts[sample];
+            describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_TO_COLOUR);
+            draw.depth.address = at;
+            draw.targets[0].address = to;
+            draw.targets[0].width = draw.targets[0].height = side;
+            draw.key.target_formats[0] = DXGI_FORMAT_R32_FLOAT;
+            draw.key.target_write_masks[0] = 1;
+            draw.pass_sample = sample;
+            draw_it(&draw, "a sample of that");
+            twin_expect(vertex, sampling, to, DXGI_FORMAT_R32_FLOAT, side, want, readback,
+                        "a sample's depth is its part of the colour");
+        }
+        draws.spread_most = spread_most;
+    }
+#undef DRAW_SIDE
+}
+
 /* What a game draws or writes under one format is there under another: drawn on in linear and then
  * in stored numbers, depth filled as a colour and read back as one, and depth as memory has it */
 static void draw_twins(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
@@ -4766,6 +4858,7 @@ int main(void) {
         draw_twins(vertex, pixel, sampling, adding, writing, readback);
         draw_layered_twins(vertex, pixel, readback);
         draw_sampled_twins(vertex, pixel, readback);
+        draw_spread(vertex, pixel, sampling, readback);
         draw_standing_still(vertex, pixel, readback);
         draw_smaller(vertex, pixel, readback);
         draw_motion(vertex, pixel, readback);

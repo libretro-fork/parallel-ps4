@@ -309,6 +309,59 @@ static void d3d12_passes_depth(d3d12_passes_program_t* p) {
     d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_RENDER_TARGET0, 0, DXIL_IR_TYPE_OPAQUE, texel);
 }
 
+static void d3d12_passes_spread(d3d12_passes_program_t* p) {
+    const uint32_t is_half = d3d12_passes_word(p, DXIL_IR_TYPE_U32, 3);
+    uint32_t place[2];
+    uint32_t number;
+    uint32_t shift;
+    uint32_t word;
+    uint32_t half;
+    uint32_t i;
+    p->program.stage = DXIL_SHADER_PIXEL;
+    for (i = 0; i < 2; i++) {
+        place[i] = d3d12_passes_get(p, DXIL_IR_ATTRIBUTE_FRAG_COORD, i);
+        place[i] = d3d12_passes_op(p, DXIL_IR_OP_ConvertU32F32, DXIL_IR_TYPE_U32, place[i],
+                                   DXIL_IR_TYPE_VOID, 0);
+    }
+    /* Which of the row's samples */
+    number = d3d12_passes_inst(p, DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_ATTRIBUTE, DXIL_IR_ATTRIBUTE_SAMPLE_INDEX);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 0);
+    place[0] = d3d12_passes_op(p, DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, place[0],
+                               DXIL_IR_TYPE_OPAQUE, d3d12_passes_word(p, DXIL_IR_TYPE_U32, 2));
+    number = d3d12_passes_op(p, DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, place[0], DXIL_IR_TYPE_OPAQUE,
+                             number);
+    /* The word it is in, and where in that */
+    place[1] = d3d12_passes_op(p, DXIL_IR_OP_ISub32, DXIL_IR_TYPE_U32, place[1],
+                               DXIL_IR_TYPE_OPAQUE, d3d12_passes_word(p, DXIL_IR_TYPE_U32, 1));
+    place[1] = d3d12_passes_op(p, DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, place[1],
+                               DXIL_IR_TYPE_OPAQUE, d3d12_passes_word(p, DXIL_IR_TYPE_U32, 0));
+    word = d3d12_passes_op(p, DXIL_IR_OP_ShiftRightLogical32, DXIL_IR_TYPE_U32, number,
+                           DXIL_IR_TYPE_OPAQUE, is_half);
+    place[1] = d3d12_passes_op(p, DXIL_IR_OP_IAdd32, DXIL_IR_TYPE_U32, place[1],
+                               DXIL_IR_TYPE_OPAQUE, word);
+    word = d3d12_passes_inst(p, DXIL_IR_OP_LoadBufferU32, DXIL_IR_TYPE_U32);
+    d3d12_passes_arg(p, DXIL_IR_TYPE_U32, 1);
+    d3d12_passes_use(p, place[1]);
+    shift = d3d12_passes_op(p, DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, number,
+                            DXIL_IR_TYPE_OPAQUE, is_half);
+    shift = d3d12_passes_op(p, DXIL_IR_OP_IMul32, DXIL_IR_TYPE_U32, shift, DXIL_IR_TYPE_U32, 16);
+    half = d3d12_passes_op(p, DXIL_IR_OP_ShiftRightLogical32, DXIL_IR_TYPE_U32, word,
+                           DXIL_IR_TYPE_OPAQUE, shift);
+    half = d3d12_passes_op(p, DXIL_IR_OP_BitwiseAnd32, DXIL_IR_TYPE_U32, half, DXIL_IR_TYPE_U32,
+                           0xffffu);
+    half =
+        d3d12_passes_op(p, DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, half, DXIL_IR_TYPE_VOID, 0);
+    half = d3d12_passes_op(p, DXIL_IR_OP_FPDiv32, DXIL_IR_TYPE_F32, half, DXIL_IR_TYPE_F32,
+                           0x477fff00u); /* 65535 */
+    word =
+        d3d12_passes_op(p, DXIL_IR_OP_BitCastF32U32, DXIL_IR_TYPE_F32, word, DXIL_IR_TYPE_VOID, 0);
+    i = d3d12_passes_op(p, DXIL_IR_OP_INotEqual32, DXIL_IR_TYPE_U1, is_half, DXIL_IR_TYPE_U32, 0);
+    half = d3d12_passes_op(p, DXIL_IR_OP_SelectF32, DXIL_IR_TYPE_F32, i, DXIL_IR_TYPE_OPAQUE, half);
+    d3d12_passes_use(p, word);
+    d3d12_passes_set(p, DXIL_IR_ATTRIBUTE_DEPTH, 0, DXIL_IR_TYPE_OPAQUE, half);
+}
+
 /* Shaders read and write whole numbers, or floats: a component's place among the three */
 static uint32_t d3d12_passes_component(unsigned component) {
     return component == DXIL_SIGNATURE_UINT32 ? 1u : component == DXIL_SIGNATURE_SINT32 ? 2u : 0u;
@@ -353,6 +406,8 @@ static void d3d12_passes_write(d3d12_passes_program_t* p, uint32_t number) {
         d3d12_passes_motion(p);
     } else if (number == D3D12_PASS_DEPTH) {
         d3d12_passes_depth(p);
+    } else if (number == D3D12_PASS_SPREAD) {
+        d3d12_passes_spread(p);
     } else {
         const uint32_t which = number - D3D12_PASS_PLANE;
         d3d12_passes_sample(p, which >= 3u ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32,

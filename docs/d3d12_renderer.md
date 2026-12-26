@@ -744,8 +744,10 @@ the held/busy protocol do not change.
    a shader wrote it. Layers are matched by where
    memory has them, as depth's are numbered and colour's are not, and copied one by one; when the
    scratch buffer is full the draw is tried again in the next batch and goes on from there
-   (`resume_layer`). Colour and depth of as many samples a pixel are copied as they are. Left
-   out: a colour of one sample that is depth of several in another order, two sizes, the stencil,
+   (`resume_layer`). Colour and depth of as many samples a pixel are copied as they are. A colour
+   of one sample with the bits of several becomes depth of those (`d3d12_draws_spread`): its rows
+   are copied into the scratch buffer, a band at a time, and a pixel shader run for each sample
+   takes its bits from there. Left out: that the other way, two sizes, the stencil,
    and from memory depth of 16 bits beside a stencil; depth that is drawn smaller is not read
    from memory. With a hierarchical depth buffer it starts cleared, as before.
 

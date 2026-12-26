@@ -19,6 +19,8 @@
 #define D3D12_DRAWS_STILL_MOST ((uint64_t)512 * 1024 * 1024)
 #define D3D12_DRAWS_DESCRIPTORS 262144u
 #define D3D12_DRAWS_BATCHES 32
+/* Of a colour that becomes depth of several samples, in the scratch buffer at once */
+#define D3D12_DRAWS_SPREAD_MOST (8u * 1024u * 1024u)
 #define D3D12_DRAWS_GROUPS_MAX 65535u     /* of a dispatch, each way */
 #define D3D12_DRAWS_PIECE_BYTES 0x800000u /* copied or filled at once */
 /* A target not drawn into for this many frames is let go; for the fewer when half the places
@@ -142,6 +144,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         return 0;
     }
     draws->sample_counts = d3d12_draws_sample_counts(&draws->device);
+    draws->spread_most = D3D12_DRAWS_SPREAD_MOST;
     draws->targets = (d3d12_drawn_target_t*)calloc(D3D12_DRAWS_TARGETS, sizeof(*draws->targets));
     if (!draws->targets || !d3d12_commands_create(&draws->commands, &draws->device) ||
         !d3d12_stream_buffer_create(&draws->stream, &draws->device, D3D12_DRAWS_STREAM_BYTES) ||
@@ -1047,15 +1050,31 @@ static int d3d12_draws_is_alias(const d3d12_drawn_target_t* target,
            (desc->sample_count <= 1 || d3d12_draws_is_family(desc, have));
 }
 
-/* Whether the two are one picture of the game's under two formats */
+/* Whether the target is depth of several samples a pixel, and @other a colour of one that has all
+ * the bits of those: the samples of a pixel lie one after the other */
+static int d3d12_draws_is_spread(const d3d12_drawn_target_t* target,
+                                 const d3d12_drawn_target_t* other) {
+    const d3d12_image_desc_t* const desc = &target->image.desc;
+    const d3d12_image_desc_t* const have = &other->image.desc;
+    const uint32_t bits = liverpool_d3d12_texel_bits((DXGI_FORMAT)desc->format);
+    return (desc->usage & D3D12_IMAGE_DEPTH) && !(have->usage & D3D12_IMAGE_DEPTH) &&
+           desc->sample_count > 1 && have->sample_count <= 1 && bits != 0 &&
+           other->width == target->width && other->height == target->height &&
+           have->width == desc->width && have->height == desc->height &&
+           liverpool_d3d12_texel_bits((DXGI_FORMAT)have->format) == bits * desc->sample_count;
+}
+
+/* Whether what was drawn into @other is the target's, under another format */
 static int d3d12_draws_is_twin(const d3d12_drawn_target_t* target,
                                const d3d12_drawn_target_t* other) {
     return other != target && other->layers == 1u && target->layers == 1u &&
            d3d12_draws_layer_memory(other, 0) == d3d12_draws_layer_memory(target, 0) &&
-           d3d12_draws_is_alias(target, other);
+           (d3d12_draws_is_alias(target, other) || d3d12_draws_is_spread(target, other));
 }
 
 static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target);
+static int d3d12_draws_spread(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
+                              d3d12_drawn_target_t* target, int* needs_submit);
 
 /* What was drawn into the target's memory since, as a target of another format, into it: a depth
  * buffer the game fills as a colour, or a picture it draws on under another format. Returns
@@ -1093,7 +1112,9 @@ static int d3d12_draws_target_from_twin(d3d12_draws_t* draws, d3d12_drawn_target
     if (newest->cleared) {
         d3d12_draws_clear_pending(draws, newest);
     }
-    if (!d3d12_draws_copy_over(draws, &newest->image, 0, &target->image, 0, needs_submit)) {
+    if (!(d3d12_draws_is_spread(target, newest)
+              ? d3d12_draws_spread(draws, newest, target, needs_submit)
+              : d3d12_draws_copy_over(draws, &newest->image, 0, &target->image, 0, needs_submit))) {
         return 0;
     }
     newest->last_mark = 0;
@@ -1179,7 +1200,7 @@ static int d3d12_draws_target_refresh(d3d12_draws_t* draws, d3d12_drawn_target_t
         d3d12_draws_target_settle(draws, target);
         return 1;
     }
-    if (*needs_submit) {
+    if (*needs_submit || draws->is_own_pending) {
         return 0;
     }
     if (!d3d12_draws_target_pending(target)) {
@@ -1371,7 +1392,8 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     d3d12_draws_target_views(draws, target);
     d3d12_draws_target_start(draws, target, wanted, clear_depth, is_refreshed);
     for (i = 0; i < draws->target_count; i++) {
-        if (d3d12_draws_is_twin(target, &draws->targets[i])) {
+        if (d3d12_draws_is_twin(target, &draws->targets[i]) ||
+            d3d12_draws_is_twin(&draws->targets[i], target)) {
             target->has_twin = draws->targets[i].has_twin = 1;
         }
     }
@@ -2590,6 +2612,7 @@ static void d3d12_draws_say_written(d3d12_draws_t* draws, const d3d12_draw_stage
 
 /* A draw or dispatch is begun: nothing is used by it yet */
 static void d3d12_draws_begin_use(d3d12_draws_t* draws) {
+    draws->is_own_pending = 0;
     draws->buffers.now = draws->draw_count;
     d3d12_buffers_begin(&draws->buffers);
     draws->written_image_count = 0;
@@ -3787,6 +3810,140 @@ static d3d12_pipeline_cache_entry_t* d3d12_draws_own_entry(d3d12_draws_t* draws,
     return entry;
 }
 
+/* What was drawn into @from as a colour of one sample, into the target as the depth of its several
+ * (D3D12_PASS_SPREAD): the rows are copied into the scratch buffer, a band of them at a time, and
+ * drawn from there, so that every format goes the same way. Returns 0 when there is no pipeline
+ * for it yet, or with *@needs_submit. */
+static int d3d12_draws_spread(d3d12_draws_t* draws, d3d12_drawn_target_t* from,
+                              d3d12_drawn_target_t* target, int* needs_submit) {
+    d3d12_buffer_t* const scratch = &draws->buffers.scratch;
+    const d3d12_image_desc_t* const desc = &target->image.desc;
+    const d3d12_shader_t* const shader = draws->passes.shaders[D3D12_PASS_SPREAD];
+    const D3D12_CPU_DESCRIPTOR_HANDLE view =
+        d3d12_descriptor_pool_handle(&draws->depth_views, target->view);
+    const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
+    const d3d12_pipeline_t* pipeline;
+    d3d12_pipeline_cache_entry_t* entry;
+    d3d12_pipeline_key_t key;
+    d3d12_image_upload_t rows;
+    D3D12_VIEWPORT viewport;
+    uint32_t band;
+    uint32_t done;
+    *needs_submit = 0;
+    d3d12_pipeline_key_init(&key);
+    key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX] = d3d12_passes_hash(D3D12_PASS_VERTEX);
+    key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL] = d3d12_passes_hash(D3D12_PASS_SPREAD);
+    key.logic_op = LIVERPOOL_LOGIC_COPY;
+    key.sample_count = desc->sample_count;
+    key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    key.depth_clip_enable = 1;
+    key.depth_format = desc->format;
+    key.depth_present = 1;
+    key.stencil_present = (uint8_t)d3d12_draws_has_stencil(target);
+    key.depth_control = (1u << 1) | (1u << 2) | (7u << 4); /* on, written, always */
+    memset(shaders, 0, sizeof(shaders));
+    shaders[D3D12_PIPELINE_STAGE_VERTEX] = draws->passes.shaders[D3D12_PASS_VERTEX];
+    shaders[D3D12_PIPELINE_STAGE_PIXEL] = shader;
+    entry = d3d12_draws_own_entry(draws, &key, shaders);
+    if (entry && entry->entry_state == D3D12_PIPELINE_ENTRY_PENDING && draws->waits_for_pipelines) {
+        d3d12_pipeline_maker_finish(&draws->maker);
+    }
+    draws->is_own_pending = entry && entry->entry_state == D3D12_PIPELINE_ENTRY_PENDING;
+    if (!entry || entry->entry_state != D3D12_PIPELINE_ENTRY_READY ||
+        d3d12_image_upload_layout(&from->image, &draws->device, 0, 0, &rows) == 0) {
+        return 0;
+    }
+    pipeline = &entry->pipeline;
+    band = draws->spread_most / rows.row_pitch;
+    band = band ? band : 1u;
+    viewport.TopLeftX = viewport.TopLeftY = 0.0f;
+    viewport.Width = (float)desc->width;
+    viewport.Height = (float)desc->height;
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+    /* From the last rows up: a software GPU (llvmpipe) draws the samples of a row above the scissor
+     * too, which are those of the next band then */
+    for (done = d3d12_draws_resumed(draws, target); done < desc->height; done += band) {
+        const uint32_t lines = desc->height - done < band ? desc->height - done : band;
+        const uint32_t top = desc->height - done - lines;
+        const uint64_t bytes = (uint64_t)rows.row_pitch * lines;
+        D3D12_TEXTURE_COPY_LOCATION source;
+        D3D12_TEXTURE_COPY_LOCATION to;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+        d3d12_draws_place_t words_place;
+        d3d12_draws_place_t place;
+        uint32_t words[4];
+        D3D12_RECT scissor;
+        D3D12_BOX box;
+        uint32_t i;
+        uint64_t at = 0;
+        words[0] = rows.row_pitch / 4u;
+        words[1] = top;
+        words[2] = desc->sample_count;
+        words[3] = liverpool_d3d12_texel_bits((DXGI_FORMAT)desc->format) == 16u;
+        if (!d3d12_buffers_room(&draws->buffers, &draws->device, bytes,
+                                D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &at, needs_submit) ||
+            !d3d12_descriptor_ring_take(
+                &draws->descriptors, &draws->device,
+                pipeline->layout.stages[D3D12_PIPELINE_STAGE_PIXEL].resource_descriptors, &cpu,
+                &gpu, needs_submit) ||
+            !d3d12_draws_read(draws, (uint64_t)(size_t)words, 1, sizeof(words),
+                              D3D12_DRAWS_BUFFER_ALIGNMENT, D3D12_DRAWS_SAMPLED, &words_place,
+                              needs_submit)) {
+            d3d12_draws_resume_at(draws, target, *needs_submit ? done : 0);
+            return 0;
+        }
+        memset(&source, 0, sizeof(source));
+        source.pResource = from->image.resource;
+        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        memset(&to, 0, sizeof(to));
+        to.pResource = scratch->resource;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint = rows.placed;
+        to.PlacedFootprint.Offset = at;
+        to.PlacedFootprint.Footprint.Height = lines;
+        memset(&box, 0, sizeof(box));
+        box.top = top;
+        box.right = desc->width;
+        box.bottom = top + lines;
+        box.back = 1;
+        d3d12_image_transition(&from->image, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &to, 0, 0, 0, &source, &box);
+        d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        place.resource = scratch->resource;
+        place.offset = at;
+        place.gpu_address = 0;
+        for (i = 0; i < shader->resource_count; i++) {
+            const int is_rows = shader->resources[i].lower == 1u;
+            D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+            descriptor.ptr =
+                cpu.ptr + (size_t)pipeline->layout.stages[D3D12_PIPELINE_STAGE_PIXEL].offsets[i] *
+                              draws->descriptors.stride;
+            d3d12_draws_raw_view(draws, is_rows ? &place : &words_place,
+                                 is_rows ? (uint32_t)bytes : (uint32_t)sizeof(words), descriptor);
+        }
+        scissor.left = 0;
+        scissor.top = (LONG)top;
+        scissor.right = (LONG)desc->width;
+        scissor.bottom = (LONG)(top + lines);
+        ID3D12GraphicsCommandList_SetGraphicsRootSignature(draws->list, pipeline->root_signature);
+        ID3D12GraphicsCommandList_SetPipelineState(draws->list, pipeline->state);
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+            draws->list, pipeline->layout.stages[D3D12_PIPELINE_STAGE_PIXEL].resource_table, gpu);
+        ID3D12GraphicsCommandList_OMSetRenderTargets(draws->list, 0, NULL, FALSE, &view);
+        ID3D12GraphicsCommandList_RSSetViewports(draws->list, 1, &viewport);
+        ID3D12GraphicsCommandList_RSSetScissorRects(draws->list, 1, &scissor);
+        ID3D12GraphicsCommandList_IASetPrimitiveTopology(draws->list,
+                                                         D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D12GraphicsCommandList_DrawInstanced(draws->list, 3, 1, 0, 0);
+        d3d12_draws_unset(draws); /* nothing of it is the draw's */
+    }
+    return 1;
+}
+
 /* The motion pass's pipeline for the draws of @entry: with the game's state for which pixels it
  * covers and at what depth, and drawn where the depth is equal. Asked for, never waited for. */
 static const d3d12_pipeline_cache_entry_t* d3d12_draws_motion_entry(
@@ -4179,6 +4336,12 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
     for (again = 0; again < D3D12_DRAWS_BATCHES; again++) {
         int needs_submit = 0;
         result = d3d12_draws_record(draws, draw, pipeline, &vertices, &needs_submit);
+        if (draws->is_own_pending) {
+            /* What it is drawn over can not be brought there yet: it would be lost under it */
+            draws->is_own_pending = 0;
+            result = D3D12_DRAW_PIPELINE_WAITED;
+            break;
+        }
         if (result != D3D12_DRAW_TOO_LARGE || !needs_submit) {
             break;
         }
