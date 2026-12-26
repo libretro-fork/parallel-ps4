@@ -98,35 +98,13 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     u64_map_init(&samplers, sizeof(SamplerId), Common::Min(max_samplers, MAX_SAMPLERS));
     u64_map_init(&download_images, 0, 256);
     u64_map_init(&surface_metas, sizeof(MetaDataInfo), 4096);
-    trigger_gc_samplers = max_samplers * 3 / 4;
-    pressure_gc_samplers = max_samplers * 7 / 8;
-    critical_gc_samplers = max_samplers * 15 / 16;
-
-    // Set up garbage collection parameters.
-    if (!instance.CanReportMemoryUsage()) {
-        trigger_gc_memory = 0;
-        pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
-        critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
-        return;
-    }
-
-    const s64 device_local_memory = static_cast<s64>(instance.GetTotalMemoryBudget());
-    const s64 min_spacing_expected = device_local_memory - 1_GB;
-    const s64 min_spacing_critical = device_local_memory - 512_MB;
-    const s64 mem_threshold = Common::Min<s64>(device_local_memory, TARGET_GC_THRESHOLD);
-    const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
-    const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
-    const s64 min_pressure_floor = Common::Min<s64>(
-        Common::Max<s64>(device_local_memory / 4, 256_MB), DEFAULT_PRESSURE_GC_MEMORY);
-    const s64 min_critical_floor = Common::Min<s64>(
-        Common::Max<s64>(device_local_memory / 2, 512_MB), DEFAULT_CRITICAL_GC_MEMORY);
-    pressure_gc_memory = static_cast<u64>(Common::Max<s64>(
-        Common::Min(device_local_memory - min_vacancy_expected, min_spacing_expected),
-        min_pressure_floor));
-    critical_gc_memory = static_cast<u64>(Common::Max<s64>(
-        Common::Min(device_local_memory - min_vacancy_critical, min_spacing_critical),
-        min_critical_floor));
-    trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    image_budget_of_count(&sampler_budget, Common::Min(max_samplers, MAX_SAMPLERS));
+    image_budget_of_count(&image_budget, MAX_IMAGES);
+    image_budget_of_count(&view_budget, MAX_IMAGE_VIEWS);
+    // Where the driver does not say what is taken, the images are counted alone, and buffers have
+    // their share too (GarbageCollectImages asks anew where it does)
+    image_budget_of_memory(&memory_budget,
+                           Common::Min<u64>(instance.GetTotalMemoryBudget(), 3_GB + 512_MB));
 }
 
 TextureCache::~TextureCache() {
@@ -143,11 +121,28 @@ TextureCache::~TextureCache() {
 
 void TextureCache::ProcessDownloadImages() {
     download_images_combiner.Run([&] {
+        // The game reads them after this: all are recorded, and waited for once
+        ImageLanding landings[16];
+        u32 count = 0;
+        const auto land = [&] {
+            if (count != 0) {
+                scheduler.Finish();
+            }
+            for (u32 i = 0; i < count; ++i) {
+                Land(landings[i]);
+            }
+            count = 0;
+        };
         size_t pos = 0;
         u64 index;
         while (u64_map_next(&download_images, &pos, &index)) {
-            DownloadImageMemory(ImageId{static_cast<u32>(index)}, DownloadMemoryFlags::Sync);
+            count +=
+                RecordDownload(ImageId{static_cast<u32>(index)}, false, false, &landings[count]);
+            if (count == sizeof(landings) / sizeof(landings[0])) {
+                land();
+            }
         }
+        land();
         u64_map_clear(&download_images);
     });
 }
@@ -215,17 +210,14 @@ bool TextureCache::DumpImagePixels(ImageId image_id, u32 seq) {
     return true;
 }
 
-void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags flags) {
+bool TextureCache::RecordDownload(ImageId image_id, bool discards_buffer, bool is_deferred,
+                                  ImageLanding* landing) {
     Image& image = slot_images[image_id];
     if (False(image.flags & ImageFlagBits::GpuModified) || image.IsScaled()) {
-        return;
+        return false;
     }
     const VAddr image_addr = image.info.guest_address;
     const u32 image_mips = image.info.resources.levels;
-    const bool is_sync = True(flags & DownloadMemoryFlags::Sync);
-    const bool is_priority = True(flags & DownloadMemoryFlags::Priority);
-    const bool discard_buffer_cache = True(flags & DownloadMemoryFlags::DiscardBufferCache);
-    ASSERT(!(is_sync && is_priority));
 
     u32 copy_size = 0;
     Common::SmallVector<VkBufferImageCopy, 8> buffer_copies;
@@ -234,7 +226,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
         copy_size += image.info.mips_layout[mip].size;
     }
     if (buffer_copies.empty()) {
-        return;
+        return false;
     }
     ASSERT(copy_size <= image.info.guest_size);
 
@@ -250,53 +242,34 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
             image_addr, tiled ? image.info.guest_size : copy_size, alignment, &target_offset);
         if (target) {
             // Landing when the GPU is done: until then the CPU waits for it there
-            const int writeback =
-                is_sync ? -1
-                        : buffer_cache.BeginWriteback(image_addr,
-                                                      tiled ? image.info.guest_size : copy_size);
+            *landing = ImageLanding{
+                .addr = image_addr,
+                .size = copy_size,
+                .discards_buffer = discards_buffer,
+                .is_deferred = is_deferred,
+                .writeback = is_deferred
+                                 ? buffer_cache.BeginWriteback(
+                                       image_addr, tiled ? image.info.guest_size : copy_size)
+                                 : -1,
+            };
             TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()), target,
                       target_offset);
-            if (is_sync) {
-                scheduler.Finish();
-                EndImageWriteback(image_addr, copy_size, discard_buffer_cache, writeback);
-            } else if (is_priority) {
-                scheduler.DeferPriorityOperation(
-                    [this, image_addr, copy_size, discard_buffer_cache, writeback] {
-                        EndImageWriteback(image_addr, copy_size, discard_buffer_cache, writeback);
-                    });
-            } else {
-                scheduler.DeferOperation(
-                    [this, image_addr, copy_size, discard_buffer_cache, writeback] {
-                        EndImageWriteback(image_addr, copy_size, discard_buffer_cache, writeback);
-                    });
-            }
-            return;
+            return true;
         }
     }
 
-    const int writeback = is_sync ? -1 : buffer_cache.BeginWriteback(image_addr, copy_size);
-    const Vulkan::StagingBufferRef download =
-        runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, !is_sync);
-
-    TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()), download.buffer,
-              download.offset);
-
-    if (is_sync) {
-        scheduler.Finish();
-        LandImageDownload(image_addr, copy_size, download, discard_buffer_cache, true, writeback);
-    } else if (is_priority) {
-        scheduler.DeferPriorityOperation(
-            [this, image_addr, copy_size, download, discard_buffer_cache, writeback] {
-                LandImageDownload(image_addr, copy_size, download, discard_buffer_cache, false,
-                                  writeback);
-            });
-    } else {
-        scheduler.DeferOperation(
-            [this, image_addr, copy_size, download, discard_buffer_cache, writeback] {
-                LandImageDownload(image_addr, copy_size, download, discard_buffer_cache, false,
-                                  writeback);
-            });
-    }
+    *landing = ImageLanding{
+        .addr = image_addr,
+        .size = copy_size,
+        .discards_buffer = discards_buffer,
+        .is_deferred = is_deferred,
+        .writeback = is_deferred ? buffer_cache.BeginWriteback(image_addr, copy_size) : -1,
+    };
+    landing->download =
+        runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, is_deferred);
+    TileImage(image, buffer_copies.data(), static_cast<u32>(buffer_copies.size()),
+              landing->download.buffer, landing->download.offset);
+    return true;
 }
 
 void TextureCache::DiscardBufferUnder(VAddr image_addr, u32 copy_size) {
@@ -307,27 +280,19 @@ void TextureCache::DiscardBufferUnder(VAddr image_addr, u32 copy_size) {
     }
 }
 
-void TextureCache::EndImageWriteback(VAddr image_addr, u32 copy_size, bool discard_buffer_cache,
-                                     int writeback) {
-    if (discard_buffer_cache) {
-        DiscardBufferUnder(image_addr, copy_size);
+void TextureCache::Land(const ImageLanding& landing) {
+    if (landing.download.buffer) {
+        landing.download.Invalidate();
+        Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<u8*>(landing.addr),
+                                                  landing.download.mapped, landing.size);
     }
-    buffer_cache.EndWriteback(writeback);
-}
-
-void TextureCache::LandImageDownload(VAddr image_addr, u32 copy_size,
-                                     const Vulkan::StagingBufferRef& download,
-                                     bool discard_buffer_cache, bool is_sync, int writeback) {
-    download.Invalidate();
-    Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<u8*>(image_addr), download.mapped,
-                                              copy_size);
-    if (discard_buffer_cache) {
-        DiscardBufferUnder(image_addr, copy_size);
+    if (landing.discards_buffer) {
+        DiscardBufferUnder(landing.addr, landing.size);
     }
-    if (!is_sync) {
-        runtime.GetStagingPool().FreeDeferred(download);
+    if (landing.download.buffer && landing.is_deferred) {
+        runtime.GetStagingPool().FreeDeferred(landing.download);
     }
-    buffer_cache.EndWriteback(writeback);
+    buffer_cache.EndWriteback(landing.writeback);
 }
 
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
@@ -1415,89 +1380,53 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
 }
 
 void TextureCache::GarbageCollectImages() {
+    u64 used = total_used_memory;
     if (instance.CanReportMemoryUsage()) {
-        total_used_memory = instance.GetDeviceMemoryUsage();
+        const Vulkan::Instance::DeviceMemory memory = instance.GetDeviceMemory();
+        image_budget_of_memory(&memory_budget, memory.total);
+        used = image_budget_used(memory.taken, memory.slack, leaving_memory);
     }
-    if (total_used_memory < trigger_gc_memory) {
-        return;
-    }
-    Common::SmallVector<ImageId, EVICTIONS_MAX> begun;
-
-    /// One pass over the images old enough: frees, or begins to read back, as many as the
-    /// pressure on memory asks for
-    struct Collect {
-        TextureCache& cache;
-        Common::SmallVector<ImageId, EVICTIONS_MAX>& begun;
-        bool pressured = false;
-        bool aggresive = false;
-        u64 ticks_to_destroy = 0;
-        size_t num_deletions = 0;
-
-        /// What is used once the images being read back are gone
-        u64 Used() const {
-            return evictions_memory_after(&cache.evictions, cache.total_used_memory);
-        }
-
-        void Configure(bool allow_aggressive) {
-            pressured = Used() >= cache.pressure_gc_memory;
-            aggresive = allow_aggressive && Used() >= cache.critical_gc_memory;
-            ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
-            ticks_to_destroy = Common::Min(ticks_to_destroy, cache.gc_tick);
-            num_deletions = aggresive ? 40 : pressured ? 20 : 10;
-        }
-
-        bool operator()(Image& image) {
-            if (num_deletions == 0) {
-                return true;
+    ImageId begun[EVICTIONS_MAX];
+    u32 num_begun = 0;
+    u32 num_gone = 0;
+    image_lru_cache.ForEachItemBelow(gc_tick, [&](Image& image) {
+        // Those that go change what there is left
+        const u32 rule =
+            Common::Max(image_budget_rule(&memory_budget, evictions_memory_after(&evictions, used)),
+                        Common::Max(image_budget_rule(&image_budget, slot_images.Size()),
+                                    image_budget_rule(&view_budget, slot_image_views.Size())));
+        const image_budget_content_t content = !image.HasGpuValidData() ? IMAGE_BUDGET_NOTHING
+                                               : image.CanBeDownloaded() && !image.IsScaled()
+                                                   ? IMAGE_BUDGET_READABLE
+                                                   : IMAGE_BUDGET_LOST;
+        const ImageId image_id = slot_images.GetSlotId(image);
+        const u64 size = Common::AlignUp(image.SizeBytes(), 1024);
+        switch (image_budget_next(rule, gc_tick - image.tick, num_gone, content)) {
+        case IMAGE_BUDGET_STOP:
+            return true;
+        case IMAGE_BUDGET_KEEP:
+            return false;
+        case IMAGE_BUDGET_READ_BACK:
+            // It stays as it is until the game's memory has it, and nothing waits for that
+            if (evictions_begin(&evictions, image_id.index, image.image_uid, image.tick, size,
+                                image.gpu_hash != 0 ? EVICTION_COMPARE : EVICTION_READ_BACK)) {
+                begun[num_begun++] = image_id;
+                ++num_gone;
             }
-            const bool download = image.HasGpuValidData();
-            if (download && (!pressured || !image.CanBeDownloaded())) {
-                return false;
-            }
-            const ImageId image_id = cache.slot_images.GetSlotId(image);
-            if (download) {
-                // It stays as it is until the game's memory has it, and nothing waits for that
-                if (!evictions_begin(&cache.evictions, image_id.index, image.image_uid, image.tick,
-                                     Common::AlignUp(image.SizeBytes(), 1024),
-                                     image.gpu_hash != 0 ? EVICTION_COMPARE : EVICTION_READ_BACK)) {
-                    return false;
-                }
-                begun.push_back(image_id);
-            } else {
-                if (evictions_has(&cache.evictions, image.image_uid)) {
-                    // Written since it was begun: freed once that has landed
-                    return false;
-                }
-                cache.FreeImage(image_id);
-            }
-            --num_deletions;
-            if (Used() < cache.critical_gc_memory) {
-                if (aggresive) {
-                    num_deletions >>= 2;
-                    aggresive = false;
-                    return false;
-                }
-                if (pressured && Used() < cache.pressure_gc_memory) {
-                    num_deletions >>= 1;
-                    pressured = false;
-                }
+            return false;
+        case IMAGE_BUDGET_LET_GO:
+            if (!evictions_has(&evictions, image.image_uid)) {
+                // (else written since it was begun: freed once that has landed)
+                FreeImage(image_id);
+                used -= Common::Min(used, size);
+                ++num_gone;
             }
             return false;
         }
-    } collect{*this, begun};
-
-    // Try to remove anything old enough and not high priority.
-    collect.Configure(false);
-    image_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
-
-    if (collect.Used() >= critical_gc_memory) {
-        // If we are still over the critical limit, run an aggressive GC
-        collect.Configure(true);
-        image_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
-    }
-
-    for (const ImageId image_id : begun) {
-        ReadBackEvicted(image_id, slot_images[image_id].gpu_hash != 0);
+        return false;
+    });
+    for (u32 i = 0; i < num_begun; ++i) {
+        ReadBackEvicted(begun[i], slot_images[begun[i]].gpu_hash != 0);
     }
 }
 
@@ -1511,7 +1440,10 @@ void TextureCache::ReadBackEvicted(ImageId image_id, bool compare) {
         buffer_cache.ReadMemory(image_addr, image.info.guest_size, false, true, true);
     } else if (!image.IsScaled()) {
         buffer_cache.ReadEdgeImagePages(image);
-        DownloadImageMemory(image_id, DownloadMemoryFlags::DiscardBufferCache);
+        ImageLanding landing;
+        if (RecordDownload(image_id, true, true, &landing)) {
+            scheduler.DeferOperation([this, landing] { Land(landing); });
+        }
     }
     // After what lands it, which was deferred before this
     scheduler.DeferOperation([this, uid = image.image_uid] { evictions_landed(&evictions, uid); });
@@ -1557,47 +1489,21 @@ void TextureCache::ContinueEvictions() {
 }
 
 void TextureCache::GarbageCollectSamplers() {
-    total_used_samplers = samplers.count;
-    if (total_used_samplers < trigger_gc_samplers) {
-        return;
-    }
-    /// One pass over the samplers old enough: frees as many as the pressure asks for
-    struct Collect {
-        TextureCache& cache;
-        u64 ticks_to_destroy = 0;
-        size_t num_deletions = 0;
-
-        void Configure(bool allow_aggressive) {
-            const bool pressured = cache.total_used_samplers >= cache.pressure_gc_samplers;
-            const bool aggresive =
-                allow_aggressive && cache.total_used_samplers >= cache.critical_gc_samplers;
-            ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
-            ticks_to_destroy = Common::Min(ticks_to_destroy, cache.gc_tick);
-            num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+    u32 num_gone = 0;
+    sampler_lru_cache.ForEachItemBelow(gc_tick, [&](Sampler& sampler) {
+        const u32 rule = image_budget_rule(&sampler_budget, samplers.count);
+        if (rule == 0 || image_budget_next(rule, gc_tick - sampler.tick, num_gone,
+                                           IMAGE_BUDGET_NOTHING) != IMAGE_BUDGET_LET_GO) {
+            return true;
         }
-
-        bool operator()(Sampler& sampler) {
-            if (num_deletions == 0) {
-                return true;
-            }
-            --num_deletions;
-            cache.sampler_lru_cache.Free(sampler);
-            u64_map_erase(&cache.samplers, sampler.hash);
-            const SamplerId sampler_id = cache.slot_samplers.GetSlotId(sampler);
-            cache.slot_samplers.Erase(sampler_id);
-            return false;
-        }
-    } collect{*this};
-
-    // Try to remove anything old enough and not high priority.
-    collect.Configure(false);
-    sampler_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
-
-    if (total_used_samplers >= critical_gc_samplers) {
-        // If we are still over the critical limit, run an aggressive GC
-        collect.Configure(true);
-        sampler_lru_cache.ForEachItemBelow(gc_tick - collect.ticks_to_destroy, collect);
-    }
+        ++num_gone;
+        sampler_lru_cache.Free(sampler);
+        u64_map_erase(&samplers, sampler.hash);
+        // The GPU may be drawing with it
+        scheduler.DeferOperation(
+            [this, id = slot_samplers.GetSlotId(sampler)] { slot_samplers.Erase(id); });
+        return false;
+    });
 }
 
 Image* TextureCache::DepthBufferAt(VAddr address, u32 width, u32 height) {
@@ -1651,6 +1557,12 @@ void TextureCache::RescaleTargets() {
 
 void TextureCache::RunGarbageCollector() {
     ContinueEvictions();
+    // Once a frame; and where no picture is shown for long, now and then all the same
+    if (collected_frame == draw_frame && ++uncollected_submits < 64) {
+        return;
+    }
+    collected_frame = draw_frame;
+    uncollected_submits = 0;
     GarbageCollectImages();
     GarbageCollectSamplers();
     ++gc_tick;
@@ -1684,7 +1596,10 @@ void TextureCache::DeleteImage(ImageId image_id) {
     download_images_combiner.Run([&] { u64_map_erase(&download_images, image_id.index); });
 
     // Reclaim image and any image views it references.
-    scheduler.DeferOperation([this, image_id] {
+    const u64 size = Common::AlignUp(image.SizeBytes(), 1024);
+    leaving_memory += size;
+    scheduler.DeferOperation([this, image_id, size] {
+        leaving_memory -= size;
         Image& image = slot_images[image_id];
         for (Image::BackingImage& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {

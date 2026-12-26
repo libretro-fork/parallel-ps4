@@ -166,6 +166,15 @@ VkResult MemoryAllocator::CreateBuffer(const VkBufferCreateInfo& buffer_ci, Memo
     return VK_SUCCESS;
 }
 
+u64 MemoryAllocator::Slack(u32 heap_index) {
+    return combiner.Run([&]() -> u64 {
+        VkDeviceSize reserved = 0;
+        VkDeviceSize used = 0;
+        vk_heap_usage(heap, heap_index, &reserved, &used);
+        return reserved > used ? reserved - used : 0;
+    });
+}
+
 void MemoryAllocator::DestroyImage(VkImage image, MemoryAllocation allocation) {
     if (image != VK_NULL_HANDLE) {
         vkDestroyImage(device, image, nullptr);

@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: when an image that is not used is let go is C89 (`texture_cache/image_budget.c`), with a test. Not run with a game, and nothing is measured on a real GPU:
+  - on a GPU of 8 GB or less any texture that was not used in the last 16 submissions, which are a few frames, was let go, also with nearly all of the memory free. It was made, uploaded and untiled again when the game came back to it. While there is memory, one stays for a minute now;
+  - the less memory was left, the longer it took before one went. It is the other way round, and what the last frames used always stays;
+  - what there is for the core is asked of the driver each time, as other programs take of it too. What is free in blocks the core holds, and what goes once the GPU is done with it, no longer counts as taken: with memory short, images went on being let go while the number did not go down;
+  - with next to nothing left, a target the game has not used for ten seconds goes also when it can not be read back;
+  - the look for them is once a frame, and not at each of its submissions;
+  - a sampler was destroyed while the GPU could still be drawing with it. It goes when the GPU is done.
+- Vulkan: pictures that are read back for the game when it submits its work are waited for once, all together. The CPU waited for the GPU after each of them.
 - Vulkan: which images are where in the game's memory is C89 (`texture_cache/image_places.c`), as is the memo of what was asked for before (`texture_cache/image_asked.c`), with tests. None of it was run with a game, or seen in one. These were wrong:
   - a thread of the game's that writes to memory the GPU has a picture of looks for the picture, while the thread that draws can be putting others in the same list or taking them out: it could read memory that had been let go of. Any thread can look at any time now, without a lock and without waiting, and the test does so with the race detector on;
   - when the game unmapped memory, its own thread dropped the images there, out of lists the drawing thread was using. The drawing thread drops them, before its next draw. The pages are no longer watched from the moment the game unmaps them, as before;

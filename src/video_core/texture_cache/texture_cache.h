@@ -12,9 +12,11 @@
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
+#include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/evictions.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_asked.h"
+#include "video_core/texture_cache/image_budget.h"
 #include "video_core/texture_cache/image_places.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/info_memo.h"
@@ -43,10 +45,6 @@ class BufferCache;
 class PageManager;
 
 class TextureCache {
-    static constexpr s64 DEFAULT_PRESSURE_GC_MEMORY = 1_GB + 512_MB;
-    static constexpr s64 DEFAULT_CRITICAL_GC_MEMORY = 3_GB;
-    static constexpr s64 TARGET_GC_THRESHOLD = 8_GB;
-
 public:
     enum class BindingType : u32 {
         Texture,
@@ -54,13 +52,6 @@ public:
         RenderTarget,
         DepthTarget,
         VideoOut,
-    };
-
-    enum class DownloadMemoryFlags : u32 {
-        None = 0,
-        Sync = 1 << 0,
-        Priority = 1 << 1,
-        DiscardBufferCache = 1 << 2,
     };
 
     struct ImageDesc {
@@ -424,9 +415,22 @@ private:
     /// Whether the image is in memory that went, and not dropped yet
     bool IsUnmapped(const Image& image) const;
 
-    /// Copies image memory back to CPU.
-    void DownloadImageMemory(ImageId image_id,
-                             DownloadMemoryFlags flags = DownloadMemoryFlags::None);
+    /// A read back of an image that is recorded: what is left to do when the GPU is done with it
+    struct ImageLanding {
+        VAddr addr;
+        u32 size;
+        /// What it was read back through; none when straight into the game's memory
+        Vulkan::StagingBufferRef download;
+        /// The buffer over it is out of date then
+        bool discards_buffer;
+        /// @download is given back, and the pages wait for it
+        bool is_deferred;
+        int writeback;
+    };
+    /// Records it. False, with nothing done, when the GPU has nothing that can be read back.
+    bool RecordDownload(ImageId image_id, bool discards_buffer, bool is_deferred,
+                        ImageLanding* landing);
+    void Land(const ImageLanding& landing);
 
     /// Register image in the page table
     void RegisterImage(ImageId image);
@@ -472,16 +476,6 @@ private:
     void DiscardBufferUnder(VAddr image_addr, u32 copy_size);
     void GarbageCollectSamplers();
 
-    /// The end of DownloadImageMemory's read back straight into the game's memory, once the
-    /// GPU is done with it
-    void EndImageWriteback(VAddr image_addr, u32 copy_size, bool discard_buffer_cache,
-                           int writeback);
-
-    /// Writes what DownloadImageMemory read back through @download into the game's memory
-    void LandImageDownload(VAddr image_addr, u32 copy_size,
-                           const Vulkan::StagingBufferRef& download, bool discard_buffer_cache,
-                           bool is_sync, int writeback);
-
 private:
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;
@@ -516,13 +510,17 @@ private:
     u64_map_t samplers{};        // sampler hash -> SamplerId
     u64_map_t download_images{}; // set of ImageId indices
     u64 total_used_memory = 0;
-    u64 trigger_gc_memory = 0;
-    u64 pressure_gc_memory = 0;
-    u64 critical_gc_memory = 0;
-    u64 total_used_samplers = 0;
-    u64 trigger_gc_samplers = 0;
-    u64 pressure_gc_samplers = 0;
-    u64 critical_gc_samplers = 0;
+    /// What DeleteImage left to go once the GPU is done with it
+    u64 leaving_memory = 0;
+    /// What images and samplers go by when they are not used (image_budget.h)
+    image_budget_t memory_budget{};
+    image_budget_t image_budget{};
+    image_budget_t view_budget{};
+    image_budget_t sampler_budget{};
+    /// The frame and the submissions since the last pass over them
+    u32 collected_frame = 0;
+    u32 uncollected_submits = 0;
+    /// The number of the pass, about one a frame: what ages are counted in
     u64 gc_tick = 0;
     /// The game's frame being drawn, from 1: counted at its flips
     u32 draw_frame = 1;
@@ -542,6 +540,5 @@ private:
         return static_cast<MetaDataInfo*>(u64_map_find(&surface_metas, address));
     }
 };
-DECLARE_ENUM_FLAG_OPERATORS(TextureCache::DownloadMemoryFlags)
 
 } // namespace VideoCore

@@ -1675,6 +1675,11 @@ for san in address,undefined thread; do
         -o "$OUT/image_places_test_${san%,*}"
     "$OUT/image_places_test_${san%,*}"
 done
+# When images that are not used are let go, and a game played with that
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/image_budget_test.c \
+    src/video_core/texture_cache/image_budget.c -o "$OUT/image_budget_test"
+"$OUT/image_budget_test"
 # The regions images are copied by, over random pairs of them
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \

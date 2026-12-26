@@ -45,6 +45,10 @@ public:
                           bool within_budget, VkBuffer& buffer, MemoryAllocation& allocation);
 
     void DestroyImage(VkImage image, MemoryAllocation allocation);
+
+    /// The bytes that are free in the blocks taken of a memory heap
+    u64 Slack(u32 heap_index);
+
     void DestroyBuffer(VkBuffer buffer, MemoryAllocation allocation);
 
     /// For noncoherent memory; nothing to do for coherent memory. From any thread.

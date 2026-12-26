@@ -488,8 +488,14 @@ public:
         return supports_memory_budget;
     }
 
-    /// Returns the amount of memory used.
-    [[nodiscard]] u64 GetDeviceMemoryUsage() const;
+    /// The memory there is for the core now and what is taken of it, as the driver has it; and
+    /// what of that is free in the blocks it was taken in.
+    struct DeviceMemory {
+        u64 total;
+        u64 taken;
+        u64 slack;
+    };
+    [[nodiscard]] DeviceMemory GetDeviceMemory() const;
 
     /// The driver's account of a device it has lost, into the log (vk_device_fault.h)
     void ReportDeviceLost() const;
@@ -618,7 +624,7 @@ private:
     VkDeviceSize min_imported_host_pointer_alignment{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};
-    /// The heaps counted in the memory used (GetDeviceMemoryUsage)
+    /// The heaps counted in the memory used (GetDeviceMemory)
     u32 valid_heaps[VK_MAX_MEMORY_HEAPS]{};
     u32 num_valid_heaps{};
 };

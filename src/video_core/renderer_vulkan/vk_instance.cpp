@@ -1018,7 +1018,7 @@ void Instance::Mark(VkCommandBuffer cmdbuf, const char* what, u64 a, u64 b, u64 
     }
 }
 
-u64 Instance::GetDeviceMemoryUsage() const {
+Instance::DeviceMemory Instance::GetDeviceMemory() const {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
     };
@@ -1028,11 +1028,15 @@ u64 Instance::GetDeviceMemoryUsage() const {
     };
     vkGetPhysicalDeviceMemoryProperties2(physical_device, &props);
 
-    u64 total_usage = 0;
+    // What there is can become less while the game runs: other programs take of it too
+    DeviceMemory memory{};
     for (u32 i = 0; i < num_valid_heaps; ++i) {
-        total_usage += memory_budget_props.heapUsage[valid_heaps[i]];
+        memory.total += memory_budget_props.heapBudget[valid_heaps[i]];
+        memory.taken += memory_budget_props.heapUsage[valid_heaps[i]];
+        memory.slack += allocator->Slack(valid_heaps[i]);
     }
-    return total_usage;
+    memory.total = Common::Min(memory.total, total_memory_budget);
+    return memory;
 }
 
 VkFormatFeatureFlags2 Instance::GetFormatFeatureFlags(VkFormat format) const {
