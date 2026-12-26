@@ -347,6 +347,15 @@ static void test_formats(void) {
               liverpool_d3d12_depth_resource_format(DXGI_FORMAT_R8G8B8A8_UNORM) ==
                   DXGI_FORMAT_UNKNOWN,
           "a depth format's resource and its two views");
+    check(liverpool_d3d12_texel_bits(DXGI_FORMAT_R8_UINT) == 8 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_D16_UNORM) == 16 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_D24_UNORM_S8_UINT) == 16 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_D32_FLOAT_S8X24_UINT) == 32 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_R11G11B10_FLOAT) == 32 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_R16G16B16A16_FLOAT) == 64 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_R32G32B32A32_UINT) == 128 &&
+              liverpool_d3d12_texel_bits(DXGI_FORMAT_BC1_UNORM) == 0,
+          "how many bits the console has a texel in");
     check(liverpool_d3d12_typeless_format(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ==
                   DXGI_FORMAT_R8G8B8A8_TYPELESS &&
               liverpool_d3d12_typeless_format(DXGI_FORMAT_R8G8B8A8_UNORM) ==

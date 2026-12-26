@@ -634,6 +634,37 @@ DXGI_FORMAT liverpool_d3d12_typeless_format(DXGI_FORMAT format) {
     }
 }
 
+uint32_t liverpool_d3d12_texel_bits(DXGI_FORMAT format) {
+    switch (liverpool_d3d12_typeless_format(format)) {
+    case DXGI_FORMAT_R8_TYPELESS:
+        return 8;
+    case DXGI_FORMAT_R16_TYPELESS:
+    case DXGI_FORMAT_R8G8_TYPELESS:
+    case DXGI_FORMAT_B5G6R5_UNORM:
+    case DXGI_FORMAT_B5G5R5A1_UNORM:
+    case DXGI_FORMAT_B4G4R4A4_UNORM:
+    case DXGI_FORMAT_D16_UNORM:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT: /* (16 there, and a stencil elsewhere) */
+        return 16;
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_R16G16_TYPELESS:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_R11G11B10_FLOAT:
+    case DXGI_FORMAT_D32_FLOAT:
+    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        return 32;
+    case DXGI_FORMAT_R32G32_TYPELESS:
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        return 64;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+        return 128;
+    default:
+        return 0;
+    }
+}
+
 uint32_t liverpool_d3d12_sample_count(uint32_t num_samples, uint32_t supported_mask) {
     uint32_t bit = 4; /* 16 samples at most */
     for (;;) {

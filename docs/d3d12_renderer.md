@@ -733,6 +733,18 @@ the held/busy protocol do not change.
    global data store is read back when the emulated GPU reads it, whatever the option says.
    Images are not brought back so.
 
+   **In the tree, one picture under two formats.** Games draw into one piece of memory as more
+   than one thing. Two number formats of the same texels (RGBA8 through the sRGB curve and as it
+   is stored, 32 bits as a fraction or whole) are one image, looked at both ways, with nothing
+   copied. Any other two formats of as many bits, of which one can be depth, are two images, and
+   what was drawn last is copied into the other on the GPU before that is drawn into or read
+   (`d3d12_draws_target_from_twin`, `d3d12_planes.c`): only when something was drawn between, and
+   not when it is cleared first. What a shader wrote there as an image goes the same way. Depth
+   also has what the game's memory has under it, as colour does, at first and after the game or
+   a shader wrote it. Left out: more samples than one, several layers, two sizes, the stencil,
+   and from memory depth of 16 bits beside a stencil; depth that is drawn smaller is not read
+   from memory. With a hierarchical depth buffer it starts cleared, as before.
+
    **In the tree, results the game reads** (`d3d12_results.c`, C89), by the Vulkan renderer's
    rules. A target of 64 texels at most that was not drawn into for 60 frames is a result the
    game computes and reads with the CPU (Unreal Engine's sky light is one), and is brought back
@@ -829,7 +841,7 @@ the held/busy protocol do not change.
    not taken for that, as games bind a whole heap to write a little of it. Where shaders wrote a
    texture with levels there last, its first level is what the target starts as.
    A target with its tiles described elsewhere starts cleared, as before. Not read: more samples
-   than one, depth, slices after the first, and formats that have their components elsewhere in
+   than one, slices after the first, and formats that have their components elsewhere in
    memory (`4_4_4_4`).
 
    **In the tree, textures drawn into a part at a time** (`d3d12_layers.c`, C89): a shadow

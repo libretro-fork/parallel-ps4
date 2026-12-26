@@ -50,6 +50,31 @@ static void planes_program(d3d12_kernel_builder_t* b) {
     d3d12_kernel_store(b, PLANES_ROWS, PLANES_ADD(to, x), word);
 }
 
+/* And one takes a word, two texels of 16 bits, and makes each one of 24 whose upper 16 it is */
+static void planes_program_back(d3d12_kernel_builder_t* b) {
+    dxil_ir_value_t x;
+    dxil_ir_value_t y;
+    dxil_ir_value_t from;
+    dxil_ir_value_t to;
+    dxil_ir_value_t word;
+    uint32_t i;
+    d3d12_kernel_begin(b);
+    x = d3d12_kernel_thread(b, 0);
+    y = d3d12_kernel_thread(b, 1);
+    from = PLANES_ADD(PLANES_MUL(y, PLANES_OF(PLANES_FROM_PITCH)), PLANES_OF(PLANES_FROM));
+    word = d3d12_kernel_load(b, PLANES_ROWS, PLANES_ADD(from, x));
+    to = PLANES_ADD(PLANES_MUL(y, PLANES_OF(PLANES_TO_PITCH)), PLANES_OF(PLANES_TO));
+    to = PLANES_ADD(to, PLANES_LEFT(x, d3d12_kernel_word(1)));
+    for (i = 0; i < 2; i++) {
+        /* All ones stay all ones */
+        const dxil_ir_value_t texel =
+            PLANES_AND(PLANES_RIGHT(word, d3d12_kernel_word(16u * i)), d3d12_kernel_word(0xffffu));
+        d3d12_kernel_store(b, PLANES_ROWS, PLANES_ADD(to, d3d12_kernel_word(i)),
+                           PLANES_OR(PLANES_LEFT(texel, d3d12_kernel_word(8)),
+                                     PLANES_RIGHT(texel, d3d12_kernel_word(8))));
+    }
+}
+
 int d3d12_planes_create(d3d12_planes_t* planes, d3d12_device_t* device) {
     d3d12_kernel_builder_t* const b = (d3d12_kernel_builder_t*)malloc(sizeof(*b));
     int made = b != NULL;
@@ -57,6 +82,10 @@ int d3d12_planes_create(d3d12_planes_t* planes, d3d12_device_t* device) {
     if (made) {
         planes_program(b);
         made = d3d12_kernel_create(&planes->halves, b, device, PLANES_THREADS);
+        if (made) {
+            planes_program_back(b);
+            made = d3d12_kernel_create(&planes->doubles, b, device, PLANES_THREADS);
+        }
     }
     free(b);
     if (!made) {
@@ -67,6 +96,7 @@ int d3d12_planes_create(d3d12_planes_t* planes, d3d12_device_t* device) {
 
 void d3d12_planes_destroy(d3d12_planes_t* planes) {
     d3d12_kernel_destroy(&planes->halves);
+    d3d12_kernel_destroy(&planes->doubles);
 }
 
 int d3d12_planes_fits(uint32_t depth_format, uint32_t texture_format, int is_stencil) {
@@ -85,7 +115,11 @@ int d3d12_planes_copy(d3d12_planes_t* planes, const d3d12_kernel_batch_t* batch,
                       d3d12_image_t* from, uint32_t from_layer, int is_stencil, d3d12_image_t* to,
                       uint32_t mip, uint32_t layer, int* needs_submit) {
     d3d12_buffer_t* const scratch = &batch->buffers->scratch;
-    const int is_halved = !is_stencil && from->desc.format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+    const int from_24 = from->desc.format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+    const int to_24 = to->desc.format == DXGI_FORMAT_D24_UNORM_S8_UINT;
+    const int is_halved = !is_stencil && from_24 && !to_24;
+    const int is_doubled = !is_stencil && to_24 && !from_24;
+    const int is_made = is_halved || is_doubled;
     /* The stencils of all layers come after the depths */
     const uint32_t part = from_layer + (is_stencil ? from->desc.depth_or_layers : 0u);
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed;
@@ -100,7 +134,7 @@ int d3d12_planes_copy(d3d12_planes_t* planes, const d3d12_kernel_batch_t* batch,
         taken.row_count != rows.row_count || rows.row_count > D3D12_KERNEL_GROUPS_MAX) {
         return 0;
     }
-    if (!is_halved) {
+    if (!is_made) {
         /* As far apart as the plane's are, which can be further than the texture's have to be */
         rows.placed.Footprint.RowPitch = taken.row_pitch;
     }
@@ -108,12 +142,12 @@ int d3d12_planes_copy(d3d12_planes_t* planes, const d3d12_kernel_batch_t* batch,
     bytes = (uint64_t)taken.row_pitch * taken.row_count;
     bytes = (bytes + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1u) &
             ~(uint64_t)(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1u);
-    rows_bytes = is_halved ? (uint64_t)rows.row_pitch * rows.row_count : 0u;
+    rows_bytes = is_made ? (uint64_t)rows.row_pitch * rows.row_count : 0u;
     if (!d3d12_buffers_room(batch->buffers, batch->device, bytes + rows_bytes,
                             D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &at, needs_submit)) {
         return 0;
     }
-    if (is_halved) {
+    if (is_made) {
         d3d12_kernel_buffer_t used[2];
         uint64_t table_at = 0;
         uint32_t* const table = (uint32_t*)d3d12_stream_buffer_take(
@@ -133,16 +167,19 @@ int d3d12_planes_copy(d3d12_planes_t* planes, const d3d12_kernel_batch_t* batch,
         used[PLANES_TABLE].resource = batch->stream->resource;
         used[PLANES_TABLE].at = table_at;
         used[PLANES_TABLE].bytes = 16;
-        if (!d3d12_kernel_set(&planes->halves, batch, used, needs_submit)) {
+        if (!d3d12_kernel_set(is_halved ? &planes->halves : &planes->doubles, batch, used,
+                              needs_submit)) {
             return 0;
         }
     }
     d3d12_buffers_transition(scratch, batch->list, D3D12_RESOURCE_STATE_COPY_DEST);
     d3d12_image_copy_out(from, batch->device, batch->list, 0, part, scratch->resource, at, &placed);
-    if (is_halved) {
+    if (is_made) {
         d3d12_buffers_transition(scratch, batch->list, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         ID3D12GraphicsCommandList_Dispatch(
-            batch->list, ((rows.row_bytes + 3u) / 4u + PLANES_THREADS - 1u) / PLANES_THREADS,
+            batch->list,
+            (((is_halved ? rows.row_bytes : taken.row_bytes) + 3u) / 4u + PLANES_THREADS - 1u) /
+                PLANES_THREADS,
             rows.row_count, 1);
         at += bytes;
     }

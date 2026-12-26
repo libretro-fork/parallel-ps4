@@ -227,6 +227,9 @@ typedef struct d3d12_dispatch {
 #define D3D12_DRAWS_RESULT_WANTED 1u /* with this batch */
 #define D3D12_DRAWS_RESULT_TAKEN 2u  /* copied out, not written yet */
 
+/* d3d12_draw_target_t's memory_slot of the depth target; a colour target's is its number and 1 */
+#define D3D12_DRAW_SLOT_DEPTH (D3D12_PIPELINE_TARGETS + 1u)
+
 typedef struct d3d12_drawn_target {
     uint64_t address;
     d3d12_image_t image;
@@ -258,7 +261,7 @@ typedef struct d3d12_drawn_target {
      * is first asked for, and what the target was at the draw @single_draw */
     d3d12_image_t single;
     uint32_t single_draw;
-    /* How the game's memory has a colour target's one picture (desc.bytes 0: not known), and
+    /* How the game's memory has the target's one picture (desc.bytes 0: not known), and
      * whether that is newer than what was drawn: written by the game, as a texture's is, or as a
      * buffer that begins there by a shader. It is then read before the target is used. (The
      * image in it is the target's own, and only there while that is done.) */
@@ -266,6 +269,7 @@ typedef struct d3d12_drawn_target {
     uint8_t memory_asked;  /* of the host: D3D12_DRAWS_ASKED_* */
     uint8_t memory_buffer; /* a shader wrote it as a buffer since */
     uint8_t is_new;        /* it holds nothing yet, not even nought */
+    uint8_t has_twin;      /* there is, or was, a target of another format in its memory */
     uint8_t is_result;     /* D3D12_DRAWS_RESULT_: the game is to find it in its memory */
     target_frames_t frames; /* of the game's, that it was drawn into */
 } d3d12_drawn_target_t;
@@ -301,6 +305,7 @@ typedef struct d3d12_draws {
     int results_are_all;       /* what memory has in rows or is no wider than a tile, each time */
     d3d12_counting_t counting; /* the game's occlusion queries */
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
+    uint32_t twins_copied;    /* pictures carried to a target of another format, since the start */
     uint32_t targets_layered; /* targets there are of more than one layer */
     uint32_t targets_version; /* another when a target comes, goes or is of another size */
     d3d12_remake_t remake; /* draws the GPU alone knows, of what Direct3D 12 does not draw */

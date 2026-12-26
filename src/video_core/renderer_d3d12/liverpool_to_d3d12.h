@@ -360,6 +360,10 @@ DXGI_FORMAT liverpool_d3d12_stencil_view_format(DXGI_FORMAT depth_format);
  * itself when it has no family. */
 DXGI_FORMAT liverpool_d3d12_typeless_format(DXGI_FORMAT format);
 
+/* How many bits the console has a texel of a colour target or of depth in, whatever Direct3D has
+ * beside them; 0 for a format that is neither */
+uint32_t liverpool_d3d12_texel_bits(DXGI_FORMAT format);
+
 /* The sample count to use for @num_samples, among those the device has for the format
  * (@supported_mask: bit n set for 1 << n samples): the most that is no more than asked. */
 uint32_t liverpool_d3d12_sample_count(uint32_t num_samples, uint32_t supported_mask);
