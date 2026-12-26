@@ -94,7 +94,6 @@ static void vertex_inputs(void) {
     d3d12_vertex_range_t ranges[5];
     D3D12_VERTEX_BUFFER_VIEW views[5];
     unsigned count;
-    uint32_t swizzled;
     memset(attributes, 0, sizeof(attributes));
     memset(inputs, 0xa5, sizeof(inputs));
     memset(&zero, 0, sizeof(zero));
@@ -125,8 +124,7 @@ static void vertex_inputs(void) {
     attributes[4].number_format = LIVERPOOL_NUMBER_UINT;
     attributes[4].step = D3D12_VERTEX_STEP_INSTANCE;
 
-    swizzled = d3d12_vertex_inputs_key(attributes, 5, 3, 7, inputs);
-    check(swizzled == 0, "none of these formats has its components in another order");
+    d3d12_vertex_inputs_key(attributes, 5, 3, 7, inputs);
     check(inputs[0].semantic_index == 0 && inputs[0].buffer_slot == 0 &&
               inputs[0].format == DXGI_FORMAT_R32G32B32_FLOAT && inputs[0].per_instance == 0 &&
               inputs[0].offset == 0 && inputs[0].step_rate == 0,

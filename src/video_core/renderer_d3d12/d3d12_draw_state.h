@@ -79,12 +79,10 @@ typedef struct d3d12_vertex_attribute {
 /* A pipeline key's vertex inputs for @count attributes (no more than
  * D3D12_PIPELINE_VERTEX_INPUTS): attribute i is the shader's TEXCOORD<i> and reads buffer
  * slot i from its start, as the Vulkan renderer's are. A pair Direct3D 12 has no format
- * for gets the nearest (liverpool_d3d12_surface_format_or_near). Returns a bit an
- * attribute whose format names its components in another order than the game's, which an
- * input cannot put right (the shader would have to). */
-uint32_t d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, unsigned count,
-                                 uint32_t step_rate_0, uint32_t step_rate_1,
-                                 d3d12_pipeline_vertex_input_t* out);
+ * for gets the nearest (liverpool_d3d12_surface_format_or_near). */
+void d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, unsigned count,
+                             uint32_t step_rate_0, uint32_t step_rate_1,
+                             d3d12_pipeline_vertex_input_t* out);
 
 /* A stretch of the game's memory a draw's vertex buffers are in */
 typedef struct d3d12_vertex_range {

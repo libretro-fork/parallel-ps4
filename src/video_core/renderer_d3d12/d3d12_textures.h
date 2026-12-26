@@ -52,6 +52,7 @@ typedef struct d3d12_texture_desc {
     uint8_t is_macro_tiled;
     uint8_t is_block;
     uint8_t bank_swizzle;
+    uint8_t is_turned;           /* the image has each texel turned (liverpool_d3d12_format_t) */
     uint32_t micro_tiled_levels; /* a bit for each level too small for macro tiles */
     uint32_t tiling[12];         /* detile_init's */
     d3d12_texture_level_t levels[D3D12_TEXTURES_LEVELS];

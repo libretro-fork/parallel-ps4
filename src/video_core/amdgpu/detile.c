@@ -225,6 +225,18 @@ static void detile_macro_pieces(const detile_t* t, const detile_level_t* level, 
     }
 }
 
+void detile_turn(void* turned, const void* texels, uint32_t count) {
+    uint8_t* const to = (uint8_t*)turned;
+    const uint8_t* const from = (const uint8_t*)texels;
+    uint32_t i;
+    for (i = 0; i < count; ++i) {
+        uint16_t texel;
+        memcpy(&texel, from + i * 2, 2);
+        texel = (uint16_t)(texel >> 1 | texel << 15);
+        memcpy(to + i * 2, &texel, 2);
+    }
+}
+
 /* A row's part of a tile, each texel from its piece. @type a texel, of bytes no more aligned
  * than the game's data is. */
 #define DETILE_ROW(type, bytes)                                                                    \
@@ -259,6 +271,22 @@ static void detile_row(uint8_t* out, const uint8_t* tiled, const uint64_t* piece
     default:
         DETILE_ROW(detile_128_t, 16)
         break;
+    }
+}
+
+/* The same of texels of 16 bits that are turned */
+static void detile_row_turned(uint8_t* out, const uint8_t* tiled, uint64_t size,
+                              const uint64_t* pieces, const uint16_t* order, uint32_t shift,
+                              uint32_t count) {
+    const uint32_t mask = (1u << shift) - 1;
+    uint32_t x;
+    for (x = 0; x < count; ++x) {
+        const uint64_t from = pieces[order[x] >> shift] + (order[x] & mask);
+        if (from + 2 <= size) {
+            detile_turn(out + x * 2, tiled + from, 1);
+        } else {
+            memset(out + x * 2, 0, 2);
+        }
     }
 }
 
@@ -407,7 +435,10 @@ void detile_slice(const detile_t* t, const detile_level_t* level, uint32_t slice
                     const uint32_t texels = across - i * DETILE_SIDE < DETILE_SIDE
                                                 ? across - i * DETILE_SIDE
                                                 : DETILE_SIDE;
-                    if (whole[i]) {
+                    if (t->is_turned && t->texel_bytes == 2) {
+                        detile_row_turned(out, from, size, pieces + i * count, order + y * 8, shift,
+                                          texels);
+                    } else if (whole[i]) {
                         detile_row(out, from, pieces + i * count, order + y * 8, shift, texels,
                                    t->texel_bytes);
                     } else {

@@ -87,7 +87,11 @@ static void test_clear(void) {
     colour_words(words, LIVERPOOL_FORMAT_5_6_5, LIVERPOOL_NUMBER_UNORM, 0, 0xF800F800u, 0);
     check(is_near(words, 1.0f, 0.0f, 0.0f, 1.0f), "five, six and five bits");
     colour_words(words, LIVERPOOL_FORMAT_4_4_4_4, LIVERPOOL_NUMBER_UNORM, 0, 0xABCD0F30u, 0);
-    check(is_near(words, 0.2f, 1.0f, 0.0f, 0.0f), "four bits each");
+    check(is_near(words, 1.0f, 0.2f, 0.0f, 0.0f), "four bits each");
+    colour_words(words, LIVERPOOL_FORMAT_5_5_5_1, LIVERPOOL_NUMBER_UNORM, 0, 0xFFFFF801u, 0);
+    check(is_near(words, 1.0f, 0.0f, 0.0f, 1.0f), "five bits each over one");
+    colour_words(words, LIVERPOOL_FORMAT_1_5_5_5, LIVERPOOL_NUMBER_UNORM, 0, 0xFFFF7C00u, 0);
+    check(is_near(words, 1.0f, 0.0f, 0.0f, 0.0f), "one bit over five each");
     /* Halves, small floats, and two words */
     colour_words(words, LIVERPOOL_FORMAT_16_16_16_16, LIVERPOOL_NUMBER_FLOAT, 1, 0xC0003C00u,
                  0x3C003800u);
@@ -102,7 +106,7 @@ static void test_clear(void) {
 
 /* What is drawn into a target is what a texture there reads, by its own selectors */
 static void test_orders(void) {
-    static const uint8_t formats[] = {7, 8, 10, 12, 16, 17, 19};
+    static const uint8_t formats[] = {7, 8, 10, 12, 16, 17, 18, 19};
     uint32_t i;
     for (i = 0; i < sizeof(formats); i++) {
         uint32_t selectors;
@@ -120,7 +124,7 @@ static void test_orders(void) {
             }
         }
     }
-    check(gcn_map_selectors(19, 04444u) == 07777u && gcn_map_selectors(19, 01000u) == 01000u,
+    check(gcn_map_selectors(19, 04444u) == 06666u && gcn_map_selectors(19, 01000u) == 01000u,
           "one component for all, and nothing");
     /* Blue first, as a display has it, and one component that is the shader's alpha */
     {
@@ -295,7 +299,12 @@ static void test_values(void) {
         add((uint32_t)liverpool_vk_surface_format_or_near(i >> 4, i & 15u));
         add((uint32_t)features ^ (uint32_t)(features >> 32));
     }
-    check(sum == 0x4ef787c0u, "values as they were");
+    check(liverpool_vk_surface_format(LIVERPOOL_FORMAT_5_5_5_1, LIVERPOOL_NUMBER_UNORM) ==
+                  VK_FORMAT_R5G5B5A1_UNORM_PACK16 &&
+              liverpool_vk_surface_format(LIVERPOOL_FORMAT_4_4_4_4, LIVERPOOL_NUMBER_UNORM) ==
+                  VK_FORMAT_A4R4G4B4_UNORM_PACK16,
+          "formats with the bits gcn_map_order has them in");
+    check(sum == 0x9de4831cu, "values as they were");
 }
 
 int main(void) {

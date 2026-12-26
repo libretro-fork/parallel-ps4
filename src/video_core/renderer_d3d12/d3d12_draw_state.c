@@ -116,10 +116,9 @@ uint32_t d3d12_draw_state_commit(d3d12_draw_state_t* state, ID3D12GraphicsComman
     return dirty;
 }
 
-uint32_t d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, unsigned count,
-                                 uint32_t step_rate_0, uint32_t step_rate_1,
-                                 d3d12_pipeline_vertex_input_t* out) {
-    uint32_t swizzled = 0;
+void d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, unsigned count,
+                             uint32_t step_rate_0, uint32_t step_rate_1,
+                             d3d12_pipeline_vertex_input_t* out) {
     unsigned i;
     if (count > D3D12_PIPELINE_VERTEX_INPUTS) {
         count = D3D12_PIPELINE_VERTEX_INPUTS;
@@ -134,9 +133,6 @@ uint32_t d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, uns
         if (liverpool_d3d12_surface_format(attribute->data_format, attribute->number_format,
                                            &format)) {
             out[i].format = (uint16_t)format.format;
-            if (format.swizzled) {
-                swizzled |= 1u << i;
-            }
         } else {
             out[i].format = (uint16_t)liverpool_d3d12_surface_format_or_near(
                 attribute->data_format, attribute->number_format);
@@ -148,7 +144,6 @@ uint32_t d3d12_vertex_inputs_key(const d3d12_vertex_attribute_t* attributes, uns
                                                                                   : 1u;
         }
     }
-    return swizzled;
 }
 
 unsigned d3d12_vertex_ranges(const d3d12_vertex_attribute_t* attributes, unsigned count,

@@ -869,6 +869,7 @@ void Instance::CollectFormatProperties() {
         VK_FORMAT_B8G8R8A8_UNORM,
         VK_FORMAT_B8G8R8A8_SRGB,
         VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_B4G4R4A4_UNORM_PACK16,
     };
     for (const VkFormat format : misc_formats) {
         QueryFormat(format);
@@ -1061,6 +1062,18 @@ VkFormat Instance::GetSupportedFormat(const VkFormat format,
             }
             if (IsFormatSupported(VK_FORMAT_D32_SFLOAT_S8_UINT, flags)) {
                 return VK_FORMAT_D32_SFLOAT_S8_UINT;
+            }
+            break;
+        case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+            // (its colours in other places, where there is no better)
+            if (IsFormatSupported(VK_FORMAT_B4G4R4A4_UNORM_PACK16, flags)) {
+                return VK_FORMAT_B4G4R4A4_UNORM_PACK16;
+            }
+            break;
+        case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+            // (each colour a bit off, where there is no better)
+            if (IsFormatSupported(VK_FORMAT_A1R5G5B5_UNORM_PACK16, flags)) {
+                return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
             }
             break;
         case VK_FORMAT_R8_SRGB:

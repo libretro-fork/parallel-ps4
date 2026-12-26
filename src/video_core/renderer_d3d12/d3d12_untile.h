@@ -22,8 +22,9 @@
 
 RETRO_BEGIN_DECLS
 
-/* The shaders: texels of 8 bits, of 16, of 32 or more, and a texture in rows already */
-#define D3D12_UNTILE_SHADERS 4u
+/* The shaders: texels of 8 bits, of 16, of 32 or more, and a texture in rows already; then those
+ * of 16 bits that are turned (d3d12_texture_desc_t::is_turned), in tiles and in rows */
+#define D3D12_UNTILE_SHADERS 6u
 
 typedef struct d3d12_untile {
     d3d12_kernel_t kernels[D3D12_UNTILE_SHADERS];

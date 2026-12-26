@@ -952,7 +952,6 @@ static void draw_sampled(d3d12_shader_t* const* vertex, const d3d12_shader_t* pi
     image.number_format = LIVERPOOL_NUMBER_FLOAT;
     for (i = 0; i < 4; i++) {
         image.swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
-        image.format_swizzle[i] = (uint8_t)i;
     }
 #define DESCRIBE_SAMPLED(where)                                                                    \
     describe(&draw, vertex[0], sampling, where);                                                   \
@@ -1243,7 +1242,6 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
     image.number_format = LIVERPOOL_NUMBER_FLOAT;
     for (i = 0; i < 4; i++) {
         image.swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
-        image.format_swizzle[i] = (uint8_t)i;
     }
     put_quarter(7210, 0, 0.75f);
     put_quarter(7220, 2, 0.5f);
@@ -1510,7 +1508,6 @@ static void texture_name(d3d12_draw_image_t* image, unsigned number) {
     image->words[1] = number;
     for (i = 0; i < 4; i++) {
         image->swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
-        image->format_swizzle[i] = (uint8_t)i;
     }
 }
 
@@ -1522,6 +1519,10 @@ static uint32_t texel_of(unsigned quarter) {
 static const float texel_pairs[4][2] = {
     {0.251f, 0.0f}, {0.0f, 0.502f}, {0.502f, 1.0f}, {1.0f, 0.1255f}};
 static const float texel_nothing[4][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
+/* Texels of 5_5_5_1, their alpha and blue all ones */
+static const uint16_t turned_texels[4] = {0xf83fu, 0x07ffu, 0x87ffu, 0xfa3fu};
+static const float turned_pairs[4][2] = {
+    {1.0f, 0.0f}, {0.0f, 1.0f}, {0.516f, 1.0f}, {1.0f, 0.258f}};
 static const float texel_changed[4][2] = {
     {1.0f, 1.0f}, {0.0f, 0.502f}, {0.502f, 1.0f}, {1.0f, 0.1255f}};
 
@@ -1620,6 +1621,34 @@ static void draw_textures(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
     texture_name(&image, 1);
     DRAW_TEXTURE("a texture in tiles");
     expect_pairs(to, readback, texel_pairs, "a texture in tiles");
+
+    /* Texels of 16 bits with the alpha lowest, which are turned: in rows, then in tiles */
+    {
+        uint16_t* const rows = (uint16_t*)(void*)(texture_memory + 5u * PAGE);
+        uint16_t* const tiles = rows + 64;
+        uint16_t numbers_low[64];
+        uint16_t places_low[64];
+        for (i = 0; i < 64; i++) {
+            rows[i] = turned_texels[(i & 7u) / 2u];
+            numbers_low[i] = (uint16_t)i;
+        }
+        desc = texture_plain(1, rows, DXGI_FORMAT_B5G5R5A1_UNORM, 16, 8, 8);
+        desc->is_turned = 1;
+        texture_name(&image, 1);
+        DRAW_TEXTURE("a texture with alpha lowest");
+        expect_pairs(to, readback, turned_pairs, "a texture with alpha lowest");
+        desc->is_tiled = 1;
+        desc->tiling[0] = desc->tiling[1] = desc->tiling[2] = 1;
+        check(detile_init(&tiling, 16, 0, desc->tiling, 0), "a tiling of 16 bits");
+        detile_slice(&tiling, &level, 0, numbers_low, sizeof(numbers_low), 8, 8, places_low, 16);
+        for (i = 0; i < 64; i++) {
+            tiles[places_low[i]] = rows[i];
+        }
+        desc->address = (uint64_t)(size_t)tiles;
+        texture_name(&image, 1);
+        DRAW_TEXTURE("a texture with alpha lowest in tiles");
+        expect_pairs(to, readback, turned_pairs, "a texture with alpha lowest in tiles");
+    }
 
     /* Two levels of two layers: the second level of the second layer */
     desc = texture_plain(2, texture_memory + 3u * PAGE, DXGI_FORMAT_R8G8B8A8_UNORM, 32, 8, 8);
@@ -1982,7 +2011,6 @@ static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t*
     images[0].layer_count = images[0].mip_count = 1;
     for (i = 0; i < 4; i++) {
         images[0].swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
-        images[0].format_swizzle[i] = (uint8_t)i;
     }
     dispatch_it(writing, buffers, images, 1, 0, "an image written");
 #define DRAW_WRITTEN(image, what)                                                                  \
@@ -2086,17 +2114,20 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
         uint16_t format;
         uint32_t bytes; /* a texel's */
         int is_tiled;
-    } kinds[4] = {{"8 bits, in tiles", DXGI_FORMAT_R8_UNORM, 1, 1},
-                  {"16 bits, in tiles", DXGI_FORMAT_R8G8_UNORM, 2, 1},
-                  {"32 bits, in tiles", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 1},
-                  {"32 bits, in rows", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 0}};
+        int is_turned;
+    } kinds[6] = {{"8 bits, in tiles", DXGI_FORMAT_R8_UNORM, 1, 1, 0},
+                  {"16 bits, in tiles", DXGI_FORMAT_R8G8_UNORM, 2, 1, 0},
+                  {"32 bits, in tiles", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 1, 0},
+                  {"32 bits, in rows", DXGI_FORMAT_R8G8B8A8_UNORM, 4, 0, 0},
+                  {"16 bits turned, in tiles", DXGI_FORMAT_B5G5R5A1_UNORM, 2, 1, 1},
+                  {"16 bits turned, in rows", DXGI_FORMAT_B5G5R5A1_UNORM, 2, 0, 1}};
     static const uint32_t nought[64] = {0};
     uint32_t* const from = (uint32_t*)(void*)(texture_memory + 20u * PAGE);
     uint64_t to = COLOUR_ADDRESS + 0x6000000u;
     d3d12_draw_sampler_t sampler;
     unsigned kind;
     memset(&sampler, 0, sizeof(sampler));
-    for (kind = 0; kind < 4; kind++) {
+    for (kind = 0; kind < 6; kind++) {
         const uint32_t bytes = kinds[kind].bytes;
         uint8_t* const memory = texture_memory + (21u + kind) * PAGE;
         static uint8_t tiled[256];
@@ -2112,6 +2143,7 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
         detile_level_t level;
         uint32_t i;
         printf("d3d12_draws_test: a texture a shader wrote, %s\n", kinds[kind].name);
+        desc->is_turned = (uint8_t)kinds[kind].is_turned;
         /* Read before, as the game has it: nought */
         texture_write(memory, nought, 256);
         texture_name(&image, 6);
@@ -2153,7 +2185,8 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
             }
         }
         for (i = 0; i < 64; i++) {
-            const uint32_t texel = texel_of((numbers[i] & 7u) / 2u);
+            const uint32_t texel = kinds[kind].is_turned ? turned_texels[(numbers[i] & 7u) / 2u]
+                                                         : texel_of((numbers[i] & 7u) / 2u);
             memcpy(tiled + (size_t)places[i] * bytes, &texel, bytes);
         }
         texture_write((uint8_t*)from, tiled, 256);
@@ -2162,7 +2195,7 @@ static void draw_untiled(d3d12_shader_t* const* vertex, const d3d12_shader_t* sa
         buffers[1].data = memory;
         buffers[0].bytes = buffers[1].bytes = 256;
         dispatch_it(adding, buffers, NULL, 0, 0, "a texture's memory written");
-        memcpy(pairs, texel_pairs, sizeof(pairs));
+        memcpy(pairs, kinds[kind].is_turned ? turned_pairs : texel_pairs, sizeof(pairs));
         for (i = 0; i < 4 && bytes == 1; i++) {
             pairs[i][1] = 0.0f;
         }
@@ -2202,12 +2235,13 @@ static void draw_tiled(void) {
         uint32_t bits;
         uint16_t format;
         uint8_t is_block;
-    } kinds[6] = {{8, DXGI_FORMAT_R8_UNORM, 0},
+    } kinds[7] = {{8, DXGI_FORMAT_R8_UNORM, 0},
                   {16, DXGI_FORMAT_R8G8_UNORM, 0},
                   {32, DXGI_FORMAT_R8G8B8A8_UNORM, 0},
                   {64, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
                   {128, DXGI_FORMAT_R32G32B32A32_FLOAT, 0},
-                  {64, DXGI_FORMAT_BC1_UNORM, 1}};
+                  {64, DXGI_FORMAT_BC1_UNORM, 1},
+                  {16, DXGI_FORMAT_B5G5R5A1_UNORM, 0}}; /* turned */
     static const uint32_t pipes[3] = {4, 10, 12};
     static d3d12_draw_image_t image;
     uint8_t* const memory = (uint8_t*)malloc(TILES_BYTES);
@@ -2226,8 +2260,8 @@ static void draw_tiled(void) {
     for (i = 0; memory && i < TILES_BYTES; i++) {
         memory[i] = (uint8_t)tiles_pick(256);
     }
-    for (round = 0; round < 60 && !failures; round++) {
-        const unsigned kind = round % 6u;
+    for (round = 0; round < 140 && !failures; round++) {
+        const unsigned kind = round % 7u;
         const uint32_t bits = kinds[kind].bits;
         const uint32_t texels = kinds[kind].is_block ? 4u : 1u;
         const int is_macro = round % 3u != 0;
@@ -2247,6 +2281,7 @@ static void draw_tiled(void) {
         desc->is_tiled = 1;
         desc->is_macro_tiled = (uint8_t)is_macro;
         desc->is_block = kinds[kind].is_block;
+        desc->is_turned = kind == 6;
         desc->bank_swizzle = (uint8_t)(is_macro ? tiles_pick(16) : 0);
         desc->tiling[0] = desc->tiling[2] = 1;
         desc->tiling[1] = tiles_pick(3);
@@ -2263,6 +2298,7 @@ static void draw_tiled(void) {
         if (!detile_init(&tiling, bits, is_macro, desc->tiling, desc->bank_swizzle)) {
             continue;
         }
+        tiling.is_turned = desc->is_turned;
         desc->image.width = (100u + tiles_pick(150)) * texels;
         desc->image.height = (100u + tiles_pick(150)) * texels;
         desc->image.mip_count = (uint8_t)mips;
@@ -2285,8 +2321,12 @@ static void draw_tiled(void) {
         }
         all = (const uint8_t*)(size_t)desc->address;
         all_bytes = desc->bytes;
-        /* Every other one of several layers begins at its second, as a target can */
-        if (mips == 1 && layers > 1) {
+        /* Every other one of several layers begins at its second, as a target can: where each has
+         * its part of every pipe and bank to itself, as all of the console's have */
+        if (mips == 1 && layers > 1 &&
+            (!is_macro || desc->levels[0].pitch * desc->levels[0].height * (bits / 8u) %
+                                  (256u * tiling.num_pipes * tiling.num_banks) ==
+                              0)) {
             desc->levels[0].layer_bytes =
                 desc->levels[0].pitch * desc->levels[0].height * (bits / 8u);
             if (round & 1u) {
@@ -3274,7 +3314,6 @@ static void twin_expect(d3d12_shader_t* const* vertex, const d3d12_shader_t* sam
     image.swizzle[2] = LIVERPOOL_SWIZZLE_ZERO;
     image.swizzle[3] = LIVERPOOL_SWIZZLE_ONE;
     for (i = 0; i < 4; i++) {
-        image.format_swizzle[i] = (uint8_t)i;
         pairs[i][0] = reds[i];
         pairs[i][1] = 0.0f;
     }
@@ -4453,7 +4492,6 @@ static void frame_image(d3d12_draw_image_t* image, uint64_t address) {
     image->layer_count = image->mip_count = 1;
     for (i = 0; i < 4; i++) {
         image->swizzle[i] = (uint8_t)(LIVERPOOL_SWIZZLE_RED + i);
-        image->format_swizzle[i] = (uint8_t)i;
     }
 }
 

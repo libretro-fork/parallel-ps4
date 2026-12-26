@@ -2157,8 +2157,6 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     static const uint8_t from_green[4] = {1, 4, 4, 5};
     uint32_t layer = part_layer;
     d3d12_drawn_target_t* const target = part ? part : d3d12_draws_find_drawn(draws, image, &layer);
-    /* A target was written with its components where the format has them, so they are read
-     * from there: the texture's own order in the format is for what the game's memory holds */
     const uint8_t* order = NULL;
     d3d12_image_t* read;
     d3d12_image_view_desc_t view;
@@ -2285,8 +2283,7 @@ static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_bin
     if (view.layer_count == 0 || view.layer_count > layers - view.first_layer) {
         view.layer_count = (uint16_t)(layers - view.first_layer);
     }
-    view.component_mapping = liverpool_d3d12_component_mapping(
-        image->swizzle, drawn_mips ? NULL : image->format_swizzle);
+    view.component_mapping = liverpool_d3d12_component_mapping(image->swizzle, NULL);
     if (made->desc.usage & D3D12_IMAGE_MUTABLE) {
         view.format = image->format;
     }

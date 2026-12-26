@@ -276,6 +276,7 @@ static int d3d12_textures_read(const d3d12_texture_desc_t* desc, const uint8_t* 
                          desc->bank_swizzle)) {
             return 0;
         }
+        tiling.is_turned = desc->is_turned;
         from.pitch = level->pitch;
         from.height = level->height;
         /* (from where the first of all layers would be: it wraps, and back again) */
@@ -303,7 +304,11 @@ static int d3d12_textures_read(const d3d12_texture_desc_t* desc, const uint8_t* 
             if (whole > upload->row_bytes) {
                 whole = upload->row_bytes;
             }
-            memcpy(to, memory + at, (size_t)whole);
+            if (desc->is_turned) {
+                detile_turn(to, memory + at, (uint32_t)whole / 2u);
+            } else {
+                memcpy(to, memory + at, (size_t)whole);
+            }
             memset(to + whole, 0, upload->row_bytes - (size_t)whole);
         }
     }

@@ -51,7 +51,7 @@ int d3d12_results_fits(const d3d12_results_t* results, const d3d12_texture_desc_
     /* A row takes 16 bytes a texel at most, and begins at a multiple of 256 */
     const uint64_t row = ((uint64_t)desc->image.width * (desc->texel_bits / 8u) + 255u) & ~255u;
     detile_t tiling;
-    return results->resource != NULL && desc->bytes != 0 && !desc->is_block &&
+    return results->resource != NULL && desc->bytes != 0 && !desc->is_block && !desc->is_turned &&
            desc->image.depth_or_layers == 1 && row * desc->image.height <= results->bytes &&
            (!desc->is_tiled || detile_init(&tiling, desc->texel_bits, desc->is_macro_tiled,
                                            desc->tiling, desc->bank_swizzle));

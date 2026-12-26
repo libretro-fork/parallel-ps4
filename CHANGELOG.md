@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Both renderers: 16-bit textures and targets of 5-5-5-1 and 4-4-4-4 are taken with the bits where the game has them. Not seen in a game yet:
+  - 5-5-5-1 has its alpha in the lowest bit. It was read as 1-5-5-5, which put every colour one bit off and made alpha the top bit of red. Vulkan has that format. Direct3D 12 does not, so each texel is turned by a bit while it is put in rows, by the CPU or by the GPU, with no pass or copy of its own;
+  - 4-4-4-4 is the same format in both renderers now (`A4R4G4B4` in Vulkan, `B4G4R4A4` in DXGI), with alpha where blending looks for it. On Direct3D 12 what was drawn into such a target was read back with its colours in other places. A second reordering it had for this one format is gone;
+  - Direct3D 12 does not bring what is drawn into a 5-5-5-1 target back to the game's memory.
 - Both renderers: a fast clear gives a target the colour that is in the game's registers. These were wrong:
   - with red and blue changed over for targets that have blue first, and nothing at all for some targets of one or two components;
   - too bright where the target goes through the sRGB curve, for all but black, white and full colours: a stored grey of 128 came out as 188;

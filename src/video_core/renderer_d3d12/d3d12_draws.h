@@ -82,7 +82,6 @@ typedef struct d3d12_draw_image {
     uint16_t layer_count;
     uint64_t words[4];         /* the descriptor itself */
     uint8_t swizzle[4];        /* what each of red, green, blue and alpha is read from */
-    uint8_t format_swizzle[4]; /* and where the format has those (liverpool_d3d12_format_t) */
 } d3d12_draw_image_t;
 
 /* A sampler, as its two words say it (liverpool_d3d12_sampler) */

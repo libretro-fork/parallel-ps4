@@ -33,6 +33,9 @@ typedef struct detile {
     uint32_t split_bytes;     /* what of a tile is in one of them */
     uint32_t macro_pitch, macro_height, macro_bytes;
     uint32_t bank_swizzle;
+    /* For the caller to set: each texel of 16 bits is written with its lowest bit above the others
+     * (detile_turn). detile_slice alone looks at it. */
+    int is_turned;
 } detile_t;
 
 /* A level, in the tiled data: its pitch and height in texels (or blocks) with the padding,
@@ -56,6 +59,10 @@ int detile_init(detile_t* t, uint32_t bits, int is_macro, const uint32_t params[
  * 0. */
 void detile_slice(const detile_t* t, const detile_level_t* level, uint32_t slice, const void* tiled,
                   uint64_t size, uint32_t width, uint32_t height, void* rows, size_t row_pitch);
+
+/* @count texels of 16 bits, each with its lowest bit moved above the others: a format with alpha
+ * there (5_5_5_1) as the one with it on top */
+void detile_turn(void* turned, const void* texels, uint32_t count);
 
 /* How many bytes from the image's start texel @x, @y of the slice is: for writing a few back */
 uint64_t detile_texel(const detile_t* t, const detile_level_t* level, uint32_t slice, uint32_t x,

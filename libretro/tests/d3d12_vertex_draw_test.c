@@ -304,8 +304,7 @@ int main(void) {
     key.primitive_type = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
     key.depth_clip_enable = 1;
     key.vertex_input_count = 3;
-    check(d3d12_vertex_inputs_key(attributes, 3, 1, 1, key.vertex_inputs) == 0,
-          "the key's vertex inputs");
+    d3d12_vertex_inputs_key(attributes, 3, 1, 1, key.vertex_inputs);
     made = d3d12_pipeline_create(&pipeline, &device, &key, shaders, 0, NULL, &layout_scratch);
     if (made == D3D12_PIPELINE_REFUSED) {
 #ifdef _WIN32

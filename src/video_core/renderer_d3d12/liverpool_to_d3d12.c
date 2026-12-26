@@ -339,7 +339,7 @@ D3D12_TEXTURE_ADDRESS_MODE liverpool_d3d12_address_mode(uint32_t clamp_mode) {
     }
 }
 
-UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_t* format_swizzle) {
+UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_t* view_order) {
     uint32_t source[4];
     uint32_t i;
     for (i = 0; i < 4; i++) {
@@ -361,7 +361,7 @@ UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_
             component = i;
             break;
         }
-        source[i] = format_swizzle ? format_swizzle[component] : component;
+        source[i] = view_order ? view_order[component] : component;
     }
     return D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(source[0], source[1], source[2], source[3]);
 }
@@ -378,74 +378,43 @@ typedef struct liverpool_d3d12_surface_entry {
       (uint16_t)DXGI_FORMAT_##dxgi }
 
 static const liverpool_d3d12_surface_entry_t liverpool_d3d12_surfaces[] = {
-    SURFACE(8, UNORM, R8_UNORM),
-    SURFACE(8, SNORM, R8_SNORM),
-    SURFACE(8, UINT, R8_UINT),
+    SURFACE(8, UNORM, R8_UNORM), SURFACE(8, SNORM, R8_SNORM), SURFACE(8, UINT, R8_UINT),
     SURFACE(8, SINT, R8_SINT),
     /* 8 and 8_8 sRGB: no such format in DXGI */
-    SURFACE(16, UNORM, R16_UNORM),
-    SURFACE(16, SNORM, R16_SNORM),
-    SURFACE(16, UINT, R16_UINT),
-    SURFACE(16, SINT, R16_SINT),
-    SURFACE(16, FLOAT, R16_FLOAT),
-    SURFACE(8_8, UNORM, R8G8_UNORM),
-    SURFACE(8_8, SNORM, R8G8_SNORM),
-    SURFACE(8_8, UINT, R8G8_UINT),
-    SURFACE(8_8, SINT, R8G8_SINT),
-    SURFACE(32, UINT, R32_UINT),
-    SURFACE(32, SINT, R32_SINT),
-    SURFACE(32, FLOAT, R32_FLOAT),
-    SURFACE(16_16, UNORM, R16G16_UNORM),
-    SURFACE(16_16, SNORM, R16G16_SNORM),
-    SURFACE(16_16, UINT, R16G16_UINT),
-    SURFACE(16_16, SINT, R16G16_SINT),
+    SURFACE(16, UNORM, R16_UNORM), SURFACE(16, SNORM, R16_SNORM), SURFACE(16, UINT, R16_UINT),
+    SURFACE(16, SINT, R16_SINT), SURFACE(16, FLOAT, R16_FLOAT), SURFACE(8_8, UNORM, R8G8_UNORM),
+    SURFACE(8_8, SNORM, R8G8_SNORM), SURFACE(8_8, UINT, R8G8_UINT), SURFACE(8_8, SINT, R8G8_SINT),
+    SURFACE(32, UINT, R32_UINT), SURFACE(32, SINT, R32_SINT), SURFACE(32, FLOAT, R32_FLOAT),
+    SURFACE(16_16, UNORM, R16G16_UNORM), SURFACE(16_16, SNORM, R16G16_SNORM),
+    SURFACE(16_16, UINT, R16G16_UINT), SURFACE(16_16, SINT, R16G16_SINT),
     SURFACE(16_16, FLOAT, R16G16_FLOAT),
     /* Red lowest, as Vulkan's B10G11R11 pack has it */
     SURFACE(10_11_11, FLOAT, R11G11B10_FLOAT),
     /* Red lowest and alpha highest, as Vulkan's A2B10G10R10 pack; signed ones: none in
      * DXGI */
-    SURFACE(2_10_10_10, UNORM, R10G10B10A2_UNORM),
-    SURFACE(2_10_10_10, UINT, R10G10B10A2_UINT),
-    SURFACE(8_8_8_8, UNORM, R8G8B8A8_UNORM),
-    SURFACE(8_8_8_8, SNORM, R8G8B8A8_SNORM),
-    SURFACE(8_8_8_8, UINT, R8G8B8A8_UINT),
-    SURFACE(8_8_8_8, SINT, R8G8B8A8_SINT),
-    SURFACE(8_8_8_8, SRGB, R8G8B8A8_UNORM_SRGB),
-    SURFACE(32_32, UINT, R32G32_UINT),
-    SURFACE(32_32, SINT, R32G32_SINT),
-    SURFACE(32_32, FLOAT, R32G32_FLOAT),
+    SURFACE(2_10_10_10, UNORM, R10G10B10A2_UNORM), SURFACE(2_10_10_10, UINT, R10G10B10A2_UINT),
+    SURFACE(8_8_8_8, UNORM, R8G8B8A8_UNORM), SURFACE(8_8_8_8, SNORM, R8G8B8A8_SNORM),
+    SURFACE(8_8_8_8, UINT, R8G8B8A8_UINT), SURFACE(8_8_8_8, SINT, R8G8B8A8_SINT),
+    SURFACE(8_8_8_8, SRGB, R8G8B8A8_UNORM_SRGB), SURFACE(32_32, UINT, R32G32_UINT),
+    SURFACE(32_32, SINT, R32G32_SINT), SURFACE(32_32, FLOAT, R32G32_FLOAT),
     SURFACE(16_16_16_16, UNORM, R16G16B16A16_UNORM),
-    SURFACE(16_16_16_16, SNORM, R16G16B16A16_SNORM),
-    SURFACE(16_16_16_16, UINT, R16G16B16A16_UINT),
+    SURFACE(16_16_16_16, SNORM, R16G16B16A16_SNORM), SURFACE(16_16_16_16, UINT, R16G16B16A16_UINT),
     SURFACE(16_16_16_16, SINT, R16G16B16A16_SINT),
     SURFACE(16_16_16_16, SNORM_NZ, R16G16B16A16_SNORM),
-    SURFACE(16_16_16_16, FLOAT, R16G16B16A16_FLOAT),
-    SURFACE(32_32_32, UINT, R32G32B32_UINT),
-    SURFACE(32_32_32, SINT, R32G32B32_SINT),
-    SURFACE(32_32_32, FLOAT, R32G32B32_FLOAT),
-    SURFACE(32_32_32_32, UINT, R32G32B32A32_UINT),
-    SURFACE(32_32_32_32, SINT, R32G32B32A32_SINT),
+    SURFACE(16_16_16_16, FLOAT, R16G16B16A16_FLOAT), SURFACE(32_32_32, UINT, R32G32B32_UINT),
+    SURFACE(32_32_32, SINT, R32G32B32_SINT), SURFACE(32_32_32, FLOAT, R32G32B32_FLOAT),
+    SURFACE(32_32_32_32, UINT, R32G32B32A32_UINT), SURFACE(32_32_32_32, SINT, R32G32B32A32_SINT),
     SURFACE(32_32_32_32, FLOAT, R32G32B32A32_FLOAT),
     /* Red highest: DXGI names the 16-bit packs from the low bits up */
-    SURFACE(5_6_5, UNORM, B5G6R5_UNORM),
-    SURFACE(1_5_5_5, UNORM, B5G5R5A1_UNORM),
-    /* 5_5_5_1, alpha lowest: no such format in DXGI */
-    SURFACE(4_4_4_4, UNORM, B4G4R4A4_UNORM), /* its components in another order: below */
-    SURFACE(5_9_9_9, FLOAT, R9G9B9E5_SHAREDEXP),
-    SURFACE(BC1, UNORM, BC1_UNORM),
-    SURFACE(BC1, SRGB, BC1_UNORM_SRGB),
-    SURFACE(BC2, UNORM, BC2_UNORM),
-    SURFACE(BC2, SRGB, BC2_UNORM_SRGB),
-    SURFACE(BC3, UNORM, BC3_UNORM),
-    SURFACE(BC3, SRGB, BC3_UNORM_SRGB),
-    SURFACE(BC4, UNORM, BC4_UNORM),
-    SURFACE(BC4, SNORM, BC4_SNORM),
-    SURFACE(BC5, UNORM, BC5_UNORM),
-    SURFACE(BC5, SNORM, BC5_SNORM),
-    SURFACE(BC6, UNORM, BC6H_UF16),
-    SURFACE(BC6, SNORM, BC6H_SF16),
-    SURFACE(BC7, UNORM, BC7_UNORM),
-    SURFACE(BC7, SRGB, BC7_UNORM_SRGB)};
+    SURFACE(5_6_5, UNORM, B5G6R5_UNORM), SURFACE(1_5_5_5, UNORM, B5G5R5A1_UNORM),
+    SURFACE(5_5_5_1, UNORM, B5G5R5A1_UNORM), /* turned: below */
+    SURFACE(4_4_4_4, UNORM, B4G4R4A4_UNORM), SURFACE(5_9_9_9, FLOAT, R9G9B9E5_SHAREDEXP),
+    SURFACE(BC1, UNORM, BC1_UNORM), SURFACE(BC1, SRGB, BC1_UNORM_SRGB),
+    SURFACE(BC2, UNORM, BC2_UNORM), SURFACE(BC2, SRGB, BC2_UNORM_SRGB),
+    SURFACE(BC3, UNORM, BC3_UNORM), SURFACE(BC3, SRGB, BC3_UNORM_SRGB),
+    SURFACE(BC4, UNORM, BC4_UNORM), SURFACE(BC4, SNORM, BC4_SNORM), SURFACE(BC5, UNORM, BC5_UNORM),
+    SURFACE(BC5, SNORM, BC5_SNORM), SURFACE(BC6, UNORM, BC6H_UF16), SURFACE(BC6, SNORM, BC6H_SF16),
+    SURFACE(BC7, UNORM, BC7_UNORM), SURFACE(BC7, SRGB, BC7_UNORM_SRGB)};
 
 #undef SURFACE
 
@@ -453,26 +422,12 @@ int liverpool_d3d12_surface_format(uint32_t data_format, uint32_t number_format,
                                    liverpool_d3d12_format_t* out) {
     size_t i;
     out->format = DXGI_FORMAT_UNKNOWN;
-    out->swizzle[0] = 0;
-    out->swizzle[1] = 1;
-    out->swizzle[2] = 2;
-    out->swizzle[3] = 3;
-    out->swizzled = 0;
+    out->is_turned = 0;
     for (i = 0; i < sizeof(liverpool_d3d12_surfaces) / sizeof(liverpool_d3d12_surfaces[0]); i++) {
         const liverpool_d3d12_surface_entry_t* const entry = &liverpool_d3d12_surfaces[i];
         if (entry->data_format == data_format && entry->number_format == number_format) {
             out->format = (DXGI_FORMAT)entry->format;
-            if (data_format == LIVERPOOL_FORMAT_4_4_4_4) {
-                /* The 16 bits from the top down: Vulkan's pack (B4G4R4A4) blue, green,
-                 * red, alpha; DXGI's alpha, red, green, blue. So Vulkan's red is DXGI's
-                 * green, its green DXGI's red, its blue DXGI's alpha, its alpha DXGI's
-                 * blue. */
-                out->swizzle[0] = 1;
-                out->swizzle[1] = 0;
-                out->swizzle[2] = 3;
-                out->swizzle[3] = 2;
-                out->swizzled = 1;
-            }
+            out->is_turned = data_format == LIVERPOOL_FORMAT_5_5_5_1;
             return 1;
         }
     }

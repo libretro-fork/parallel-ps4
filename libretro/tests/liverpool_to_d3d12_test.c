@@ -237,14 +237,14 @@ static void test_formats(void) {
                 const DXGI_FORMAT typeless = liverpool_d3d12_typeless_format(format.format);
                 found++;
                 check(typeless != DXGI_FORMAT_UNKNOWN, "a resource format for every format");
-                check(format.swizzled == (data == LIVERPOOL_FORMAT_4_4_4_4),
-                      "one format has its components in another order");
+                check(format.is_turned == (data == LIVERPOOL_FORMAT_5_5_5_1),
+                      "one format has its texels turned");
                 check(liverpool_d3d12_surface_format_or_near(data, number) == format.format,
                       "the nearest format to one there is, is itself");
             }
         }
     }
-    check(found == 62, "as many formats as the table has");
+    check(found == 63, "as many formats as the table has");
     check(surface(LIVERPOOL_FORMAT_8_8_8_8, LIVERPOOL_NUMBER_SRGB) ==
                   DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
               surface(LIVERPOOL_FORMAT_16_16_16_16, LIVERPOOL_NUMBER_FLOAT) ==
@@ -256,25 +256,24 @@ static void test_formats(void) {
               surface(LIVERPOOL_FORMAT_BC6, LIVERPOOL_NUMBER_SNORM) == DXGI_FORMAT_BC6H_SF16 &&
               surface(LIVERPOOL_FORMAT_BC7, LIVERPOOL_NUMBER_SRGB) == DXGI_FORMAT_BC7_UNORM_SRGB,
           "formats that have the same name in both");
-    check(surface(LIVERPOOL_FORMAT_10_11_11, LIVERPOOL_NUMBER_FLOAT) ==
-                  DXGI_FORMAT_R11G11B10_FLOAT &&
-              surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_UNORM) ==
-                  DXGI_FORMAT_R10G10B10A2_UNORM &&
-              surface(LIVERPOOL_FORMAT_5_9_9_9, LIVERPOOL_NUMBER_FLOAT) ==
-                  DXGI_FORMAT_R9G9B9E5_SHAREDEXP &&
-              surface(LIVERPOOL_FORMAT_5_6_5, LIVERPOOL_NUMBER_UNORM) ==
-                  DXGI_FORMAT_B5G6R5_UNORM &&
-              surface(LIVERPOOL_FORMAT_1_5_5_5, LIVERPOOL_NUMBER_UNORM) ==
-                  DXGI_FORMAT_B5G5R5A1_UNORM,
-          "packed formats, which DXGI names from the low bits up");
+    check(
+        surface(LIVERPOOL_FORMAT_10_11_11, LIVERPOOL_NUMBER_FLOAT) == DXGI_FORMAT_R11G11B10_FLOAT &&
+            surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_UNORM) ==
+                DXGI_FORMAT_R10G10B10A2_UNORM &&
+            surface(LIVERPOOL_FORMAT_5_9_9_9, LIVERPOOL_NUMBER_FLOAT) ==
+                DXGI_FORMAT_R9G9B9E5_SHAREDEXP &&
+            surface(LIVERPOOL_FORMAT_5_6_5, LIVERPOOL_NUMBER_UNORM) == DXGI_FORMAT_B5G6R5_UNORM &&
+            surface(LIVERPOOL_FORMAT_1_5_5_5, LIVERPOOL_NUMBER_UNORM) ==
+                DXGI_FORMAT_B5G5R5A1_UNORM &&
+            surface(LIVERPOOL_FORMAT_5_5_5_1, LIVERPOOL_NUMBER_UNORM) ==
+                DXGI_FORMAT_B5G5R5A1_UNORM &&
+            surface(LIVERPOOL_FORMAT_4_4_4_4, LIVERPOOL_NUMBER_UNORM) == DXGI_FORMAT_B4G4R4A4_UNORM,
+        "packed formats, which DXGI names from the low bits up");
     check(surface(LIVERPOOL_FORMAT_8, LIVERPOOL_NUMBER_SRGB) == DXGI_FORMAT_UNKNOWN &&
               surface(LIVERPOOL_FORMAT_8_8, LIVERPOOL_NUMBER_SRGB) == DXGI_FORMAT_UNKNOWN &&
-              surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_SNORM) ==
-                  DXGI_FORMAT_UNKNOWN &&
-              surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_SINT) ==
-                  DXGI_FORMAT_UNKNOWN &&
-              surface(LIVERPOOL_FORMAT_5_5_5_1, LIVERPOOL_NUMBER_UNORM) == DXGI_FORMAT_UNKNOWN,
-          "the five the Vulkan renderer has that DXGI has no format for");
+              surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_SNORM) == DXGI_FORMAT_UNKNOWN &&
+              surface(LIVERPOOL_FORMAT_2_10_10_10, LIVERPOOL_NUMBER_SINT) == DXGI_FORMAT_UNKNOWN,
+          "the four the Vulkan renderer has that DXGI has no format for");
     check(liverpool_d3d12_surface_format_or_near(LIVERPOOL_FORMAT_8, LIVERPOOL_NUMBER_SRGB) ==
                   DXGI_FORMAT_R8_UNORM &&
               liverpool_d3d12_surface_format_or_near(LIVERPOOL_FORMAT_32, LIVERPOOL_NUMBER_UNORM) ==
@@ -290,12 +289,6 @@ static void test_formats(void) {
                   DXGI_FORMAT_UNKNOWN,
           "the nearest format: the same bits under another number format, then any");
 
-    /* 4_4_4_4: the bits from the top are blue, green, red, alpha for the emulated GPU (and
-     * Vulkan's pack), and alpha, red, green, blue for DXGI's format */
-    liverpool_d3d12_surface_format(LIVERPOOL_FORMAT_4_4_4_4, LIVERPOOL_NUMBER_UNORM, &format);
-    check(format.format == DXGI_FORMAT_B4G4R4A4_UNORM && format.swizzle[0] == 1 &&
-              format.swizzle[1] == 0 && format.swizzle[2] == 3 && format.swizzle[3] == 2,
-          "4_4_4_4 with each component where DXGI has its bits");
     check(liverpool_d3d12_component_mapping(straight, NULL) ==
               (UINT)D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
           "a view as the resource is");
@@ -305,9 +298,12 @@ static void test_formats(void) {
     check(liverpool_d3d12_component_mapping(reserved, NULL) ==
               (UINT)D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 1, 3),
           "a reserved swizzle leaves its component where it is");
-    check(liverpool_d3d12_component_mapping(mixed, format.swizzle) ==
-              (UINT)D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(3, 4, 5, 1),
-          "a view's mapping over the format's own order");
+    {
+        static const uint8_t from_green[4] = {1, 4, 4, 5};
+        check(liverpool_d3d12_component_mapping(mixed, from_green) ==
+                  (UINT)D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(4, 4, 5, 1),
+              "a view's mapping over a stencil's order");
+    }
 
     check(liverpool_d3d12_depth_format(LIVERPOOL_Z_16, LIVERPOOL_STENCIL_FORMAT_INVALID) ==
                   DXGI_FORMAT_D16_UNORM &&

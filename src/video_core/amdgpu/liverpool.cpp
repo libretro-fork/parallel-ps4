@@ -2123,9 +2123,7 @@ static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) 
     liverpool_d3d12_format_t format;
     if (!col_buf || col_buf.NumSamples() != 1 ||
         !liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
-                                        static_cast<u32>(col_buf.GetNumberFmt()), &format) ||
-        format.swizzled) {
-        // (one whose components Direct3D has elsewhere is not in memory as it is drawn)
+                                        static_cast<u32>(col_buf.GetNumberFmt()), &format)) {
         return 0;
     }
     const VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
@@ -2135,6 +2133,7 @@ static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) 
     }
     D3D12LayTexture(info, 1, desc);
     desc->image.format = static_cast<u16>(format.format);
+    desc->is_turned = format.is_turned;
     return D3D12LaySlicesFrom(col_buf.BaseSlice(), desc);
 }
 
@@ -2194,6 +2193,7 @@ static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* d
     // A line of texels is read as a picture one high, as the shaders have it
     // (program_dump.c: flat_image)
     desc->image.format = static_cast<u16>(format.format);
+    desc->is_turned = format.is_turned;
     return 1;
 }
 
@@ -2433,7 +2433,6 @@ static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& inf
         out.swizzle[1] = static_cast<u8>(select.g);
         out.swizzle[2] = static_cast<u8>(select.b);
         out.swizzle[3] = static_cast<u8>(select.a);
-        memcpy(out.format_swizzle, format.swizzle, sizeof(out.format_swizzle));
     }
     stage->images = images;
     stage->image_count = count;

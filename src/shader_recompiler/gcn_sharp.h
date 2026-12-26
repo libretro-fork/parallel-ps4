@@ -140,8 +140,6 @@ static INLINE uint32_t gcn_map_data_format(uint32_t data_format) {
         return IR_FORMAT_10_11_11;
     case 8: /* 10_10_10_2 */
         return IR_FORMAT_2_10_10_10;
-    case 18: /* 5_5_5_1 */
-        return 17;
     default:
         return data_format;
     }
@@ -232,11 +230,11 @@ static INLINE uint32_t gcn_map_order(uint32_t data_format, uint32_t selectors) {
     case 7:  /* 11_11_10 */
     case 16: /* 5_6_5 */
     case 17: /* 1_5_5_5 */
-        return z | y << 3 | x << 6 | w << 9;
-    case 8: /* 10_10_10_2 */
-        return w | z << 3 | y << 6 | x << 9;
     case 19: /* 4_4_4_4 */
-        return y | z << 3 | w << 6 | x << 9;
+        return z | y << 3 | x << 6 | w << 9;
+    case 8:  /* 10_10_10_2 */
+    case 18: /* 5_5_5_1 */
+        return w | z << 3 | y << 6 | x << 9;
     default:
         return selectors;
     }
@@ -254,13 +252,12 @@ static INLINE uint32_t gcn_map_selectors(uint32_t data_format, uint32_t selector
     case 7:
     case 16:
     case 17:
+    case 19:
         host = 074563210u;
         break;
     case 8:
+    case 18:
         host = 045673210u;
-        break;
-    case 19:
-        host = 065473210u;
         break;
     case IR_FORMAT_8:
     case IR_FORMAT_16:

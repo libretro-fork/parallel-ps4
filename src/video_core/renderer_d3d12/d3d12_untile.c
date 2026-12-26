@@ -28,6 +28,9 @@
 #define UNTILE_ORDER 8u   /* 64: where each texel is in a tile */
 #define UNTILE_PLACES 72u /* where each piece is */
 
+#define UNTILE_TURNED_TILES 4u /* of the shaders */
+#define UNTILE_TURNED_ROWS 5u
+
 #define UNTILE_GROUP 64u /* words of a row a group of threads writes: a row's alignment */
 
 #define UNTILE_ADD(x, y) d3d12_kernel_op(b, DXIL_IR_OP_IAdd32, (x), (y))
@@ -59,8 +62,11 @@ static dxil_ir_value_t untile_texel(d3d12_kernel_builder_t* b, dxil_ir_value_t x
     return UNTILE_ADD(piece, UNTILE_AND(in_tile, mask));
 }
 
-/* Thread @x, @y makes word @x of row @y. @kind: texels of 8 bits, 16, 32 or more, rows. */
-static void untile_program(d3d12_kernel_builder_t* b, unsigned kind) {
+/* Thread @x, @y makes word @x of row @y. @shader: as D3D12_UNTILE_SHADERS has them. */
+static void untile_program(d3d12_kernel_builder_t* b, unsigned shader) {
+    const unsigned kind = shader == UNTILE_TURNED_TILES  ? 1u
+                          : shader == UNTILE_TURNED_ROWS ? 3u
+                                                         : shader;
     dxil_ir_value_t at[2];
     dxil_ir_value_t word;
     dxil_ir_value_t to;
@@ -97,6 +103,12 @@ static void untile_program(d3d12_kernel_builder_t* b, unsigned kind) {
             texel = UNTILE_AND(texel, d3d12_kernel_word((1u << bits) - 1u));
             word = UNTILE_OR(word, UNTILE_LEFT(texel, d3d12_kernel_word(i * bits)));
         }
+    }
+    if (shader != kind) {
+        /* Two texels, each with its lowest bit moved above the others (detile_turn) */
+        const dxil_ir_value_t low = UNTILE_AND(word, d3d12_kernel_word(0x00010001u));
+        word = UNTILE_AND(UNTILE_RIGHT(word, d3d12_kernel_word(1)), d3d12_kernel_word(0x7fff7fffu));
+        word = UNTILE_OR(word, UNTILE_LEFT(low, d3d12_kernel_word(15)));
     }
     to = UNTILE_MUL(at[1], UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_TO_PITCH)));
     to = UNTILE_ADD(to, UNTILE_LOAD(UNTILE_TABLE, d3d12_kernel_word(UNTILE_TO)));
@@ -173,7 +185,9 @@ int d3d12_untile_level(d3d12_untile_t* untile, const d3d12_kernel_batch_t* batch
                        d3d12_buffer_t* buffer, uint32_t mip, uint32_t layer, int* needs_submit) {
     const uint32_t texel_words = desc->texel_bits / 32u;
     const uint32_t texel_shift = texel_words >= 4u ? 2u : texel_words >= 2u ? 1u : 0u;
-    const unsigned kind = !desc->is_tiled           ? 3u
+    const unsigned kind = desc->is_turned
+                              ? desc->is_tiled ? UNTILE_TURNED_TILES : UNTILE_TURNED_ROWS
+                          : !desc->is_tiled         ? 3u
                           : desc->texel_bits == 8u  ? 0u
                           : desc->texel_bits == 16u ? 1u
                                                     : 2u;

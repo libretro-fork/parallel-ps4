@@ -555,6 +555,21 @@ static int same_as_shader(int is_macro) {
                         (size_t)width * texel_bytes) == 0 &&
                  rows[i * stride + stride - 1] == 0xEE;
         }
+        if (texel_bytes == 2 && ok) {
+            /* And with each texel turned */
+            static unsigned char turned[sizeof(rows)];
+            memset(turned, 0xEE, stride * lines);
+            detile.is_turned = 1;
+            detile_slice(&detile, &level, slice, tiled, WORDS * 4, width, lines, turned, stride);
+            detile.is_turned = 0;
+            for (i = 0; i < width * lines && ok; ++i) {
+                const size_t at = (size_t)(i / width) * stride + (size_t)(i % width) * 2;
+                const uint32_t was = rows[at] | (uint32_t)rows[at + 1] << 8;
+                const uint32_t is = turned[at] | (uint32_t)turned[at + 1] << 8;
+                ok = is == (was >> 1 | (was & 1u) << 15);
+            }
+            ok = ok && turned[stride - 1] == 0xEE;
+        }
         {
             /* And read by the table a shader is given */
             static uint32_t pieces[WORDS];
@@ -624,6 +639,19 @@ static void cpu_detile(void) {
                   memcmp(rows + 8 * 256 + 18 * 4, none, 4) == 0 &&
                   memcmp(rows + 63 * 256, none, 4) == 0,
               "noughts past its end");
+        /* Of 16 bits, turned: two texels of the eleventh tile are there */
+        CHECK(detile_init(&detile, 16, 0, params, 0), "a plain tiling of 16 bits");
+        detile.is_turned = 1;
+        memset(rows, 0xEE, sizeof(rows));
+        detile_slice(&detile, &level, 0, tiled, 128 * 10 + 4, 64, 64, rows, 64 * 2);
+        {
+            unsigned char last[4];
+            detile_turn(last, (const unsigned char*)tiled + 1280, 2);
+            CHECK(memcmp(rows + 8 * 128 + 16 * 2, last, 4) == 0 &&
+                      memcmp(rows + 8 * 128 + 18 * 2, none, 4) == 0 &&
+                      memcmp(rows + 63 * 128, none, 4) == 0,
+                  "turned as far as it goes, and noughts past its end");
+        }
     }
     params[0] = 4;
     CHECK(!detile_init(&detile, 32, 0, params, 0), "more than one sample is refused");

@@ -94,20 +94,18 @@ D3D12_LOGIC_OP liverpool_d3d12_logic_op(uint32_t logic_op);
 
 D3D12_TEXTURE_ADDRESS_MODE liverpool_d3d12_address_mode(uint32_t clamp_mode);
 
-/* A view's component mapping from a resource's four swizzles (red first), over the order
- * the format itself has its components in (liverpool_d3d12_format_t::swizzle; NULL for
- * none). A reserved swizzle leaves its component where it is. */
-UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_t* format_swizzle);
+/* A view's component mapping from a resource's four swizzles (red first), over the
+ * order the view itself has its components in, as a mapping has them (NULL for as they are: a
+ * stencil's one is its green). A reserved swizzle leaves its component where it is. */
+UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_t* view_order);
 
 /* A data and number format pair, after the emulated GPU's own remapping
  * (RemapDataFormat, RemapNumberFormat), as a DXGI format. */
 typedef struct liverpool_d3d12_format {
     DXGI_FORMAT format; /* DXGI_FORMAT_UNKNOWN: Direct3D 12 has none with these bits */
-    /* Where the components the Vulkan renderer's format calls red, green, blue and alpha
-     * are among this one's (0 to 3): the two name the same bits differently for one
-     * format. A view's mapping takes it in; a target cannot. */
-    uint8_t swizzle[4];
-    uint8_t swizzled;
+    /* A texel is the game's with its lowest bit, the alpha, moved above the others: 5_5_5_1 as
+     * 1_5_5_5, which DXGI has (detile_t::is_turned) */
+    uint8_t is_turned;
 } liverpool_d3d12_format_t;
 
 /* The pair's format. Returns 0, with DXGI_FORMAT_UNKNOWN, for a pair the emulated GPU has
