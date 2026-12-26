@@ -3,11 +3,10 @@
 
 #pragma once
 
-#include <array>
-#include <string_view>
 #include "common/assert.h"
 #include "common/types.h"
 #include "shader_recompiler/gcn_sharp.h"
+#include "video_core/amdgpu/data_format.h"
 
 namespace AmdGpu {
 
@@ -279,28 +278,24 @@ constexpr bool IsFmask(DataFormat format) {
     return format >= DataFormat::FormatFmask8_S2_F1 && format <= DataFormat::FormatFmask64_S16_F8;
 }
 
-const char* NameOf(DataFormat fmt);
-const char* NameOf(NumberFormat fmt);
-
-constexpr u32 NUM_ENTRIES = 42;
-
-extern const s32 NUM_COMPONENTS[NUM_ENTRIES];
-extern const s32 BITS_PER_BLOCK[NUM_ENTRIES];
-extern const s32 BITS_PER_ELEMENT[NUM_ENTRIES];
-
-constexpr u32 NumComponents(DataFormat format) noexcept {
-    const u32 index = static_cast<u32>(format);
-    return NUM_COMPONENTS[index];
+inline const char* NameOf(DataFormat format) {
+    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].name;
 }
 
-constexpr u32 NumBitsPerBlock(DataFormat format) noexcept {
-    const u32 index = static_cast<u32>(format);
-    return BITS_PER_BLOCK[index];
+inline const char* NameOf(NumberFormat format) {
+    return amdgpu_number_format_names[u32(format) % AMDGPU_NUMBER_FORMATS];
 }
 
-constexpr u32 NumBitsPerElement(DataFormat format) noexcept {
-    const u32 index = static_cast<u32>(format);
-    return BITS_PER_ELEMENT[index];
+inline u32 NumComponents(DataFormat format) noexcept {
+    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].components;
+}
+
+inline u32 NumBitsPerBlock(DataFormat format) noexcept {
+    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].block_bits;
+}
+
+inline u32 NumBitsPerElement(DataFormat format) noexcept {
+    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].texel_bits;
 }
 
 } // namespace AmdGpu

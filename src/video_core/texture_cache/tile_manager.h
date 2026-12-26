@@ -17,10 +17,6 @@ namespace VideoCore {
 
 struct ImageInfo;
 
-/// The image's tiling parameters, folded into the shader (host_spirv_tiling_comp's @params) or
-/// given to the CPU's untiling (amdgpu/detile.h)
-void TilingParams(const ImageInfo& info, bool is_tiler, u32 params[12]);
-
 struct Image;
 
 class TileManager {

@@ -7,12 +7,12 @@
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/videoout/buffer.h"
 #include "shader_recompiler/resource.h"
+#include "video_core/amdgpu/image_layout.h"
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
-#include "video_core/texture_cache/tile.h"
 
 namespace VideoCore {
 
@@ -41,9 +41,8 @@ ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexc
     props = ImageProperties{
         .is_tiled = attrib.tiling_mode == VIDEO_OUT_TILING_MODE_TILE,
     };
-    tile_mode =
-        props.is_tiled ? AmdGpu::TileMode::Display2DThin : AmdGpu::TileMode::DisplayLinearAligned;
-    array_mode = AmdGpu::GetArrayMode(tile_mode);
+    tile_mode = props.is_tiled ? AMDGPU_TILE_DISPLAY_2D_THIN : AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED;
+    array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = ConvertPixelFormat(attrib.pixel_format);
     num_samples = 1;
     type = AmdGpu::ImageType::Color2D;
@@ -68,7 +67,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
         .is_tiled = buffer.IsTiled(),
     };
     tile_mode = buffer.GetTileMode();
-    array_mode = AmdGpu::GetArrayMode(tile_mode);
+    array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
     num_samples = buffer.NumSamples();
     num_bits = NumBitsPerBlock(buffer.GetDataFmt());
@@ -86,8 +85,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
         guest_size = buffer.GetColorSliceSize() * resources.layers;
         mips_layout[0] = MipInfo(guest_size, pitch, buffer.Height(), 0);
     } else {
-        guest_size = static_cast<u32>(
-            ImageSizeLinearAligned(pitch, size.height, num_bits, num_samples).size);
+        guest_size = image_layout_rows(pitch, size.height, num_bits, num_samples);
         guest_size *= resources.layers;
         mips_layout[0] = MipInfo(guest_size, pitch, size.height, 0);
     }
@@ -97,7 +95,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
 ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr htile_address,
                      AmdGpu::CbDbExtent hint, bool write_buffer) noexcept {
     tile_mode = buffer.GetTileMode();
-    array_mode = AmdGpu::GetArrayMode(tile_mode);
+    array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = LiverpoolToVK::DepthFormat(buffer.z_info.format, buffer.stencil_info.format);
     type = AmdGpu::ImageType::Color2D;
     props = ImageProperties{
@@ -119,8 +117,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
         if (props.is_tiled) {
             stencil_size = buffer.GetStencilSliceSize() * resources.layers;
         } else {
-            stencil_size =
-                static_cast<u32>(ImageSizeLinearAligned(pitch, size.height, 8, num_samples).size);
+            stencil_size = image_layout_rows(pitch, size.height, 8, num_samples);
             stencil_size *= resources.layers;
         }
     }
@@ -131,8 +128,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
             guest_size = buffer.GetDepthSliceSize() * resources.layers;
             mips_layout[0] = MipInfo(guest_size, pitch, buffer.Height(), 0);
         } else {
-            guest_size = static_cast<u32>(
-                ImageSizeLinearAligned(pitch, size.height, num_bits, num_samples).size);
+            guest_size = image_layout_rows(pitch, size.height, num_bits, num_samples);
             guest_size *= resources.layers;
             mips_layout[0] = MipInfo(guest_size, pitch, size.height, 0);
         }
@@ -150,7 +146,7 @@ ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& de
     const AmdGpu::Image image = sharp;
     const AmdGpu::DataFormat data_fmt = image.GetDataFmt();
     tile_mode = image.GetTileMode();
-    array_mode = AmdGpu::GetArrayMode(tile_mode);
+    array_mode = amdgpu_tile_mode(tile_mode)->array_mode;
     pixel_format = LiverpoolToVK::SurfaceFormat(data_fmt, image.GetNumberFmt());
     if (is_depth) {
         pixel_format = LiverpoolToVK::PromoteFormatToDepth(pixel_format);
@@ -182,35 +178,29 @@ ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& de
 bool ImageInfo::IsCompatible(const ImageInfo& info) const {
     const VkFormat format = pixel_format;
     const VkFormat info_format = info.pixel_format;
-    return (IsVulkanFormatCompatible(format, info_format) ||
-            IsVulkanFormatCompatible(info_format, format)) &&
+    return (host_formats_compatible(format, info_format) ||
+            host_formats_compatible(info_format, format)) &&
            num_samples == info.num_samples && num_bits == info.num_bits;
 }
 
 void ImageInfo::UpdateSize() noexcept {
-    ASSERT_MSG(array_mode != AmdGpu::ArrayMode::ArrayLinearGeneral,
+    ASSERT_MSG(array_mode != AMDGPU_ARRAY_LINEAR_GENERAL,
                "Unhandled array mode: ArrayLinearGeneral");
-    if (Common::HasSingleBit(pitch) && Common::BitWidth(pitch) <= MAX_DIM_LOG2 &&
-        pitch == size.height && size.depth == 1 && resources.levels == Common::BitWidth(pitch) &&
-        resources.layers == 1 && num_samples == 1 && props.is_block && props.is_pow2 && !alt_tile &&
-        tile_mode == AmdGpu::TileMode::Thin1DThin) {
-        if (num_bits == 128) {
-            const TableEntry& entry = Pow2Bcn128ImageTable[Common::BitWidth(pitch) - 1];
-            memcpy(mips_layout, entry.mips_layout, sizeof(mips_layout));
-            guest_size = entry.guest_size;
-            micro_tiled_mips = entry.micro_tiled_mips;
-            return;
-        } else if (num_bits == 64) {
-            const TableEntry& entry = Pow2Bcn64ImageTable[Common::BitWidth(pitch) - 1];
-            memcpy(mips_layout, entry.mips_layout, sizeof(mips_layout));
-            guest_size = entry.guest_size;
-            micro_tiled_mips = entry.micro_tiled_mips;
-            return;
-        }
-    }
-    ComputeImageSize(pitch, size.height, size.depth, resources.levels, resources.layers, num_bits,
-                     num_samples, props.is_block, props.is_pow2, alt_tile, tile_mode, array_mode,
-                     &guest_size, &micro_tiled_mips, mips_layout);
+    image_layout_request_t request{};
+    request.pitch = pitch;
+    request.height = size.height;
+    request.depth = size.depth;
+    request.levels = resources.levels;
+    request.layers = resources.layers;
+    request.bits = num_bits;
+    request.samples = num_samples;
+    request.tile_mode = tile_mode;
+    request.is_block = props.is_block;
+    request.is_pow2 = props.is_pow2;
+    request.is_alt = alt_tile;
+    const image_layout_t layout = image_layout_make(&request, mips_layout);
+    guest_size = layout.size;
+    micro_tiled_mips = layout.micro_tiled_levels;
 }
 
 s32 ImageInfo::MipOf(const ImageInfo& info) const {

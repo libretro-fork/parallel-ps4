@@ -14,8 +14,6 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/tile_manager.h"
 
-#include "common/enum_names.h"
-
 namespace VideoCore {
 
 namespace {
@@ -160,39 +158,6 @@ u64 WriteTilingInfo(StreamBuffer& stream_buffer, u64 alignment, const ImageInfo&
     return offset;
 }
 
-} // Anonymous namespace
-
-void TilingParams(const ImageInfo& info, bool is_tiler, u32 params[12]) {
-    const AmdGpu::MicroTileMode micro_tile_mode = AmdGpu::GetMicroTileMode(info.tile_mode);
-    const bool is_macro = AmdGpu::IsMacroTiled(info.array_mode);
-    params[0] = info.num_samples;
-    params[1] = u32(micro_tile_mode);
-    params[2] = AmdGpu::GetMicroTileThickness(info.array_mode);
-    params[3] = u32(is_tiler);
-    for (u32 i = 4; i < 12; ++i) {
-        params[i] = 0;
-    }
-    if (is_macro) {
-        const AmdGpu::MacroTileMode macro_tile_mode =
-            AmdGpu::CalculateMacrotileMode(info.tile_mode, info.num_bits, info.num_samples);
-        params[4] = u32(info.array_mode);
-        params[5] = u32(AmdGpu::GetPipeConfig(info.tile_mode));
-        params[6] = AmdGpu::GetBankWidth(macro_tile_mode);
-        params[7] = AmdGpu::GetBankHeight(macro_tile_mode);
-        params[8] = AmdGpu::GetNumBanks(macro_tile_mode);
-        u32 bank_bits = 0;
-        for (u32 banks = params[8]; banks > 1; banks >>= 1) {
-            ++bank_bits;
-        }
-        params[9] = bank_bits;
-        params[10] = AmdGpu::CalculateTileSplit(info.tile_mode, info.array_mode, micro_tile_mode,
-                                                info.num_bits);
-        params[11] = AmdGpu::GetMacrotileAspect(macro_tile_mode);
-    }
-}
-
-namespace {
-
 /// A compute pipeline of @layout from the @num_words of SPIR-V at @words, named @name
 VkPipeline MakeTilingPipeline(VkDevice device, const u32* words, size_t num_words,
                               VkPipelineLayout layout, const char* name) {
@@ -257,9 +222,9 @@ VkPipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler) 
     }
 
     const VkDevice device = instance.GetDevice();
-    const bool is_macro = AmdGpu::IsMacroTiled(info.array_mode);
+    const bool is_macro = amdgpu_tile_mode(info.tile_mode)->is_macro != 0;
     u32 params[12];
-    TilingParams(info, is_tiler, params);
+    image_layout_tiling(info.tile_mode, info.num_bits, info.num_samples, is_tiler, params);
 
     // Without 8- or 16-bit storage buffer access the 8- and 16-bit shaders read and write
     // garbage (text and some textures in stripes on an Adreno 618): those texels are moved
@@ -283,8 +248,7 @@ VkPipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler) 
                                word_access, params, is_macro ? 12 : 4);
     ASSERT_MSG(num_words != 0, "Tiling shader does not fit");
     char module_name[96];
-    snprintf(module_name, sizeof(module_name), "%s_%u %s",
-             enum_name(&enum_names_AmdGpu_TileMode, static_cast<s64>(info.tile_mode)),
+    snprintf(module_name, sizeof(module_name), "%s_%u %s", amdgpu_tile_mode_name(info.tile_mode),
              info.num_bits, is_tiler ? "tiler" : "detiler");
     const VkPipeline handle =
         MakeTilingPipeline(device, spirv_words, num_words, pl_layout, module_name);
@@ -342,17 +306,16 @@ VkPipeline TileManager::GetDetileImagePipeline(const ImageInfo& info, bool volum
             static_cast<const VkPipeline*>(u64_map_find(&tiling_pipelines, key))) {
         return *found;
     }
-    const bool is_macro = AmdGpu::IsMacroTiled(info.array_mode);
+    const bool is_macro = amdgpu_tile_mode(info.tile_mode)->is_macro != 0;
     u32 params[12];
-    TilingParams(info, false, params);
+    image_layout_tiling(info.tile_mode, info.num_bits, info.num_samples, false, params);
     const size_t num_words =
         host_spirv_detile_image_comp(spirv_words, HOST_SPIRV_MAX_WORDS, info.num_bits, is_macro,
                                      volume, params, is_macro ? 12 : 4);
     ASSERT_MSG(num_words != 0, "Detile into image shader does not fit");
     char module_name[96];
     snprintf(module_name, sizeof(module_name), "%s_%u detiler into %s",
-             enum_name(&enum_names_AmdGpu_TileMode, static_cast<s64>(info.tile_mode)),
-             info.num_bits, volume ? "3D image" : "image");
+             amdgpu_tile_mode_name(info.tile_mode), info.num_bits, volume ? "3D image" : "image");
     const VkPipeline handle = MakeTilingPipeline(instance.GetDevice(), spirv_words, num_words,
                                                  image_pl_layout, module_name);
     *static_cast<VkPipeline*>(u64_map_insert(&tiling_pipelines, key, nullptr)) = handle;

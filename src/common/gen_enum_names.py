@@ -53,7 +53,6 @@ HEADERS = [
     "video_core/amdgpu/regs_shader.h",
     "video_core/amdgpu/regs_vertex.h",
     "video_core/amdgpu/resource.h",
-    "video_core/amdgpu/tiling.h",
     "video_core/texture_cache/texture_cache.h",
 ]
 
@@ -82,7 +81,6 @@ ENUMS = [
     "AmdGpu::SourceSelect",
     "AmdGpu::TessellationPartitioning",
     "AmdGpu::TessellationType",
-    "AmdGpu::TileMode",
     "Core::FileSys::FileType",
     "Core::MemoryProt",
     "Platform::InterruptId",

@@ -192,7 +192,7 @@ struct Image {
         image.dst_sel_y = u64(CompSwizzle::Green);
         image.dst_sel_z = u64(CompSwizzle::Blue);
         image.dst_sel_w = u64(CompSwizzle::Alpha);
-        image.tiling_index = u64(TileMode::Thin1DThin);
+        image.tiling_index = AMDGPU_TILE_THIN_1D_THIN;
         image.type = u64(ImageType::Color2D);
         return image;
     }
@@ -270,25 +270,24 @@ struct Image {
         return MapNumberConversion(NumberFormat(num_format), DataFormat(data_format));
     }
 
-    TileMode GetTileMode() const {
-        return static_cast<TileMode>(tiling_index);
+    u32 GetTileMode() const {
+        return static_cast<u32>(tiling_index);
     }
 
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
+        return GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED &&
+               GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL;
     }
 
     u8 GetBankSwizzle() const {
-        const TileMode tile_mode = GetTileMode();
-        const ArrayMode array_mode = GetArrayMode(tile_mode);
+        const u32 tile_mode = GetTileMode();
         const DataFormat dfmt = GetDataFmt();
-        if (!alt_tile_mode || dfmt == DataFormat::FormatInvalid || !IsMacroTiled(array_mode)) {
+        if (!alt_tile_mode || dfmt == DataFormat::FormatInvalid ||
+            !amdgpu_tile_mode(tile_mode)->is_macro) {
             return 0;
         }
         const u32 bpp = NumBitsPerElement(dfmt);
-        const MacroTileMode macro_tile_mode = CalculateMacrotileMode(tile_mode, bpp, NumSamples());
-        const u32 banks = GetAltNumBanks(macro_tile_mode);
+        const u32 banks = amdgpu_macro_mode(tile_mode, bpp, NumSamples())->alt_banks;
         return (((banks - 1) << 4) & base_address) >> 4;
     }
 

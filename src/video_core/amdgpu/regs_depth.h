@@ -294,13 +294,13 @@ struct DepthBuffer {
         return (depth_slice.tile_max + 1) * 64 * 1 * NumSamples();
     }
 
-    TileMode GetTileMode() const {
-        return static_cast<TileMode>(z_info.tile_mode_index);
+    u32 GetTileMode() const {
+        return z_info.tile_mode_index;
     }
 
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
+        return GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED &&
+               GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL;
     }
 };
 

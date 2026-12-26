@@ -586,7 +586,7 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_
             const ImageId result_id = merged_image_id ? merged_image_id : cache_image_id;
             const Image& result_image = slot_images[result_id];
             const bool is_compatible =
-                IsVulkanFormatCompatible(result_image.info.pixel_format, image_info.pixel_format);
+                host_formats_compatible(result_image.info.pixel_format, image_info.pixel_format);
             return {is_compatible ? result_id : ImageId{}, -1, -1};
         }
 
@@ -795,7 +795,7 @@ bool TextureCache::VolumeAsLayers(const ImageInfo& cached, const ImageInfo& requ
            cached.num_samples == 1 && cached.size.width == requested.size.width &&
            cached.size.height == requested.size.height &&
            requested.resources.layers <= cached.size.depth &&
-           IsVulkanFormatCompatible(cached.pixel_format, requested.pixel_format);
+           host_formats_compatible(cached.pixel_format, requested.pixel_format);
 }
 
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
@@ -939,7 +939,7 @@ ImageId TextureCache::FindImageAsItIs(ImageDesc& desc, bool exact_fmt) {
         if (cache_image.info.size != info.size) {
             continue;
         }
-        if (!IsVulkanFormatCompatible(cache_image.info.pixel_format, info.pixel_format) ||
+        if (!host_formats_compatible(cache_image.info.pixel_format, info.pixel_format) ||
             (cache_image.info.type != info.type && info.size != Extent3D{1, 1, 1})) {
             continue;
         }

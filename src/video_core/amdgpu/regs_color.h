@@ -176,7 +176,7 @@ struct ColorBuffer {
     union Color0Attrib {
         u32 raw;
         struct {
-            TileMode tile_mode_index : 5;
+            u32 tile_mode_index : 5;
             u32 fmask_tile_mode_index : 5;
             u32 fmask_bank_height : 2;
             u32 num_samples_log2 : 3;
@@ -239,13 +239,14 @@ struct ColorBuffer {
         return slice_size;
     }
 
-    TileMode GetTileMode() const {
-        return info.linear_general ? TileMode::DisplayLinearGeneral : attrib.tile_mode_index;
+    u32 GetTileMode() const {
+        return info.linear_general ? AMDGPU_TILE_DISPLAY_LINEAR_GENERAL
+                                   : u32(attrib.tile_mode_index);
     }
 
     bool IsTiled() const {
-        return GetTileMode() != TileMode::DisplayLinearAligned &&
-               GetTileMode() != TileMode::DisplayLinearGeneral;
+        return GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED &&
+               GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL;
     }
 
     DataFormat GetDataFmt() const {

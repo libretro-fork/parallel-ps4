@@ -1159,6 +1159,13 @@ build $CC -std=c89 -O1 -g -Wall -fsanitize=address,undefined -isystem externals/
     src/shader_recompiler/backend/spirv/spv_positions.c \
     -o "$OUT/tiling_device_test" -ldl
 ASAN_OPTIONS=detect_leaks=0 "$OUT/tiling_device_test"
+# Where images are in the game's memory, by tile mode, size and format: as the C++ had it
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -Isrc -I$L/include libretro/tests/image_layout_test.c src/video_core/amdgpu/tiling.c \
+    src/video_core/amdgpu/image_layout.c src/video_core/amdgpu/data_format.c \
+    src/video_core/texture_cache/host_compatibility.c -o "$OUT/image_layout_test"
+"$OUT/image_layout_test"
 # libretro's analog values to the pad's bytes, rounded, a stick at rest centred
 build $CC -std=c89 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined \
     libretro/tests/pad_scale_test.c -o "$OUT/pad_scale_test"

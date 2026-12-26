@@ -58,7 +58,6 @@ extern const enum_names_t enum_names_AmdGpu_ProvokingVtxLast;
 extern const enum_names_t enum_names_AmdGpu_SourceSelect;
 extern const enum_names_t enum_names_AmdGpu_TessellationPartitioning;
 extern const enum_names_t enum_names_AmdGpu_TessellationType;
-extern const enum_names_t enum_names_AmdGpu_TileMode;
 extern const enum_names_t enum_names_Core_FileSys_FileType;
 extern const enum_names_t enum_names_Core_MemoryProt;
 extern const enum_names_t enum_names_Platform_InterruptId;

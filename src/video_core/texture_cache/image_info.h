@@ -5,9 +5,9 @@
 
 #include "common/types.h"
 #include "video_core/amdgpu/cb_db_extent.h"
+#include "video_core/amdgpu/image_layout.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/vk_common.h"
-#include "video_core/texture_cache/tile.h"
 #include "video_core/texture_cache/types.h"
 
 namespace AmdGpu {
@@ -24,6 +24,9 @@ struct ImageResource;
 }
 
 namespace VideoCore {
+
+using MipInfo = image_layout_level_t;
+inline constexpr u32 MAX_MIPS = IMAGE_LAYOUT_LEVELS;
 
 struct ImageProperties {
     u32 is_volume : 1;
@@ -43,7 +46,7 @@ struct ImageInfo {
     ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept;
 
     bool IsTiled() const {
-        return tile_mode != AmdGpu::TileMode::DisplayLinearAligned;
+        return tile_mode != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED;
     }
 
     Extent2D BlockDim() const {
@@ -72,8 +75,8 @@ struct ImageInfo {
     u32 num_bits;
     u32 num_samples;
     u32 pitch;
-    AmdGpu::TileMode tile_mode;
-    AmdGpu::ArrayMode array_mode;
+    u32 tile_mode;  // AMDGPU_TILE_*
+    u32 array_mode; // AMDGPU_ARRAY_*
     MipInfo mips_layout[MAX_MIPS];
     u32 micro_tiled_mips{};
     VAddr guest_address;

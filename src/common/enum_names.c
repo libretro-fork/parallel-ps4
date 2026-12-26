@@ -381,39 +381,6 @@ static const enum_name_entry_t enum_names_AmdGpu_TessellationType_entries[] = {
 const enum_names_t enum_names_AmdGpu_TessellationType = {enum_names_AmdGpu_TessellationType_entries,
     sizeof(enum_names_AmdGpu_TessellationType_entries) / sizeof(enum_names_AmdGpu_TessellationType_entries[0])};
 
-static const enum_name_entry_t enum_names_AmdGpu_TileMode_entries[] = {
-    {(int64_t)0, "Depth2DThin64"},
-    {(int64_t)1, "Depth2DThin128"},
-    {(int64_t)2, "Depth2DThin256"},
-    {(int64_t)3, "Depth2DThin512"},
-    {(int64_t)4, "Depth2DThin1K"},
-    {(int64_t)5, "Depth1DThin"},
-    {(int64_t)6, "Depth2DThinPrt256"},
-    {(int64_t)7, "Depth2DThinPrt1K"},
-    {(int64_t)8, "DisplayLinearAligned"},
-    {(int64_t)9, "Display1DThin"},
-    {(int64_t)10, "Display2DThin"},
-    {(int64_t)11, "DisplayThinPrt"},
-    {(int64_t)12, "Display2DThinPrt"},
-    {(int64_t)13, "Thin1DThin"},
-    {(int64_t)14, "Thin2DThin"},
-    {(int64_t)15, "Thin3DThin"},
-    {(int64_t)16, "ThinThinPrt"},
-    {(int64_t)17, "Thin2DThinPrt"},
-    {(int64_t)18, "Thin3DThinPrt"},
-    {(int64_t)19, "Thick1DThick"},
-    {(int64_t)20, "Thick2DThick"},
-    {(int64_t)21, "Thick3DThick"},
-    {(int64_t)22, "ThickThickPrt"},
-    {(int64_t)23, "Thick2DThickPrt"},
-    {(int64_t)24, "Thick3DThickPrt"},
-    {(int64_t)25, "Thick2DXThick"},
-    {(int64_t)26, "Thick3DXThick"},
-    {(int64_t)31, "DisplayLinearGeneral"},
-};
-const enum_names_t enum_names_AmdGpu_TileMode = {enum_names_AmdGpu_TileMode_entries,
-    sizeof(enum_names_AmdGpu_TileMode_entries) / sizeof(enum_names_AmdGpu_TileMode_entries[0])};
-
 static const enum_name_entry_t enum_names_Core_FileSys_FileType_entries[] = {
     {(int64_t)0, "Regular"},
     {(int64_t)1, "Directory"},

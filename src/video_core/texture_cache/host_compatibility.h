@@ -1,16 +1,21 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright © 2023 Skyline Team and Contributors (https://github.com/skyline-emu/)
-// Copyright © 2015-2023 The Khronos Group Inc.
-// Copyright © 2015-2023 Valve Corporation
-// Copyright © 2015-2023 LunarG, Inc.
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2023 Skyline Team and Contributors (https://github.com/skyline-emu/)
+ * Copyright (c) 2015-2023 The Khronos Group Inc.
+ * Copyright (c) 2015-2023 Valve Corporation
+ * Copyright (c) 2015-2023 LunarG, Inc. */
 
-#pragma once
+#ifndef SHADPS4_VIDEO_CORE_TEXTURE_CACHE_HOST_COMPATIBILITY_H
+#define SHADPS4_VIDEO_CORE_TEXTURE_CACHE_HOST_COMPATIBILITY_H
 
-#include "video_core/renderer_vulkan/vk_common.h"
+#include <retro_common_api.h>
+#include <stdint.h>
+#include <vulkan/vulkan.h>
 
-namespace VideoCore {
+RETRO_BEGIN_DECLS
 
-/// Returns true if the two formats are compatible according to Vulkan's format compatibility rules
-bool IsVulkanFormatCompatible(VkFormat base, VkFormat view);
+/* Whether an image of @base can be looked at as @view, by Vulkan's format compatibility rules */
+int host_formats_compatible(VkFormat base, VkFormat view);
 
-} // namespace VideoCore
+RETRO_END_DECLS
+
+#endif

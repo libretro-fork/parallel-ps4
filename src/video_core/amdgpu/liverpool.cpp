@@ -2056,12 +2056,12 @@ static void D3D12LayTexture(const VideoCore::ImageInfo& info, u32 levels,
     desc->bytes = info.guest_size;
     desc->texel_bits = info.num_bits;
     desc->is_tiled = info.props.is_tiled;
-    desc->is_macro_tiled = info.props.is_tiled && AmdGpu::IsMacroTiled(info.array_mode);
+    desc->is_macro_tiled = info.props.is_tiled && amdgpu_tile_mode(info.tile_mode)->is_macro;
     desc->is_block = info.props.is_block;
     desc->bank_swizzle = info.bank_swizzle;
     desc->micro_tiled_levels = info.micro_tiled_mips;
     if (info.props.is_tiled) {
-        VideoCore::TilingParams(info, false, desc->tiling);
+        image_layout_tiling(info.tile_mode, info.num_bits, info.num_samples, 0, desc->tiling);
     }
     for (u32 mip = 0; mip < levels; ++mip) {
         const VideoCore::MipInfo& from = info.mips_layout[mip];
@@ -2112,7 +2112,7 @@ static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) 
         }
         const VideoCore::ImageInfo info{db, slices, 0, d3d12_front.gpu->last_db_extent, false};
         if (info.guest_size == 0 ||
-            (slices > 1 && AmdGpu::GetMicroTileThickness(info.array_mode) > 1)) {
+            (slices > 1 && amdgpu_tile_mode(info.tile_mode)->thickness > 1)) {
             return 0;
         }
         D3D12LayTexture(info, 1, desc);
@@ -2130,7 +2130,7 @@ static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) 
     }
     const VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
     if (info.guest_size == 0 || info.resources.layers == 0 ||
-        (info.resources.layers > 1 && AmdGpu::GetMicroTileThickness(info.array_mode) > 1)) {
+        (info.resources.layers > 1 && amdgpu_tile_mode(info.tile_mode)->thickness > 1)) {
         return 0;
     }
     D3D12LayTexture(info, 1, desc);
@@ -2175,7 +2175,7 @@ static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* d
     // More than one sample is only ever drawn into, and a linear general image has no pitch
     // the layout knows of
     if (!image.Valid() || image.NumSamples() != 1 ||
-        image.GetTileMode() == AmdGpu::TileMode::DisplayLinearGeneral ||
+        image.GetTileMode() == AMDGPU_TILE_DISPLAY_LINEAR_GENERAL ||
         !liverpool_d3d12_surface_format(static_cast<u32>(image.GetDataFmt()),
                                         static_cast<u32>(image.GetNumberFmt()), &format)) {
         return 0;

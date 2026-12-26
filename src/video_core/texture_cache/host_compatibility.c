@@ -1,59 +1,44 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright © 2023 Skyline Team and Contributors (https://github.com/skyline-emu/)
-// Copyright © 2015-2023 The Khronos Group Inc.
-// Copyright © 2015-2023 Valve Corporation
-// Copyright © 2015-2023 LunarG, Inc.
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2023 Skyline Team and Contributors (https://github.com/skyline-emu/)
+ * Copyright (c) 2015-2023 The Khronos Group Inc.
+ * Copyright (c) 2015-2023 Valve Corporation
+ * Copyright (c) 2015-2023 LunarG, Inc. */
 
-#include "common/assert.h"
-#include "common/enum.h"
 #include "video_core/texture_cache/host_compatibility.h"
 
-namespace VideoCore {
+/* The classes of formats that can be looked at as each other, by the Vulkan specification
+ * (Format Compatibility Classes), as bits: a compressed format is of its own and of the one with as
+ * many bits a block. */
+#define HOST_CLASS_NONE 0u
+#define HOST_CLASS_128BIT (1u << 0)
+#define HOST_CLASS_16BIT (1u << 1)
+#define HOST_CLASS_192BIT (1u << 2)
+#define HOST_CLASS_24BIT (1u << 3)
+#define HOST_CLASS_256BIT (1u << 4)
+#define HOST_CLASS_32BIT (1u << 5)
+#define HOST_CLASS_48BIT (1u << 6)
+#define HOST_CLASS_64BIT (1u << 7)
+#define HOST_CLASS_8BIT (1u << 8)
+#define HOST_CLASS_96BIT (1u << 9)
+#define HOST_CLASS_BC1_RGB (1u << 10)
+#define HOST_CLASS_BC1_RGBA (1u << 11)
+#define HOST_CLASS_BC2 (1u << 12)
+#define HOST_CLASS_BC3 (1u << 13)
+#define HOST_CLASS_BC4 (1u << 14)
+#define HOST_CLASS_BC5 (1u << 15)
+#define HOST_CLASS_BC6H (1u << 16)
+#define HOST_CLASS_BC7 (1u << 17)
+#define HOST_CLASS_D16 (1u << 18)
+#define HOST_CLASS_D16S8 (1u << 19)
+#define HOST_CLASS_D24 (1u << 20)
+#define HOST_CLASS_D24S8 (1u << 21)
+#define HOST_CLASS_D32 (1u << 22)
+#define HOST_CLASS_D32S8 (1u << 23)
+#define HOST_CLASS_S8 (1u << 24)
+/* None of these: looked at as itself alone */
+#define HOST_CLASS_OTHER (1u << 31)
 
-/**
- * @brief All classes of format compatibility according to the Vulkan specification
- * @url
- * https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/d37c676f/layers/generated/vk_format_utils.h#L47-L131
- */
-enum class CompatibilityClass {
-    NONE = 0,
-    _128BIT = 1 << 0,
-    _16BIT = 1 << 1,
-    _192BIT = 1 << 2,
-    _24BIT = 1 << 3,
-    _256BIT = 1 << 4,
-    _32BIT = 1 << 5,
-    _48BIT = 1 << 6,
-    _64BIT = 1 << 7,
-    _8BIT = 1 << 8,
-    _96BIT = 1 << 9,
-    BC1_RGB = 1 << 10,
-    BC1_RGBA = 1 << 11,
-    BC2 = 1 << 12,
-    BC3 = 1 << 13,
-    BC4 = 1 << 14,
-    BC5 = 1 << 15,
-    BC6H = 1 << 16,
-    BC7 = 1 << 17,
-    D16 = 1 << 18,
-    D16S8 = 1 << 19,
-    D24 = 1 << 20,
-    D24S8 = 1 << 21,
-    D32 = 1 << 22,
-    D32S8 = 1 << 23,
-    S8 = 1 << 24,
-};
-DECLARE_ENUM_FLAG_OPERATORS(CompatibilityClass)
-
-/**
- * @brief The format compatibility class according to the Vulkan specification
- * @url
- * https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#formats-compatibility-classes
- * @url
- * https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/d37c676f/layers/generated/vk_format_utils.cpp#L70-L812
- */
-/// @format's compatibility class; the formats the table had, as before
-static CompatibilityClass ClassOf(VkFormat format) {
+static uint32_t host_class_of(VkFormat format) {
     switch (format) {
     case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
     case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
@@ -80,7 +65,7 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R8G8_UINT:
     case VK_FORMAT_R8G8_UNORM:
     case VK_FORMAT_R8G8_USCALED:
-        return CompatibilityClass::_16BIT;
+        return HOST_CLASS_16BIT;
     case VK_FORMAT_A2B10G10R10_SINT_PACK32:
     case VK_FORMAT_A2B10G10R10_SNORM_PACK32:
     case VK_FORMAT_A2B10G10R10_SSCALED_PACK32:
@@ -128,7 +113,7 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R8G8B8A8_UINT:
     case VK_FORMAT_R8G8B8A8_UNORM:
     case VK_FORMAT_R8G8B8A8_USCALED:
-        return CompatibilityClass::_32BIT;
+        return HOST_CLASS_32BIT;
     case VK_FORMAT_B8G8R8_SINT:
     case VK_FORMAT_B8G8R8_SNORM:
     case VK_FORMAT_B8G8R8_SRGB:
@@ -143,41 +128,41 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R8G8B8_UINT:
     case VK_FORMAT_R8G8B8_UNORM:
     case VK_FORMAT_R8G8B8_USCALED:
-        return CompatibilityClass::_24BIT;
+        return HOST_CLASS_24BIT;
     case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
     case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-        return CompatibilityClass::BC1_RGBA | CompatibilityClass::_64BIT;
+        return HOST_CLASS_BC1_RGBA | HOST_CLASS_64BIT;
     case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
     case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
-        return CompatibilityClass::BC1_RGB | CompatibilityClass::_64BIT;
+        return HOST_CLASS_BC1_RGB | HOST_CLASS_64BIT;
     case VK_FORMAT_BC2_SRGB_BLOCK:
     case VK_FORMAT_BC2_UNORM_BLOCK:
-        return CompatibilityClass::BC2 | CompatibilityClass::_128BIT;
+        return HOST_CLASS_BC2 | HOST_CLASS_128BIT;
     case VK_FORMAT_BC3_SRGB_BLOCK:
     case VK_FORMAT_BC3_UNORM_BLOCK:
-        return CompatibilityClass::BC3 | CompatibilityClass::_128BIT;
+        return HOST_CLASS_BC3 | HOST_CLASS_128BIT;
     case VK_FORMAT_BC4_SNORM_BLOCK:
     case VK_FORMAT_BC4_UNORM_BLOCK:
-        return CompatibilityClass::BC4 | CompatibilityClass::_64BIT;
+        return HOST_CLASS_BC4 | HOST_CLASS_64BIT;
     case VK_FORMAT_BC5_SNORM_BLOCK:
     case VK_FORMAT_BC5_UNORM_BLOCK:
-        return CompatibilityClass::BC5 | CompatibilityClass::_128BIT;
+        return HOST_CLASS_BC5 | HOST_CLASS_128BIT;
     case VK_FORMAT_BC6H_SFLOAT_BLOCK:
     case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-        return CompatibilityClass::BC6H | CompatibilityClass::_128BIT;
+        return HOST_CLASS_BC6H | HOST_CLASS_128BIT;
     case VK_FORMAT_BC7_SRGB_BLOCK:
     case VK_FORMAT_BC7_UNORM_BLOCK:
-        return CompatibilityClass::BC7 | CompatibilityClass::_128BIT;
+        return HOST_CLASS_BC7 | HOST_CLASS_128BIT;
     case VK_FORMAT_D16_UNORM:
-        return CompatibilityClass::D16;
+        return HOST_CLASS_D16;
     case VK_FORMAT_D16_UNORM_S8_UINT:
-        return CompatibilityClass::D16S8;
+        return HOST_CLASS_D16S8;
     case VK_FORMAT_D24_UNORM_S8_UINT:
-        return CompatibilityClass::D24S8;
+        return HOST_CLASS_D24S8;
     case VK_FORMAT_D32_SFLOAT:
-        return CompatibilityClass::D32;
+        return HOST_CLASS_D32;
     case VK_FORMAT_D32_SFLOAT_S8_UINT:
-        return CompatibilityClass::D32S8;
+        return HOST_CLASS_D32S8;
     case VK_FORMAT_R16G16B16A16_SFLOAT:
     case VK_FORMAT_R16G16B16A16_SINT:
     case VK_FORMAT_R16G16B16A16_SNORM:
@@ -191,7 +176,7 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R64_SFLOAT:
     case VK_FORMAT_R64_SINT:
     case VK_FORMAT_R64_UINT:
-        return CompatibilityClass::_64BIT;
+        return HOST_CLASS_64BIT;
     case VK_FORMAT_R16G16B16_SFLOAT:
     case VK_FORMAT_R16G16B16_SINT:
     case VK_FORMAT_R16G16B16_SNORM:
@@ -199,18 +184,18 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R16G16B16_UINT:
     case VK_FORMAT_R16G16B16_UNORM:
     case VK_FORMAT_R16G16B16_USCALED:
-        return CompatibilityClass::_48BIT;
+        return HOST_CLASS_48BIT;
     case VK_FORMAT_R32G32B32A32_SFLOAT:
     case VK_FORMAT_R32G32B32A32_SINT:
     case VK_FORMAT_R32G32B32A32_UINT:
     case VK_FORMAT_R64G64_SFLOAT:
     case VK_FORMAT_R64G64_SINT:
     case VK_FORMAT_R64G64_UINT:
-        return CompatibilityClass::_128BIT;
+        return HOST_CLASS_128BIT;
     case VK_FORMAT_R32G32B32_SFLOAT:
     case VK_FORMAT_R32G32B32_SINT:
     case VK_FORMAT_R32G32B32_UINT:
-        return CompatibilityClass::_96BIT;
+        return HOST_CLASS_96BIT;
     case VK_FORMAT_R4G4_UNORM_PACK8:
     case VK_FORMAT_R8_SINT:
     case VK_FORMAT_R8_SNORM:
@@ -219,36 +204,31 @@ static CompatibilityClass ClassOf(VkFormat format) {
     case VK_FORMAT_R8_UINT:
     case VK_FORMAT_R8_UNORM:
     case VK_FORMAT_R8_USCALED:
-        return CompatibilityClass::_8BIT;
+        return HOST_CLASS_8BIT;
     case VK_FORMAT_R64G64B64A64_SFLOAT:
     case VK_FORMAT_R64G64B64A64_SINT:
     case VK_FORMAT_R64G64B64A64_UINT:
-        return CompatibilityClass::_256BIT;
+        return HOST_CLASS_256BIT;
     case VK_FORMAT_R64G64B64_SFLOAT:
     case VK_FORMAT_R64G64B64_SINT:
     case VK_FORMAT_R64G64B64_UINT:
-        return CompatibilityClass::_192BIT;
+        return HOST_CLASS_192BIT;
     case VK_FORMAT_S8_UINT:
-        return CompatibilityClass::S8;
+        return HOST_CLASS_S8;
     case VK_FORMAT_X8_D24_UNORM_PACK32:
-        return CompatibilityClass::D24;
+        return HOST_CLASS_D24;
     case VK_FORMAT_UNDEFINED:
-        return CompatibilityClass::NONE;
+        return HOST_CLASS_NONE;
     default:
         break;
     }
-    // The table had no other format: its lookup ended the run there
-    UNREACHABLE_MSG("No compatibility class for format %d", static_cast<int>(format));
-    return CompatibilityClass::NONE;
+    return HOST_CLASS_OTHER;
 }
 
-bool IsVulkanFormatCompatible(VkFormat base, VkFormat view) {
-    if (base == view) {
-        return true;
+int host_formats_compatible(VkFormat base, VkFormat view) {
+    if (base != view) {
+        const uint32_t view_class = host_class_of(view);
+        return (host_class_of(base) & view_class) == view_class;
     }
-    const CompatibilityClass base_comp = ClassOf(base);
-    const CompatibilityClass view_comp = ClassOf(view);
-    return (base_comp & view_comp) == view_comp;
+    return 1;
 }
-
-} // namespace VideoCore

@@ -7,7 +7,7 @@
  * from the register's own bits. Nothing here touches a device.
  *
  * The registers' values are taken as numbers. Their names below are the emulated GPU's
- * (amdgpu/regs_*.h, pixel_format.h, resource.h); amdgpu/pixel_format.cpp holds each to its
+ * (amdgpu/regs_*.h, pixel_format.h, resource.h); amdgpu/regs.cpp holds each to its
  * value there at compile time.
  *
  * Where Direct3D 12 has no equal of something, the function says so in a value of its own
