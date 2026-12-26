@@ -5,15 +5,17 @@
 
 #include "common/small_vector.h"
 
+#include <queues/mpsc_stack.h>
 #include <retro_atomic.h>
 #include "common/lru_cache.h"
-#include "common/multi_level_page_table.h"
 #include "common/slot_vector.h"
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/texture_cache/evictions.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/texture_cache/image_asked.h"
+#include "video_core/texture_cache/image_places.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/info_memo.h"
 #include "video_core/texture_cache/sampler.h"
@@ -45,35 +47,6 @@ class TextureCache {
     static constexpr s64 DEFAULT_CRITICAL_GC_MEMORY = 3_GB;
     static constexpr s64 TARGET_GC_THRESHOLD = 8_GB;
 
-    struct BucketEntry {
-        u32 key;
-        u32 size;
-        ImageId id;
-
-        bool Overlaps(VAddr addr, size_t size) const noexcept {
-            const VAddr base = Address();
-            return base < (addr + size) && addr < (base + this->size);
-        }
-
-        VAddr Address() const noexcept {
-            return VAddr(key) << 8;
-        }
-    };
-
-    struct alignas(64) Bucket {
-        Common::SmallVector<BucketEntry, 4, u32> entries;
-    };
-    static_assert(sizeof(Bucket) == 64);
-
-    struct Traits {
-        using Entry = Bucket;
-        static constexpr size_t ADDRESS_SPACE_BITS = 40;
-        static constexpr size_t L1_BITS = 10;
-        static constexpr size_t PAGE_BITS = 18;
-        static constexpr bool NULL_CHECK = true;
-    };
-    using PageTable = Common::MultiLevelPageTable<Traits>;
-
 public:
     enum class BindingType : u32 {
         Texture,
@@ -94,6 +67,8 @@ public:
         ImageInfo info;
         ImageViewInfo view_info;
         BindingType type{BindingType::Texture};
+        /// Where FindImage found it in a larger image, which view_info counts from
+        view_shape_base_t found_at{};
 
         ImageDesc() = default;
         ImageDesc(const AmdGpu::Image& image, const Shader::ImageResource& desc)
@@ -117,6 +92,7 @@ public:
         const ImageInfo* info;
         ImageViewInfo view_info;
         BindingType type;
+        view_shape_base_t found_at;
     };
 
     static_assert(u32(BindingType::Texture) == IMAGE_SHAPE_USE_TEXTURE &&
@@ -145,8 +121,16 @@ public:
     /// Marks all images as maybe GPU dirty within the provided range.
     void MarkAsMaybeGpuDirty(VAddr addr, size_t size);
 
-    /// Evicts any images that overlap the unmapped range.
+    /// The game's memory there is about to go: no page of it is watched from here on, and the
+    /// images in it are dropped by the thread that draws (DropUnmapped). Any thread.
     void UnmapMemory(VAddr cpu_addr, size_t size);
+
+    /// Before anything is looked for, a draw or a picture: drops the images in memory that went
+    void DropUnmapped() {
+        if (retro_atomic_load_acquire_ptr(&unmapped.head)) [[unlikely]] {
+            DropUnmappedNow();
+        }
+    }
 
     /// Schedules a copy of pending images for download back to CPU memory.
     void ProcessDownloadImages();
@@ -155,11 +139,13 @@ public:
     /// the GPU has them now, thinned, into a file of their own. Waits for the GPU.
     bool DumpImagePixels(ImageId image_id, u32 seq);
 
-    /// Retrieves the image handle of the image with the provided attributes.
-    [[nodiscard]] ImageId FindImage(const ImageInfo& info, ImageViewInfo& view_info,
-                                    BindingType type, bool exact_fmt = false);
+    /// Retrieves the image handle of the image with the provided attributes. Where that is part
+    /// of a larger image, the view is moved to it; asked again, it is moved from where it was.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false) {
-        return FindImage(desc.info, desc.view_info, desc.type, exact_fmt);
+        return FindImage(desc.info, desc.view_info, desc.found_at, desc.type, exact_fmt);
+    }
+    [[nodiscard]] ImageId FindImage(TextureDesc& desc) {
+        return FindImage(*desc.info, desc.view_info, desc.found_at, desc.type, false);
     }
 
     /// Retrieves image whose address matches provided
@@ -237,7 +223,7 @@ public:
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 
     /// FindImage, but for the frame's size
-    [[nodiscard]] ImageId FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view_info,
+    [[nodiscard]] ImageId FindImageAsItIs(const ImageInfo& info, view_shape_base_t& found_at,
                                           BindingType type, bool exact_fmt);
 
     /// Whether an image of the game's is one its frame is drawn in, and that is drawn smaller
@@ -379,55 +365,34 @@ public:
     /// last if there are more; null when there is none that holds anything
     Image* DepthBufferAt(VAddr address, u32 width, u32 height);
 
+    /// The images with any of the memory there. Any thread; the one that draws can make and drop
+    /// images in @func.
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
         using FuncReturn = decltype(func(ImageId{}, *static_cast<Image*>(nullptr)));
         static constexpr bool BOOL_BREAK = Common::IsSame<FuncReturn, bool>;
-        const u64 first_page = cpu_addr >> Traits::PAGE_BITS;
-        ForEachPage(cpu_addr, size, [this, first_page, cpu_addr, size, func](u64 page) {
-            const Bucket* it = page_table.find(page);
-            if (it == nullptr) {
-                if constexpr (BOOL_BREAK) {
-                    return false;
-                } else {
+        image_places_look_t look;
+        u32 index;
+        image_places_begin(&image_places, cpu_addr, size, &look);
+        while (image_places_next(&look, &index)) {
+            const ImageId image_id{index};
+            if constexpr (BOOL_BREAK) {
+                if (func(image_id, slot_images[image_id])) {
                     return;
                 }
+            } else {
+                func(image_id, slot_images[image_id]);
             }
-            for (const BucketEntry& entry : it->entries) {
-                const u64 base_page = entry.Address() >> Traits::PAGE_BITS;
-                if (page != (first_page > base_page ? first_page : base_page)) {
-                    continue;
-                }
-                if (!entry.Overlaps(cpu_addr, size)) {
-                    continue;
-                }
-                Image& image = slot_images[entry.id];
-                if constexpr (BOOL_BREAK) {
-                    if (func(entry.id, image)) {
-                        return true;
-                    }
-                } else {
-                    func(entry.id, image);
-                }
-            }
-            if constexpr (BOOL_BREAK) {
-                return false;
-            }
-        });
+        }
     }
 
     template <typename Func>
     void ForEachImageWithAddress(VAddr cpu_addr, Func&& func) {
-        const Bucket* it = page_table.find(cpu_addr >> Traits::PAGE_BITS);
-        if (it == nullptr) {
-            return;
-        }
-        const u32 key = u32(cpu_addr >> 8);
-        for (const BucketEntry& entry : it->entries) {
-            if (entry.key == key) {
-                func(entry.id, slot_images[entry.id]);
+        ForEachImageInRegion(cpu_addr, 1, [&](ImageId image_id, Image& image) {
+            if (image.info.guest_address >> 8 == cpu_addr >> 8) {
+                func(image_id, image);
             }
-        }
+        });
     }
 
 private:
@@ -451,21 +416,13 @@ private:
     /// @way: one of vk_helpers.h's for tiling
     VkPipeline TilingPipeline(const ImageInfo& info, u32 way);
 
-    /// Iterate over all page indices in a range
-    template <typename Func>
-    static void ForEachPage(PAddr addr, size_t size, Func&& func) {
-        static constexpr bool RETURNS_BOOL = Common::IsSame<decltype(func(u64{})), bool>;
-        const u64 page_end = (addr + size - 1) >> Traits::PAGE_BITS;
-        for (u64 page = addr >> Traits::PAGE_BITS; page <= page_end; ++page) {
-            if constexpr (RETURNS_BOOL) {
-                if (func(page)) {
-                    break;
-                }
-            } else {
-                func(page);
-            }
-        }
-    }
+    [[nodiscard]] ImageId FindImage(const ImageInfo& info, ImageViewInfo& view_info,
+                                    view_shape_base_t& found_at, BindingType type, bool exact_fmt);
+
+    void DropUnmappedNow();
+
+    /// Whether the image is in memory that went, and not dropped yet
+    bool IsUnmapped(const Image& image) const;
 
     /// Copies image memory back to CPU.
     void DownloadImageMemory(ImageId image_id,
@@ -532,7 +489,14 @@ private:
     AmdGpu::Liverpool* liverpool;
     BufferCache& buffer_cache;
     PageManager& page_manager;
-    PageTable page_table;
+    image_places_t image_places;
+    /// What UnmapMemory leaves for the thread that draws
+    struct UnmappedRange {
+        mpsc_stack_node_t node; // first
+        VAddr addr;
+        size_t size;
+    };
+    mpsc_stack_t unmapped;
     Common::SlotVector<Image> slot_images;
     // The size of the game's video out buffers, which render_width scales targets of
     Extent3D frame_extent{};
@@ -540,22 +504,8 @@ private:
     u32 render_width_applied{};
     u32 render_width_announced{};
     u32 frame_width_applied{};
-    // The images FindImage found as an exact match, by what it was asked for: valid while no
-    // image has been registered or unregistered since (the generation is the same), as the
-    // images in a region and their order change only then.
-    struct FindMemo {
-        VAddr guest_address;
-        u32 guest_size;
-        Extent3D size;
-        VkFormat pixel_format;
-        u32 image_type;
-        SubresourceExtent resources;
-        bool exact_fmt;
-        u64 generation;
-        ImageId image_id;
-    };
-    static constexpr size_t FIND_MEMO_SIZE = 256;
-    std::array<FindMemo, FIND_MEMO_SIZE> find_memo{};
+    // The images FindImage found, by what it was asked for, while image_generation is the same
+    image_asked_t images_asked;
     u64 image_generation{1};
     // The ImageInfo of each T# a texture was bound by lately (MakeTextureDesc): a pure
     // function of its eight words and the resource's depth flag

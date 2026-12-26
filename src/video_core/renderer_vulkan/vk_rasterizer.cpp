@@ -834,6 +834,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     scheduler.PopPendingOperations();
+    texture_cache.DropUnmapped();
 
     if (!FilterDraw()) {
         return;
@@ -921,6 +922,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     }
 
     scheduler.PopPendingOperations();
+    texture_cache.DropUnmapped();
 
     if (!FilterDraw()) {
         return;
@@ -1024,6 +1026,7 @@ void Rasterizer::DispatchDirect() {
     }
 
     scheduler.PopPendingOperations();
+    texture_cache.DropUnmapped();
     if (early_flush) {
         FlushEarly();
     }
@@ -1072,6 +1075,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     }
 
     scheduler.PopPendingOperations();
+    texture_cache.DropUnmapped();
     if (early_flush) {
         FlushEarly();
     }
@@ -2147,7 +2151,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                 desc.view_info.range.extent.levels = 1;
             }
 
-            image_id = texture_cache.FindImage(*desc.info, desc.view_info, desc.type);
+            image_id = texture_cache.FindImage(desc);
             const VideoCore::ImageId found_id = image_id;
             found_ids[num_images - 1] = found_id;
             VideoCore::Image* image = &texture_cache.GetImage(image_id);
@@ -2205,7 +2209,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             if (VideoCore::Image& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
                 old_image.binding = {};
-                image_id = texture_cache.FindImage(*desc.info, desc.view_info, desc.type);
+                image_id = texture_cache.FindImage(desc);
                 memo_store = false;
             }
 

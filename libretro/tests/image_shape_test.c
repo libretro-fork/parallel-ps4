@@ -156,6 +156,21 @@ static void by_hand(void) {
     part = part_of(&other, 1, 2);
     check(image_shape_level_of(&part, &other) == 1 && image_shape_layer_of(&part, &other, 1) == 2,
           "a side of a cube's level");
+    /* The second cube of three, and two sides from the last on, which are not all there */
+    other = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 1, 18);
+    part = part_of(&other, 0, 6);
+    part.resources.layers = 6;
+    image_shape_lay_out(&part);
+    check(image_shape_level_of(&part, &other) == 0 && image_shape_layer_of(&part, &other, 0) == 6,
+          "a cube of several");
+    part.guest_address += part.guest_size / 6;
+    check(image_shape_layer_of(&part, &other, 0) == 7, "six layers from any on");
+    part = part_of(&other, 0, 17);
+    part.resources.layers = 2;
+    image_shape_lay_out(&part);
+    check(image_shape_layer_of(&part, &other, 0) == -1, "more layers than there are");
+    other = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 5, 6);
+    part = part_of(&other, 1, 2);
     part.guest_address += 256;
     check(image_shape_level_of(&part, &other) == -1, "not where a side begins");
     /* Of both, the more levels and the more layers */
@@ -203,6 +218,10 @@ static image_shape_t random_shape(void) {
     return shape;
 }
 
+static uint32_t many_layers;
+static uint32_t known_layers;
+static uint32_t wrong_layers;
+
 static void by_the_many(void) {
     uint32_t round;
     for (round = 0; round < 300000; round++) {
@@ -212,6 +231,8 @@ static void by_the_many(void) {
         const uint32_t is_drawn = pick(2);
         const uint32_t is_rewritten = is_drawn && pick(2);
         int32_t level;
+        uint32_t of_level = UINT32_MAX;
+        uint32_t of_layer = 0;
         switch (pick(4)) {
         case 0:
             asked = random_shape();
@@ -226,7 +247,9 @@ static void by_the_many(void) {
             image_shape_lay_out(&asked);
             break;
         default:
-            asked = part_of(&kept, pick(kept.resources.levels), pick(kept.resources.layers));
+            of_level = pick(kept.resources.levels);
+            of_layer = pick(kept.resources.layers);
+            asked = part_of(&kept, of_level, of_layer);
             break;
         }
         add((uint32_t)image_shape_overlap(&kept, &asked, (image_shape_use_t)use, (int)is_drawn,
@@ -236,7 +259,17 @@ static void by_the_many(void) {
         level = image_shape_level_of(&asked, &kept);
         add((uint32_t)level);
         if (level >= 0) {
-            add((uint32_t)image_shape_layer_of(&asked, &kept, (uint32_t)level));
+            const int32_t layer = image_shape_layer_of(&asked, &kept, (uint32_t)level);
+            if ((uint32_t)level == of_level && asked.image_type == kept.image_type) {
+                known_layers++;
+                wrong_layers += layer != (int32_t)of_layer;
+            }
+            if (asked.resources.layers == 1) {
+                add((uint32_t)layer);
+            } else if (layer >= 0) {
+                many_layers++;
+                wrong_layers += (uint32_t)layer + asked.resources.layers > kept.resources.layers;
+            }
         }
     }
 }
@@ -244,7 +277,9 @@ static void by_the_many(void) {
 int main(void) {
     by_hand();
     by_the_many();
-    check(sum == 0xad9444d0u, "many pairs as they were");
+    check(sum == 0xa29831bau, "many pairs as they were");
+    check(many_layers > 1000 && known_layers > 10000 && wrong_layers == 0,
+          "all the layers of a part are there");
     if (!failures) {
         printf("image_shape_test: ok\n");
     }

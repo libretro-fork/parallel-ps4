@@ -1664,6 +1664,17 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/image_states_test.c src/video_core/texture_cache/image_states.c \
     src/video_core/texture_cache/image_ask.c -o "$OUT/image_states_test"
 "$OUT/image_states_test"
+# Which images are where, with threads that look while they come and go, and what was asked for
+# before; once more with the tool that finds races
+for san in address,undefined thread; do
+    build $CC -std=gnu89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+        -DHAVE_THREADS -fsanitize=$san -isystem externals/vulkan-headers/include \
+        -isystem externals/spirv-headers/include -Isrc -isystem $L/include \
+        libretro/tests/image_places_test.c \
+        src/video_core/texture_cache/image_asked.c $L/rthreads/rthreads.c -lpthread \
+        -o "$OUT/image_places_test_${san%,*}"
+    "$OUT/image_places_test_${san%,*}"
+done
 # The regions images are copied by, over random pairs of them
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \

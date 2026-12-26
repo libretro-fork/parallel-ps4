@@ -326,7 +326,12 @@ int32_t image_shape_layer_of(const image_shape_t* part, const image_shape_t* who
         return -1;
     }
     offset = part->guest_address - (whole->guest_address + at->offset);
-    return offset % part->guest_size == 0 ? (int32_t)(offset / part->guest_size) : -1;
+    /* The part can be several layers: all of them are to be there */
+    /* (a level by itself can take more of the memory than in the whole: it is not told by bytes) */
+    return offset % layer_bytes == 0 &&
+                   offset / layer_bytes + part->resources.layers <= whole->resources.layers
+               ? (int32_t)(offset / layer_bytes)
+               : -1;
 }
 
 int image_shape_is_volume_of_layers(const image_shape_t* kept, const image_shape_t* asked,

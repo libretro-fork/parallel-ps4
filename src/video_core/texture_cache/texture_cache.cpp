@@ -87,6 +87,10 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     info_memo_init(&info_memo);
+    image_asked_init(&images_asked);
+    mpsc_stack_init(&unmapped);
+    const bool has_places = image_places_init(&image_places) != 0;
+    ASSERT_MSG(has_places, "Out of memory for the places of images");
 
     // Made once at the most the GPU can hold, so no frame ever grows them; the other two
     // double only past what a frame normally holds.
@@ -129,6 +133,12 @@ TextureCache::~TextureCache() {
     u64_map_free(&samplers);
     u64_map_free(&download_images);
     u64_map_free(&surface_metas);
+    image_places_free(&image_places);
+    for (mpsc_stack_node_t* node = mpsc_stack_drain(&unmapped); node;) {
+        mpsc_stack_node_t* const next = node->next;
+        delete reinterpret_cast<UnmappedRange*>(node);
+        node = next;
+    }
 }
 
 void TextureCache::ProcessDownloadImages() {
@@ -334,12 +344,7 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     const VAddr pages_start = PageManager::GetPageAddr(addr);
     const VAddr pages_end = PageManager::GetNextPageAddr(addr + size - 1);
 
-    Common::SmallVector<ImageId, 8> image_ids;
-    ForEachImageInRegion(pages_start, pages_end - pages_start,
-                         [&](ImageId image_id, Image&) { image_ids.push_back(image_id); });
-
-    for (const ImageId image_id : image_ids) {
-        Image& image = slot_images[image_id];
+    ForEachImageInRegion(pages_start, pages_end - pages_start, [&](ImageId image_id, Image& image) {
         image.combiner.Run([&] {
             const VAddr image_begin = image.info.guest_address;
             const VAddr image_end = image.info.guest_address + image.info.guest_size;
@@ -366,7 +371,7 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
                 MarkAsMaybeDirty(image_id, image);
             }
         });
-    }
+    });
 }
 
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
@@ -391,12 +396,36 @@ void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
 }
 
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
-    Common::SmallVector<ImageId, 16> deleted_images;
-    ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
-    for (const ImageId id : deleted_images) {
+    // Left for the thread that draws, as all it has of its images is its own. First, so that it
+    // does not watch the pages again (TrackImage)
+    mpsc_stack_push(&unmapped, &(new UnmappedRange{{}, cpu_addr, size})->node);
+    ForEachImageInRegion(cpu_addr, size, [&](ImageId image_id, Image& image) {
+        image.combiner.Run([&] { UntrackImage(image_id); });
+    });
+}
+
+void TextureCache::DropUnmappedNow() {
+    for (mpsc_stack_node_t* node = mpsc_stack_drain(&unmapped); node;) {
+        UnmappedRange* const range = reinterpret_cast<UnmappedRange*>(node);
+        node = node->next;
         // TODO: Download image data back to host.
-        FreeImage(id);
+        ForEachImageInRegion(range->addr, range->size,
+                             [&](ImageId image_id, Image&) { FreeImage(image_id); });
+        delete range;
     }
+}
+
+bool TextureCache::IsUnmapped(const Image& image) const {
+    // The nodes are let go of by this thread alone
+    const mpsc_stack_node_t* node =
+        static_cast<const mpsc_stack_node_t*>(retro_atomic_load_acquire_ptr(&unmapped.head));
+    for (; node; node = node->next) {
+        const UnmappedRange* const range = reinterpret_cast<const UnmappedRange*>(node);
+        if (image.Overlaps(range->addr, range->size)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 ImageId TextureCache::RemakeDepth(const ImageInfo& requested_info, ImageId cache_image_id) {
@@ -645,9 +674,14 @@ void TextureCache::ClearNewImage(Image& image) {
     runtime.ClearImage(&image, range, VkClearValue{});
 }
 
-ImageId TextureCache::FindImage(const ImageInfo& info, ImageViewInfo& view_info, BindingType type,
-                                bool exact_fmt) {
-    const ImageId image_id = FindImageAsItIs(info, view_info, type, exact_fmt);
+ImageId TextureCache::FindImage(const ImageInfo& info, ImageViewInfo& view_info,
+                                view_shape_base_t& found_at, BindingType type, bool exact_fmt) {
+    view_shape_base_t now{};
+    const ImageId image_id = FindImageAsItIs(info, now, type, exact_fmt);
+    // The levels and layers the game looks at are counted in what it asked for
+    view_info.range.base.level += now.level - found_at.level;
+    view_info.range.base.layer += now.layer - found_at.layer;
+    found_at = now;
     // What the game draws or writes its frame into is made smaller when the frame is, wherever
     // it was first seen: all of a pass's targets are of one size then, and what a pass reads
     // of the frame is what the pass before it wrote.
@@ -661,7 +695,7 @@ ImageId TextureCache::FindImage(const ImageInfo& info, ImageViewInfo& view_info,
     return image_id;
 }
 
-ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view_info,
+ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, view_shape_base_t& found_at,
                                       BindingType type, bool exact_fmt) {
     ASSERT(info.guest_address != 0);
 
@@ -669,23 +703,25 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view
         frame_extent = info.size;
     }
 
-    // The same question as one already answered by an exact match, with no image registered
-    // or unregistered since, has the same answer
-    const size_t memo_slot =
-        ((info.guest_address >> 8) ^ (info.guest_address >> 20) ^ info.guest_size) &
-        (FIND_MEMO_SIZE - 1);
-    FindMemo& memo = find_memo[memo_slot];
-    if (memo.generation == image_generation && memo.guest_address == info.guest_address &&
-        memo.guest_size == info.guest_size && memo.size == info.size &&
-        memo.pixel_format == info.pixel_format && memo.image_type == info.image_type &&
-        memo.resources == info.resources && memo.exact_fmt == exact_fmt) {
-        Image& image = slot_images[memo.image_id];
-        image.tick_accessed_last = scheduler.CurrentTick();
-        TouchImage(image);
-        return memo.image_id;
+    // The same question as one already answered, with no image registered or unregistered since,
+    // has the same answer
+    image_asked_question_t question;
+    image_asked_question(&question, &info, static_cast<image_shape_use_t>(type), exact_fmt);
+    if (const image_asked_answer_t* answer =
+            image_asked_find(&images_asked, &question, image_generation)) {
+        Image& image = slot_images[ImageId{answer->image}];
+        if (answer->is_exact ||
+            (True(image.flags & ImageFlagBits::GpuModified) == (answer->was_drawn != 0) &&
+             False(image.flags & ImageFlagBits::CpuDirty))) {
+            found_at = answer->found_at;
+            image.tick_accessed_last = scheduler.CurrentTick();
+            TouchImage(image);
+            return ImageId{answer->image};
+        }
     }
 
-    Common::SmallVector<ImageId, 8> image_ids;
+    const u64 generation = image_generation;
+    Common::SmallVector<ImageId, 64> image_ids;
     ForEachImageInRegion(info.guest_address, info.guest_size,
                          [&](ImageId image_id, Image& image) { image_ids.push_back(image_id); });
 
@@ -702,19 +738,16 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view
     const ImageId exact_id = image_id;
 
     // Try to resolve overlaps (if any)
-    int view_mip{-1};
-    int view_slice{-1};
     if (!image_id) {
         for (const ImageId cache_id : image_ids) {
-            view_mip = -1;
-            view_slice = -1;
-
             const ImageInfo& merged_info = image_id ? slot_images[image_id].info : info;
             const OverlapResult overlap = ResolveOverlap(merged_info, type, cache_id, image_id);
             if (overlap.image_id) {
                 image_id = overlap.image_id;
-                view_mip = overlap.view_mip;
-                view_slice = overlap.view_slice;
+                // What was found so far is there in it, and what is asked for is where it was in
+                // that: another overlap does not change it
+                found_at.level += overlap.view_mip > 0 ? overlap.view_mip : 0;
+                found_at.layer += overlap.view_slice > 0 ? overlap.view_slice : 0;
             }
         }
     }
@@ -735,6 +768,7 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view
     }
     // Create and register a new image
     if (!image_id) {
+        found_at = {};
         u32 scale_num = 1;
         u32 scale_den = 1;
         // Resolution below the game's: a target of the frame's size, which the game draws
@@ -754,31 +788,22 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, ImageViewInfo& view
         }
     }
 
-    if (exact_id && image_id == exact_id) {
-        memo = FindMemo{
-            .guest_address = info.guest_address,
-            .guest_size = info.guest_size,
-            .size = info.size,
-            .pixel_format = info.pixel_format,
-            .image_type = info.image_type,
-            .resources = info.resources,
-            .exact_fmt = exact_fmt,
-            .generation = image_generation,
-            .image_id = image_id,
-        };
-    }
-
     Image& image = slot_images[image_id];
+    // Of an image that will do as it is, or one that is part of a larger, that is the only one
+    // there. Others can make the answer another by what becomes of them.
+    const bool is_exact = exact_id && image_id == exact_id;
+    if (generation == image_generation &&
+        (is_exact || (image_ids.size() == 1 && False(image.flags & ImageFlagBits::CpuDirty)))) {
+        const image_asked_answer_t answer = {
+            .image = image_id.index,
+            .found_at = found_at,
+            .is_exact = is_exact,
+            .was_drawn = True(image.flags & ImageFlagBits::GpuModified),
+        };
+        image_asked_keep(&images_asked, &question, generation, &answer);
+    }
     image.tick_accessed_last = scheduler.CurrentTick();
     TouchImage(image);
-
-    // If the image requested is a subresource of the image from cache record its location.
-    if (view_mip > 0) {
-        view_info.range.base.level = view_mip;
-    }
-    if (view_slice > 0) {
-        view_info.range.base.layer = view_slice;
-    }
 
     return image_id;
 }
@@ -830,6 +855,7 @@ void TextureCache::MakeTextureDesc(TextureDesc& desc, const AmdGpu::Image& sharp
     desc.info = &info_memo_infos[slot];
     new (&desc.view_info) ImageViewInfo(sharp, res);
     desc.type = res.is_written ? BindingType::Storage : BindingType::Texture;
+    desc.found_at = {};
 }
 
 ImageView& TextureCache::FindTexture(ImageId image_id, const ImageViewInfo& view_info,
@@ -1281,13 +1307,11 @@ void TextureCache::RegisterImage(ImageId image_id) {
     image_lru_cache.Insert(image, gc_tick);
     const ImageInfo& info = image.info;
     ASSERT_MSG((info.guest_address & 0xff) == 0, "Trying to register an unaligned image");
-    ForEachPage(info.guest_address, info.guest_size, [this, image_id, info](u64 page) {
-        page_table[page].entries.emplace_back(BucketEntry{
-            .key = u32(info.guest_address >> 8),
-            .size = info.guest_size,
-            .id = image_id,
-        });
-    });
+    const bool has_place =
+        info.guest_size == 0 ||
+        image_places_add(&image_places, info.guest_address, info.guest_size, image_id.index) != 0;
+    ASSERT_MSG(has_place, "No room for an image at 0x%" PRIx64 " of 0x%x bytes", info.guest_address,
+               info.guest_size);
 }
 
 void TextureCache::UnregisterImage(ImageId image_id) {
@@ -1299,19 +1323,11 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     image.memory_usage_counter = nullptr;
     image_lru_cache.Free(image);
     total_used_memory -= Common::AlignUp(image.SizeBytes(), 1024);
-    ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
-        Bucket* const page_it = page_table.find(page);
-        ASSERT_MSG(page_it, "Unregistering unregistered page=0x%" PRIx64,
-                   page << Traits::PAGE_BITS);
-        Common::SmallVector<BucketEntry, 4, u32>& entries = page_it->entries;
-        BucketEntry* entry = entries.begin();
-        while (entry != entries.end() && entry->id != image_id) {
-            ++entry;
-        }
-        ASSERT_MSG(entry != entries.end(), "Unregistering unregistered image in page=0x%" PRIx64,
-                   page << Traits::PAGE_BITS);
-        entries.erase(entry);
-    });
+    const bool had_place = image.info.guest_size == 0 ||
+                           image_places_remove(&image_places, image.info.guest_address,
+                                               image.info.guest_size, image_id.index) != 0;
+    ASSERT_MSG(had_place, "An image dropped was not at its place: 0x%" PRIx64,
+               image.info.guest_address);
 }
 
 void TextureCache::TrackImage(ImageId image_id) {
@@ -1326,6 +1342,9 @@ void TextureCache::TrackImage(ImageId image_id) {
     }
 
     image.combiner.Run([&] {
+        if (IsUnmapped(image)) [[unlikely]] {
+            return;
+        }
         if (image.IsUntracked()) {
             page_manager.UpdatePageWatchers(image_begin, image.info.guest_size, PageOp::Track);
         } else {

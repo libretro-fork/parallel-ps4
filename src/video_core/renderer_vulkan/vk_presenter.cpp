@@ -886,6 +886,7 @@ Frame* Presenter::PrepareFrame(const BufferAttributeGroup& attribute, VAddr cpu_
         frame_notes_flip(FrameNotesDir());
     }
 
+    texture_cache.DropUnmapped();
     VideoCore::TextureCache::ImageDesc desc{attribute, cpu_address};
     const VideoCore::ImageId image_id = texture_cache.FindImage(desc);
     texture_cache.UpdateImage(image_id);

@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: which images are where in the game's memory is C89 (`texture_cache/image_places.c`), as is the memo of what was asked for before (`texture_cache/image_asked.c`), with tests. None of it was run with a game, or seen in one. These were wrong:
+  - a thread of the game's that writes to memory the GPU has a picture of looks for the picture, while the thread that draws can be putting others in the same list or taking them out: it could read memory that had been let go of. Any thread can look at any time now, without a lock and without waiting, and the test does so with the race detector on;
+  - when the game unmapped memory, its own thread dropped the images there, out of lists the drawing thread was using. The drawing thread drops them, before its next draw. The pages are no longer watched from the moment the game unmaps them, as before;
+  - a texture or target that is part of a larger image was looked at in the first level and layer of that image, when another image was in the same memory and came after it;
+  - several layers that are part of a larger image, such as one cube of many, were looked at from a layer too low: it was counted in as many layers as were asked for. And where the game looks at a later layer of such a part, that was not counted in;
+  - a small level of an image of layers was found in it for the first layer only, where the level by itself takes more of the memory than in the image;
+  - a target looked for a second time, as the first image had gone, kept the level and layer it had in the first.
+- Vulkan: a level or layer of an image, or a view of it in another format, is found again at once at the next draw, as an image that is just as asked for was. Every draw into one, or that reads one, went through all images in its memory. Two uses of the same memory no longer push each other out of the memo. The lists are in room made once; they were allocated as a game used more of its memory.
 - Vulkan: which parts are copied when an image takes over what another has, and what of the buffers was used since the last barrier, are C89 (`texture_cache/image_copies.c`, `renderer_vulkan/buffer_uses.c`), with tests. None of it was run with a game, or seen in one. These were wrong:
   - a resolve wrote to the first level of the image, also when the game had set another; from another layer than the first on it asked for layers that are not there; and it went over layers the game had not set;
   - between a volume and an image of layers, a copy asked for as many as one of them has where the other has less, as it did for the width and height of two images that are not of one size;
