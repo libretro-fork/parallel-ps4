@@ -41,6 +41,7 @@ typedef struct d3d12_buffer {
     uint64_t begin; /* the game's address, a page's start */
     uint64_t end;
     ID3D12Resource* resource;
+    uint64_t resource_number; /* d3d12_device_t::resource_count */
     D3D12_GPU_VIRTUAL_ADDRESS gpu_address;
     D3D12_RESOURCE_STATES state; /* in the list being recorded */
     uint8_t* game_had;           /* the game's memory as last looked at */

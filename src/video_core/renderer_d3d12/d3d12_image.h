@@ -39,6 +39,7 @@ typedef struct d3d12_image_desc {
 
 typedef struct d3d12_image {
     ID3D12Resource* resource;
+    uint64_t resource_number; /* d3d12_device_t::resource_count */
     d3d12_image_desc_t desc;
     D3D12_RESOURCE_DESC resource_desc;
     /* The state all of it is in, as far as the batches recorded so far leave it */

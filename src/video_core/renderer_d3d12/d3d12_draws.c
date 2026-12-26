@@ -151,6 +151,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
         !d3d12_descriptor_ring_create(&draws->descriptors, &draws->device,
                                       D3D12_DRAWS_DESCRIPTORS) ||
         !d3d12_sampler_tables_create(&draws->samplers, &draws->device) ||
+        !d3d12_stage_tables_create(&draws->stage_tables, &draws->device) ||
         !d3d12_descriptor_pool_create(&draws->colour_views, &draws->device,
                                       D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DRAWS_TARGETS + 1u) ||
         !d3d12_descriptor_pool_create(&draws->depth_views, &draws->device,
@@ -502,6 +503,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_descriptor_pool_destroy(&draws->depth_views);
     d3d12_descriptor_pool_destroy(&draws->colour_views);
     d3d12_sampler_tables_destroy(&draws->samplers);
+    d3d12_stage_tables_destroy(&draws->stage_tables);
     d3d12_descriptor_ring_destroy(&draws->descriptors);
     d3d12_stream_buffer_destroy(&draws->stream);
     d3d12_commands_destroy(&draws->commands);
@@ -1537,9 +1539,22 @@ static uint64_t d3d12_draws_put(d3d12_draws_t* draws, uint64_t address, int is_h
  * what the view needs. Returns 0 with *@needs_submit, or for more than there is room for. */
 typedef struct d3d12_draws_place {
     ID3D12Resource* resource;
+    uint64_t resource_number; /* for d3d12_view_name_t */
     uint64_t offset;
     D3D12_GPU_VIRTUAL_ADDRESS gpu_address;
 } d3d12_draws_place_t;
+
+/* The numbers of what is there from the first draw to the last, which none of the counted get
+ * to; and of what is no resource */
+#define D3D12_DRAWS_NUMBER_STREAM (~(uint64_t)0)
+#define D3D12_DRAWS_NUMBER_STILL (~(uint64_t)1)
+#define D3D12_DRAWS_NUMBER_NOTHING (~(uint64_t)2)
+
+/* Which descriptor of which stage's table is written (d3d12_stage_tables_t) */
+typedef struct d3d12_draws_slot {
+    uint32_t table_stage;
+    uint32_t table_at;
+} d3d12_draws_slot_t;
 
 static int d3d12_draws_read(d3d12_draws_t* draws, uint64_t address, int is_host, uint64_t size,
                             uint32_t alignment, uint32_t states, d3d12_draws_place_t* place,
@@ -1558,6 +1573,7 @@ static int d3d12_draws_read(d3d12_draws_t* draws, uint64_t address, int is_host,
             if (buffer) {
                 d3d12_buffers_use(&draws->buffers, buffer, states);
                 place->resource = buffer->resource;
+                place->resource_number = buffer->resource_number;
                 place->offset = at;
                 place->gpu_address = buffer->gpu_address + at;
                 return 1;
@@ -1572,6 +1588,7 @@ static int d3d12_draws_read(d3d12_draws_t* draws, uint64_t address, int is_host,
                             draws->copy, address, size, needs_submit);
         if (range) {
             place->resource = draws->still.resource;
+            place->resource_number = D3D12_DRAWS_NUMBER_STILL;
             place->offset = range->at;
             place->gpu_address = draws->still.gpu_address + range->at;
             return 1;
@@ -1581,16 +1598,55 @@ static int d3d12_draws_read(d3d12_draws_t* draws, uint64_t address, int is_host,
         }
     }
     place->resource = draws->stream.resource;
+    place->resource_number = D3D12_DRAWS_NUMBER_STREAM;
     place->gpu_address =
         d3d12_draws_put(draws, address, is_host, size, alignment < 16u ? 16u : alignment,
                         &place->offset, needs_submit);
     return place->gpu_address != 0;
 }
 
+/* The view of an image in the slot: 1 if it is to be written, at *@descriptor */
+static int d3d12_draws_wants_view(d3d12_draws_t* draws, const d3d12_draws_slot_t* slot,
+                                  const d3d12_image_t* image, uint32_t view_type,
+                                  const d3d12_image_view_desc_t* view,
+                                  D3D12_CPU_DESCRIPTOR_HANDLE* descriptor) {
+    /* (it has no byte that is not one of its own) */
+    typedef char d3d12_draws_view_fits[sizeof(*view) == 16u ? 1 : -1];
+    d3d12_view_name_t name;
+    name.resource_number = image->resource_number;
+    name.view_type = view_type;
+    name.view_words[4] = 0;
+    memcpy(name.view_words, view, sizeof(d3d12_draws_view_fits) * sizeof(*view));
+    return d3d12_stage_tables_wants(&draws->stage_tables, slot->table_stage, slot->table_at, &name,
+                                    descriptor);
+}
+
+/* The same of @bytes of a buffer from @offset on */
+static int d3d12_draws_wants_bytes(d3d12_draws_t* draws, const d3d12_draws_slot_t* slot,
+                                   uint64_t resource_number, uint32_t view_type, uint64_t offset,
+                                   uint32_t bytes, D3D12_CPU_DESCRIPTOR_HANDLE* descriptor) {
+    d3d12_view_name_t name;
+    name.resource_number = resource_number;
+    name.view_type = view_type;
+    name.view_words[0] = (uint32_t)offset;
+    name.view_words[1] = (uint32_t)(offset >> 32);
+    name.view_words[2] = bytes;
+    name.view_words[3] = 0;
+    name.view_words[4] = 0;
+    return d3d12_stage_tables_wants(&draws->stage_tables, slot->table_stage, slot->table_at, &name,
+                                    descriptor);
+}
+
 /* A view that reads as nothing, of the kind the shader names */
 static void d3d12_draws_null_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
-                                  D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
+                                  const d3d12_draws_slot_t* slot) {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+    if (!d3d12_draws_wants_bytes(draws, slot, D3D12_DRAWS_NUMBER_NOTHING, D3D12_VIEW_NAME_NOTHING,
+                                 (uint64_t)resource->type << 32 | resource->kind,
+                                 resource->component, &descriptor)) {
+        return;
+    }
     if (resource->type >= DXIL_RESOURCE_UAV_TYPED) {
         /* What is written there goes nowhere */
         D3D12_UNORDERED_ACCESS_VIEW_DESC written;
@@ -2152,7 +2208,7 @@ static int d3d12_draws_layers(d3d12_draws_t* draws, const d3d12_draw_image_t* im
  * draw writes. */
 static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
                                   const d3d12_draw_image_t* image, d3d12_drawn_target_t* part,
-                                  uint32_t part_layer, D3D12_CPU_DESCRIPTOR_HANDLE descriptor) {
+                                  uint32_t part_layer, const d3d12_draws_slot_t* slot) {
     /* Red is the second component; the rest nought, nought and one */
     static const uint8_t from_green[4] = {1, 4, 4, 5};
     uint32_t layer = part_layer;
@@ -2160,6 +2216,7 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     const uint8_t* order = NULL;
     d3d12_image_t* read;
     d3d12_image_view_desc_t view;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
     int multisampled;
     int is_depth;
     if (!target || target->written_draw == draws->draw_count) {
@@ -2230,7 +2287,9 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
         /* This draw's own depth target is in a state to be tested against as well */
         d3d12_image_transition(read, draws->list, D3D12_DRAWS_SAMPLED);
     }
-    d3d12_image_view_sampled(read, &draws->device, &view, descriptor);
+    if (d3d12_draws_wants_view(draws, slot, read, D3D12_VIEW_NAME_SAMPLED, &view, &descriptor)) {
+        d3d12_image_view_sampled(read, &draws->device, &view, descriptor);
+    }
     if (d3d12_draws_is_smaller(target)) {
         draws->smaller_images |= 1u << resource->lower;
     }
@@ -2242,8 +2301,9 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
  * Returns 0 for none, or with *@needs_submit. */
 static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
                                    const d3d12_draw_image_t* image, uint32_t drawn_mips,
-                                   D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+                                   const d3d12_draws_slot_t* slot, int* needs_submit) {
     d3d12_image_view_desc_t view;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
     d3d12_image_t* made;
     uint32_t layers;
     if (!draws->textures.host) {
@@ -2289,7 +2349,9 @@ static int d3d12_draws_memory_view(d3d12_draws_t* draws, const dxil_resource_bin
     }
     made->read_number = draws->draw_count;
     d3d12_image_transition(made, draws->list, D3D12_DRAWS_SAMPLED);
-    d3d12_image_view_sampled(made, &draws->device, &view, descriptor);
+    if (d3d12_draws_wants_view(draws, slot, made, D3D12_VIEW_NAME_SAMPLED, &view, &descriptor)) {
+        d3d12_image_view_sampled(made, &draws->device, &view, descriptor);
+    }
     return 1;
 }
 
@@ -2362,9 +2424,10 @@ static void d3d12_draws_note_result(d3d12_draws_t* draws, d3d12_drawn_target_t* 
  * drawn into is; one with levels, layers or depth is a texture. Returns 0 for none, or with
  * *@needs_submit. */
 static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
-                                    const d3d12_draw_image_t* image,
-                                    D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+                                    const d3d12_draw_image_t* image, const d3d12_draws_slot_t* slot,
+                                    int* needs_submit) {
     d3d12_image_view_desc_t view;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
     d3d12_image_t* made;
     *needs_submit = 0;
     if (draws->written_image_count == DXIL_EMIT_IMAGES_MAX ||
@@ -2433,7 +2496,9 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
         }
     }
     view.format = d3d12_draws_plain_format(image->format);
-    d3d12_image_view_written(made, &draws->device, &view, descriptor);
+    if (d3d12_draws_wants_view(draws, slot, made, D3D12_VIEW_NAME_WRITTEN, &view, &descriptor)) {
+        d3d12_image_view_written(made, &draws->device, &view, descriptor);
+    }
     draws->written_images[draws->written_image_count].image = made;
     draws->written_images[draws->written_image_count].mip = view.first_mip;
     draws->written_images[draws->written_image_count].first_layer = view.first_layer;
@@ -2492,9 +2557,9 @@ static void d3d12_draws_done(d3d12_draws_t* draws) {
 
 /* A buffer's view for a shader to write. The same results. */
 static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buffer_t* buffer,
-                                      D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+                                      const d3d12_draws_slot_t* slot, int* needs_submit) {
     const uint64_t address = buffer->is_gds ? draws->gds : (uint64_t)(size_t)buffer->data;
-    D3D12_UNORDERED_ACCESS_VIEW_DESC desc;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
     d3d12_buffer_t* made;
     *needs_submit = 0;
     if (address == 0 || buffer->bytes < 4u || (buffer->is_host && !buffer->is_gds)) {
@@ -2505,14 +2570,18 @@ static int d3d12_draws_written_buffer(d3d12_draws_t* draws, const d3d12_draw_buf
     if (!made || ((address - made->begin) & (D3D12_DRAWS_BUFFER_ALIGNMENT - 1u)) != 0) {
         return 0;
     }
-    memset(&desc, 0, sizeof(desc));
-    desc.Format = DXGI_FORMAT_R32_TYPELESS;
-    desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    desc.Buffer.FirstElement = (address - made->begin) / 4u;
-    desc.Buffer.NumElements = buffer->bytes / 4u;
-    desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    ID3D12Device_CreateUnorderedAccessView(draws->device.device, made->resource, NULL, &desc,
-                                           descriptor);
+    if (d3d12_draws_wants_bytes(draws, slot, made->resource_number, D3D12_VIEW_NAME_BUFFER_WRITTEN,
+                                address - made->begin, buffer->bytes, &descriptor)) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.Format = DXGI_FORMAT_R32_TYPELESS;
+        desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        desc.Buffer.FirstElement = (address - made->begin) / 4u;
+        desc.Buffer.NumElements = buffer->bytes / 4u;
+        desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        ID3D12Device_CreateUnorderedAccessView(draws->device.device, made->resource, NULL, &desc,
+                                               descriptor);
+    }
     draws->gds_is_new |= buffer->is_gds != 0;
     d3d12_draws_buffer_written(draws, address, buffer->bytes);
     d3d12_buffers_use(&draws->buffers, made, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2687,13 +2756,26 @@ static void d3d12_draws_raw_view(d3d12_draws_t* draws, const d3d12_draws_place_t
     ID3D12Device_CreateShaderResourceView(draws->device.device, place->resource, &desc, descriptor);
 }
 
+/* The same in a draw's table */
+static void d3d12_draws_raw_slot(d3d12_draws_t* draws, const d3d12_draws_place_t* place,
+                                 uint32_t bytes, const d3d12_draws_slot_t* slot) {
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+    if (d3d12_draws_wants_bytes(draws, slot, place->resource_number, D3D12_VIEW_NAME_BUFFER,
+                                place->offset, bytes, &descriptor)) {
+        d3d12_draws_raw_view(draws, place, bytes, descriptor);
+    }
+}
+
 /* The noted draw's run of positions, for its shader to write, or the two words that say which
  * vertices it holds */
 static int d3d12_draws_positions_view(d3d12_draws_t* draws, const dxil_resource_binding_t* resource,
-                                      D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+                                      const d3d12_draws_slot_t* slot, int* needs_submit) {
     const d3d12_motion_draw_t* const noted = draws->motion_draw;
     if (resource->type == DXIL_RESOURCE_UAV_RAW) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC desc;
+        D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+        /* (it has no number: another place each time) */
+        d3d12_draws_wants_bytes(draws, slot, 0, D3D12_VIEW_NAME_BUFFER_WRITTEN, 0, 0, &descriptor);
         memset(&desc, 0, sizeof(desc));
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
         desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -2715,15 +2797,15 @@ static int d3d12_draws_positions_view(d3d12_draws_t* draws, const dxil_resource_
                               needs_submit)) {
             return 0;
         }
-        d3d12_draws_raw_view(draws, &place, sizeof(words), descriptor);
+        d3d12_draws_raw_slot(draws, &place, sizeof(words), slot);
     }
     return 1;
 }
 
 /* How much smaller the frame is drawn, and which of the stage's images are, for a shader that
  * counts in pixels (dxil_ir_program_t's scale_buffer) */
-static int d3d12_draws_scale(d3d12_draws_t* draws, int is_compute,
-                             D3D12_CPU_DESCRIPTOR_HANDLE descriptor, int* needs_submit) {
+static int d3d12_draws_scale(d3d12_draws_t* draws, int is_compute, const d3d12_draws_slot_t* slot,
+                             int* needs_submit) {
     struct {
         float image_scale;
         float image_unscale;
@@ -2743,7 +2825,70 @@ static int d3d12_draws_scale(d3d12_draws_t* draws, int is_compute,
                           needs_submit)) {
         return 0;
     }
-    d3d12_draws_raw_view(draws, &place, sizeof(words), descriptor);
+    d3d12_draws_raw_slot(draws, &place, sizeof(words), slot);
+    return 1;
+}
+
+/* The stage's samplers as the game has them, and their table: the last draw's where they are the
+ * same. Returns 0 with *@needs_submit. */
+static int d3d12_draws_samplers(d3d12_draws_t* draws, const d3d12_draw_stage_t* stage,
+                                const d3d12_pipeline_layout_t* layout, unsigned number,
+                                uint32_t table_stage, D3D12_GPU_DESCRIPTOR_HANDLE* gpu,
+                                int* needs_submit) {
+    enum { IS_PASSED_OVER, IS_PLAIN, IS_THE_GAMES, COMPARES = 4 };
+    const d3d12_shader_t* const shader = stage->shader;
+    const uint32_t count = layout->stages[number].sampler_descriptors < D3D12_SAMPLER_TABLE_SAMPLERS
+                               ? layout->stages[number].sampler_descriptors
+                               : D3D12_SAMPLER_TABLE_SAMPLERS;
+    d3d12_stage_sampler_t wanted[D3D12_SAMPLER_TABLE_SAMPLERS];
+    D3D12_SAMPLER_DESC samplers[D3D12_SAMPLER_TABLE_SAMPLERS];
+    uint32_t i;
+    memset(wanted, 0, count * sizeof(wanted[0]));
+    for (i = 0; i < shader->resource_count; i++) {
+        const dxil_resource_binding_t* const resource = &shader->resources[i];
+        const uint32_t at = layout->stages[number].offsets[i];
+        if (resource->type != DXIL_RESOURCE_SAMPLER || at >= count) {
+            continue;
+        }
+        wanted[at].sampler_kind = IS_PLAIN;
+        if (resource->lower < stage->sampler_count) {
+            const d3d12_draw_sampler_t* const from = &stage->samplers[resource->lower];
+            wanted[at].sampler_kind = IS_THE_GAMES;
+            memcpy(wanted[at].words, from->words, sizeof(from->words));
+            memcpy(wanted[at].border, from->border, sizeof(from->border));
+            wanted[at].more_bias = from->more_bias;
+        }
+        wanted[at].sampler_kind |= resource->component == 1u ? COMPARES : 0;
+    }
+    if (d3d12_stage_tables_samplers(&draws->stage_tables, table_stage, wanted, count,
+                                    &draws->samplers, gpu)) {
+        return 1;
+    }
+    memset(samplers, 0, count * sizeof(samplers[0]));
+    for (i = 0; i < count; i++) {
+        const int compares = (wanted[i].sampler_kind & COMPARES) != 0;
+        if ((wanted[i].sampler_kind & ~(uint32_t)COMPARES) != IS_THE_GAMES) {
+            /* One of a number the shader passes over: a sampler all the same */
+            d3d12_draws_plain_sampler(&samplers[i], compares);
+            continue;
+        }
+        liverpool_d3d12_sampler(wanted[i].words[0], wanted[i].words[1], wanted[i].border, compares,
+                                &samplers[i]);
+        samplers[i].MipLODBias += wanted[i].more_bias;
+        if (samplers[i].MipLODBias < D3D12_DRAWS_LEAST_BIAS) {
+            samplers[i].MipLODBias = D3D12_DRAWS_LEAST_BIAS;
+        }
+    }
+    if (!d3d12_sampler_tables_get(&draws->samplers, &draws->device, samplers, count, gpu)) {
+        /* Every table is in use: once the GPU is done with them they are forgotten */
+        const uint64_t mark = d3d12_draws_submit(draws);
+        d3d12_device_wait(&draws->device, mark);
+        d3d12_sampler_tables_reset(&draws->samplers);
+        *needs_submit = 1;
+        return 0;
+    }
+    d3d12_stage_tables_keep_samplers(&draws->stage_tables, table_stage, wanted, count,
+                                     &draws->samplers, *gpu);
     return 1;
 }
 
@@ -2755,33 +2900,28 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
     const d3d12_shader_t* const shader = stage->shader;
     const uint8_t resource_table = pipeline->layout.stages[number].resource_table;
     const uint8_t sampler_table = pipeline->layout.stages[number].sampler_table;
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+    const uint32_t table_stage = is_compute ? D3D12_STAGE_TABLES_COMPUTE : number;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu;
     uint32_t i;
     draws->smaller_images = 0;
     if (resource_table != D3D12_PIPELINE_NO_TABLE) {
-        D3D12_CPU_DESCRIPTOR_HANDLE scale;
-        scale.ptr = 0;
-        if (!d3d12_descriptor_ring_take(&draws->descriptors, &draws->device,
-                                        pipeline->layout.stages[number].resource_descriptors, &cpu,
-                                        &gpu, needs_submit)) {
-            return 0;
-        }
+        d3d12_draws_slot_t scale;
+        int has_scale = 0;
         for (i = 0; i < shader->resource_count; i++) {
             const dxil_resource_binding_t* const resource = &shader->resources[i];
             const d3d12_draw_buffer_t* buffer;
-            D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+            d3d12_draws_slot_t slot;
             d3d12_draws_place_t place;
             if (resource->type == DXIL_RESOURCE_SAMPLER) {
                 continue;
             }
-            descriptor.ptr = cpu.ptr + (size_t)pipeline->layout.stages[number].offsets[i] *
-                                           draws->descriptors.stride;
+            slot.table_stage = table_stage;
+            slot.table_at = pipeline->layout.stages[number].offsets[i];
             buffer = d3d12_draws_stage_buffer(draws, stage, resource);
             if (buffer && buffer->is_positions) {
                 if (!draws->motion_draw) {
-                    d3d12_draws_null_view(draws, resource, descriptor);
-                } else if (!d3d12_draws_positions_view(draws, resource, descriptor, needs_submit)) {
+                    d3d12_draws_null_view(draws, resource, &slot);
+                } else if (!d3d12_draws_positions_view(draws, resource, &slot, needs_submit)) {
                     return 0;
                 }
                 continue;
@@ -2790,17 +2930,16 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                 const int is_image = resource->type == DXIL_RESOURCE_UAV_TYPED &&
                                      resource->space == 1 && resource->lower < stage->image_count &&
                                      stage->images[resource->lower].address != 0;
-                if ((buffer &&
-                     d3d12_draws_written_buffer(draws, buffer, descriptor, needs_submit)) ||
+                if ((buffer && d3d12_draws_written_buffer(draws, buffer, &slot, needs_submit)) ||
                     (is_image &&
                      d3d12_draws_written_view(draws, resource, &stage->images[resource->lower],
-                                              descriptor, needs_submit))) {
+                                              &slot, needs_submit))) {
                     continue;
                 }
                 if (*needs_submit) {
                     return 0;
                 }
-                d3d12_draws_null_view(draws, resource, descriptor);
+                d3d12_draws_null_view(draws, resource, &slot);
                 continue;
             }
             if (resource->type == DXIL_RESOURCE_SRV_TYPED && resource->space == 1 &&
@@ -2816,9 +2955,8 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                     return 0;
                 }
                 if ((way != D3D12_DRAWS_LAYERS_TEXTURE &&
-                     d3d12_draws_drawn_view(draws, resource, image, part, part_layer,
-                                            descriptor)) ||
-                    d3d12_draws_memory_view(draws, resource, image, drawn_mips, descriptor,
+                     d3d12_draws_drawn_view(draws, resource, image, part, part_layer, &slot)) ||
+                    d3d12_draws_memory_view(draws, resource, image, drawn_mips, &slot,
                                             needs_submit)) {
                     continue;
                 }
@@ -2827,12 +2965,13 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                 }
             }
             if (buffer && buffer->is_scale) {
-                scale = descriptor; /* once it is known which images are smaller */
+                scale = slot; /* once it is known which images are smaller */
+                has_scale = 1;
                 continue;
             }
             if (!buffer || !(buffer->data || (buffer->is_gds && draws->gds)) ||
                 buffer->bytes < 4u) {
-                d3d12_draws_null_view(draws, resource, descriptor);
+                d3d12_draws_null_view(draws, resource, &slot);
                 continue;
             }
             /* As large as it says: what is read past its end reads as nought */
@@ -2842,60 +2981,33 @@ static int d3d12_draws_tables(d3d12_draws_t* draws, const d3d12_pipeline_t* pipe
                     D3D12_DRAWS_BUFFER_ALIGNMENT, D3D12_DRAWS_SAMPLED, &place, needs_submit)) {
                 return 0;
             }
-            d3d12_draws_raw_view(draws, &place, buffer->bytes, descriptor);
+            d3d12_draws_raw_slot(draws, &place, buffer->bytes, &slot);
         }
-        if (scale.ptr != 0 && !d3d12_draws_scale(draws, is_compute, scale, needs_submit)) {
+        if (has_scale && !d3d12_draws_scale(draws, is_compute, &scale, needs_submit)) {
+            return 0;
+        }
+        if (!d3d12_stage_tables_get(&draws->stage_tables, table_stage,
+                                    pipeline->layout.stages[number].resource_descriptors,
+                                    &draws->descriptors, &draws->device, &gpu, needs_submit)) {
             return 0;
         }
         if (is_compute) {
             ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(draws->list, resource_table,
                                                                     gpu);
         } else {
-            ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(draws->list, resource_table,
-                                                                     gpu);
+            d3d12_stage_tables_bind(&draws->stage_tables, draws->list, resource_table, gpu);
         }
     }
     if (sampler_table != D3D12_PIPELINE_NO_TABLE) {
-        D3D12_SAMPLER_DESC samplers[D3D12_SAMPLER_TABLE_SAMPLERS];
-        const uint32_t count = pipeline->layout.stages[number].sampler_descriptors;
-        memset(samplers, 0, sizeof(samplers));
-        for (i = 0; i < count && i < D3D12_SAMPLER_TABLE_SAMPLERS; i++) {
-            /* One of a number the shader passes over: a sampler all the same */
-            d3d12_draws_plain_sampler(&samplers[i], 0);
-        }
-        for (i = 0; i < shader->resource_count; i++) {
-            const dxil_resource_binding_t* const resource = &shader->resources[i];
-            const uint32_t at = pipeline->layout.stages[number].offsets[i];
-            if (resource->type == DXIL_RESOURCE_SAMPLER && at < D3D12_SAMPLER_TABLE_SAMPLERS) {
-                D3D12_SAMPLER_DESC* const sampler = &samplers[at];
-                const int compares = resource->component == 1u;
-                if (resource->lower < stage->sampler_count) {
-                    const d3d12_draw_sampler_t* const from = &stage->samplers[resource->lower];
-                    liverpool_d3d12_sampler(from->words[0], from->words[1], from->border, compares,
-                                            sampler);
-                    sampler->MipLODBias += from->more_bias;
-                    if (sampler->MipLODBias < D3D12_DRAWS_LEAST_BIAS) {
-                        sampler->MipLODBias = D3D12_DRAWS_LEAST_BIAS;
-                    }
-                    continue;
-                }
-                d3d12_draws_plain_sampler(sampler, compares);
-            }
-        }
-        if (!d3d12_sampler_tables_get(&draws->samplers, &draws->device, samplers, count, &gpu)) {
-            /* Every table is in use: once the GPU is done with them they are forgotten */
-            const uint64_t mark = d3d12_draws_submit(draws);
-            d3d12_device_wait(&draws->device, mark);
-            d3d12_sampler_tables_reset(&draws->samplers);
-            *needs_submit = 1;
+        if (!d3d12_draws_samplers(draws, stage, &pipeline->layout, number, table_stage, &gpu,
+                                  needs_submit)) {
             return 0;
         }
         if (is_compute) {
             ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(draws->list, sampler_table,
                                                                     gpu);
         } else {
-            ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(draws->list, sampler_table,
-                                                                     gpu);
+            d3d12_stage_tables_bind(&draws->stage_tables, draws->list, sampler_table, gpu);
         }
     }
     return 1;
@@ -3772,6 +3884,7 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
         if (!draws->pipeline || draws->pipeline->root_signature != pipeline->root_signature) {
             ID3D12GraphicsCommandList_SetGraphicsRootSignature(draws->list,
                                                                pipeline->root_signature);
+            d3d12_stage_tables_unbound(&draws->stage_tables);
         }
         ID3D12GraphicsCommandList_SetPipelineState(draws->list, pipeline->state);
         draws->pipeline = pipeline;

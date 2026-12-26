@@ -418,14 +418,22 @@ static const liverpool_d3d12_surface_entry_t liverpool_d3d12_surfaces[] = {
 
 #undef SURFACE
 
+/* Where each data format's begin in it */
+static const uint8_t liverpool_d3d12_surface_first[LIVERPOOL_FORMAT_COUNT + 1] = {
+    0,  0,  4,  9,  13, 16, 21, 22, 22, 22, 24, 29, 32, 38, 41, 44, 44, 45, 46, 47, 48, 48,
+    48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 49, 51, 53, 55, 57, 59, 61, 63, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63};
+
 int liverpool_d3d12_surface_format(uint32_t data_format, uint32_t number_format,
                                    liverpool_d3d12_format_t* out) {
-    size_t i;
+    const uint32_t data = data_format % LIVERPOOL_FORMAT_COUNT; /* (6 bits of a descriptor) */
+    uint32_t i;
     out->format = DXGI_FORMAT_UNKNOWN;
     out->is_turned = 0;
-    for (i = 0; i < sizeof(liverpool_d3d12_surfaces) / sizeof(liverpool_d3d12_surfaces[0]); i++) {
+    for (i = liverpool_d3d12_surface_first[data]; i < liverpool_d3d12_surface_first[data + 1u];
+         i++) {
         const liverpool_d3d12_surface_entry_t* const entry = &liverpool_d3d12_surfaces[i];
-        if (entry->data_format == data_format && entry->number_format == number_format) {
+        if (entry->number_format == number_format) {
             out->format = (DXGI_FORMAT)entry->format;
             out->is_turned = data_format == LIVERPOOL_FORMAT_5_5_5_1;
             return 1;

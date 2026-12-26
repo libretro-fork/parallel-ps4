@@ -12,6 +12,7 @@
 
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_descriptors.h"
+#include "video_core/renderer_d3d12/d3d12_stage_tables.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
@@ -262,6 +263,112 @@ static void test_samplers(d3d12_device_t* device) {
     d3d12_sampler_tables_destroy(&tables);
 }
 
+/* Descriptor @at of stage @stage is asked for, of the buffer from @offset on: whether it was
+ * written */
+static int stage_view(d3d12_stage_tables_t* tables, d3d12_device_t* device, uint32_t stage,
+                      uint32_t at, ID3D12Resource* buffer, uint64_t number, uint32_t offset) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC desc;
+    D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
+    d3d12_view_name_t name;
+    memset(&name, 0, sizeof(name));
+    name.resource_number = number;
+    name.view_type = D3D12_VIEW_NAME_BUFFER;
+    name.view_words[0] = offset;
+    if (!d3d12_stage_tables_wants(tables, stage, at, &name, &descriptor)) {
+        return 0;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    desc.Buffer.FirstElement = offset / 4u;
+    desc.Buffer.NumElements = 4;
+    desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    ID3D12Device_CreateShaderResourceView(device->device, buffer, &desc, descriptor);
+    return 1;
+}
+
+static void test_stage_tables(d3d12_device_t* device, d3d12_commands_t* commands) {
+    static d3d12_stage_tables_t tables;
+    static d3d12_sampler_tables_t samplers;
+    d3d12_stage_sampler_t wanted[2];
+    d3d12_descriptor_ring_t ring;
+    D3D12_GPU_DESCRIPTOR_HANDLE first;
+    D3D12_GPU_DESCRIPTOR_HANDLE table;
+    ID3D12Resource* const buffer =
+        buffer_create(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, 4096);
+    int needs_submit = 0;
+    uint32_t i;
+#define VIEW(stage, at, number, offset)                                                            \
+    stage_view(&tables, device, (stage), (at), buffer, (number), (offset))
+#define TABLE(stage, count)                                                                        \
+    d3d12_stage_tables_get(&tables, (stage), (count), &ring, device, &table, &needs_submit)
+    if (!buffer || !d3d12_descriptor_ring_create(&ring, device, 64) ||
+        !d3d12_stage_tables_create(&tables, device)) {
+        check(0, "the stages' tables");
+        return;
+    }
+    d3d12_commands_begin(commands, device);
+    for (i = 0; i < 4; i++) {
+        check(VIEW(4, i, 7, i * 256u), "a descriptor asked for the first time is written");
+    }
+    check(TABLE(4, 4) && tables.tables_copied == 1, "and all are copied");
+    first = table;
+    for (i = 0; i < 4; i++) {
+        check(!VIEW(4, i, 7, i * 256u), "the same again is there");
+    }
+    check(TABLE(4, 4) && table.ptr == first.ptr && TABLE(4, 3) && table.ptr == first.ptr &&
+              tables.tables_copied == 1,
+          "and so is the table, and one of its first three");
+    check(VIEW(3, 0, 7, 0) && TABLE(3, 1) && table.ptr != first.ptr, "another stage has its own");
+    check(TABLE(4, 4) && table.ptr == first.ptr, "beside the first's");
+    check(VIEW(4, 2, 7, 1024) && !VIEW(4, 3, 7, 768) && TABLE(4, 4) && table.ptr != first.ptr,
+          "one that is another: another table");
+    check(VIEW(4, 2, 8, 1024), "a resource of another number is another at the same place");
+    check(VIEW(4, 1, 0, 256) && VIEW(4, 1, 0, 256), "one of no number is written each time");
+    check(VIEW(4, 4, 7, 0) && TABLE(4, 5), "a table that has grown");
+    first = table;
+    check(TABLE(4, 5) && table.ptr == first.ptr, "is there");
+    /* The next batch: the ring's place is the GPU's, then another's */
+    d3d12_descriptor_ring_commit(&ring, d3d12_commands_submit(commands, device));
+    d3d12_commands_begin(commands, device);
+    i = tables.views_written;
+    check(!VIEW(4, 0, 7, 0) && TABLE(4, 5) && table.ptr != first.ptr && tables.views_written == i,
+          "in the next batch it is copied again, and not written");
+    d3d12_descriptor_ring_commit(&ring, d3d12_commands_submit(commands, device));
+    check(!TABLE(4, 65) && !needs_submit, "no more than the ring holds");
+    d3d12_device_wait(device, device->fence_submitted);
+
+    if (d3d12_sampler_tables_create(&samplers, device)) {
+        D3D12_GPU_DESCRIPTOR_HANDLE kept;
+        memset(wanted, 0, sizeof(wanted));
+        wanted[1].words[0] = 5;
+        kept.ptr = 0x1230;
+        check(!d3d12_stage_tables_samplers(&tables, 4, wanted, 2, &samplers, &table),
+              "no samplers yet");
+        d3d12_stage_tables_keep_samplers(&tables, 4, wanted, 2, &samplers, kept);
+        check(d3d12_stage_tables_samplers(&tables, 4, wanted, 2, &samplers, &table) &&
+                  table.ptr == kept.ptr &&
+                  !d3d12_stage_tables_samplers(&tables, 4, wanted, 1, &samplers, &table) &&
+                  !d3d12_stage_tables_samplers(&tables, 3, wanted, 2, &samplers, &table) &&
+                  !d3d12_stage_tables_samplers(&tables, 4, wanted, 0, &samplers, &table),
+              "the same samplers, as many of the same stage");
+        wanted[1].more_bias = -1.0f;
+        check(!d3d12_stage_tables_samplers(&tables, 4, wanted, 2, &samplers, &table),
+              "one with another bias is another");
+        wanted[1].more_bias = 0.0f;
+        d3d12_sampler_tables_reset(&samplers);
+        check(!d3d12_stage_tables_samplers(&tables, 4, wanted, 2, &samplers, &table),
+              "none after the heap is forgotten");
+        d3d12_sampler_tables_destroy(&samplers);
+    }
+    d3d12_stage_tables_destroy(&tables);
+    d3d12_descriptor_ring_destroy(&ring);
+    ID3D12Resource_Release(buffer);
+#undef VIEW
+#undef TABLE
+}
+
 static void test_pool(d3d12_device_t* device) {
     d3d12_descriptor_pool_t pool;
     uint32_t numbers[4];
@@ -310,6 +417,7 @@ int main(void) {
     test_stream(&device, &commands);
     test_descriptors(&device, &commands);
     test_samplers(&device);
+    test_stage_tables(&device, &commands);
     test_pool(&device);
     d3d12_commands_destroy(&commands);
     d3d12_device_destroy(&device);

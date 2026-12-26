@@ -28,6 +28,7 @@ typedef struct d3d12_descriptor_ring {
     D3D12_CPU_DESCRIPTOR_HANDLE cpu_start;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_start;
     uint32_t stride;
+    uint32_t batch_number; /* another after each d3d12_descriptor_ring_commit */
     d3d12_ring_t ring;
 } d3d12_descriptor_ring_t;
 
@@ -64,6 +65,7 @@ typedef struct d3d12_sampler_tables {
     D3D12_CPU_DESCRIPTOR_HANDLE cpu_start;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_start;
     uint32_t stride;
+    uint32_t generation; /* another after each d3d12_sampler_tables_reset */
     uint32_t descriptors_used;
     uint32_t table_count;
     /* A table's number plus one by its hash; 0: free */

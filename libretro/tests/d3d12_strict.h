@@ -41,6 +41,8 @@ HRESULT strict_graphics(STRICT_AT, ID3D12Device* device,
                         const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID id, void** out);
 HRESULT strict_compute(STRICT_AT, ID3D12Device* device,
                        const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID id, void** out);
+void strict_copy_views(STRICT_AT, ID3D12Device* device, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE to,
+                       D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type);
 void strict_srv(STRICT_AT, ID3D12Device* device, ID3D12Resource* resource,
                 const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE to);
 void strict_uav(STRICT_AT, ID3D12Device* device, ID3D12Resource* resource, ID3D12Resource* counter,
@@ -117,6 +119,7 @@ HRESULT strict_serialize(const D3D12_ROOT_SIGNATURE_DESC* desc, D3D_ROOT_SIGNATU
 #undef ID3D12Device_CreateRootSignature
 #undef ID3D12Device_CreateGraphicsPipelineState
 #undef ID3D12Device_CreateComputePipelineState
+#undef ID3D12Device_CopyDescriptorsSimple
 #undef ID3D12Device_CreateShaderResourceView
 #undef ID3D12Device_CreateUnorderedAccessView
 #undef ID3D12Device_CreateRenderTargetView
@@ -166,6 +169,8 @@ HRESULT strict_serialize(const D3D12_ROOT_SIGNATURE_DESC* desc, D3D_ROOT_SIGNATU
     strict_graphics(__FILE__, __LINE__, o, a, b, c)
 #define ID3D12Device_CreateComputePipelineState(o, a, b, c)                                        \
     strict_compute(__FILE__, __LINE__, o, a, b, c)
+#define ID3D12Device_CopyDescriptorsSimple(o, a, b, c, d)                                          \
+    strict_copy_views(__FILE__, __LINE__, o, a, b, c, d)
 #define ID3D12Device_CreateShaderResourceView(o, a, b, c) strict_srv(__FILE__, __LINE__, o, a, b, c)
 #define ID3D12Device_CreateUnorderedAccessView(o, a, b, c, d)                                      \
     strict_uav(__FILE__, __LINE__, o, a, b, c, d)

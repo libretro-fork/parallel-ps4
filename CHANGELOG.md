@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a draw no longer describes again what it reads that the draw before it read too:
+  - each stage's descriptors are kept. One is written where the texture, buffer or part of it is another, and all go to the GPU's heap by one copy, or by none where nothing changed. A table of eight textures and a buffer that is another each time takes half the time (1.1 to 0.5 microseconds on a software GPU). With one texture a draw takes a tenth less;
+  - the samplers are made and looked for when the game asks for others than the stage's last;
+  - a table that is set is not set again;
+  - a texture's format is found where its kind begins in the table, as with Vulkan, and not from the table's start.
 - Both renderers: 16-bit textures and targets of 5-5-5-1 and 4-4-4-4 are taken with the bits where the game has them. Not seen in a game yet:
   - 5-5-5-1 has its alpha in the lowest bit. It was read as 1-5-5-5, which put every colour one bit off and made alpha the top bit of red. Vulkan has that format. Direct3D 12 does not, so each texel is turned by a bit while it is put in rows, by the CPU or by the GPU, with no pass or copy of its own;
   - 4-4-4-4 is the same format in both renderers now (`A4R4G4B4` in Vulkan, `B4G4R4A4` in DXGI), with alpha where blending looks for it. On Direct3D 12 what was drawn into such a target was read back with its colours in other places. A second reordering it had for this one format is gone;

@@ -73,6 +73,7 @@ int d3d12_descriptor_ring_take(d3d12_descriptor_ring_t* descriptors, d3d12_devic
 
 void d3d12_descriptor_ring_commit(d3d12_descriptor_ring_t* descriptors, uint64_t mark) {
     d3d12_ring_commit(&descriptors->ring, mark);
+    descriptors->batch_number++;
 }
 
 int d3d12_sampler_tables_create(d3d12_sampler_tables_t* tables, d3d12_device_t* device) {
@@ -102,6 +103,7 @@ void d3d12_sampler_tables_destroy(d3d12_sampler_tables_t* tables) {
 
 void d3d12_sampler_tables_reset(d3d12_sampler_tables_t* tables) {
     memset(tables->slots, 0, sizeof(tables->slots));
+    tables->generation++;
     tables->table_count = 0;
     tables->descriptors_used = 0;
 }

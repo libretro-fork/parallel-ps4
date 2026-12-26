@@ -62,6 +62,9 @@ typedef struct d3d12_device {
     HMODULE dxgi_module;
     int modules_borrowed; /* another view's (d3d12_device_share) */
 #endif
+    /* How many images and buffers were made with it: each keeps its number, which no other has
+     * after it is gone, as its address can be had */
+    uint64_t resource_count;
     int is_lost; /* found so by d3d12_device_completed: nothing is made or drawn any more */
 } d3d12_device_t;
 

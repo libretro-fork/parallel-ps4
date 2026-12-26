@@ -55,6 +55,7 @@ int d3d12_image_create(d3d12_image_t* image, d3d12_device_t* device,
         return 0;
     }
     image->state = D3D12_RESOURCE_STATE_COMMON;
+    image->resource_number = ++device->resource_count;
     return 1;
 }
 

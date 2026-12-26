@@ -682,6 +682,43 @@ static strict_view_t* strict_view_to(STRICT_AT, D3D12_CPU_DESCRIPTOR_HANDLE to,
     return view;
 }
 
+/* Views copied from a heap of the CPU's own: they are what those are now */
+void strict_copy_views(STRICT_AT, ID3D12Device* device, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE to,
+                       D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    const strict_heap_note_t* heap = NULL;
+    uint32_t i;
+    strict_enter();
+    for (i = 0; i < strict_heap_count; i++) {
+        const strict_heap_note_t* const tried = &strict_heaps_noted[i];
+        if (tried->desc.Type == type && (size_t)from.ptr >= tried->cpu &&
+            (size_t)from.ptr + (count - 1u) * tried->stride <
+                tried->cpu + tried->stride * tried->desc.NumDescriptors) {
+            heap = tried;
+        }
+    }
+    if (!heap || count == 0) {
+        strict_fault(file, line, "views copied from outside every heap of their kind");
+    } else if (heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
+        strict_fault(file, line, "views copied from a heap shaders read, which is slow to read");
+    }
+    for (i = 0; heap && i < count; i++) {
+        const strict_view_t was = *strict_view_slot((size_t)from.ptr + i * heap->stride);
+        D3D12_CPU_DESCRIPTOR_HANDLE at;
+        strict_view_t* view;
+        at.ptr = to.ptr + i * heap->stride;
+        if (was.kind == STRICT_NO_VIEW || (was.resource && was.resource->is_gone)) {
+            strict_fault(file, line, "view %u copied is of nothing, or of what was let go of",
+                         (unsigned)i);
+        }
+        view = strict_view_to(file, line, at, was.kind, type);
+        *view = was;
+        view->at = (size_t)at.ptr;
+        view->last_execute = 0;
+    }
+    ID3D12Device_CopyDescriptorsSimple(device, count, to, from, type);
+    strict_leave();
+}
+
 /* The part of a texture a view is of, against what there is */
 static void strict_view_part(STRICT_AT, strict_view_t* view, uint32_t mip, uint32_t mips,
                              uint32_t layer, uint32_t layers, DXGI_FORMAT format) {

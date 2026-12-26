@@ -1531,6 +1531,7 @@ static void draw_textures(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
     /* One layer of these is 12 MiB: more of them than the upload buffer has room for */
     enum { LARGE_WIDTH = 2048, LARGE_HEIGHT = 1536, LARGE_LAYERS = 12 };
     const uint64_t to = COLOUR_ADDRESS + 0x2000000u;
+    uint32_t written;
     static uint32_t numbers[64];
     static uint32_t places[64];
     const uint32_t white = 0xffffffffu;
@@ -1568,7 +1569,17 @@ static void draw_textures(d3d12_shader_t* const* vertex, const d3d12_shader_t* s
     expect_pairs(to, readback, texel_pairs, "a texture in rows");
     check(texture_watched[0] && texture_watched[1] && !texture_watched[2], "its pages watched");
     uploads = draws.textures.uploads;
+    written = draws.stage_tables.views_written;
     DRAW_TEXTURE("it again");
+    check(draws.stage_tables.views_written - written <= 1u,
+          "of what it reads only what is another is described again");
+    sampler.more_bias = -1.5f;
+    DRAW_TEXTURE("with a sharper sampler");
+    check(draws.samplers.table_count != 0 &&
+              draws.samplers.tables[draws.samplers.table_count - 1u].samplers[0].MipLODBias ==
+                  -1.5f,
+          "a sampler that has another bias alone is another");
+    sampler.more_bias = 0.0f;
     check(draws.textures.uploads == uploads, "read once");
     /* The game writes beside it in its page: it is looked at, and not read again */
     texture_write(texture_memory + 64, &white, 4);

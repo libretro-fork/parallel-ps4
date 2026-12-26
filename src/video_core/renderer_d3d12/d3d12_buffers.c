@@ -54,6 +54,7 @@ int d3d12_buffers_create(d3d12_buffers_t* buffers, d3d12_device_t* device) {
         return 0;
     }
     buffers->scratch.is_own = 1;
+    buffers->scratch.resource_number = ++device->resource_count;
     buffers->scratch.gpu_address = ID3D12Resource_GetGPUVirtualAddress(buffers->scratch.resource);
     d3d12_ring_init(&buffers->scratch_ring, D3D12_BUFFERS_SCRATCH_BYTES);
     buffers->number = 1;
@@ -148,6 +149,7 @@ int d3d12_buffers_own(d3d12_buffers_t* buffers, d3d12_device_t* device, uint64_t
     if (!buffer->resource) {
         return 0;
     }
+    buffer->resource_number = ++device->resource_count;
     buffer->gpu_address = ID3D12Resource_GetGPUVirtualAddress(buffer->resource);
     buffer->begin = address;
     buffer->end = address + size;
@@ -532,6 +534,7 @@ static uint32_t d3d12_buffers_make(d3d12_buffers_t* buffers, d3d12_device_t* dev
         free(made.game_had);
         return ~0u;
     }
+    made.resource_number = ++device->resource_count;
     made.gpu_address = ID3D12Resource_GetGPUVirtualAddress(made.resource);
     memset(made.pages, D3D12_BUFFER_PAGE_UNREAD, pages);
     for (i = 0; i < buffers->count;) {

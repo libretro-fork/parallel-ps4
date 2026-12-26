@@ -41,6 +41,7 @@
 #include "video_core/renderer_d3d12/d3d12_remake.h"
 #include "video_core/renderer_d3d12/d3d12_results.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
+#include "video_core/renderer_d3d12/d3d12_stage_tables.h"
 #include "video_core/renderer_d3d12/d3d12_still.h"
 #include "video_core/renderer_d3d12/d3d12_stream_buffer.h"
 #include "video_core/renderer_d3d12/d3d12_textures.h"
@@ -287,6 +288,7 @@ typedef struct d3d12_draws {
     d3d12_stream_buffer_t stream;
     d3d12_descriptor_ring_t descriptors;
     d3d12_sampler_tables_t samplers;
+    d3d12_stage_tables_t stage_tables;
     d3d12_descriptor_pool_t colour_views;
     d3d12_descriptor_pool_t depth_views;
     /* For textures untiled before the batch: what the game has, copied, and the rows made of it
