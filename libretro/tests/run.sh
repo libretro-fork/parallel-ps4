@@ -578,14 +578,14 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_presenter.c d3d12_output_images.c \
                 d3d12_image.c d3d12_stream_buffer.c d3d12_descriptors.c d3d12_ring.c \
                 d3d12_commands.c d3d12_device.c d3d12_pipeline.c d3d12_pipeline_cache.c \
-                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
+                d3d12_pipeline_maker.c d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c \
                 liverpool_to_d3d12.c d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
             src/video_core/amdgpu/viewports.c src/video_core/amdgpu/draw_match.c \
-            src/video_core/amdgpu/depth_pick.c src/video_core/buffer_cache/hot_windows.c \
+            src/video_core/amdgpu/depth_pick.c src/video_core/amdgpu/occlusion_book.c src/video_core/buffer_cache/hot_windows.c \
             src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
@@ -647,6 +647,18 @@ for san in address,undefined thread; do
                 dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c dxil_bitstream.c) \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c -o "$OUT/$name"
         "$OUT/$name" "$OUT/d3d12_passes"
+        # Occlusion queries between the drawing thread and the one that waits for the GPU
+        name=d3d12_counting_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -Isrc -isystem $L/include libretro/tests/d3d12_counting_test.c \
+            $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_counting.c d3d12_commands.c \
+                d3d12_device.c d3d12_guids.c) \
+            src/video_core/amdgpu/occlusion_book.c src/common/mpsc_ring.c src/common/stop_thread.c \
+            $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c $L/features/features_cpu.c \
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
+        ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # The shaders of its own compute passes, which the test includes
         name=d3d12_kernels_test-$(echo $san | tr , -)
         build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
@@ -679,14 +691,14 @@ for san in address,undefined thread; do
             $(printf 'src/video_core/renderer_d3d12/%s ' d3d12_image.c d3d12_stream_buffer.c \
                 d3d12_descriptors.c d3d12_ring.c d3d12_commands.c d3d12_device.c \
                 d3d12_pipeline.c d3d12_pipeline_cache.c d3d12_pipeline_maker.c \
-                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
+                d3d12_draw_state.c d3d12_draws.c d3d12_buffers.c d3d12_textures.c d3d12_untile.c d3d12_kernel.c d3d12_remake.c d3d12_layers.c d3d12_planes.c d3d12_counting.c d3d12_landing.c d3d12_motion.c d3d12_kept.c d3d12_passes.c d3d12_still.c d3d12_shader.c liverpool_to_d3d12.c \
                 d3d12_guids.c) \
             $(printf 'src/shader_recompiler/backend/dxil/%s ' dxil_emit.c dxil_hull.c dxil_ir_file.c \
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
             src/video_core/amdgpu/viewports.c src/video_core/amdgpu/draw_match.c \
-            src/video_core/amdgpu/depth_pick.c src/video_core/buffer_cache/hot_windows.c \
+            src/video_core/amdgpu/depth_pick.c src/video_core/amdgpu/occlusion_book.c src/video_core/buffer_cache/hot_windows.c \
             src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \

@@ -25,6 +25,7 @@
 #include "video_core/amdgpu/viewports.h"
 #include "video_core/renderer_d3d12/d3d12_buffers.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
+#include "video_core/renderer_d3d12/d3d12_counting.h"
 #include "video_core/renderer_d3d12/d3d12_descriptors.h"
 #include "video_core/renderer_d3d12/d3d12_draw_state.h"
 #include "video_core/renderer_d3d12/d3d12_image.h"
@@ -287,6 +288,7 @@ typedef struct d3d12_draws {
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
     d3d12_layers_table_t layers;
     d3d12_planes_t planes;
+    d3d12_counting_t counting; /* the game's occlusion queries */
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
     uint32_t targets_layered; /* targets there are of more than one layer */
     uint32_t targets_version; /* another when a target comes, goes or is of another size */

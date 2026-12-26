@@ -274,6 +274,17 @@ int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from) {
     return 1;
 }
 
+int d3d12_device_watch(d3d12_device_t* watch, const d3d12_device_t* from) {
+    memset(watch, 0, sizeof(*watch));
+    watch->fence_event = d3d12_event_create();
+    if (!watch->fence_event) {
+        return 0;
+    }
+    watch->fence = from->fence;
+    ID3D12Fence_AddRef(watch->fence);
+    return 1;
+}
+
 void d3d12_device_destroy(d3d12_device_t* device) {
     if (device->queue && device->fence && device->fence_event) {
         d3d12_device_wait(device, d3d12_device_mark(device));

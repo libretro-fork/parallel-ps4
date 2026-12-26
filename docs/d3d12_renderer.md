@@ -849,6 +849,13 @@ the held/busy protocol do not change.
    game's own picture, from the CPU or a shader's buffer. The formats with blue first are shown
    with red and blue changed over, for targets are drawn as memory has them.
 
+   **In the tree, occlusion queries** (`d3d12_counting.c`, C89). Which draws lie in which of the
+   game's queries is kept by `amdgpu/occlusion_book.h`, which the Vulkan renderer has too; each
+   such draw is counted by a query of the GPU's, and a batch's counts are copied out with it. A
+   game waits for the last frame's results, and may give the GPU nothing until it has them, so
+   the next batch is too late to write them: a thread that sleeps on the fence's event does it
+   when the batch is done. A query in which a draw was left out says that much was seen.
+
 8. The host passes in DXIL.
 
 ## What can be checked where

@@ -9,8 +9,9 @@
  * game's memory as it comes and goes and when what is watched of it is written.
  * Dispatches are made the same way, but for those that only clear a target's metadata, which
  * clear the target. What the emulated GPU does to the game's memory by itself (fills, copies,
- * work kept in order with the draws, occlusion counters) it does on the CPU, and fills and
- * copies on the GPU too where shaders write the memory. The presenter shows
+ * work kept in order with the draws) it does on the CPU, and fills and copies on the GPU too
+ * where shaders write the memory. Occlusion queries are answered with what the GPU counted
+ * (d3d12_counting.h). The presenter shows
  * what was drawn into the buffer the game shows, black when nothing was; the overlays come
  * with the next steps (docs/d3d12_renderer.md).
  *
@@ -32,8 +33,6 @@
 
 /* The memory the emulated GPU keeps small results in (its global data store) */
 #define D3D12_PRESENTER_GDS_BYTES 0x10000u
-/* An occlusion counter that holds a result: the top bit, as the game's library reads it */
-#define D3D12_PRESENTER_OCCLUSION_VALID ((uint64_t)1 << 63)
 
 /* A frame as libSceVideoOut holds one between preparing and presenting it: to it a handle */
 struct videoout_frame {
@@ -151,6 +150,14 @@ static int d3d12_presenter_draw(d3d12_presenter_t* presenter, int result) {
     return d3d12_draws_draw(presenter->draws, &presenter->draw);
 }
 
+/* What a draw that was left out would have covered is not known to the queries it lies in. One of
+ * nothing covers nothing. */
+static void d3d12_presenter_drawn(d3d12_presenter_t* presenter, int result) {
+    if (result != D3D12_DRAWN && result != D3D12_DRAW_NOTHING && result != D3D12_DRAW_SPECIAL) {
+        d3d12_counting_missed(&presenter->draws->counting);
+    }
+}
+
 static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint32_t index_offset) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
     uint32_t is_without = 0;
@@ -168,6 +175,7 @@ static void gpu_d3d12_rasterizer_draw(gpu_rasterizer_t* r, int is_indexed, uint3
         /* The shader that stores its positions, or its pipeline, is not there: made without */
     } while (presenter->draw.stores_positions && result != D3D12_DRAWN &&
              result != D3D12_DRAW_NOTHING && !is_without++);
+    d3d12_presenter_drawn(presenter, result);
 }
 
 static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_indexed,
@@ -188,7 +196,7 @@ static void gpu_d3d12_rasterizer_draw_indirect(gpu_rasterizer_t* r, int is_index
     presenter->draw.arguments_stride = size;
     presenter->draw.arguments_count = max_count;
     presenter->draw.count_address = count_address;
-    d3d12_presenter_draw(presenter, result);
+    d3d12_presenter_drawn(presenter, d3d12_presenter_draw(presenter, result));
 }
 
 static int d3d12_presenter_is_meta(void* ctx, uint64_t address) {
@@ -518,15 +526,36 @@ static int gpu_d3d12_rasterizer_pipe_on_stage_a(const gpu_rasterizer_t* r) {
     return 0;
 }
 
+/* A result of an occlusion query is to come, or is there: counted for whoever waits for the GPU.
+ * The counting thread's as well as the drawing thread's. */
+static void d3d12_presenter_counted(void* ctx, int is_written) {
+    d3d12_presenter_t* const presenter = (d3d12_presenter_t*)ctx;
+    if (!is_written) {
+        retro_atomic_fetch_add_int(&presenter->rasterizer.occlusion_pending, 1);
+        return;
+    }
+    retro_atomic_fetch_add_int(&presenter->rasterizer.occlusion_done, 1);
+    retro_atomic_fetch_add_int(&presenter->rasterizer.occlusion_pending, -1);
+    if (presenter->host->query_answered) {
+        presenter->host->query_answered();
+    }
+}
+
 /* The counters of an occlusion query written out. With nothing drawn each holds a result of no
- * pixels, at once. Draws made are not counted yet: the caller then writes counters that say
- * every query saw some, so that a game hides nothing for want of a count. */
+ * pixels, at once. */
 static int gpu_d3d12_rasterizer_occlusion_dump(gpu_rasterizer_t* r, uint64_t address,
                                                uint32_t pairs) {
-    const uint64_t result = D3D12_PRESENTER_OCCLUSION_VALID;
+    d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
+    d3d12_draws_t* const draws = presenter->draws;
+    const uint64_t result = D3D12_COUNTING_VALID;
     uint32_t i;
-    if (d3d12_presenter_of_rasterizer(r)->draws) {
-        return 0;
+    if (draws) {
+        d3d12_counting_write(&draws->counting, address, pairs, draws->list != NULL,
+                             draws->device.fence_submitted);
+        if (draws->list) {
+            presenter->drew = 1; /* it is given to the GPU with the game's submission */
+        }
+        return 1;
     }
     for (i = 0; i < pairs; i++) {
         memcpy((void*)(uintptr_t)(address + (uint64_t)i * 16u), &result, sizeof(result));
@@ -1194,6 +1223,10 @@ static void d3d12_presenter_start_draws(d3d12_presenter_t* presenter) {
         if (d3d12_descriptor_pool_create(&presenter->picture_views, &presenter->device,
                                          D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_OUTPUT_IMAGES_ALL)) {
             d3d12_presenter_scale_create(presenter);
+            retro_atomic_int_init(&presenter->rasterizer.occlusion_pending, 0);
+            retro_atomic_int_init(&presenter->rasterizer.occlusion_done, 0);
+            presenter->draws->counting.told = d3d12_presenter_counted;
+            presenter->draws->counting.told_ctx = presenter;
             presenter->draws->copy = host->read_memory;
             presenter->draws->waits_for_pipelines = host->waits_for_shaders();
             if (host->textures) {
@@ -1273,6 +1306,13 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
 
 int gpu_d3d12_presenter_draws(gpu_presenter_t* p) {
     return d3d12_presenter_of(p)->draws != NULL;
+}
+
+void gpu_d3d12_presenter_stop_queries(gpu_presenter_t* p) {
+    d3d12_presenter_t* const presenter = d3d12_presenter_of(p);
+    if (presenter->draws) {
+        d3d12_counting_stop(&presenter->draws->counting);
+    }
 }
 
 void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid) {

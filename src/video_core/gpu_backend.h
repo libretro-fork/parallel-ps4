@@ -365,6 +365,9 @@ typedef struct gpu_d3d12_host {
     int (*frames_restart)(void);
     void (*retry_game_size)(void);
     void (*positions_for)(uint64_t depth_address);
+    /* The result of an occlusion query was written into the game's memory: a thread of the
+     * game's may wait for that. From a thread of the renderer's own. NULL: nobody is told. */
+    void (*query_answered)(void);
 } gpu_d3d12_host_t;
 
 /* The Direct3D 12 renderer made: its presenter, and with it the device. @host is kept. NULL,
@@ -376,6 +379,9 @@ gpu_presenter_t* gpu_d3d12_presenter_create(const gpu_d3d12_host_t* host, char* 
 gpu_rasterizer_t* gpu_d3d12_presenter_rasterizer(gpu_presenter_t* p);
 /* Whether the game's draws are made; without what they need the picture is black */
 int gpu_d3d12_presenter_draws(gpu_presenter_t* p);
+/* No draw comes after: occlusion queries are answered no more, and query_answered is not called
+ * again once this returns */
+void gpu_d3d12_presenter_stop_queries(gpu_presenter_t* p);
 /* The adapter its device is on, 8 bytes (a LUID; zeros where there is no telling) */
 void gpu_d3d12_presenter_adapter(gpu_presenter_t* p, uint8_t* adapter_luid);
 

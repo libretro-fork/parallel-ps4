@@ -153,6 +153,11 @@ void TellSemaphore(const char* queue, u32 id, const AmdGpu::PM4CmdMemSemaphore* 
 
 } // namespace
 
+#ifdef _WIN32
+// The Direct3D 12 renderer's thread that answers occlusion queries is done with the GPU it tells
+static void D3D12StopQueries();
+#endif
+
 namespace AmdGpu {
 
 #define YIELD_CE()                                                                                 \
@@ -213,6 +218,10 @@ Liverpool::~Liverpool() {
             task.destroy();
         }
     }
+#ifdef _WIN32
+    // The renderer outlives this, and a thread of its own notifies progress_ec
+    D3D12StopQueries();
+#endif
     cmd_copy_ring_free(copy_ring);
     // Commands nobody will run: only those nobody waits for are left, as a sender that waits
     // for its command does so before the GPU thread is stopped
@@ -1873,6 +1882,7 @@ static constexpr u32 D3D12StageImages = DXIL_EMIT_IMAGES_MAX;
 static constexpr u32 D3D12StageSamplers = DXIL_EMIT_SAMPLERS_MAX;
 
 static struct D3D12Front {
+    gpu_presenter* presenter; ///< of this renderer, until its GPU is gone
     AmdGpu::Liverpool* gpu{};
     std::unique_ptr<Vulkan::PipelineCache> cache;
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
@@ -1886,6 +1896,13 @@ static struct D3D12Front {
     /// none is made any more
     std::vector<d3d12_shader_t*> let_go;
 } d3d12_front;
+
+static void D3D12StopQueries() {
+    if (d3d12_front.presenter) {
+        gpu_d3d12_presenter_stop_queries(d3d12_front.presenter);
+        d3d12_front.presenter = nullptr;
+    }
+}
 
 static Vulkan::ShaderModuleHandle D3D12ShaderHandle(d3d12_shader_t* shader) {
     static_assert(sizeof(Vulkan::ShaderModuleHandle) == sizeof(shader));
@@ -2838,6 +2855,11 @@ static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
     return count;
 }
 
+/// An occlusion result in the game's memory is progress a thread of it may wait for (gnm_gpu_busy)
+static void D3D12QueryAnswered(void) {
+    retro_eventcount_notify(&d3d12_front.gpu->progress_ec);
+}
+
 static const gpu_d3d12_host_t d3d12_host = {
     D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize,         D3D12AcquireFrameSlot,
     D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,           D3D12FramesNotShared,
@@ -2848,7 +2870,7 @@ static const gpu_d3d12_host_t d3d12_host = {
     D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
     D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
     D3D12RenderWidth,      D3D12UpscalerPicture,  D3D12UpscalerReady,       D3D12FramesRestart,
-    D3D12RetryGameSize,    D3D12PositionsFor,
+    D3D12RetryGameSize,    D3D12PositionsFor,     D3D12QueryAnswered,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for
@@ -2861,6 +2883,7 @@ static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
         LOG_ERROR(Render, "No Direct3D 12 renderer, Vulkan is used: %s", why);
         return nullptr;
     }
+    d3d12_front.presenter = made;
     gpu_rasterizer* const rasterizer = gpu_d3d12_presenter_rasterizer(made);
     gpu->BindRasterizer(rasterizer);
     Core::Memory::Instance()->SetRasterizer(rasterizer);

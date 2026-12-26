@@ -154,6 +154,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
         !d3d12_layers_create(&draws->layers) ||
+        !d3d12_counting_create(&draws->counting, &draws->device) ||
         !d3d12_planes_create(&draws->planes, &draws->device) ||
         !d3d12_untile_create(&draws->untile, &draws->device) ||
         !d3d12_remake_create(&draws->remake, &draws->device) ||
@@ -422,6 +423,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     }
     d3d12_draws_submit(draws);
     d3d12_device_wait(&draws->device, draws->device.fence_submitted);
+    d3d12_counting_destroy(&draws->counting);
     d3d12_pipeline_maker_stop(&draws->maker);
     d3d12_pipeline_cache_destroy(&draws->pipelines);
     d3d12_pipeline_destroy(&draws->show_pipeline);
@@ -577,8 +579,11 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
         draws->buffers.now = draws->draw_count;
     }
     d3d12_still_finish(&draws->still, &draws->commands);
+    d3d12_counting_finish(&draws->counting, draws->list);
     mark = d3d12_commands_submit(&draws->commands, &draws->device);
     draws->list = NULL;
+    d3d12_counting_commit(&draws->counting, mark,
+                          draws->commands.refused_lists != draws->refused_seen);
     draws->motion.list_state = D3D12_MOTION_LIST_NOTHING;
     d3d12_landing_commit(&draws->landing, mark);
     d3d12_stream_buffer_commit(&draws->stream, mark);
@@ -3274,6 +3279,8 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                               int* needs_submit) {
     d3d12_draws_place_t arguments;
     d3d12_draws_place_t count;
+    uint32_t counted_slot = 0;
+    int is_counted;
     unsigned i;
     if (!d3d12_draws_bind_targets(draws, draw, needs_submit)) {
         return *needs_submit ? D3D12_DRAW_TOO_LARGE : D3D12_DRAW_NO_TARGET;
@@ -3323,6 +3330,7 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draw_state_topology(&draws->state, (uint32_t)pipeline->info.topology);
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
+    is_counted = d3d12_counting_begin(&draws->counting, draws->list, &counted_slot);
     if (vertices->arguments) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list,
                                                   vertices->indexed ? draws->indexed_signature
@@ -3338,6 +3346,9 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     } else {
         ID3D12GraphicsCommandList_DrawInstanced(draws->list, vertices->index_count,
                                                 draw->instance_count, 0, draw->first_instance);
+    }
+    if (is_counted) {
+        d3d12_counting_end(&draws->counting, draws->list, counted_slot);
     }
     d3d12_draws_done(draws);
     return D3D12_DRAWN;

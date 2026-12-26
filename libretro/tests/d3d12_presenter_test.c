@@ -22,9 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <rthreads/retro_eventcount.h>
 #include "core/libraries/videoout/buffer.h"
 #include "shader_recompiler/backend/dxil/dxil_host.h"
 #include "shader_recompiler/backend/dxil/dxil_shader.h"
+
 #include "video_core/gpu_backend.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
@@ -830,6 +832,115 @@ static void run_upscaler(void) {
     is_moving = 0;
 }
 
+/* --- Occlusion queries --- */
+
+#define QUERY_VALID ((uint64_t)1 << 63)
+#define QUERY_PIXELS 2000u /* a draw's: the left half */
+
+static retro_eventcount_t queries_answered;
+static uint64_t query_words[8][32];
+
+static void host_query_answered(void) {
+    retro_eventcount_notify(&queries_answered);
+}
+
+/* The draws between the two are the query's */
+static void query_mark(gpu_rasterizer_t* rasterizer, unsigned query, int is_end) {
+    check(gpu_rasterizer_occlusion_dump(rasterizer,
+                                        (uint64_t)(uintptr_t)&query_words[query][is_end], 8),
+          "queries are answered");
+}
+
+static void query_draws(gpu_rasterizer_t* rasterizer, unsigned count) {
+    while (count--) {
+        gpu_rasterizer_draw(rasterizer, 0, 0);
+    }
+}
+
+/* What the query says once every result is there. Nothing more is given to the GPU: a game waits
+ * so. */
+static uint64_t query_pixels(gpu_rasterizer_t* rasterizer, unsigned query) {
+    unsigned i;
+    for (;;) {
+        const int key = retro_eventcount_prepare_wait(&queries_answered);
+        if (gpu_rasterizer_occlusion_pending(rasterizer) == 0) {
+            retro_eventcount_cancel_wait(&queries_answered);
+            break;
+        }
+        retro_eventcount_commit_wait(&queries_answered, key);
+    }
+    for (i = 0; i < 16; i++) {
+        check((query_words[query][i] & QUERY_VALID) != 0, "every counter holds a result");
+    }
+    return (query_words[query][1] & ~QUERY_VALID) - (query_words[query][0] & ~QUERY_VALID);
+}
+
+static void run_queries(gpu_rasterizer_t* rasterizer) {
+    const uint32_t before = gpu_rasterizer_occlusion_done(rasterizer);
+    unsigned round;
+    unsigned i;
+    memset(query_words, 0x11, sizeof(query_words));
+    query_mark(rasterizer, 0, 0);
+    query_draws(rasterizer, 1);
+    query_mark(rasterizer, 0, 1);
+    check((query_words[0][1] & QUERY_VALID) == 0 &&
+              gpu_rasterizer_occlusion_pending(rasterizer) == 1,
+          "a result is not there before the GPU is done");
+    gpu_rasterizer_on_submit(rasterizer);
+    check(query_pixels(rasterizer, 0) == QUERY_PIXELS, "the pixels of one draw");
+    check(query_words[0][16] == 0x1111111111111111ull, "and nothing past the counters is written");
+    /* One of none, one in another, and one whose draws are in two batches */
+    query_draws(rasterizer, 1);
+    query_mark(rasterizer, 0, 0);
+    query_mark(rasterizer, 1, 0);
+    query_mark(rasterizer, 1, 1);
+    query_draws(rasterizer, 1);
+    query_mark(rasterizer, 2, 0);
+    query_draws(rasterizer, 2);
+    gpu_rasterizer_on_submit(rasterizer);
+    query_draws(rasterizer, 3);
+    query_mark(rasterizer, 2, 1);
+    query_draws(rasterizer, 1);
+    query_mark(rasterizer, 0, 1);
+    query_draws(rasterizer, 1);
+    gpu_rasterizer_on_submit(rasterizer);
+    check(query_pixels(rasterizer, 0) == 7u * QUERY_PIXELS, "a query with another in it");
+    check(query_pixels(rasterizer, 1) == 0, "a query of no draws");
+    check(query_pixels(rasterizer, 2) == 5u * QUERY_PIXELS, "a query over two batches");
+    /* Ended with nothing to be given to the GPU any more */
+    query_mark(rasterizer, 0, 0);
+    query_draws(rasterizer, 2);
+    gpu_rasterizer_on_submit(rasterizer);
+    query_mark(rasterizer, 0, 1);
+    check(query_pixels(rasterizer, 0) == 2u * QUERY_PIXELS, "a query ended after its batch");
+    /* What a draw that was left out would have covered is not known: a lot */
+    query_mark(rasterizer, 0, 0);
+    query_draws(rasterizer, 1);
+    describe_result = D3D12_DRAW_SHADER_REFUSED;
+    query_draws(rasterizer, 1);
+    describe_result = D3D12_DRAWN;
+    query_mark(rasterizer, 0, 1);
+    gpu_rasterizer_on_submit(rasterizer);
+    check(query_pixels(rasterizer, 0) == 0x2ffffffu, "a query with a draw left out sees much");
+    /* More draws than there is room to count at once: the room comes back */
+    for (round = 0; round < 36; round++) {
+        for (i = 0; i < 4; i++) {
+            query_mark(rasterizer, i, 0);
+            query_draws(rasterizer, 125u + i);
+            query_mark(rasterizer, i, 1);
+        }
+        gpu_rasterizer_on_submit(rasterizer);
+        for (i = 0; i < 4; i++) {
+            if (query_pixels(rasterizer, i) != (uint64_t)(125u + i) * QUERY_PIXELS) {
+                check(0, "eighteen thousand draws counted, in turn");
+                return;
+            }
+        }
+    }
+    check(gpu_rasterizer_occlusion_done(rasterizer) - before == 6u + 36u * 4u,
+          "each result is told of once");
+}
+
 static void run_drawing(void) {
     static const uint32_t sizes[6][3] = {{50, 20, 0},  {200, 80, 0}, {100, 100, 0},
                                          {240, 80, 0}, {50, 20, 50}, {200, 80, 75}};
@@ -855,6 +966,8 @@ static void run_drawing(void) {
     drawing.memory_is_mapped = host_memory_is_mapped;
     drawing.memory_touches_mapped = host_memory_touches_mapped;
     drawing.render_width = host_render_width;
+    drawing.query_answered = host_query_answered;
+    retro_eventcount_init(&queries_answered);
     game_size_new = 0;
     presenter = gpu_d3d12_presenter_create(&drawing, NULL, 0);
     if (!presenter) {
@@ -893,8 +1006,6 @@ static void run_drawing(void) {
             break;
         }
     }
-    check(!gpu_rasterizer_occlusion_dump(rasterizer, 0, 0),
-          "draws are not counted: the caller is to say that queries saw them");
     /* Another buffer has had nothing drawn into it */
     gpu_presenter_present(
         presenter, gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS + 0x100, 0), 0, 1);
@@ -912,6 +1023,7 @@ static void run_drawing(void) {
     gpu_presenter_present(presenter,
                           gpu_presenter_prepare_frame(presenter, &group, DRAWN_ADDRESS, 0), 0, 1);
     check(shown_halves(drawn, cleared), "cleared and drawn again");
+    run_queries(rasterizer);
     /* The frontend's image is of another size, as the Resolution option has it, and the frame
      * drawn at that size or another */
     for (i = 0; i < 6; i++) {
