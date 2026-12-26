@@ -3,14 +3,15 @@
 
 #pragma once
 
-#include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/buffer_uses.h"
 #include "video_core/renderer_vulkan/early_use.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/texture_cache/image_copies.h"
 #include "video_core/texture_cache/types.h"
 
 namespace Vulkan {
@@ -102,8 +103,6 @@ public:
     // level dst_mip and layer dst_layer. False where a blit cannot do it.
     bool BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_mip = 0,
                     u32 dst_layer = 0);
-    void CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
-                             const VideoCore::Buffer* buffer, u64 offset);
     void CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice);
 
     void CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst);
@@ -159,24 +158,23 @@ private:
     void DrawPlane(u32 width, u32 height, const vk_helpers_plane_t& plane, VkFormat from_format,
                    VkImage from, u32 from_layer, VkImage to, u32 to_layer);
 
+    /// All that both images have, their stencil left out, of samples as many as the game has
+    void CopyWhole(VideoCore::Image* src, VideoCore::Image* dst);
+
+    /// Copies @regions, of image_copies.h, as they are or through a buffer
+    void CopyRegions(VideoCore::Image* src, const image_copies_side_t& from, VideoCore::Image* dst,
+                     const image_copies_side_t& to, const VkImageCopy* regions, u32 num_regions);
+
     /// The early list, if there is one, is about to end
     void EndEarly();
-
-    void MakeCurrent(const VideoCore::Buffer* handle);
 
 private:
     const Instance& instance;
     Scheduler& scheduler;
     vk_helpers_t helpers;
     StagingBufferPool staging_pool;
-    struct BufferBarriers {
-        const VideoCore::Buffer* handle;
-        using AccessList = IntervalList<Interval>;
-        AccessList read_ranges;
-        AccessList write_ranges;
-    };
-    BufferBarriers* resource{};
-    Common::SmallVector<BufferBarriers, 8> resources;
+    /// What was read and written of buffers since the last barrier
+    buffer_uses_t buffer_uses;
     VideoCore::Image::Barriers image_barriers;
     /// The sample positions that go with a pending layout change of a depth buffer last drawn
     /// with the game's own; without them the change leaves its contents undefined

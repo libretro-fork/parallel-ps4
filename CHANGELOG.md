@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: which parts are copied when an image takes over what another has, and what of the buffers was used since the last barrier, are C89 (`texture_cache/image_copies.c`, `renderer_vulkan/buffer_uses.c`), with tests. None of it was run with a game, or seen in one. These were wrong:
+  - a resolve wrote to the first level of the image, also when the game had set another; from another layer than the first on it asked for layers that are not there; and it went over layers the game had not set;
+  - between a volume and an image of layers, a copy asked for as many as one of them has where the other has less, as it did for the width and height of two images that are not of one size;
+  - an image that is a slice of a volume was copied to a layer the volume has not;
+  - a colour that is part of a larger depth buffer, or the other way round, was copied as if both were colours;
+  - when the buffer over a stretch of the game's memory was made again larger, what was read and written through the old one was not waited for. It is known by the game's address now.
+- Vulkan: copies cost less:
+  - between depth and the colour like it there is no buffer in between, where the driver has `VK_KHR_maintenance8`;
+  - where there is, it is as large as what is copied. It was 128 MB for each such copy, and the next one did not wait for the last to be done with it;
+  - what was used of buffers is kept in room made once, where every barrier let go of it and a game with more than four ranges in a buffer had it allocated again. A buffer of a draw takes a third less time to look up (45 to 29 nanoseconds with 300 of them).
 - Vulkan: tiling, untiling and the draws that turn depth into a colour or change the samples a pixel are C89 (`renderer_vulkan/vk_helpers.c`). `blit_helper.cpp` and `tile_manager.cpp` are gone:
   - their shaders were compiled the first time a game needed each, while it ran, and again on every start. The 50 usual ones are now made before the first frame. Any other a game turns out to need is noted in its shader cache and is there before the first frame the next time. All go into the driver's own pipeline cache. A first start takes longer by as much as these 50 take to compile: 77 ms on a software GPU, not measured on a real one;
   - the texture cache had a second set of the draws' shaders and layouts that nothing used;

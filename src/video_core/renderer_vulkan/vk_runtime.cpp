@@ -16,89 +16,20 @@
 
 namespace Vulkan {
 
-static VkImageType ConvertImageType(AmdGpu::ImageType type) noexcept {
-    switch (type) {
-    case AmdGpu::ImageType::Color1D:
-    case AmdGpu::ImageType::Color1DArray:
-    case AmdGpu::ImageType::Color2D:
-    case AmdGpu::ImageType::Color2DMsaa:
-    case AmdGpu::ImageType::Color2DArray:
-    case AmdGpu::ImageType::Cube:
-        return VK_IMAGE_TYPE_2D;
-    case AmdGpu::ImageType::Color3D:
-        return VK_IMAGE_TYPE_3D;
-    default:
-        UNREACHABLE_MSG("Unexpected image type %u", u32(type));
-    }
+/// An image, or some aspects of it, as it is copied
+static image_copies_side_t Side(const VideoCore::Image& image, VkImageAspectFlags aspect) {
+    return {&image.info, image.HostSize(), image.backing->image.image_ci.format, aspect};
 }
 
-/// The layers a copy between @src_info and @dst_info can take of each, into *@out_src_layers
-/// and *@out_dst_layers
-static void SanitizeCopyLayers(const VideoCore::ImageInfo& src_info,
-                               const VideoCore::ImageInfo& dst_info, const u32 depth,
-                               u32* out_src_layers, u32* out_dst_layers) {
-    const VkImageType vk_src_type = ConvertImageType(src_info.Type());
-    const VkImageType vk_dst_type = ConvertImageType(dst_info.Type());
-
-    u32 src_layers = src_info.resources.layers;
-    u32 dst_layers = dst_info.resources.layers;
-
-    // 3D images can only use 1 layer.
-    if (vk_src_type == VK_IMAGE_TYPE_3D && src_layers != 1) {
-        LOG_WARNING(Render_Vulkan, "Coercing copy 3D source layers %u to 1.", src_layers);
-        src_layers = 1;
-    }
-    if (vk_dst_type == VK_IMAGE_TYPE_3D && dst_layers != 1) {
-        LOG_WARNING(Render_Vulkan, "Coercing copy 3D destination layers %u to 1.", dst_layers);
-        dst_layers = 1;
-    }
-
-    // If the image type is equal, layer count must match. Take the minimum of both.
-    if (vk_src_type == vk_dst_type) {
-        if (src_layers != dst_layers) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy source layers %u and destination layers %u to minimum.",
-                        src_layers, dst_layers);
-            src_layers = dst_layers = Common::Min(src_layers, dst_layers);
-        }
-    } else {
-        // For 2D <-> 3D copies, 2D layer count must equal 3D depth.
-        if (vk_src_type == VK_IMAGE_TYPE_2D && vk_dst_type == VK_IMAGE_TYPE_3D &&
-            src_layers != depth) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy 2D source layers %u to 3D destination depth %u", src_layers,
-                        depth);
-            src_layers = depth;
-        }
-        if (vk_src_type == VK_IMAGE_TYPE_3D && vk_dst_type == VK_IMAGE_TYPE_2D &&
-            dst_layers != depth) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy 2D destination layers %u to 3D source depth %u", dst_layers,
-                        depth);
-            dst_layers = depth;
-        }
-    }
-
-    *out_src_layers = src_layers;
-    *out_dst_layers = dst_layers;
+/// Its colour, or its depth
+static image_copies_side_t Side(const VideoCore::Image& image) {
+    return Side(image, image.aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT);
 }
 
-static u32 BufferImageCopySize(const VkBufferImageCopy& copy, const VkFormat pixel_format) {
-    const u32 row_length = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
-    const u32 height = copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
-
-    unsigned block[3];
-    vk_format_block_extent(pixel_format, &block[0], &block[1], &block[2]);
-    const u32 block_size = vk_format_block_size(pixel_format);
-    const u32 row_pitch = (row_length / block[0]) * block_size;
-    const u32 slice_pitch = (height / block[1]) * row_pitch;
-
-    const u32 width_in_blocks = (copy.imageExtent.width + block[0] - 1) / block[0];
-    const u32 height_in_blocks = (copy.imageExtent.height + block[1] - 1) / block[1];
-    const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
-
-    return (num_slices - 1) * slice_pitch + (height_in_blocks - 1) * row_pitch +
-           width_in_blocks * block_size;
+/// Width, height and depth, for a mark
+static u64 MarkSize(const VideoCore::Image& image) {
+    return u64(image.info.size.width) | u64(image.info.size.height) << 16 |
+           u64(image.info.size.depth) << 32;
 }
 
 Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
@@ -123,6 +54,7 @@ Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
     memory_barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
 
     early_use_init(&early_use);
+    buffer_uses_clear(&buffer_uses);
     scheduler.SetSessionCallback([this] { EndEarly(); });
 }
 
@@ -447,8 +379,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
     bool needs_flush = Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     for (u32 i = 0; i < num_copies; ++i) {
-        const u32 copy_size = BufferImageCopySize(
-            reinterpret_cast<const VkBufferImageCopy&>(copies[i]), dst->info.pixel_format);
+        const u64 copy_size = image_copies_bytes(&copies[i], dst->backing->image.image_ci.format);
         needs_flush |= IsBufferAccessed(src, copies[i].bufferOffset, copy_size);
     }
     if (needs_flush) {
@@ -467,8 +398,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
     }
 
     for (u32 i = 0; i < num_copies; ++i) {
-        const u32 copy_size = BufferImageCopySize(
-            reinterpret_cast<const VkBufferImageCopy&>(copies[i]), dst->info.pixel_format);
+        const u64 copy_size = image_copies_bytes(&copies[i], dst->backing->image.image_ci.format);
         AccessBuffer(src, copies[i].bufferOffset, copy_size, VK_PIPELINE_STAGE_2_COPY_BIT,
                      VK_ACCESS_2_TRANSFER_READ_BIT);
     }
@@ -484,8 +414,7 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
     bool needs_flush = Transit(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     for (u32 i = 0; i < num_copies; ++i) {
-        const u32 copy_size = BufferImageCopySize(
-            reinterpret_cast<const VkBufferImageCopy&>(copies[i]), src->info.pixel_format);
+        const u64 copy_size = image_copies_bytes(&copies[i], src->backing->image.image_ci.format);
         needs_flush |= IsBufferAccessed(dst, copies[i].bufferOffset, copy_size, true);
     }
     if (needs_flush) {
@@ -505,8 +434,7 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
     }
 
     for (u32 i = 0; i < num_copies; ++i) {
-        const u32 copy_size = BufferImageCopySize(
-            reinterpret_cast<const VkBufferImageCopy&>(copies[i]), src->info.pixel_format);
+        const u64 copy_size = image_copies_bytes(&copies[i], src->backing->image.image_ci.format);
         AccessBuffer(dst, copies[i].bufferOffset, copy_size, VK_PIPELINE_STAGE_2_COPY_BIT,
                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
     }
@@ -534,25 +462,12 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
     }
     SetBackingSamples(dst, 1, false);
     SetBackingSamples(src, 1);
-    const VideoCore::Extent3D src_size = src->HostSize();
-    const VideoCore::Extent3D dst_size = dst->HostSize();
-    const u32 layers =
-        Common::Min<u32>(src->info.resources.layers, dst->info.resources.layers - dst_layer);
-    const u32 levels =
-        Common::Min<u32>(src->info.resources.levels, dst->info.resources.levels - dst_mip);
-    Common::SmallVector<VkImageBlit, 8> regions;
-    for (u32 mip = 0; mip < levels; ++mip) {
-        VkImageBlit region{
-            .srcSubresource{src_aspect, mip, 0, layers},
-            .dstSubresource{dst_aspect, dst_mip + mip, dst_layer, layers},
-        };
-        region.srcOffsets[1] =
-            VkOffset3D{static_cast<s32>(Common::Max(src_size.width >> mip, 1u)),
-                       static_cast<s32>(Common::Max(src_size.height >> mip, 1u)), 1};
-        region.dstOffsets[1] =
-            VkOffset3D{static_cast<s32>(Common::Max(dst_size.width >> (dst_mip + mip), 1u)),
-                       static_cast<s32>(Common::Max(dst_size.height >> (dst_mip + mip), 1u)), 1};
-        regions.push_back(region);
+    const image_copies_side_t from = Side(*src, src_aspect);
+    const image_copies_side_t to = Side(*dst, dst_aspect);
+    VkImageBlit regions[IMAGE_LAYOUT_LEVELS];
+    const u32 num_regions = image_copies_stretched(&from, &to, dst_mip, dst_layer, regions);
+    if (num_regions == 0) {
+        return false;
     }
 
     scheduler.EndRendering();
@@ -570,8 +485,7 @@ bool Runtime::BlitScaled(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_m
                   u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
                       u64(dst->info.size.depth) << 32);
     vkCmdBlitImage(scheduler.CommandBuffer(), src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   static_cast<u32>(regions.size()), regions.data(),
+                   dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_regions, regions,
                    depth || !instance.IsFormatSupported(
                                 src_format, VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
                        ? VK_FILTER_NEAREST
@@ -590,195 +504,78 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
         BlitScaled(src, dst);
         return;
     }
-    const u32 num_mips = Common::Min(src->info.resources.levels, dst->info.resources.levels);
+    CopyWhole(src, dst);
+}
 
-    // Format mismatch warning (safe but useful)
-    if (src->info.pixel_format != dst->info.pixel_format) {
-        LOG_DEBUG(Render_Vulkan,
-                  "Copy between different formats: src=%d, dst=%d. "
-                  "Result may be undefined.",
-                  static_cast<int>(src->info.pixel_format),
-                  static_cast<int>(dst->info.pixel_format));
-    }
-
-    const u32 base_width = src->HostSize().width;
-    const u32 base_height = src->HostSize().height;
-    const u32 base_depth = dst->info.Type() == AmdGpu::ImageType::Color3D ? dst->info.size.depth
-                                                                          : src->info.size.depth;
-
-    // Match sample count before copying
+void Runtime::CopyWhole(VideoCore::Image* src, VideoCore::Image* dst) {
     SetBackingSamples(dst, dst->info.num_samples, false);
     SetBackingSamples(src, src->info.num_samples);
-
-    Common::SmallVector<VkImageCopy, 8> regions;
-
-    const VkImageAspectFlags src_aspect = src->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT;
-    const VkImageAspectFlags dst_aspect = dst->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT;
-
-    const bool src_is_2d = ConvertImageType(src->info.Type()) == VK_IMAGE_TYPE_2D;
-    const bool src_is_3d = ConvertImageType(src->info.Type()) == VK_IMAGE_TYPE_3D;
-
-    const bool dst_is_2d = ConvertImageType(dst->info.Type()) == VK_IMAGE_TYPE_2D;
-    const bool dst_is_3d = ConvertImageType(dst->info.Type()) == VK_IMAGE_TYPE_3D;
-
-    const bool is_2d_to_3d = src_is_2d && dst_is_3d;
-    const bool is_3d_to_2d = src_is_3d && dst_is_2d;
-    const bool is_same_type = !is_2d_to_3d && !is_3d_to_2d;
-
-    for (u32 mip = 0; mip < num_mips; ++mip) {
-        const u32 mip_w = Common::Max(base_width >> mip, 1u);
-        const u32 mip_h = Common::Max(base_height >> mip, 1u);
-        const u32 mip_d = Common::Max(base_depth >> mip, 1u);
-
-        u32 src_layers;
-        u32 dst_layers;
-        SanitizeCopyLayers(src->info, dst->info, mip_d, &src_layers, &dst_layers);
-
-        VkImageCopy region{};
-        region.srcSubresource.aspectMask = src_aspect;
-        region.srcSubresource.mipLevel = mip;
-        region.srcSubresource.baseArrayLayer = 0;
-        region.dstSubresource.aspectMask = dst_aspect;
-        region.dstSubresource.mipLevel = mip;
-        region.dstSubresource.baseArrayLayer = 0;
-
-        if (is_same_type) {
-            // 2D->2D OR 3D->3D
-            if (src_is_3d) {
-                // 3D images must use layerCount=1
-                region.srcSubresource.layerCount = 1;
-                region.dstSubresource.layerCount = 1;
-                region.extent = VkExtent3D{mip_w, mip_h, mip_d};
-            } else {
-                // Array images
-                const u32 copy_layers = Common::Min(src_layers, dst_layers);
-                region.srcSubresource.layerCount = copy_layers;
-                region.dstSubresource.layerCount = copy_layers;
-                region.extent = VkExtent3D{mip_w, mip_h, 1};
-            }
-        } else if (is_2d_to_3d) {
-            // 2D array -> 3D volume
-            region.srcSubresource.layerCount = src_layers;
-            region.dstSubresource.layerCount = 1;
-            region.extent = VkExtent3D{mip_w, mip_h, src_layers};
-        } else if (is_3d_to_2d) {
-            // 3D volume -> 2D array
-            region.srcSubresource.layerCount = 1;
-            region.dstSubresource.layerCount = dst_layers;
-            region.extent = VkExtent3D{mip_w, mip_h, dst_layers};
-        }
-
-        regions.push_back(region);
-    }
-
-    scheduler.EndRendering();
-
-    bool needs_flush = Transit(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    needs_flush |= Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                           VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    if (needs_flush) {
-        FlushBarriers();
-    }
-
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    instance.Mark(cmdbuf, "image copy: from image at, to image at, from w|h, to w|h",
-                  src->info.guest_address, dst->info.guest_address,
-                  u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                      u64(src->info.size.depth) << 32,
-                  u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                      u64(dst->info.size.depth) << 32);
-    vkCmdCopyImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->GetImage(),
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<u32>(regions.size()),
-                   regions.data());
-
+    const image_copies_side_t from = Side(*src);
+    const image_copies_side_t to = Side(*dst);
+    VkImageCopy regions[IMAGE_LAYOUT_LEVELS];
+    CopyRegions(src, from, dst, to, regions, image_copies_whole(&from, &to, regions));
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
-                                  const VideoCore::Buffer* buffer, u64 offset) {
-    const u32 num_mips = Common::Min(src->info.resources.levels, dst->info.resources.levels);
-    const u32 num_layers = Common::Min(src->info.resources.layers, dst->info.resources.layers);
-
-    SetBackingSamples(dst, dst->info.num_samples, false);
-    SetBackingSamples(src, src->info.num_samples);
-
-    VkBufferImageCopy buffer_copy = {
-        .bufferOffset = offset,
-        .bufferRowLength = 0,
-        .bufferImageHeight = 0,
-        .imageSubresource{
-            .aspectMask = src->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT,
-            .mipLevel = 0u,
-            .baseArrayLayer = 0,
-            .layerCount = num_layers,
-        },
-        .imageOffset = {0, 0, 0},
-        .imageExtent = {src->HostSize().width, src->HostSize().height, src->HostSize().depth},
-    };
-    u64 copy_size = BufferImageCopySize(buffer_copy, src->info.pixel_format);
-    Common::SmallVector<VkBufferImageCopy, 8> buffer_copies;
-    buffer_copies.push_back(buffer_copy);
-    for (u32 mip = 1; mip < num_mips; ++mip) {
-        VkBufferImageCopy mip_copy = buffer_copy;
-        mip_copy.bufferOffset = Common::AlignUp(offset + copy_size, 16);
-        mip_copy.imageSubresource.mipLevel = mip;
-        mip_copy.imageExtent = VkExtent3D{Common::Max(src->HostSize().width >> mip, 1u),
-                                          Common::Max(src->HostSize().height >> mip, 1u),
-                                          Common::Max(src->HostSize().depth >> mip, 1u)};
-        copy_size =
-            mip_copy.bufferOffset - offset + BufferImageCopySize(mip_copy, src->info.pixel_format);
-        buffer_copies.push_back(mip_copy);
+void Runtime::CopyRegions(VideoCore::Image* src, const image_copies_side_t& from,
+                          VideoCore::Image* dst, const image_copies_side_t& to,
+                          const VkImageCopy* regions, u32 num_regions) {
+    if (num_regions == 0) {
+        return;
     }
-
     scheduler.EndRendering();
+
+    // Between colour and depth, where the device does not copy so, by a buffer of the regions' size
+    const bool is_direct =
+        image_copies_is_direct(&from, &to, instance.IsMaintenance8Supported()) != 0;
+    VkBufferImageCopy out[IMAGE_LAYOUT_LEVELS];
+    VkBufferImageCopy in[IMAGE_LAYOUT_LEVELS];
+    StagingBufferRef between{};
+    if (!is_direct) {
+        const u64 size = image_copies_through(&from, &to, regions, num_regions, 0, out, in);
+        if (size == 0) {
+            LOG_WARNING(Render_Vulkan, "No copy from format %d to %d",
+                        static_cast<int>(from.gpu_format), static_cast<int>(to.gpu_format));
+            return;
+        }
+        between = staging_pool.Request(size, VideoCore::MemoryType::DeviceLocal);
+        for (u32 i = 0; i < num_regions; ++i) {
+            out[i].bufferOffset += between.offset;
+            in[i].bufferOffset += between.offset;
+        }
+    }
 
     bool needs_flush = Transit(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     needs_flush |= Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
                            VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    needs_flush |= IsBufferAccessed(buffer, offset, copy_size);
+    if (!is_direct) {
+        needs_flush |= IsBufferAccessed(between.buffer, between.offset, between.size, true);
+    }
     if (needs_flush) {
         FlushBarriers();
     }
 
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    instance.Mark(cmdbuf, "image copy through buffer: from image at, to image at, from w|h, to w|h",
-                  src->info.guest_address, dst->info.guest_address,
-                  u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                      u64(src->info.size.depth) << 32,
-                  u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                      u64(dst->info.size.depth) << 32);
-    vkCmdCopyImageToBuffer(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           buffer->Handle(), static_cast<u32>(buffer_copies.size()),
-                           buffer_copies.data());
-
-    const VkMemoryBarrier2 post_copy_barrier = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-        .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-        .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
-    };
-    const VkDependencyInfo post_copy_dep{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
-        .memoryBarrierCount = 1u,
-        .pMemoryBarriers = &post_copy_barrier,
-    };
-    vkCmdPipelineBarrier2(cmdbuf, &post_copy_dep);
-
-    for (size_t i = 0; i < buffer_copies.size(); ++i) {
-        buffer_copies[i].imageSubresource.aspectMask =
-            dst->aspect_mask & ~VK_IMAGE_ASPECT_STENCIL_BIT;
+    instance.Mark(scheduler.CommandBuffer(),
+                  "image copy: from image at, to image at, from w|h, to w|h",
+                  src->info.guest_address, dst->info.guest_address, MarkSize(*src), MarkSize(*dst));
+    if (is_direct) {
+        vkCmdCopyImage(scheduler.CommandBuffer(), src->GetImage(),
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->GetImage(),
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_regions, regions);
+        return;
     }
-    vkCmdCopyBufferToImage(cmdbuf, buffer->Handle(), dst->GetImage(),
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           static_cast<u32>(buffer_copies.size()), buffer_copies.data());
-
-    dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
-    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+    vkCmdCopyImageToBuffer(scheduler.CommandBuffer(), src->GetImage(),
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, between.buffer->Handle(),
+                           num_regions, out);
+    AccessBuffer(between.buffer, between.offset, between.size, VK_PIPELINE_STAGE_2_COPY_BIT,
+                 VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    FlushBarriers();
+    vkCmdCopyBufferToImage(scheduler.CommandBuffer(), between.buffer->Handle(), dst->GetImage(),
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_regions, in);
+    AccessBuffer(between.buffer, between.offset, between.size, VK_PIPELINE_STAGE_2_COPY_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT);
 }
 
 void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice) {
@@ -786,59 +583,14 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
         BlitScaled(src, dst, mip, slice);
         return;
     }
-    const u32 dst_dim = dst->info.props.is_block ? 2 : 0;
-    const u32 mip_block_w = Common::Max(dst->info.size.width >> (mip + dst_dim), 1u);
-    const u32 mip_block_h = Common::Max(dst->info.size.height >> (mip + dst_dim), 1u);
-    const u32 mip_block_p = Common::Max<u32>(dst->info.mips_layout[mip].pitch >> dst_dim, 1u);
-
-    const u32 src_dim = src->info.props.is_block ? 2 : 0;
-    ASSERT(mip_block_w == (src->info.size.width >> src_dim));
-    ASSERT(mip_block_h == (src->info.size.height >> src_dim));
-    ASSERT(mip_block_p == (src->info.pitch >> src_dim));
-
-    u32 src_layers;
-    u32 dst_layers;
-    SanitizeCopyLayers(src->info, dst->info, src->info.size.depth, &src_layers, &dst_layers);
-
-    const VkImageCopy image_copy{
-        .srcSubresource{
-            .aspectMask = src->aspect_mask,
-            .mipLevel = 0,
-            .baseArrayLayer = 0,
-            .layerCount = src_layers,
-        },
-        .dstSubresource{
-            .aspectMask = src->aspect_mask,
-            .mipLevel = mip,
-            .baseArrayLayer = slice,
-            .layerCount = dst_layers,
-        },
-        .extent = {src->info.size.width, src->info.size.height, src->info.size.depth},
-    };
-
+    // What else @dst has is kept
     SetBackingSamples(dst, dst->info.num_samples);
     SetBackingSamples(src, src->info.num_samples);
-
-    scheduler.EndRendering();
-
-    bool needs_flush = Transit(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    needs_flush |= Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                           VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    if (needs_flush) {
-        FlushBarriers();
-    }
-
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    instance.Mark(cmdbuf, "mip copy: from image at, to image at, from w|h, to w|h",
-                  src->info.guest_address, dst->info.guest_address,
-                  u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                      u64(src->info.size.depth) << 32,
-                  u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                      u64(dst->info.size.depth) << 32);
-    vkCmdCopyImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->GetImage(),
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &image_copy);
-
+    const image_copies_side_t from = Side(*src);
+    const image_copies_side_t to = Side(*dst);
+    VkImageCopy region;
+    CopyRegions(src, from, dst, to, &region,
+                image_copies_level(&from, {}, &to, {u16(mip), u16(slice)}, UINT32_MAX, &region));
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
@@ -849,17 +601,7 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         return;
     }
     if (src->info.num_samples == 1 && dst->info.num_samples == 1) {
-        if ((instance.IsMaintenance8Supported() ||
-             src->info.props.is_depth == dst->info.props.is_depth) &&
-            src->aspect_mask == dst->aspect_mask) {
-            CopyImage(src, dst);
-        } else {
-            // Perform depth from/to color copy using the intermediate copy buffer.
-            static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
-            const StagingBufferRef copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
-            CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
-        }
+        CopyWhole(src, dst);
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
                dst->info.props.is_depth) {
         // Perform a rendering pass to transfer the channels of source as samples in dest.
@@ -901,45 +643,16 @@ void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
         BlitScaled(src, dst);
         return;
     }
-    scheduler.EndRendering();
-
-    bool needs_flush = Transit(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    needs_flush |= Transit(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                           VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    if (needs_flush) {
-        FlushBarriers();
+    const VkImageAspectFlags aspect = src->aspect_mask & dst->aspect_mask;
+    if (!aspect) {
+        return;
     }
-
-    const VkImageAspectFlags aspect_mask = src->aspect_mask & dst->aspect_mask;
-
-    const VkImageCopy region = {
-        .srcSubresource{
-            .aspectMask = aspect_mask,
-            .mipLevel = 0,
-            .baseArrayLayer = sub_range.base.layer,
-            .layerCount = sub_range.extent.layers,
-        },
-        .srcOffset = {0, 0, 0},
-        .dstSubresource{
-            .aspectMask = aspect_mask,
-            .mipLevel = 0,
-            .baseArrayLayer = sub_range.base.layer,
-            .layerCount = sub_range.extent.layers,
-        },
-        .dstOffset = {0, 0, 0},
-        .extent = {dst->HostSize().width, dst->HostSize().height, 1},
-    };
-
-    const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    instance.Mark(cmdbuf, "depth copy: from image at, to image at, from w|h, to w|h",
-                  src->info.guest_address, dst->info.guest_address,
-                  u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                      u64(src->info.size.depth) << 32,
-                  u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                      u64(dst->info.size.depth) << 32);
-    vkCmdCopyImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->GetImage(),
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    const image_copies_side_t from = Side(*src, aspect);
+    const image_copies_side_t to = Side(*dst, aspect);
+    VkImageCopy region;
+    CopyRegions(src, from, dst, to, &region,
+                image_copies_level(&from, sub_range.base, &to, sub_range.base,
+                                   sub_range.extent.layers, &region));
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
@@ -1075,6 +788,14 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
         return;
     }
     SetBackingSamples(dst, 1, false);
+    const image_copies_side_t from = Side(*src, VK_IMAGE_ASPECT_COLOR_BIT);
+    const image_copies_side_t to = Side(*dst, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkImageCopy region;
+    // The layers the game has set, of the level it has: more would be drawn over
+    const u32 layers = Common::Min<u32>(src_range.extent.layers, dst_range.extent.layers);
+    if (!image_copies_level(&from, src_range.base, &to, dst_range.base, layers, &region)) {
+        return;
+    }
     scheduler.EndRendering();
 
     const bool needs_resolve = src->backing->num_samples != 1;
@@ -1090,61 +811,16 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
     }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    u32 src_layers;
-    u32 dst_layers;
-    SanitizeCopyLayers(src->info, dst->info, 1, &src_layers, &dst_layers);
-    if (!needs_resolve) {
-        const VkImageCopy region = {
-            .srcSubresource{
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = 0,
-                .baseArrayLayer = src_range.base.layer,
-                .layerCount = src_layers,
-            },
-            .srcOffset = {0, 0, 0},
-            .dstSubresource{
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = 0,
-                .baseArrayLayer = dst_range.base.layer,
-                .layerCount = dst_layers,
-            },
-            .dstOffset = {0, 0, 0},
-            .extent = {src->HostSize().width, src->HostSize().height, 1},
-        };
-        instance.Mark(cmdbuf, "resolve by copy: from image at, to image at, from w|h, to w|h",
-                      src->info.guest_address, dst->info.guest_address,
-                      u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                          u64(src->info.size.depth) << 32,
-                      u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                          u64(dst->info.size.depth) << 32);
+    instance.Mark(cmdbuf, "resolve: from image at, to image at, from w|h, to w|h",
+                  src->info.guest_address, dst->info.guest_address, MarkSize(*src), MarkSize(*dst));
+    if (needs_resolve) {
+        const VkImageResolve resolved = {region.srcSubresource, region.srcOffset,
+                                         region.dstSubresource, region.dstOffset, region.extent};
+        vkCmdResolveImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &resolved);
+    } else {
         vkCmdCopyImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    } else {
-        const VkImageResolve region = {
-            .srcSubresource{
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = 0,
-                .baseArrayLayer = src_range.base.layer,
-                .layerCount = src_layers,
-            },
-            .srcOffset = {0, 0, 0},
-            .dstSubresource{
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = 0,
-                .baseArrayLayer = dst_range.base.layer,
-                .layerCount = dst_layers,
-            },
-            .dstOffset = {0, 0, 0},
-            .extent = {src->HostSize().width, src->HostSize().height, 1},
-        };
-        instance.Mark(cmdbuf, "resolve: from image at, to image at, from w|h, to w|h",
-                      src->info.guest_address, dst->info.guest_address,
-                      u64(src->info.size.width) | u64(src->info.size.height) << 16 |
-                          u64(src->info.size.depth) << 32,
-                      u64(dst->info.size.width) | u64(dst->info.size.height) << 16 |
-                          u64(dst->info.size.depth) << 32);
-        vkCmdResolveImage(cmdbuf, src->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          dst->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
@@ -1308,25 +984,23 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     backing = new_backing;
 }
 
+/// Where @offset of @buffer is, for buffer_uses.h. The game's memory is one space, by its address:
+/// an arena that is made again larger is over the same memory as the one it was
+static u64 UsesPlace(const VideoCore::Buffer* buffer, u64 offset, u64* space) {
+    *space = buffer->CpuAddr() != 0 ? BUFFER_USES_GAME : reinterpret_cast<uintptr_t>(buffer);
+    return buffer->CpuAddr() + offset;
+}
+
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
                                bool check_read_access) {
-    MakeCurrent(handle);
-    bool has_access = resource->write_ranges.Overlaps(offset, offset + size);
-    if (check_read_access && !has_access) {
-        has_access |= resource->read_ranges.Overlaps(offset, offset + size);
-    }
-    return has_access;
+    u64 space;
+    const u64 place = UsesPlace(handle, offset, &space);
+    return buffer_uses_has(&buffer_uses, space, place, size, check_read_access) != 0;
 }
 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
                            VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access) {
-    MakeCurrent(handle);
     MarkUsed(handle, offset, size);
-
-    const Interval range = {
-        .start = offset,
-        .end = offset + size,
-    };
 
     constexpr static VkAccessFlags2 READ_MASK =
         VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT |
@@ -1339,12 +1013,10 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
         VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT;
 
-    if (src_access & WRITE_MASK) {
-        resource->write_ranges.Add(range);
-    }
-    if (src_access & READ_MASK) {
-        resource->read_ranges.Add(range);
-    }
+    u64 space;
+    const u64 place = UsesPlace(handle, offset, &space);
+    buffer_uses_add(&buffer_uses, space, place, size, (src_access & READ_MASK) != 0,
+                    (src_access & WRITE_MASK) != 0);
 
     memory_barrier.srcStageMask |= src_stage;
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
@@ -1375,26 +1047,7 @@ void Runtime::FlushBarriers() {
 
     image_barriers.clear();
     num_barrier_sample_locs = 0;
-    for (size_t i = 0; i < resources.size(); ++i) {
-        resources[i].read_ranges.Clear();
-        resources[i].write_ranges.Clear();
-    }
-    resources.clear();
-    resource = nullptr;
-}
-
-void Runtime::MakeCurrent(const VideoCore::Buffer* handle) {
-    if (resource && resource->handle == handle) {
-        return;
-    }
-    for (size_t i = 0; i < resources.size(); ++i) {
-        if (resources[i].handle == handle) {
-            resource = &resources[i];
-            return;
-        }
-    }
-    resource = &resources.emplace_back();
-    resource->handle = handle;
+    buffer_uses_clear(&buffer_uses);
 }
 
 } // namespace Vulkan

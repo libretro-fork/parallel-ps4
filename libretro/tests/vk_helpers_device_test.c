@@ -5,6 +5,8 @@
  * the usual pipelines are all made, and made once; images are tiled and untiled as the CPU's
  * untiler (amdgpu/detile.h) has them, into a buffer and into each level of an image; depth comes
  * out as a colour, a colour as the samples of depth, and one goes between one sample and four. A
+ * colour and depth, layers and slices, blocks and texels are copied to each other as they are and
+ * through a buffer (image_copies.c), and nothing is lost. A
  * note of a pipeline makes it again, and one that is another GPU's, cut short or of nonsense does
  * nothing. Skipped (exit 0) with no device.
  *
@@ -24,6 +26,7 @@
 #include "video_core/amdgpu/detile.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
+#include "video_core/texture_cache/image_copies.h"
 
 static int failures = 0;
 
@@ -43,6 +46,7 @@ static VkQueue queue;
 static VkCommandBuffer cb;
 static VkPhysicalDeviceMemoryProperties mem;
 static vk_helpers_t helpers;
+static int has_maintenance_8;
 static VkBuffer buffers[3]; /* tiled, rows, what the shader reads of the image */
 static uint8_t* mapped[3];
 
@@ -523,6 +527,92 @@ static void draws(void) {
     drop_image(&ms_depth);
 }
 
+/* --- Copies --- */
+
+/* Two images of @levels levels, of @layers layers or slices: what the first is given is in the
+ * second after a copy, and is read back from there */
+static void copied(VkFormat from_format, int from_volume, VkFormat to_format, int to_volume,
+                   uint32_t to_scale, uint32_t levels, uint32_t layers) {
+    const VkFormat formats[2] = {from_format, to_format};
+    const int is_volume[2] = {from_volume, to_volume};
+    image_shape_t shapes[2];
+    image_copies_side_t sides[2];
+    host_image_t images[2];
+    VkImageCopy regions[IMAGE_LAYOUT_LEVELS];
+    VkBufferImageCopy out[IMAGE_LAYOUT_LEVELS], in[IMAGE_LAYOUT_LEVELS];
+    uint32_t i, way, count;
+    uint64_t bytes;
+    for (i = 0; i < 2; i++) {
+        const int is_depth =
+            formats[i] == VK_FORMAT_D32_SFLOAT || formats[i] == VK_FORMAT_D16_UNORM;
+        memset(&shapes[i], 0, sizeof(shapes[i]));
+        shapes[i].image_type = is_volume[i] ? IMAGE_SHAPE_3D : IMAGE_SHAPE_2D;
+        shapes[i].size.width = shapes[i].size.height = SIDE * (i ? to_scale : 1);
+        shapes[i].size.depth = is_volume[i] ? layers : 1;
+        shapes[i].resources.levels = (uint16_t)levels;
+        shapes[i].resources.layers = (uint16_t)(is_volume[i] ? 1 : layers);
+        sides[i].shape = &shapes[i];
+        sides[i].gpu_size = shapes[i].size;
+        sides[i].gpu_format = formats[i];
+        sides[i].aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+    count = image_copies_whole(&sides[0], &sides[1], regions);
+    bytes = image_copies_through(&sides[0], &sides[1], regions, count, 0, out, in);
+    CHECK(count == levels && bytes != 0 && bytes < BYTES, "the regions");
+    for (way = 0; way < 2; way++) {
+        if (way == 0 && !image_copies_is_direct(&sides[0], &sides[1], has_maintenance_8)) {
+            printf("vk_helpers_device: no copy between %d and %d as they are, skipped\n",
+                   (int)from_format, (int)to_format);
+            continue;
+        }
+        for (i = 0; i < 2; i++) {
+            images[i] = make_image(formats[i], VK_IMAGE_USAGE_SAMPLED_BIT, sides[i].aspect,
+                                   shapes[i].size.width, shapes[i].size.height,
+                                   shapes[i].size.depth, levels, shapes[i].resources.layers, 1);
+        }
+        /* Numbers from nought to one, as depth has to be */
+        for (i = 0; i < bytes / 4; i++) {
+            ((float*)mapped[0])[i] = (float)((i * 2654435761u) >> 12) / 1048576.0f;
+        }
+        memset(mapped[1], 0xCD, (size_t)bytes);
+        memset(mapped[2], 0xCD, (size_t)bytes);
+        begin();
+        to(&images[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdCopyBufferToImage(cb, buffers[0], images[0].image, images[0].layout, count, out);
+        to(&images[0], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        to(&images[1], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (way == 0) {
+            vkCmdCopyImage(cb, images[0].image, images[0].layout, images[1].image, images[1].layout,
+                           count, regions);
+        } else {
+            vkCmdCopyImageToBuffer(cb, images[0].image, images[0].layout, buffers[2], count, out);
+            to(&images[0], VK_IMAGE_LAYOUT_GENERAL); /* a wait for all */
+            vkCmdCopyBufferToImage(cb, buffers[2], images[1].image, images[1].layout, count, in);
+        }
+        to(&images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vkCmdCopyImageToBuffer(cb, images[1].image, images[1].layout, buffers[1], count, in);
+        run();
+        for (i = 0; i < count; i++) {
+            CHECK(memcmp(mapped[0] + out[i].bufferOffset, mapped[1] + out[i].bufferOffset,
+                         (size_t)image_copies_bytes(&out[i], from_format)) == 0,
+                  way ? "copied through a buffer" : "copied as it is");
+        }
+        drop_image(&images[0]);
+        drop_image(&images[1]);
+    }
+}
+
+static void copies(void) {
+    copied(VK_FORMAT_D32_SFLOAT, 0, VK_FORMAT_R32_SFLOAT, 0, 1, 3, 2);
+    copied(VK_FORMAT_R32_UINT, 0, VK_FORMAT_D32_SFLOAT, 0, 1, 1, 1);
+    copied(VK_FORMAT_D16_UNORM, 0, VK_FORMAT_R16_UNORM, 0, 1, 1, 3);
+    copied(VK_FORMAT_R16_UINT, 0, VK_FORMAT_D16_UNORM, 0, 1, 2, 1);
+    copied(VK_FORMAT_R8G8B8A8_UNORM, 0, VK_FORMAT_D32_SFLOAT, 0, 1, 1, 1);
+    copied(VK_FORMAT_R32_UINT, 0, VK_FORMAT_R32_SFLOAT, 1, 1, 3, 8);
+    copied(VK_FORMAT_R32_UINT, 1, VK_FORMAT_R8G8B8A8_UINT, 0, 1, 1, 5);
+    copied(VK_FORMAT_R32G32_UINT, 0, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 0, 4, 1, 2);
+}
+
 /* --- Names and notes --- */
 
 static void notes(void) {
@@ -567,7 +657,9 @@ static void notes(void) {
 int main(void) {
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW);
     PFN_vkGetInstanceProcAddr get_instance_proc = NULL;
-    static const char* const extensions[1] = {"VK_KHR_push_descriptor"};
+    static const char* const extensions[2] = {"VK_KHR_push_descriptor", "VK_KHR_maintenance8"};
+    static VkExtensionProperties found[512];
+    VkPhysicalDeviceMaintenance8FeaturesKHR maintenance_8;
     VkApplicationInfo app;
     VkInstanceCreateInfo instance_info;
     VkInstance instance;
@@ -615,6 +707,7 @@ int main(void) {
     memset(&enabled, 0, sizeof(enabled));
     enabled.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
     enabled.sampleRateShading = supported.sampleRateShading;
+    enabled.textureCompressionBC = supported.textureCompressionBC;
     memset(&vulkan13, 0, sizeof(vulkan13));
     vulkan13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     vulkan13.dynamicRendering = VK_TRUE;
@@ -632,7 +725,16 @@ int main(void) {
     device_info.pNext = &vulkan13;
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
-    device_info.enabledExtensionCount = 1;
+    count = 512;
+    vkEnumerateDeviceExtensionProperties(physical, NULL, &count, found);
+    while (count--) {
+        has_maintenance_8 |= strcmp(found[count].extensionName, extensions[1]) == 0;
+    }
+    memset(&maintenance_8, 0, sizeof(maintenance_8));
+    maintenance_8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR;
+    maintenance_8.maintenance8 = VK_TRUE;
+    vulkan12.pNext = has_maintenance_8 ? &maintenance_8 : NULL;
+    device_info.enabledExtensionCount = has_maintenance_8 ? 2 : 1;
     device_info.ppEnabledExtensionNames = extensions;
     device_info.pEnabledFeatures = &enabled;
     if (props.apiVersion < VK_API_VERSION_1_3 ||
@@ -682,6 +784,7 @@ int main(void) {
     tiling(AMDGPU_TILE_THIN_2D_THIN, 64, 256, 256, 1, 5, 1, 1, 0);
     tiling(AMDGPU_TILE_THIN_1D_THIN, 128, 100, 60, 1, 1, 1, 1, 0);
     draws();
+    copies();
     notes();
 
     vk_helpers_destroy(&helpers);

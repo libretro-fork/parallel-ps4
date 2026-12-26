@@ -1664,6 +1664,18 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/image_states_test.c src/video_core/texture_cache/image_states.c \
     src/video_core/texture_cache/image_ask.c -o "$OUT/image_states_test"
 "$OUT/image_states_test"
+# The regions images are copied by, over random pairs of them
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -isystem externals/spirv-headers/include -Isrc -I$L/include \
+    libretro/tests/image_copies_test.c src/video_core/texture_cache/image_copies.c \
+    src/video_core/renderer_vulkan/vk_format_traits.c -o "$OUT/image_copies_test"
+"$OUT/image_copies_test"
+# What was read and written since the last barrier, against a byte for every place
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include libretro/tests/buffer_uses_test.c \
+    src/video_core/renderer_vulkan/buffer_uses.c -o "$OUT/buffer_uses_test"
+"$OUT/buffer_uses_test"
 # The descriptions worked out from textures' T#s, kept by the T#
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/info_memo_test.c src/video_core/texture_cache/info_memo.c -o "$OUT/info_memo_test"
@@ -1726,7 +1738,7 @@ build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -fsanitize=address
     src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c \
     src/video_core/amdgpu/detile.c src/video_core/amdgpu/data_format.c \
     src/video_core/amdgpu/targets.c src/video_core/texture_cache/image_shape.c \
-    src/video_core/texture_cache/host_compatibility.c \
+    src/video_core/texture_cache/host_compatibility.c src/video_core/texture_cache/image_copies.c \
     src/video_core/renderer_vulkan/liverpool_vk.c src/video_core/host_shaders/host_spirv.c \
     src/shader_recompiler/backend/spirv/spv_module.c \
     src/shader_recompiler/backend/spirv/spv_positions.c src/common/u64_map.c \
