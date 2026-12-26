@@ -269,6 +269,7 @@ void d3d12_image_view_sampled(const d3d12_image_t* image, d3d12_device_t* device
             desc.Texture2DArray.MipLevels = view->mip_count;
             desc.Texture2DArray.FirstArraySlice = view->first_layer;
             desc.Texture2DArray.ArraySize = 1;
+            desc.Texture2DArray.PlaneSlice = view->stencil;
         } else {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             desc.Texture2D.MostDetailedMip = view->first_mip;

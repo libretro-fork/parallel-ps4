@@ -85,6 +85,7 @@ d3d12_layers_t* d3d12_layers_of(d3d12_layers_table_t* table, d3d12_texture_t* te
         found->targets_version = targets_version;
         found->drawn_parts = ~0u;
         found->has_twins = 0;
+        found->is_stencil = 0;
         memset(found->targets, 0xff, sizeof(found->targets));
     }
     found->used_frame = frame;

@@ -34,6 +34,7 @@
 #include "video_core/renderer_d3d12/d3d12_passes.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_maker.h"
+#include "video_core/renderer_d3d12/d3d12_planes.h"
 #include "video_core/renderer_d3d12/d3d12_remake.h"
 #include "video_core/renderer_d3d12/d3d12_shader.h"
 #include "video_core/renderer_d3d12/d3d12_still.h"
@@ -115,6 +116,8 @@ typedef struct d3d12_draw_target {
      * the shader says which layer it draws into, and else it is the first alone. 0 is 1. */
     uint32_t layers;
     uint32_t layer_bytes;
+    uint32_t is_of_several; /* the memory has more layers than one, these or others: it is not made
+                             * smaller with the frame */
     float clear_colour[4];
     /* What the host knows a colour target by, to say how the game's memory has it
      * (describe_target); 0: it does not. Or an image's descriptor, filled in here. */
@@ -283,6 +286,7 @@ typedef struct d3d12_draws {
     d3d12_buffers_t buffers;
     d3d12_untile_t untile; /* textures of memory that shaders wrote */
     d3d12_layers_table_t layers;
+    d3d12_planes_t planes;
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
     uint32_t targets_layered; /* targets there are of more than one layer */
     uint32_t targets_version; /* another when a target comes, goes or is of another size */

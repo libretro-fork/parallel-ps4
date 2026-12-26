@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* The Direct3D 12 renderer's own compute shaders (d3d12_untile.h, d3d12_remake.h): each is
- * translated and written to the directory given, for Microsoft's validator. What they do is
+/* The Direct3D 12 renderer's own compute shaders (d3d12_untile.h, d3d12_remake.h, d3d12_planes.h):
+ * each is translated and written to the directory given, for Microsoft's validator. What they do is
  * looked at by d3d12_draws_test. */
 
 #include <stdio.h>
@@ -35,18 +35,22 @@ static int written_kernel(d3d12_kernel_t* kernel, d3d12_kernel_builder_t* b, d3d
 }
 
 #define d3d12_kernel_create written_kernel
+#include "video_core/renderer_d3d12/d3d12_planes.c"
 #include "video_core/renderer_d3d12/d3d12_remake.c"
 #include "video_core/renderer_d3d12/d3d12_untile.c"
 
 static d3d12_untile_t untile;
 static d3d12_remake_t remake;
+static d3d12_planes_t planes;
 
 int main(int argc, char** argv) {
     directory = argc > 1 ? argv[1] : NULL;
-    if (!d3d12_untile_create(&untile, NULL) || !d3d12_remake_create(&remake, NULL)) {
+    if (!d3d12_untile_create(&untile, NULL) || !d3d12_remake_create(&remake, NULL) ||
+        !d3d12_planes_create(&planes, NULL)) {
         printf("d3d12_kernels_test: FAILED: number %u is not made\n", kernels);
         return 1;
     }
+    d3d12_planes_destroy(&planes);
     d3d12_remake_destroy(&remake);
     d3d12_untile_destroy(&untile);
     printf("d3d12_kernels_test: ok, %u shaders\n", kernels);

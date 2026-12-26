@@ -2426,6 +2426,7 @@ static bool D3D12DescribeColour(const AmdGpu::Regs& regs, u32 cb, d3d12_draw_t* 
     target.layers = !col_buf.info.linear_general && col_buf.NumSlices() > col_buf.BaseSlice()
                         ? col_buf.NumSlices() - col_buf.BaseSlice()
                         : 1;
+    target.is_of_several = !col_buf.info.linear_general && col_buf.NumSlices() > 1;
     target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
     target.width = hint.Valid() ? hint.width : col_buf.Pitch();
     target.height = hint.Valid() ? hint.height : col_buf.Height();
@@ -2448,6 +2449,7 @@ static void D3D12DescribeDepth(const AmdGpu::Regs& regs, bool is_written,
     const u32 first = regs.depth_view.slice_start & 0xffu;
     target->address |= first;
     target->layer_bytes = 1;
+    target->is_of_several = regs.depth_view.NumSlices() > 1;
     target->layers = regs.depth_view.NumSlices() > first
                          ? std::min<u32>(regs.depth_view.NumSlices() - first, 0x100u - first)
                          : 1;

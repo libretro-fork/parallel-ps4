@@ -154,6 +154,7 @@ int d3d12_draws_create(d3d12_draws_t* draws, const d3d12_device_t* device, uint1
                                       D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DRAWS_TARGETS * 2u) ||
         !d3d12_buffers_create(&draws->buffers, &draws->device) ||
         !d3d12_layers_create(&draws->layers) ||
+        !d3d12_planes_create(&draws->planes, &draws->device) ||
         !d3d12_untile_create(&draws->untile, &draws->device) ||
         !d3d12_remake_create(&draws->remake, &draws->device) ||
         !d3d12_landing_create(&draws->landing, &draws->device, &draws->buffers, NULL) ||
@@ -448,6 +449,7 @@ void d3d12_draws_destroy(d3d12_draws_t* draws) {
     d3d12_motion_destroy(&draws->motion);
     d3d12_landing_destroy(&draws->landing);
     d3d12_layers_destroy(&draws->layers);
+    d3d12_planes_destroy(&draws->planes);
     d3d12_untile_destroy(&draws->untile);
     d3d12_remake_destroy(&draws->remake);
     d3d12_buffers_destroy(&draws->buffers);
@@ -1013,7 +1015,11 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
     uint32_t width;
     uint32_t height;
     uint32_t i;
-    d3d12_draws_host_size(draws, wanted->width, wanted->height, &width, &height);
+    width = wanted->width;
+    height = wanted->height;
+    if (!wanted->is_of_several) {
+        d3d12_draws_host_size(draws, wanted->width, wanted->height, &width, &height);
+    }
     for (i = 0; i < draws->target_count; i++) {
         const d3d12_image_desc_t* const have = &draws->targets[i].image.desc;
         target = &draws->targets[i];
@@ -1473,24 +1479,62 @@ static uint32_t d3d12_draws_content(const d3d12_drawn_target_t* target) {
     return target->written_draw > target->filled_draw ? target->written_draw : target->filled_draw;
 }
 
-/* Whether a target can be copied into the texture: as many bits a texel in the same order, and
- * as large as the game has it */
-static int d3d12_draws_is_part(const d3d12_drawn_target_t* target, const d3d12_texture_desc_t* desc,
-                               uint32_t part) {
+/* Whether the target's texels can be copied into the texture's as they are */
+static int d3d12_draws_is_alike(const d3d12_drawn_target_t* target,
+                                const d3d12_texture_desc_t* desc) {
     const DXGI_FORMAT format = (DXGI_FORMAT)target->image.desc.format;
+    return liverpool_d3d12_typeless_format((DXGI_FORMAT)desc->image.format) ==
+           ((target->image.desc.usage & D3D12_IMAGE_DEPTH)
+                ? liverpool_d3d12_depth_resource_format(format)
+                : liverpool_d3d12_typeless_format(format));
+}
+
+/* Whether a target can be copied into the texture: as many bits a texel in the same order, or a
+ * plane of it that is, and as large as the game has it */
+static int d3d12_draws_is_part(d3d12_draws_t* draws, const d3d12_drawn_target_t* target,
+                               const d3d12_texture_desc_t* desc, uint32_t part, int is_stencil) {
     const int is_depth = (target->image.desc.usage & D3D12_IMAGE_DEPTH) != 0;
     const uint32_t mip = part % desc->image.mip_count;
     const uint32_t width = desc->image.width >> mip;
     const uint32_t height = desc->image.height >> mip;
-    if (target->image.desc.sample_count > 1 || d3d12_draws_is_smaller(target) ||
-        liverpool_d3d12_typeless_format((DXGI_FORMAT)desc->image.format) !=
-            (is_depth ? liverpool_d3d12_depth_resource_format(format)
-                      : liverpool_d3d12_typeless_format(format))) {
+    if (d3d12_draws_is_smaller(target)) {
         return 0;
     }
+    if (!is_depth) {
+        /* (one of more samples as their mean) */
+        return !is_stencil && d3d12_draws_is_alike(target, desc) &&
+               (target->image.desc.sample_count <= 1 ||
+                d3d12_draws_resolves(draws, target->image.desc.format));
+    }
     /* Depth is copied whole or not at all */
-    return !is_depth ||
-           (target->width == (width ? width : 1u) && target->height == (height ? height : 1u));
+    return target->image.desc.sample_count <= 1 && target->width == (width ? width : 1u) &&
+           target->height == (height ? height : 1u) &&
+           ((!is_stencil && d3d12_draws_is_alike(target, desc)) ||
+            d3d12_planes_fits(target->image.desc.format, desc->image.format, is_stencil));
+}
+
+/* One of the target's layers taken for the part of the texture it is, if it is one */
+static void d3d12_draws_layers_take(d3d12_draws_t* draws, const d3d12_texture_t* texture,
+                                    d3d12_layers_t* layers, uint32_t number, uint32_t layer,
+                                    uint64_t address, int is_stencil) {
+    const d3d12_drawn_target_t* const target = &draws->targets[number];
+    const uint32_t part = d3d12_layers_part(&texture->desc, address, target->width, target->height);
+    if (part == D3D12_LAYERS_PARTS ||
+        !d3d12_draws_is_part(draws, target, &texture->desc, part, is_stencil)) {
+        return;
+    }
+    if (layers->targets[part] != D3D12_LAYERS_NO_TARGET) {
+        layers->has_twins = 1;
+        if (d3d12_draws_content(&draws->targets[layers->targets[part]]) >=
+            d3d12_draws_content(target)) {
+            return;
+        }
+    } else {
+        layers->drawn_parts++;
+    }
+    layers->is_stencil |= is_stencil;
+    layers->targets[part] = (uint16_t)number;
+    layers->target_layers[part] = (uint8_t)layer;
 }
 
 /* Which targets are parts of the texture. NULL when none is. */
@@ -1504,9 +1548,12 @@ static d3d12_layers_t* d3d12_draws_layers_map(d3d12_draws_t* draws, d3d12_textur
         texture->targets_version = draws->targets_version;
         texture->is_drawn = 0;
         for (i = 0; i < draws->target_count && !texture->is_drawn; i++) {
+            const d3d12_drawn_target_t* const target = &draws->targets[i];
             texture->is_drawn =
-                draws->targets[i].address >= texture->desc.address &&
-                draws->targets[i].address - texture->desc.address < texture->desc.bytes;
+                (target->address >= texture->desc.address &&
+                 target->address - texture->desc.address < texture->desc.bytes) ||
+                (target->stencil_address >= texture->desc.address &&
+                 target->stencil_address - texture->desc.address < texture->desc.bytes);
         }
         if (!texture->is_drawn) {
             return NULL;
@@ -1519,24 +1566,14 @@ static d3d12_layers_t* d3d12_draws_layers_map(d3d12_draws_t* draws, d3d12_textur
             const d3d12_drawn_target_t* const target = &draws->targets[i];
             uint32_t layer;
             for (layer = 0; layer < target->layers; layer++) {
-                const uint32_t part = d3d12_layers_part(
-                    &texture->desc, target->address + (uint64_t)layer * target->layer_bytes,
-                    target->width, target->height);
-                if (part == D3D12_LAYERS_PARTS ||
-                    !d3d12_draws_is_part(target, &texture->desc, part)) {
-                    continue;
+                const uint64_t on = (uint64_t)layer * target->layer_bytes;
+                d3d12_draws_layers_take(draws, texture, layers, i, layer, target->address + on, 0);
+                if (target->stencil_address != 0 && target->stencil_address != target->address) {
+                    /* Its layers are told apart as the depth's are */
+                    d3d12_draws_layers_take(
+                        draws, texture, layers, i, layer,
+                        target->stencil_address + (target->address & 0xffu) + on, 1);
                 }
-                if (layers->targets[part] != D3D12_LAYERS_NO_TARGET) {
-                    layers->has_twins = 1;
-                    if (d3d12_draws_content(&draws->targets[layers->targets[part]]) >=
-                        d3d12_draws_content(target)) {
-                        continue;
-                    }
-                } else {
-                    layers->drawn_parts++;
-                }
-                layers->targets[part] = (uint16_t)i;
-                layers->target_layers[part] = (uint8_t)layer;
             }
         }
     }
@@ -1591,6 +1628,7 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             D3D12_TEXTURE_COPY_LOCATION from;
             D3D12_TEXTURE_COPY_LOCATION at;
             D3D12_BOX box;
+            d3d12_image_t* source;
             int is_whole;
             if (!target || target->last_draw == draws->draw_count) {
                 /* (what this draw is drawn into is as it was before) */
@@ -1606,10 +1644,34 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             if (layers->copied[part] == d3d12_draws_content(target)) {
                 continue;
             }
-            layers->copied[part] = d3d12_draws_content(target);
             target->last_mark = 0;
+            if (layers->is_stencil || !d3d12_draws_is_alike(target, &texture->desc)) {
+                d3d12_kernel_batch_t batch;
+                batch.device = &draws->device;
+                batch.list = draws->list;
+                batch.stream = &draws->stream;
+                batch.descriptors = &draws->descriptors;
+                batch.buffers = &draws->buffers;
+                draws->pipeline = NULL; /* not set after this */
+                if (!d3d12_planes_copy(&draws->planes, &batch, &target->image,
+                                       layers->target_layers[part], layers->is_stencil, to, mip,
+                                       layer, needs_submit)) {
+                    if (*needs_submit) {
+                        return 0;
+                    }
+                    continue; /* more than there is room for */
+                }
+                layers->copied[part] = d3d12_draws_content(target);
+                draws->parts_copied++;
+                continue;
+            }
+            source = d3d12_draws_single(draws, target);
+            if (!source) {
+                continue;
+            }
+            layers->copied[part] = d3d12_draws_content(target);
             memset(&from, 0, sizeof(from));
-            from.pResource = target->image.resource;
+            from.pResource = source->resource;
             from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             from.SubresourceIndex = layers->target_layers[part];
             at = from;
@@ -1622,7 +1684,7 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             box.bottom = box.bottom ? box.bottom : 1u;
             box.back = 1;
             is_whole = target->width == box.right && target->height == box.bottom;
-            d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            d3d12_image_transition(source, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
             d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
             ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &from,
                                                         is_whole ? NULL : &box);
@@ -2925,6 +2987,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         target->drawn_frame = draws->frame;
         draws->is_pass_smaller |= d3d12_draws_is_smaller(target);
         if (is_depth) {
+            draws->targets_version += target->stencil_address != draw->depth.stencil_address;
             target->stencil_address = draw->depth.stencil_address;
             target->clear_depth = draw->depth_clear_value;
             if (depth_is_read) {
@@ -4105,6 +4168,7 @@ static int d3d12_draws_pass_depth_copy(d3d12_draws_t* draws, const d3d12_draw_t*
     draws->draw_count++;
     from->last_mark = 0;
     from->used_frame = draws->frame;
+    draws->targets_version += to->stencil_address != wanted.stencil_address;
     to->stencil_address = wanted.stencil_address;
     to->clear_depth = draw->depth_clear_value;
     d3d12_draws_passed(draws, to);

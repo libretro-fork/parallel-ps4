@@ -324,24 +324,31 @@ static void build_sampling_program(void) {
     }
 }
 
-/* The middle of the layer its first colour says, at the level its second does */
-static void build_layered_program(void) {
+/* The middle of the layer its first colour says, at the level its second does; @is_whole: of whole
+ * numbers */
+static void build_layered_program(int is_whole) {
     const dxil_ir_value_t half = F32(0x3f000000u);
     dxil_ir_value_t place;
     dxil_ir_value_t texel;
     unsigned i;
     program_begin(DXIL_SHADER_PIXEL);
     sampled_image.kind = DXIL_RESOURCE_KIND_TEXTURE_2D_ARRAY;
-    sampled_image.component = DXIL_SIGNATURE_FLOAT32;
+    sampled_image.component = is_whole ? DXIL_SIGNATURE_UINT32 : DXIL_SIGNATURE_FLOAT32;
     program.images = &sampled_image;
     program.image_count = 1;
-    place = INST(add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, half, half,
-                     get(DXIL_IR_ATTRIBUTE_PARAM0, 0)));
+    /* Of an odd row, just above the middle: one read from between rows is seen */
+    place = INST(add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, half,
+                     F32(0x3ef0a3d7u), get(DXIL_IR_ATTRIBUTE_PARAM0, 0)));
     texel = INST(add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0), place,
                      get(DXIL_IR_ATTRIBUTE_PARAM0, 1), value_of(DXIL_IR_TYPE_VOID, 0)));
     for (i = 0; i < 4; i++) {
-        set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0,
-            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i))), i);
+        dxil_ir_value_t part =
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i)));
+        if (is_whole) {
+            part = INST(add(DXIL_IR_OP_BitCastU32F32, DXIL_IR_TYPE_U32, 1, part));
+            part = INST(add(DXIL_IR_OP_ConvertF32U32, DXIL_IR_TYPE_F32, 1, part));
+        }
+        set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0, part, i);
     }
 }
 
@@ -1375,7 +1382,7 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
 /* --- Textures of the game's memory --- */
 
 #define PAGE 4096u
-#define TEXTURE_PAGES 60u
+#define TEXTURE_PAGES 64u
 static uint8_t texture_space[(TEXTURE_PAGES + 1u) * PAGE];
 static uint8_t* texture_memory; /* from a page's start */
 static uint8_t texture_watched[TEXTURE_PAGES];
@@ -2351,6 +2358,7 @@ static void draw_tiled(void) {
 #define LAYERED_SIDE 16u
 
 static const d3d12_shader_t* layered_shader;
+static const d3d12_shader_t* whole_layered_shader;
 static const d3d12_shader_t* layering_shader; /* a vertex shader that says which layer */
 static uint64_t layered_to;
 
@@ -2375,7 +2383,10 @@ static void expect_layers(d3d12_shader_t* const* vertex, d3d12_draw_image_t* ima
         for (corner = 0; corner < 4; corner++) {
             vertex_memory[6500 + i * 4u + corner].colour[1] = at[i][1];
         }
-        describe(&draw, vertex[0], layered_shader, layered_to);
+        describe(&draw, vertex[0],
+                 image->number_format == LIVERPOOL_NUMBER_UINT ? whole_layered_shader
+                                                               : layered_shader,
+                 layered_to);
         draw.vertex_offset = 6500 + i * 4u;
         draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = image;
         draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
@@ -2389,7 +2400,7 @@ static void expect_layers(d3d12_shader_t* const* vertex, d3d12_draw_image_t* ima
     for (i = 0; pixels && i < 4; i++) {
         float red;
         memcpy(&red, pixels + (size_t)row_pitch * 5u + (i * TARGET_SIZE / 4u + 1u) * 16u, 4);
-        if (red != reds[i]) {
+        if (red - reds[i] > 0.0001f || reds[i] - red > 0.0001f) {
             printf("d3d12_draws_test: %s: layer %g, level %g is %g, not %g\n", what, at[i][0],
                    at[i][1], red, reds[i]);
             wrong++;
@@ -2539,6 +2550,102 @@ static void draw_layered(d3d12_shader_t* const* vertex, const d3d12_shader_t* pi
     expect_layers(vertex, &image, layers_at, reds, readback, "layers of depth drawn into at once");
 }
 
+/* Layers of depth with a stencil, of 32 bits and of 16: each is sampled as a texture of its own */
+static void draw_split(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
+                       ID3D12Resource* readback) {
+    static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+    static const uint32_t bits[2] = {32, 16};
+    uint8_t* const memory = texture_memory + (LAYERED_PAGE + 18u) * PAGE;
+    unsigned kind;
+    for (kind = 0; kind < 2; kind++) {
+        uint8_t* const at = memory + kind * 2u * PAGE;
+        d3d12_texture_desc_t* desc =
+            texture_plain(8, at, kind ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R32_FLOAT, bits[kind],
+                          LAYERED_SIDE, LAYERED_SIDE);
+        d3d12_draw_image_t image;
+        d3d12_draw_t draw;
+        float depths[4];
+        float stencils[4];
+        uint32_t i;
+        desc->image.depth_or_layers = 4;
+        desc->levels[0].layer_bytes = LAYERED_SIDE * LAYERED_SIDE * bits[kind] / 8u;
+        desc->bytes = 4u * desc->levels[0].layer_bytes;
+        desc = texture_plain(9, at + PAGE, DXGI_FORMAT_R8_UINT, 8, LAYERED_SIDE, LAYERED_SIDE);
+        desc->image.depth_or_layers = 4;
+        desc->levels[0].layer_bytes = LAYERED_SIDE * LAYERED_SIDE;
+        desc->bytes = 4u * desc->levels[0].layer_bytes;
+        for (i = 0; i < 4; i++) {
+            depths[i] = 0.25f * (float)i + 0.125f;
+            stencils[i] = 40.0f * (float)i + 7.0f;
+            describe(&draw, vertex[0], pixel, layered_to + 0x10000u);
+            draw.vertex_offset = 6540;
+            draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+            draw.key.depth_format =
+                kind ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+            draw.key.depth_present = draw.key.stencil_present = 1;
+            draw.key.depth_control = (1u << 1) | (7u << 4);
+            draw.depth.address = (uint64_t)(size_t)at | i;
+            draw.depth.stencil_address = (uint64_t)(size_t)at + PAGE;
+            draw.depth.width = draw.depth.height = LAYERED_SIDE;
+            draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH | D3D12_DRAW_CLEAR_STENCIL;
+            draw.depth_clear_value = depths[i];
+            draw.stencil_clear_value = (uint32_t)stencils[i];
+            draw_it(&draw, "a layer of depth and stencil");
+        }
+        layered_to += 0x10000u;
+        texture_name(&image, 8);
+        image.number_format = kind ? LIVERPOOL_NUMBER_UNORM : LIVERPOOL_NUMBER_FLOAT;
+        image.layer_count = 4;
+        expect_layers(vertex, &image, layers_at, depths, readback,
+                      kind ? "layers of 16 bits' depth beside a stencil"
+                           : "layers of depth beside a stencil");
+        texture_name(&image, 9);
+        image.number_format = LIVERPOOL_NUMBER_UINT;
+        image.layer_count = 4;
+        expect_layers(vertex, &image, layers_at, stencils, readback, "layers of stencil");
+    }
+    /* A layer of more samples than one, as their mean; and one of several is as large as the game
+     * has it, where others of the frame's size are smaller */
+    {
+        static const float both_at[4][2] = {{0, 0}, {1, 0}, {1, 0}, {0, 0}};
+        static const float reds[4] = {0.25f, 0.75f, 0.75f, 0.25f};
+        const uint64_t base = (uint64_t)(size_t)(memory + 4u * PAGE);
+        d3d12_texture_desc_t* const desc =
+            texture_plain(10, memory + 4u * PAGE, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, LAYERED_SIDE,
+                          LAYERED_SIDE);
+        d3d12_draw_image_t image;
+        d3d12_draw_t draw;
+        uint32_t i;
+        desc->image.depth_or_layers = 2;
+        desc->levels[0].layer_bytes = 4096;
+        desc->bytes = 2u * 4096u;
+        draw_part(vertex, pixel, base, LAYERED_SIDE, 0.25f, "a layer of one sample");
+        for (i = 0; i < 4; i++) {
+            vertex_memory[6540 + i].colour[0] = 0.75f;
+        }
+        d3d12_draws_render_size(&draws, LAYERED_SIDE / 2u, LAYERED_SIDE, LAYERED_SIDE);
+        for (i = 0; i < 3; i++) {
+            const uint64_t address = i == 0 ? base + 4096u : layered_to + i * 0x10000u;
+            const d3d12_drawn_target_t* target;
+            describe(&draw, vertex[0], pixel, address);
+            draw.vertex_offset = 6540;
+            draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+            draw.targets[0].is_of_several = i != 2;
+            draw.key.sample_count = i == 0 ? 4 : 1;
+            draw_it(&draw, "a target of the frame's size");
+            target = d3d12_draws_target_at(&draws, address);
+            check(target && target->image.desc.width == (i != 2 ? LAYERED_SIDE : LAYERED_SIDE / 2u),
+                  "one of several layers is not made smaller, one alone is");
+        }
+        d3d12_draws_render_size(&draws, LAYERED_SIDE, LAYERED_SIDE, LAYERED_SIDE);
+        layered_to += 0x20000u;
+        texture_name(&image, 10);
+        image.number_format = LIVERPOOL_NUMBER_FLOAT;
+        image.layer_count = 2;
+        expect_layers(vertex, &image, both_at, reds, readback, "a layer of four samples");
+    }
+}
+
 static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
                         const d3d12_shader_t* halving, ID3D12Resource* readback) {
     static const float layers_at[4][2] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
@@ -2673,6 +2780,7 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
     image.number_format = LIVERPOOL_NUMBER_FLOAT;
     image.layer_count = 4;
     expect_layers(vertex, &image, layers_at, reds, readback, "layers of depth");
+    draw_split(vertex, pixel, readback);
 }
 
 /* --- Brought back to the game's memory --- */
@@ -3921,8 +4029,10 @@ int main(void) {
     domain = translate();
     build_sampling_program();
     sampling = translate();
-    build_layered_program();
+    build_layered_program(0);
     layered_shader = translate();
+    build_layered_program(1);
+    whole_layered_shader = translate();
     build_vertex_program(3, 0);
     layering_shader = translate();
     build_adding_program();
@@ -3936,7 +4046,7 @@ int main(void) {
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
               sampling && adding && writing && halving && starting && geometry && hull && domain &&
-              layered_shader && layering_shader && readback,
+              layered_shader && layering_shader && whole_layered_shader && readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {

@@ -30,6 +30,7 @@ typedef struct d3d12_layers {
     uint32_t targets_version;
     uint32_t used_frame;
     uint32_t drawn_parts; /* of them that are a target */
+    int is_stencil;       /* it is the targets' stencil, not what they are drawn */
     int has_twins;        /* a part is more than one, and the last drawn into can change */
     uint16_t targets[D3D12_LAYERS_PARTS]; /* by level + layer * levels */
     uint8_t target_layers[D3D12_LAYERS_PARTS]; /* and which layer of the target it is */

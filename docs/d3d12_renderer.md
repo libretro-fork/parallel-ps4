@@ -836,10 +836,14 @@ the held/busy protocol do not change.
    targets: what is newer in the other is copied across, by layer, before one is drawn into, and
    a texture that begins at any of the layers finds it. An array starts as nought, not as what
    memory has.
-   Not done: the console's own passes over more than the first layer; parts with more samples than
-   one, of another texel layout, with a stencil, or drawn smaller for an upscaler
-   (then the first level of the first layer is what is seen, as before); and a part past the first
-   layer that the game writes again after it was drawn.
+   Depth that has a stencil beside it is one of two planes of its image, and is sampled as a
+   texture of depth, or of stencil, alone: each is copied by way of a buffer
+   (`d3d12_planes.c`, C89), and depth of 16 bits, which is of 24 there, is made 16 again by a
+   shader in between. A part of more samples than one is copied as their mean.
+   What has several layers is not made smaller with the frame for an upscaler, as with Vulkan.
+   Not done: the console's own passes over more than the first layer; a texture with levels
+   whose first is drawn smaller (that level alone is seen then); a plane of more than 32 MiB; and
+   a part past the first layer that the game writes again after it was drawn.
 
    *The picture shown* where nothing was drawn is made of the memory too (`describe_shown`): a
    game's own picture, from the CPU or a shader's buffer. The formats with blue first are shown
