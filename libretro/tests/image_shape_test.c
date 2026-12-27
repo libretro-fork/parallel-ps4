@@ -110,6 +110,22 @@ static void by_hand(void) {
     other = make(0, IMAGE_SHAPE_2D, 1920, 1080, 1, 1, 4);
     check(image_shape_overlap(&frame, &other, IMAGE_SHAPE_USE_COLOUR, 1, 0) == IMAGE_SHAPE_LARGER,
           "more layers are made room for");
+    /* A cube to be drawn into where a texture with levels was: it has no second layer to view,
+     * though it has more levels, and takes more of the memory */
+    part = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 9, 1);
+    other = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 1, 2);
+    check(image_shape_overlap(&part, &other, IMAGE_SHAPE_USE_COLOUR, 0, 0) == IMAGE_SHAPE_OTHER &&
+              image_shape_overlap(&part, &other, IMAGE_SHAPE_USE_COLOUR, 1, 0) == IMAGE_SHAPE_OTHER,
+          "more layers than there are, and fewer levels");
+    other.pixel_format = VK_FORMAT_R32_SFLOAT;
+    check(image_shape_overlap(&part, &other, IMAGE_SHAPE_USE_COLOUR, 1, 0) == IMAGE_SHAPE_OTHER,
+          "the same in another format");
+    /* Levels there are none of, in another format */
+    part = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 1, 1);
+    other = make(0, IMAGE_SHAPE_2D, 256, 256, 1, 9, 1);
+    other.pixel_format = VK_FORMAT_R32_SFLOAT;
+    check(image_shape_overlap(&part, &other, IMAGE_SHAPE_USE_TEXTURE, 1, 0) == IMAGE_SHAPE_LARGER,
+          "more levels in another format are made room for");
     /* Larger for no reason there is */
     other = frame;
     other.guest_size += 0x10000u;
@@ -221,6 +237,8 @@ static image_shape_t random_shape(void) {
 static uint32_t many_layers;
 static uint32_t known_layers;
 static uint32_t wrong_layers;
+static uint32_t lacking;
+static uint32_t wrong_views;
 
 static void by_the_many(void) {
     uint32_t round;
@@ -230,6 +248,7 @@ static void by_the_many(void) {
         const uint32_t use = pick(5);
         const uint32_t is_drawn = pick(2);
         const uint32_t is_rewritten = is_drawn && pick(2);
+        image_shape_overlap_t overlap;
         int32_t level;
         uint32_t of_level = UINT32_MAX;
         uint32_t of_layer = 0;
@@ -252,8 +271,17 @@ static void by_the_many(void) {
             asked = part_of(&kept, of_level, of_layer);
             break;
         }
-        add((uint32_t)image_shape_overlap(&kept, &asked, (image_shape_use_t)use, (int)is_drawn,
-                                          (int)is_rewritten));
+        overlap = image_shape_overlap(&kept, &asked, (image_shape_use_t)use, (int)is_drawn,
+                                      (int)is_rewritten);
+        add((uint32_t)overlap);
+        if (asked.resources.levels > kept.resources.levels ||
+            asked.resources.layers > kept.resources.layers) {
+            lacking++;
+            wrong_views +=
+                overlap == IMAGE_SHAPE_VIEW ||
+                (overlap == IMAGE_SHAPE_IT &&
+                 !image_shape_is_volume_of_layers(&kept, &asked, (image_shape_use_t)use));
+        }
         add((uint32_t)image_shape_is(&kept, &asked, 0));
         add((uint32_t)image_shape_is(&kept, &asked, 1));
         level = image_shape_level_of(&asked, &kept);
@@ -277,9 +305,10 @@ static void by_the_many(void) {
 int main(void) {
     by_hand();
     by_the_many();
-    check(sum == 0xa29831bau, "many pairs as they were");
+    check(sum == 0x5b8c1b19u, "many pairs as they were");
     check(many_layers > 1000 && known_layers > 10000 && wrong_layers == 0,
           "all the layers of a part are there");
+    check(lacking > 10000 && wrong_views == 0, "no view of levels or layers there are none of");
     if (!failures) {
         printf("image_shape_test: ok\n");
     }

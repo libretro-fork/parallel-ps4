@@ -39,10 +39,9 @@ static int shape_same_size(const image_shape_t* a, const image_shape_t* b) {
            a->size.depth == b->size.depth;
 }
 
-/* By levels, then layers */
-static int shape_has_fewer(const image_shape_t* a, const image_shape_t* b) {
-    return a->resources.levels != b->resources.levels ? a->resources.levels < b->resources.levels
-                                                      : a->resources.layers < b->resources.layers;
+/* Whether there are as many of both in @a as in @b */
+static int shape_has_all(const image_shape_t* a, const image_shape_t* b) {
+    return a->resources.levels >= b->resources.levels && a->resources.layers >= b->resources.layers;
 }
 
 static int shape_has_one(const image_shape_t* shape) {
@@ -349,7 +348,7 @@ int image_shape_is_volume_of_layers(const image_shape_t* kept, const image_shape
 static image_shape_overlap_t shape_depth_overlap(const image_shape_t* kept,
                                                  const image_shape_t* asked,
                                                  image_shape_use_t use) {
-    int is_again = shape_has_fewer(kept, asked);
+    int is_again = !shape_has_all(kept, asked);
     switch (use) {
     case IMAGE_SHAPE_USE_TEXTURE:
         /* Read as depth, and it is a colour */
@@ -410,15 +409,23 @@ image_shape_overlap_t image_shape_overlap(const image_shape_t* kept, const image
         (asked->size.width != kept->size.width || asked->size.height != kept->size.height)) {
         return IMAGE_SHAPE_REUSED;
     }
+    if (!shape_has_all(kept, asked)) {
+        /* Levels or layers there are none of: no view of it can have them, whatever its format and
+         * however large it is. With more of the one and fewer of the other it is another image: a
+         * level begins behind all layers of the one before, so they lie elsewhere. (Code Vein,
+         * after going from one place to another, used the second layer of an image of nine levels
+         * and one layer.) */
+        return shape_has_all(asked, kept) && asked->image_type == kept->image_type &&
+                       host_formats_compatible(kept->pixel_format, asked->pixel_format)
+                   ? IMAGE_SHAPE_LARGER
+                   : IMAGE_SHAPE_OTHER;
+    }
     /* As large at most, or larger only by being padded to a power of two: a view of it */
     if (asked->pixel_format != kept->pixel_format || asked->guest_size <= kept->guest_size ||
         (asked->props.is_pow2 != kept->props.is_pow2 && asked->tile_mode == kept->tile_mode &&
          asked->pitch == kept->pitch && shape_same_size(asked, kept) && shape_has_one(asked) &&
          shape_has_one(kept))) {
         return IMAGE_SHAPE_VIEW;
-    }
-    if (asked->image_type == kept->image_type && shape_has_fewer(kept, asked)) {
-        return IMAGE_SHAPE_LARGER;
     }
     /* Larger, and not by its levels or layers. The address is likely reused for an image of
      * another tiling: Shadow of the Colossus asks for its 1920x1080 target again with the

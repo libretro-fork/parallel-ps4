@@ -123,6 +123,7 @@ static void at_one_place(void) {
     const image_shape_t as_float = make(VK_FORMAT_R32_SFLOAT, 32, 512, 256, 1, 1);
     const image_shape_t as_depth = make(VK_FORMAT_D32_SFLOAT, 32, 512, 256, 1, 1);
     const image_shape_t with_layers = make(VK_FORMAT_R8G8B8A8_UNORM, 32, 512, 256, 1, 4);
+    const image_shape_t with_levels = make(VK_FORMAT_R8G8B8A8_UNORM, 32, 512, 256, 9, 1);
     const image_shape_t other = make(VK_FORMAT_R16G16B16A16_SFLOAT, 64, 256, 128, 1, 1);
     const image_shape_t narrower = make(VK_FORMAT_R8G8B8A8_UNORM, 32, 510, 256, 1, 1);
     image_find_result_t is;
@@ -148,6 +149,10 @@ static void at_one_place(void) {
     CHECK(!image_find_will_do(&kept, &as_float, IMAGE_SHAPE_USE_TEXTURE, 1));
     CHECK(image_find_will_do(&with_layers, &kept, IMAGE_SHAPE_USE_TEXTURE, 1));
     CHECK(!image_find_will_do(&kept, &with_layers, IMAGE_SHAPE_USE_TEXTURE, 0));
+    /* More levels do not make up for layers that are not there */
+    CHECK(!image_find_will_do(&with_levels, &with_layers, IMAGE_SHAPE_USE_COLOUR, 0));
+    CHECK(find(&with_levels, 0, 1, 0, 0, &with_layers, IMAGE_SHAPE_USE_COLOUR, 0).step ==
+          IMAGE_FIND_LEAVE);
 }
 
 #define TARGETS 40u

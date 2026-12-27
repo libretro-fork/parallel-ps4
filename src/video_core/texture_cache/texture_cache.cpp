@@ -445,6 +445,19 @@ ImageId TextureCache::ResolveOverlap(const ImageInfo& asked, BindingType binding
     case IMAGE_FIND_REMAKE:
         return RemakeDepth(asked, kept_id);
     case IMAGE_FIND_ENLARGE:
+        if (found_id) {
+            // One as asked for was made of another that is there: it takes over what this has too
+            if (kept_image.HasGpuValidData()) {
+                TrackImage(found_id);
+                RefreshImage(slot_images[found_id]);
+                runtime.CopyImage(&kept_image, &slot_images[found_id]);
+            }
+            if (kept_image.binding.is_target) {
+                slot_images[found_id].binding.is_target = 1u;
+            }
+            ReplaceImage(kept_id);
+            return found_id;
+        }
         return ExpandImage(asked, kept_id);
     case IMAGE_FIND_COPY_IN:
     case IMAGE_FIND_ABSORB:

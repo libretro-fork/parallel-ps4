@@ -74,8 +74,7 @@ int image_find_will_do(const image_shape_t* found, const image_shape_t* asked,
     if (is_same_format && asked->pixel_format != found->pixel_format) {
         return 0;
     }
-    return !(found->resources.levels < asked->resources.levels ||
-             (found->resources.levels == asked->resources.levels &&
-              found->resources.layers < asked->resources.layers)) ||
+    return (found->resources.levels >= asked->resources.levels &&
+            found->resources.layers >= asked->resources.layers) ||
            image_shape_is_volume_of_layers(found, asked, use);
 }
