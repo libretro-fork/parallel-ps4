@@ -35,7 +35,8 @@ struct GraphicsPipelineKey {
     u32 patch_control_points;
     u32 num_color_attachments;
     Shader::PsColorBuffer color_buffers[AmdGpu::NUM_COLOR_BUFFERS];
-    u32 blends[AmdGpu::NUM_COLOR_BUFFERS]; // amdgpu_blend_of; 0 for none
+    /// amdgpu_blend_of; 0 for none, and where they are set for each draw (blends_dynamic)
+    u32 blends[AmdGpu::NUM_COLOR_BUFFERS];
     /// Nought where they are set for each draw (ShaderFrontDevice::write_masks_dynamic): a
     /// pipeline is not made again for another
     VkColorComponentFlags write_masks[AmdGpu::NUM_COLOR_BUFFERS];

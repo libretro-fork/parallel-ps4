@@ -164,6 +164,12 @@ public:
         return dynamic_state_3 && dynamic_state_3_features.extendedDynamicState3ColorWriteMask;
     }
 
+    /// Returns true when a target's blend can be set for each draw: all of it
+    bool IsDynamicColorBlendSupported() const {
+        return dynamic_state_3 && dynamic_state_3_features.extendedDynamicState3ColorBlendEnable &&
+               dynamic_state_3_features.extendedDynamicState3ColorBlendEquation;
+    }
+
     /// Returns true when VK_EXT_vertex_input_dynamic_state is supported.
     bool IsVertexInputDynamicState() const {
         return vertex_input_dynamic_state;

@@ -596,8 +596,14 @@ static void d3d12_draws_check(d3d12_draws_t* draws, const d3d12_pipeline_key_t* 
     }
     d3d12_draws_submit(draws);
     if (draws->commands.refused_lists != refused) {
-        d3d12_pipeline_cache_entry_t* const entry = d3d12_pipeline_cache_find(
-            &draws->pipelines, key, d3d12_pipeline_key_hash(key, is_compute), is_compute);
+        d3d12_pipeline_cache_entry_t* entry;
+        d3d12_pipeline_key_t reduced;
+        memcpy(&reduced, key, sizeof(reduced));
+        if (!is_compute) {
+            d3d12_pipeline_key_reduce(&reduced); /* as d3d12_draws_find_pipeline has it filed */
+        }
+        entry = d3d12_pipeline_cache_find(
+            &draws->pipelines, &reduced, d3d12_pipeline_key_hash(&reduced, is_compute), is_compute);
         draws->trouble[0] = 0;
         d3d12_draws_say(draws,
                         is_compute ? "The device refused a dispatch" : "The device refused a draw",
@@ -3097,10 +3103,17 @@ typedef struct d3d12_draws_vertices {
 
 /* How the draw's indices are made anew. A rectangle's are the game's: its fourth vertex is made
  * on the GPU (d3d12_pipeline_maker.c). */
-static int d3d12_draws_rewrite(const d3d12_pipeline_t* pipeline) {
-    return pipeline->info.rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST
-               ? LIVERPOOL_D3D12_REWRITE_NONE
-               : (int)pipeline->info.rewrite;
+static int d3d12_draws_rewrite(const d3d12_draw_t* draw) {
+    int rewrite;
+    liverpool_d3d12_topology(draw->key.primitive_type, draw->key.patch_control_points, &rewrite);
+    return rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST ? LIVERPOOL_D3D12_REWRITE_NONE : rewrite;
+}
+
+/* What the draw's pipeline, which is for all of a class, is to draw */
+static D3D12_PRIMITIVE_TOPOLOGY d3d12_draws_topology(const d3d12_draw_t* draw) {
+    int rewrite;
+    return liverpool_d3d12_topology(draw->key.primitive_type, draw->key.patch_control_points,
+                                    &rewrite);
 }
 
 /* The draw's indices where the CPU reads them: in the memory behind the game's address, when
@@ -3147,10 +3160,9 @@ static uint32_t d3d12_draws_remade_limit(const d3d12_draw_t* draw, int rewrite) 
 
 /* D3D12_DRAWN, or why there are none */
 static int d3d12_draws_find_vertices(d3d12_draws_t* draws, const d3d12_draw_t* draw,
-                                     const d3d12_pipeline_t* pipeline,
                                      d3d12_draws_arguments_t* arguments,
                                      d3d12_draws_vertices_t* out) {
-    const int rewrite = d3d12_draws_rewrite(pipeline);
+    const int rewrite = d3d12_draws_rewrite(draw);
     uint32_t lowest = 0;
     uint32_t vertices = draw->vertex_count;
     memset(out, 0, sizeof(*out));
@@ -3272,12 +3284,12 @@ static int d3d12_draws_put_vertices(d3d12_draws_t* draws, const d3d12_draw_t* dr
 }
 
 /* The draw's indices made anew, 32 bits each, at @out */
-static void d3d12_draws_make_indices(const d3d12_draw_t* draw, const d3d12_pipeline_t* pipeline,
+static void d3d12_draws_make_indices(const d3d12_draw_t* draw,
                                      const d3d12_draws_vertices_t* vertices, const void* indices,
                                      uint32_t* out) {
     uint32_t i;
-    if (d3d12_draws_rewrite(pipeline) != LIVERPOOL_D3D12_REWRITE_NONE) {
-        liverpool_d3d12_rewrite_indices(d3d12_draws_rewrite(pipeline), indices, draw->index_size,
+    if (d3d12_draws_rewrite(draw) != LIVERPOOL_D3D12_REWRITE_NONE) {
+        liverpool_d3d12_rewrite_indices(d3d12_draws_rewrite(draw), indices, draw->index_size,
                                         draw->vertex_count, out);
     } else if (!draw->indices) {
         for (i = 0; i < vertices->index_count; i++) {
@@ -3301,9 +3313,8 @@ static void d3d12_draws_make_indices(const d3d12_draw_t* draw, const d3d12_pipel
 }
 
 static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* draw,
-                                   const d3d12_pipeline_t* pipeline,
                                    const d3d12_draws_vertices_t* vertices, int* needs_submit) {
-    const int made = d3d12_draws_rewrite(pipeline) != LIVERPOOL_D3D12_REWRITE_NONE ||
+    const int made = d3d12_draws_rewrite(draw) != LIVERPOOL_D3D12_REWRITE_NONE ||
                      vertices->index_add != 0 || !draw->indices;
     const uint32_t index_size = made ? 4u : draw->index_size;
     const uint64_t bytes = (uint64_t)vertices->index_count * index_size;
@@ -3343,7 +3354,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
             view.SizeInBytes = (UINT)bytes;
             view.Format = index_size == 2u ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
             if (to && made) {
-                d3d12_draws_make_indices(draw, pipeline, vertices, indices, (uint32_t*)to);
+                d3d12_draws_make_indices(draw, vertices, indices, (uint32_t*)to);
             } else if (to && draws->copy) {
                 draws->copy(to, (uint64_t)(size_t)draw->indices, bytes);
             } else if (to) {
@@ -3372,7 +3383,7 @@ static int d3d12_draws_put_indices(d3d12_draws_t* draws, const d3d12_draw_t* dra
     if (!to) {
         return 0;
     }
-    d3d12_draws_make_indices(draw, pipeline, vertices, indices, (uint32_t*)to);
+    d3d12_draws_make_indices(draw, vertices, indices, (uint32_t*)to);
     view.BufferLocation = draws->stream.gpu_address + offset;
     view.SizeInBytes = (UINT)bytes;
     view.Format = index_size == 2u ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
@@ -3687,14 +3698,18 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
  * they are made. */
 static int d3d12_draws_find_pipeline(d3d12_draws_t* draws, const d3d12_draw_t* draw, int may_wait,
                                      const d3d12_pipeline_t** pipeline) {
-    const uint64_t hash = d3d12_pipeline_key_hash(&draw->key, 0);
+    d3d12_pipeline_key_t key;
     d3d12_pipeline_cache_entry_t* entry;
+    uint64_t hash;
+    memcpy(&key, &draw->key, sizeof(key));
+    d3d12_pipeline_key_reduce(&key);
+    hash = d3d12_pipeline_key_hash(&key, 0);
     d3d12_pipeline_maker_file(&draws->maker);
-    entry = d3d12_pipeline_cache_find(&draws->pipelines, &draw->key, hash, 0);
+    entry = d3d12_pipeline_cache_find(&draws->pipelines, &key, hash, 0);
     if (!entry) {
         const d3d12_shader_t* shaders[D3D12_PIPELINE_STAGES];
         unsigned i;
-        entry = d3d12_pipeline_cache_add(&draws->pipelines, &draw->key, hash, 0);
+        entry = d3d12_pipeline_cache_add(&draws->pipelines, &key, hash, 0);
         if (!entry) {
             return D3D12_DRAW_PIPELINE_FAILED;
         }
@@ -3793,10 +3808,9 @@ static d3d12_buffer_t* d3d12_draws_gathered(d3d12_draws_t* draws, uint64_t addre
 /* What of the draw the GPU makes anew is recorded being made, before anything of it is set.
  * Returns 0 as d3d12_draws_read does. */
 static int d3d12_draws_remake(d3d12_draws_t* draws, const d3d12_draw_t* draw,
-                              const d3d12_pipeline_t* pipeline, d3d12_draws_vertices_t* vertices,
-                              int* needs_submit) {
+                              d3d12_draws_vertices_t* vertices, int* needs_submit) {
     d3d12_draws_arguments_t* const arguments = vertices->arguments;
-    const int rewrite = d3d12_draws_rewrite(pipeline);
+    const int rewrite = d3d12_draws_rewrite(draw);
     const int is_made = arguments && arguments->remade_count != 0;
     d3d12_kernel_batch_t batch;
     d3d12_buffer_t* game = NULL;
@@ -3924,7 +3938,7 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
         d3d12_draw_state_viewports(&draws->state, viewports, draw->viewport_count);
     }
     if (!d3d12_draws_gather_all(draws, draw, vertices, needs_submit) ||
-        !d3d12_draws_remake(draws, draw, pipeline, vertices, needs_submit)) {
+        !d3d12_draws_remake(draws, draw, vertices, needs_submit)) {
         return D3D12_DRAW_TOO_LARGE;
     }
     if (draws->pipeline != pipeline) {
@@ -3943,8 +3957,7 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
         }
     }
     if (!d3d12_draws_put_vertices(draws, draw, vertices, needs_submit) ||
-        (vertices->indexed &&
-         !d3d12_draws_put_indices(draws, draw, pipeline, vertices, needs_submit)) ||
+        (vertices->indexed && !d3d12_draws_put_indices(draws, draw, vertices, needs_submit)) ||
         (vertices->arguments && !d3d12_draws_put_arguments(draws, vertices->arguments, &arguments,
                                                            &count, needs_submit))) {
         return D3D12_DRAW_TOO_LARGE;
@@ -3963,7 +3976,7 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
                                                          d3d12_pipeline_has_depth_bounds(&draw->key)
                                                      ? draw->depth_bounds
                                                      : NULL);
-    d3d12_draw_state_topology(&draws->state, (uint32_t)pipeline->info.topology);
+    d3d12_draw_state_topology(&draws->state, (uint32_t)d3d12_draws_topology(draw));
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
     is_counted = d3d12_counting_begin(&draws->counting, draws->list, &counted_slot);
@@ -4220,6 +4233,7 @@ static d3d12_motion_draw_t* d3d12_draws_motion_note(d3d12_draws_t* draws, const 
                           vertices->count, vertices->index_count, draw->instance_count);
     if (noted) {
         noted->entry = motion_entry;
+        noted->topology = d3d12_draws_topology(draw);
     }
     return noted;
 }
@@ -4366,9 +4380,9 @@ int d3d12_draws_motion_make(d3d12_draws_t* draws, d3d12_drawn_target_t* depth, d
             ID3D12GraphicsCommandList_SetGraphicsRootSignature(draws->list,
                                                                pipeline->root_signature);
             ID3D12GraphicsCommandList_SetPipelineState(draws->list, pipeline->state);
-            ID3D12GraphicsCommandList_IASetPrimitiveTopology(draws->list, pipeline->info.topology);
             bound = pipeline;
         }
+        ID3D12GraphicsCommandList_IASetPrimitiveTopology(draws->list, noted->topology);
         if (!d3d12_draws_motion_table(draws, noted, pipeline, &needs_submit)) {
             if (!needs_submit) {
                 break;
@@ -4521,7 +4535,7 @@ static int d3d12_draws_try(d3d12_draws_t* draws, d3d12_draw_t* draw,
     }
     d3d12_draws_layers_wanted(draw);
     d3d12_draws_look(draws);
-    result = d3d12_draws_find_vertices(draws, draw, pipeline, arguments, &vertices);
+    result = d3d12_draws_find_vertices(draws, draw, arguments, &vertices);
     if (result != D3D12_DRAWN) {
         return result;
     }
@@ -4664,10 +4678,7 @@ static int d3d12_draws_indirect(d3d12_draws_t* draws, d3d12_draw_t* draw) {
     is_known = arguments.count_address == 0 &&
                !d3d12_buffers_gpu_wrote(&draws->buffers, draw->arguments_address,
                                         (uint64_t)(count - 1u) * draw->arguments_stride + bytes);
-    liverpool_d3d12_topology(draw->key.primitive_type, draw->key.patch_control_points, &rewrite);
-    if (rewrite == LIVERPOOL_D3D12_REWRITE_RECT_LIST) {
-        rewrite = LIVERPOOL_D3D12_REWRITE_NONE;
-    }
+    rewrite = d3d12_draws_rewrite(draw);
     if (is_known) {
         is_remade = 0;
         is_apart = count > 1u && (reads_start || draw->arguments_stride != bytes ||

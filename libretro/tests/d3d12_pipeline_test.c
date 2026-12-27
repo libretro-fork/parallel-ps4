@@ -385,9 +385,69 @@ static void test_desc(void) {
           "no vertex shader");
 }
 
+static uint32_t reduce_seed = 5;
+static uint32_t reduce_pick(uint32_t below) {
+    reduce_seed = reduce_seed * 1664525u + 1013904223u;
+    return (reduce_seed >> 8) % below;
+}
+
+/* A key made less of says the same pipeline, over random ones; and what is told apart by it is
+ * another pipeline, but for what it is not meant to see */
+static void test_reduce(void) {
+    static const uint8_t types[14] = {1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 17, 18, 19, 20};
+    static const uint16_t depths[3] = {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_D32_FLOAT,
+                                       DXGI_FORMAT_D32_FLOAT_S8X24_UINT};
+    static uint8_t kept[2][sizeof(D3D12_GRAPHICS_PIPELINE_STATE_DESC)];
+    d3d12_pipeline_shader_t shaders[D3D12_PIPELINE_STAGES];
+    ID3D12RootSignature* const stand_in_root = (ID3D12RootSignature*)(void*)&failures;
+    uint32_t round;
+    uint32_t same = 0;
+    d3d12_pipeline_key_t last;
+    shaders_init(shaders);
+    key_fill(&last);
+    for (round = 0; round < 20000u; round++) {
+        D3D12_INPUT_ELEMENT_DESC elements[D3D12_PIPELINE_VERTEX_INPUTS];
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC desc;
+        d3d12_pipeline_info_t info[2];
+        d3d12_pipeline_key_t keys[2];
+        d3d12_pipeline_key_t again;
+        uint32_t i;
+        key_fill(&keys[0]);
+        keys[0].primitive_type = types[reduce_pick(14)];
+        keys[0].depth_format = depths[reduce_pick(3)];
+        keys[0].depth_present = (uint8_t)reduce_pick(2);
+        keys[0].stencil_present = (uint8_t)reduce_pick(2);
+        keys[0].polygon_control = reduce_pick(1u << 11) | reduce_pick(4) << 19;
+        keys[0].depth_control = reduce_pick(1u << 12) | reduce_pick(8) << 20 | reduce_pick(2) << 31;
+        keys[0].stencil_control = reduce_pick(1u << 12) | reduce_pick(1u << 12) << 12;
+        keys[0].stencil_ref_mask_front = reduce_pick(1u << 12) | reduce_pick(1u << 12) << 12;
+        keys[1] = keys[0];
+        d3d12_pipeline_key_reduce(&keys[1]);
+        again = keys[1];
+        d3d12_pipeline_key_reduce(&again);
+        check(memcmp(&again, &keys[1], sizeof(again)) == 0, "less of it is all there is to it");
+        for (i = 0; i < 2; i++) {
+            check(d3d12_pipeline_desc_build(&keys[i], shaders, stand_in_root, 0, elements, &desc,
+                                            &info[i]) == D3D12_PIPELINE_OK,
+                  "a random pipeline's state");
+            memcpy(kept[i], &desc, sizeof(desc));
+        }
+        check(memcmp(kept[0], kept[1], sizeof(desc)) == 0, "the same pipeline of less of its key");
+        check(info[0].culls_everything == info[1].culls_everything &&
+                  info[0].wants_alpha_constant == info[1].wants_alpha_constant &&
+                  d3d12_pipeline_has_depth_bounds(&keys[0]) ==
+                      d3d12_pipeline_has_depth_bounds(&keys[1]),
+              "and what is said beside it");
+        same += memcmp(&last, &keys[1], sizeof(last)) == 0;
+        last = keys[1];
+    }
+    check(same != 0, "random draws that share a pipeline");
+}
+
 int main(void) {
     test_layout();
     test_desc();
+    test_reduce();
     if (failures) {
         return 1;
     }

@@ -20,6 +20,9 @@ VkStencilOp liverpool_vk_stencil_op(uint32_t stencil_func);
 VkCompareOp liverpool_vk_compare(uint32_t compare_func); /* a sampler's too */
 int liverpool_vk_primitive_culled(uint32_t primitive_type);
 VkPrimitiveTopology liverpool_vk_topology(uint32_t primitive_type);
+/* The first of the primitive types that a pipeline for @primitive_type is one for: which of them
+ * is drawn is set for each draw */
+uint32_t liverpool_vk_primitive_class(uint32_t primitive_type);
 VkPolygonMode liverpool_vk_polygon_mode(uint32_t polygon_mode);
 VkCullModeFlags liverpool_vk_cull_mode(uint32_t cull_mode);
 VkFrontFace liverpool_vk_front_face(uint32_t front_face);

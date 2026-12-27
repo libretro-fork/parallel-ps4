@@ -601,6 +601,10 @@ bool Instance::CreateDevice() {
     };
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT enable_dynamic_state_3 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .extendedDynamicState3ColorBlendEnable =
+            dynamic_state_3_features.extendedDynamicState3ColorBlendEnable,
+        .extendedDynamicState3ColorBlendEquation =
+            dynamic_state_3_features.extendedDynamicState3ColorBlendEquation,
         .extendedDynamicState3ColorWriteMask =
             dynamic_state_3_features.extendedDynamicState3ColorWriteMask,
     };

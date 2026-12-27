@@ -70,6 +70,10 @@ uint32_t liverpool_d3d12_rewrite_indices(int rewrite, const void* indices, uint3
 /* The kind of primitive a pipeline is made for */
 D3D12_PRIMITIVE_TOPOLOGY_TYPE liverpool_d3d12_topology_type(uint32_t primitive_type);
 
+/* The first of the primitive types that a pipeline for @primitive_type is one for: which of them
+ * is drawn, and with which indices, is each draw's */
+uint32_t liverpool_d3d12_primitive_class(uint32_t primitive_type);
+
 /* Points have no fill mode in Direct3D 12: lines */
 D3D12_FILL_MODE liverpool_d3d12_fill_mode(uint32_t polygon_mode);
 

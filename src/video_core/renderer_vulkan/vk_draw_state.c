@@ -8,6 +8,8 @@
 #endif
 #include <vulkan/vulkan_symbol_wrapper.h>
 
+#include "video_core/amdgpu/blend.h"
+#include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
 
 enum {
@@ -34,14 +36,17 @@ enum {
     KNOWN_VERTEX_INPUTS = 1u << 20,
     KNOWN_PIPELINE = 1u << 21,
     KNOWN_VERTEX_BUFFERS = 1u << 22,
-    KNOWN_INDEX_BUFFER = 1u << 23
+    KNOWN_INDEX_BUFFER = 1u << 23,
+    KNOWN_TOPOLOGY = 1u << 24,
+    KNOWN_BLENDS = 1u << 25
 };
 
 void vk_draw_states_init(vk_draw_states_t* states, int has_depth_bounds, int has_write_masks,
-                         int has_loops) {
+                         int has_blends, int has_loops) {
     memset(states, 0, sizeof(*states));
     states->has_depth_bounds = has_depth_bounds != 0;
     states->has_write_masks = has_write_masks != 0;
+    states->has_blends = has_blends != 0;
     states->has_loops = has_loops != 0;
 }
 
@@ -172,6 +177,31 @@ static void draw_state_samples(vk_draw_states_t* states, const vk_draw_state_t* 
     states->known |= KNOWN_SAMPLES;
 }
 
+/* Each target's blend. Of one that is off only that is said, once it was given another. */
+static void draw_state_blends(vk_draw_states_t* states, const vk_draw_state_t* wanted,
+                              VkCommandBuffer cmd) {
+    VkBool32 enables[VK_DRAW_STATE_TARGETS];
+    VkColorBlendEquationEXT equations[VK_DRAW_STATE_TARGETS];
+    uint32_t i;
+    int is_on = !(states->known & KNOWN_BLENDS);
+    for (i = 0; i < VK_DRAW_STATE_TARGETS; i++) {
+        VkPipelineColorBlendAttachmentState blend;
+        liverpool_vk_blend(wanted->blends[i], 0, &blend);
+        enables[i] = blend.blendEnable;
+        equations[i].srcColorBlendFactor = blend.srcColorBlendFactor;
+        equations[i].dstColorBlendFactor = blend.dstColorBlendFactor;
+        equations[i].colorBlendOp = blend.colorBlendOp;
+        equations[i].srcAlphaBlendFactor = blend.srcAlphaBlendFactor;
+        equations[i].dstAlphaBlendFactor = blend.dstAlphaBlendFactor;
+        equations[i].alphaBlendOp = blend.alphaBlendOp;
+        is_on |= AMDGPU_BLEND_IS_ON(wanted->blends[i]) != 0;
+    }
+    vkCmdSetColorBlendEnableEXT(cmd, 0, VK_DRAW_STATE_TARGETS, enables);
+    if (is_on) {
+        vkCmdSetColorBlendEquationEXT(cmd, 0, VK_DRAW_STATE_TARGETS, equations);
+    }
+}
+
 void vk_draw_states_set(vk_draw_states_t* states, const vk_draw_state_t* wanted,
                         VkCommandBuffer cmd) {
     const uint32_t count = wanted->viewport_count;
@@ -241,6 +271,17 @@ void vk_draw_states_set(vk_draw_states_t* states, const vk_draw_state_t* wanted,
     }
     if (states->has_write_masks && DIFFERS(KNOWN_WRITE_MASKS, write_masks)) {
         vkCmdSetColorWriteMaskEXT(cmd, 0, VK_DRAW_STATE_TARGETS, wanted->write_masks);
+    }
+    if (states->has_blends) {
+        const uint32_t known = states->known & KNOWN_BLENDS;
+        if (!known || memcmp(states->had.blends, wanted->blends, sizeof(wanted->blends)) != 0) {
+            draw_state_blends(states, wanted, cmd);
+            memcpy(states->had.blends, wanted->blends, sizeof(wanted->blends));
+            states->known |= KNOWN_BLENDS;
+        }
+    }
+    if (DIFFERS(KNOWN_TOPOLOGY, topology)) {
+        vkCmdSetPrimitiveTopology(cmd, wanted->topology);
     }
     if (DIFFERS(KNOWN_LINE_WIDTH, line_width)) {
         vkCmdSetLineWidth(cmd, wanted->line_width);

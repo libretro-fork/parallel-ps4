@@ -318,6 +318,40 @@ ID3D12RootSignature* d3d12_pipeline_root_signature_create(d3d12_device_t* device
     return SUCCEEDED(hr) ? root_signature : NULL;
 }
 
+void d3d12_pipeline_key_reduce(d3d12_pipeline_key_t* key) {
+    const int has_format = key->depth_format != DXGI_FORMAT_UNKNOWN;
+    const int has_depth = has_format && key->depth_present && (key->depth_control & 2u);
+    const int has_stencil = has_format && key->stencil_present && (key->depth_control & 1u);
+    const uint32_t control = key->depth_control;
+    const uint32_t polygon = key->polygon_control;
+    int is_filled = 1;
+    if ((polygon >> 3) & 3u) {
+        is_filled = ((polygon >> 5) & 7u) == LIVERPOOL_POLYGON_FILL;
+    }
+    /* Which side is the front is the shader's and the stencil's too */
+    key->polygon_control =
+        (polygon & (liverpool_d3d12_primitive_culled(key->primitive_type) ? 7u : 4u)) |
+        (is_filled ? 0u : 1u << 3 | (uint32_t)LIVERPOOL_POLYGON_LINE << 5);
+    key->primitive_type = (uint8_t)liverpool_d3d12_primitive_class(key->primitive_type);
+    key->depth_control = has_format && key->depth_present ? control & 8u : 0u; /* the bounds */
+    if (has_depth) {
+        key->depth_control |= control & 0x76u;
+    }
+    if (has_stencil) {
+        key->depth_control |= control & 0x781u;
+        if (control & 0x80u) {
+            key->depth_control |= control & 0x700000u;
+        } else {
+            key->stencil_control &= 0xfffu;
+        }
+        key->stencil_control &= 0xffffffu;
+        key->stencil_ref_mask_front &= 0xffff00u;
+    } else {
+        key->stencil_control = 0;
+        key->stencil_ref_mask_front = 0;
+    }
+}
+
 int d3d12_pipeline_has_depth_bounds(const d3d12_pipeline_key_t* key) {
     return (key->depth_control >> 3 & 1u) && key->depth_present &&
            key->depth_format != DXGI_FORMAT_UNKNOWN;

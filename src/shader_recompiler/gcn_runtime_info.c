@@ -67,6 +67,42 @@ void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const u
     }
 }
 
+/* Whether the shader hands on what the last stage before the pixels has to say (export_position) */
+static int gcn_says_last(const gcn_hw_vertex_info_t* vs) {
+    uint32_t i;
+    uint32_t k;
+
+    for (i = 0; i < 3; i++) {
+        for (k = 0; k < 4; k++) {
+            if (vs->outputs[i][k] == IR_OUTPUT_POINT_SIZE ||
+                vs->outputs[i][k] == IR_OUTPUT_RENDER_TARGET_INDEX ||
+                vs->outputs[i][k] == IR_OUTPUT_VIEWPORT_INDEX) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+void gcn_runtime_reach_vertex(gcn_runtime_info_t* runtime) {
+    gcn_vertex_info_t* const vs = &runtime->sw.vs;
+    const uint32_t given =
+        runtime->hw_stage == GCN_HARDWARE_LOCAL ? 0 : runtime->props.num_input_vgprs;
+
+    if (runtime->sw_stage != GCN_STAGE_VERTEX) {
+        return;
+    }
+    if (given < 1u) {
+        vs->step_rate_0 = 0;
+    }
+    if (given < 2u) {
+        vs->step_rate_1 = 0;
+    }
+    if (runtime->hw_stage == GCN_HARDWARE_VERTEX && !gcn_says_last(&runtime->hw.vs)) {
+        vs->tess_emulated_primitive = 0;
+    }
+}
+
 /* Whether a host may have to round what goes there (gcn_color_target_t's rounds_up) */
 static int gcn_is_rounded(const gcn_target_info_t* target) {
     return (target->number_format == IR_NUMBER_UNORM || target->number_format == IR_NUMBER_SNORM ||

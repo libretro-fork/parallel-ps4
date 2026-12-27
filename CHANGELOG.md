@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Fewer pipelines and shaders made while playing. Not measured in a game:
+  - Vulkan and Direct3D 12: lists, strips and fans of triangles, and those of lines, share a pipeline. Which of them is drawn is set for the draw. With Direct3D 12 quads and polygons do too;
+  - Vulkan: how a target is blended is set for the draw on GPUs that can (`VK_EXT_extended_dynamic_state3`), so that the pipeline is not made again for another blend;
+  - Vulkan: targets behind the last one that the pixel shader writes are no longer part of a pipeline;
+  - Direct3D 12: a pipeline is looked up without what it does not depend on: what the registers say of depth and stencil tests that are off, of the back of what has one test for both sides, and of culling for what has no sides (`d3d12_pipeline_key_reduce`, with a test over random draws);
+  - Vulkan: a vertex shader that draws rectangles or quads and triangles is compiled once, unless it says which layer or viewport it draws into, or how large its points are;
+  - a vertex shader is not compiled again for how often its instances step where it does not read that.
+- Direct3D 12: rectangles are drawn into the layer and the viewport that their vertex shader says. They all went into the first one.
 - Fewer shaders compiled while playing. Not measured in a game:
   - a vertex shader was compiled again for each pixel shader it was drawn with that has another number of textures or buffers. With Direct3D 12 its code does not depend on that at all, and it is compiled once. With Vulkan its textures and buffers are numbered from one of a few fixed places, so that nearly all pixel shaders get the same one. Shaders of tessellation and geometry are as before with Vulkan;
   - Vulkan and Direct3D 12: a pixel shader was compiled again when a target it does not write was another, or when one it writes had another format, though its code was the same. What its code depends on is told by one function (`gcn_runtime_reach`), and a test compiles shaders for many made-up targets with and without it and compares the code.

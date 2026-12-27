@@ -93,6 +93,11 @@ typedef struct d3d12_pipeline_key {
 /* All of it zero, the gaps between its fields too: before a key is filled in */
 void d3d12_pipeline_key_init(d3d12_pipeline_key_t* key);
 
+/* What of a draw's key its pipeline depends on: keys that say the same pipeline in other words, or
+ * of which one says more of a test that is off, are the same after. The primitive type is that of
+ * its class (liverpool_d3d12_primitive_class). */
+void d3d12_pipeline_key_reduce(d3d12_pipeline_key_t* key);
+
 /* A stage's translated shader: the container, and what dxil_emit said of it. A stage the
  * pipeline has none of has no bytecode. */
 typedef struct d3d12_pipeline_shader {

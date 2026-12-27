@@ -66,6 +66,7 @@ Scheduler::Scheduler(const Instance& instance)
     retro_eventcount_init(&priority_pending_ops_ec);
     vk_draw_states_init(&draw_states, instance.IsDepthBoundsSupported(),
                         instance.IsDynamicColorWriteMaskSupported(),
+                        instance.IsDynamicColorBlendSupported(),
                         instance.IsAttachmentFeedbackLoopLayoutSupported());
     // Made here, not in play: the pool, and room for the sessions of a submission
     (void)Pool();

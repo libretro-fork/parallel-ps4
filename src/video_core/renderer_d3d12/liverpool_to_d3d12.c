@@ -210,6 +210,26 @@ D3D12_PRIMITIVE_TOPOLOGY_TYPE liverpool_d3d12_topology_type(uint32_t primitive_t
     }
 }
 
+uint32_t liverpool_d3d12_primitive_class(uint32_t primitive_type) {
+    switch (primitive_type) {
+    case LIVERPOOL_PRIMITIVE_LINE_STRIP:
+    case LIVERPOOL_PRIMITIVE_LINE_LOOP:
+        return LIVERPOOL_PRIMITIVE_LINE_LIST;
+    case LIVERPOOL_PRIMITIVE_TRIANGLE_FAN:
+    case LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP:
+    case LIVERPOOL_PRIMITIVE_QUAD_LIST:
+    case LIVERPOOL_PRIMITIVE_QUAD_STRIP:
+    case LIVERPOOL_PRIMITIVE_POLYGON:
+        return LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    case LIVERPOOL_PRIMITIVE_ADJ_LINE_STRIP:
+        return LIVERPOOL_PRIMITIVE_ADJ_LINE_LIST;
+    case LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_STRIP:
+        return LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_LIST;
+    default:
+        return primitive_type; /* a rectangle's fourth vertex is made by a stage of its own */
+    }
+}
+
 D3D12_FILL_MODE liverpool_d3d12_fill_mode(uint32_t polygon_mode) {
     return polygon_mode == LIVERPOOL_POLYGON_FILL ? D3D12_FILL_MODE_SOLID
                                                   : D3D12_FILL_MODE_WIREFRAME;

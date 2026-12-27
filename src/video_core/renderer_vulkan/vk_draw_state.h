@@ -54,6 +54,8 @@ typedef struct vk_draw_state {
     VkFrontFace front_face;
     float blend_constants[4];
     VkColorComponentFlags write_masks[VK_DRAW_STATE_TARGETS];
+    uint32_t blends[VK_DRAW_STATE_TARGETS]; /* amdgpu_blend_of */
+    VkPrimitiveTopology topology;           /* of the class the pipeline is for */
     float line_width;
     VkImageAspectFlags loop_aspects;
     /* The samples' places: the side of the block of pixels they are for (0: the device's own),
@@ -87,11 +89,12 @@ typedef struct vk_draw_states {
     /* What the device has: the rest is not set */
     uint8_t has_depth_bounds;
     uint8_t has_write_masks;
+    uint8_t has_blends;
     uint8_t has_loops;
 } vk_draw_states_t;
 
 void vk_draw_states_init(vk_draw_states_t* states, int has_depth_bounds, int has_write_masks,
-                         int has_loops);
+                         int has_blends, int has_loops);
 /* Another command buffer, or something else set things in it */
 void vk_draw_states_forget(vk_draw_states_t* states);
 

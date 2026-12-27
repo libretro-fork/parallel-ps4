@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 
 namespace AmdGpu {
+union Regs;
 class Liverpool;
 }
 
@@ -62,6 +63,8 @@ struct ShaderFrontDevice {
     bool vertex_input_dynamic;
     /// So are the components of the targets that are written
     bool write_masks_dynamic;
+    /// And their blends
+    bool blends_dynamic;
     /// By the base 2 logarithm of the sample count (2, 4, 8): the side of the pixel block a
     /// pass can be given its own sample positions over, 0 for none
     u32 sample_location_grids[4];
@@ -97,6 +100,9 @@ struct ShaderFrontDevice {
                    : 0;
     }
 };
+
+/// The blend of colour target @cb (amdgpu_blend_of), whose draw has it as @target; 0 for none
+u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const Shader::PsColorBuffer& target);
 
 struct Program {
     struct Module {

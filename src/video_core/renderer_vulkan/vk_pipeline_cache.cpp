@@ -439,9 +439,10 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.sw.vs.vertex_sgpr_offset = draw_indirect_params.vertex_sgpr_offset;
         info.sw.vs.instance_sgpr_offset = draw_indirect_params.instance_sgpr_offset;
         info.sw.vs.is_indirect = draw_indirect_params.is_indirect;
+        // (another renderer has no such stages: what the shader says of layers is taken there)
         info.sw.vs.tess_emulated_primitive =
-            regs.primitive_type == AmdGpu::PrimitiveType::RectList ||
-            regs.primitive_type == AmdGpu::PrimitiveType::QuadList;
+            !front.module_from_program && (regs.primitive_type == AmdGpu::PrimitiveType::RectList ||
+                                           regs.primitive_type == AmdGpu::PrimitiveType::QuadList);
         break;
     case SwStage::TessellationControl: {
         info.sw.tcs.num_input_control_points = regs.ls_hs_config.hs_input_control_points;
@@ -492,6 +493,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     front.depth_clip_control = instance->IsDepthClipControlSupported();
     front.vertex_input_dynamic = instance->IsVertexInputDynamicState();
     front.write_masks_dynamic = instance->IsDynamicColorWriteMaskSupported();
+    front.blends_dynamic = instance->IsDynamicColorBlendSupported();
     front.sample_location_grids[0] = 0;
     front.sample_location_grids[1] = instance->SampleLocationGrid(2);
     front.sample_location_grids[2] = instance->SampleLocationGrid(4);
@@ -952,6 +954,31 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     return pipeline;
 }
 
+u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const Shader::PsColorBuffer& target) {
+    if (!regs.blend_control[cb].enable || regs.color_buffers[cb].info.blend_bypass) {
+        return 0;
+    }
+    u32 control;
+    static_assert(sizeof(control) == sizeof(regs.blend_control[cb]));
+    memcpy(&control, &regs.blend_control[cb], sizeof(control));
+    // (what the shader does not give the target is taken for one)
+    const bool has_alpha =
+        (regs.color_shader_mask.GetMask(cb) & AmdGpu::ColorBufferMask::ComponentA) != 0;
+    int is_exact = 1;
+    const u32 blend = amdgpu_blend_of(control, has_alpha, target.blend_self_scale,
+                                      static_cast<u32>(target.num_format), &is_exact);
+    if (!is_exact) [[unlikely]] {
+        static retro_atomic_int_t said{0};
+        if (retro_atomic_load_relaxed_int(&said) < 4 && retro_atomic_fetch_add_int(&said, 1) < 4) {
+            LOG_WARNING(Render,
+                        "Target %d takes the least or most of what is scaled, which is done "
+                        "without that: 0x%x",
+                        static_cast<int>(cb), control);
+        }
+    }
+    return blend;
+}
+
 bool PipelineCache::RefreshGraphicsKey() {
     memset(&graphics_key, 0, sizeof(GraphicsPipelineKey));
     const AmdGpu::Regs& regs = liverpool->regs;
@@ -968,7 +995,8 @@ bool PipelineCache::RefreshGraphicsKey() {
     key.depth_clip_enable = regs.clipper_control.ZclipEnable();
     key.clip_space = regs.clipper_control.clip_space;
     key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;
-    key.prim_type = regs.primitive_type;
+    key.prim_type = static_cast<AmdGpu::PrimitiveType>(
+        liverpool_vk_primitive_class(static_cast<u32>(regs.primitive_type)));
     key.polygon_mode = regs.polygon_control.PolyMode();
     key.patch_control_points =
         regs.stage_enable.hs_en ? regs.ls_hs_config.hs_input_control_points : 0;
@@ -1012,7 +1040,9 @@ bool PipelineCache::RefreshGraphicsKey() {
     // Second pass to mask out render targets not written by shader and fill remaining info
     u8 color_samples = 0;
     bool all_color_samples_same = true;
-    for (s32 cb = 0; cb < key.num_color_attachments && !skip_cb_binding; ++cb) {
+    bool writes_targets = false;
+    // (those behind the last that is written too: they are nothing to the pipeline)
+    for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
         const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
         const u32 target_mask = regs.color_target_mask.GetMask(cb);
         if (!col_buf || !target_mask) {
@@ -1022,29 +1052,14 @@ bool PipelineCache::RefreshGraphicsKey() {
             memset(&key.color_buffers[cb], 0, sizeof(Shader::PsColorBuffer));
             continue;
         }
+        // What is only the shader's: another one has another hash
+        key.color_buffers[cb].num_conversion = {};
+        key.color_buffers[cb].export_format = {};
+        writes_targets = true;
 
         // Fill color blending information
-        if (regs.blend_control[cb].enable && !col_buf.info.blend_bypass) {
-            u32 control;
-            static_assert(sizeof(control) == sizeof(regs.blend_control[cb]));
-            memcpy(&control, &regs.blend_control[cb], sizeof(control));
-            // (what the shader does not give the target is taken for one)
-            const bool has_alpha =
-                (regs.color_shader_mask.GetMask(cb) & AmdGpu::ColorBufferMask::ComponentA) != 0;
-            int is_exact = 1;
-            key.blends[cb] =
-                amdgpu_blend_of(control, has_alpha, key.color_buffers[cb].blend_self_scale,
-                                static_cast<u32>(key.color_buffers[cb].num_format), &is_exact);
-            if (!is_exact) [[unlikely]] {
-                static retro_atomic_int_t said{0};
-                if (retro_atomic_load_relaxed_int(&said) < 4 &&
-                    retro_atomic_fetch_add_int(&said, 1) < 4) {
-                    LOG_WARNING(Render,
-                                "Target %d takes the least or most of what is scaled, which is "
-                                "done without that: 0x%x",
-                                cb, control);
-                }
-            }
+        if (!front.blends_dynamic) {
+            key.blends[cb] = TargetBlend(regs, cb, key.color_buffers[cb]);
         }
 
         // Apply swizzle to target mask
@@ -1058,6 +1073,10 @@ bool PipelineCache::RefreshGraphicsKey() {
         all_color_samples_same &= color_samples == prev_color_samples || prev_color_samples == 0;
         key.color_samples[cb] = color_samples;
         key.num_samples = key.num_samples > color_samples ? key.num_samples : color_samples;
+    }
+
+    if (!writes_targets) {
+        key.logic_op = AmdGpu::ColorControl::LogicOp::Copy; // of nothing
     }
 
     // Force all color samples to match depth samples to avoid unsupported MSAA configuration

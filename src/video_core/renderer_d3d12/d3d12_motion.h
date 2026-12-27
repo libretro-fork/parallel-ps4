@@ -42,6 +42,7 @@ RETRO_BEGIN_DECLS
 typedef struct d3d12_motion_draw {
     const d3d12_pipeline_cache_entry_t* entry; /* the pass's pipeline for it */
     D3D12_INDEX_BUFFER_VIEW indices;           /* no bytes: a draw without */
+    D3D12_PRIMITIVE_TOPOLOGY topology;
     D3D12_VIEWPORT viewport;
     D3D12_RECT scissor;
     uint32_t lowest; /* the vertex number whose position is an instance's first */

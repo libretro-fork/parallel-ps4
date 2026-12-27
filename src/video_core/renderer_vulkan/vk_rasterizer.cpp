@@ -3015,7 +3015,12 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
         draw.write_masks[cb] =
             is_written ? key.color_buffers[cb].swizzle.ApplyMask(regs.color_target_mask.GetMask(cb))
                        : 0;
+        draw.blends[cb] = is_written && instance.IsDynamicColorBlendSupported()
+                              ? TargetBlend(regs, cb, key.color_buffers[cb])
+                              : 0;
     }
+    draw.topology =
+        static_cast<VkPrimitiveTopology>(LiverpoolToVK::PrimitiveType(regs.primitive_type));
     draw.line_width = regs.line_control.Width();
     draw.loop_aspects = attachment_feedback_loop;
     draw.sample_grid = 0;

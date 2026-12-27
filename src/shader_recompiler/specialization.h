@@ -52,12 +52,15 @@ inline const RuntimeInfo& WithItsOwn(const Info& info, const RuntimeInfo& runtim
     }
     if (info.sw_stage != SwStage::TessellationControl &&
         info.sw_stage != SwStage::TessellationEval) {
-        if (!forgets_scale) [[likely]] {
+        if (!forgets_scale && info.sw_stage != SwStage::Vertex) {
             return runtime_info;
         }
-        // The same code at any scale
         storage = runtime_info;
-        storage.props.knows_scale = 0;
+        // The same code at any scale
+        storage.props.knows_scale = runtime_info.props.knows_scale && !forgets_scale;
+        if (info.sw_stage == SwStage::Vertex) {
+            gcn_runtime_reach_vertex(&storage);
+        }
         return storage;
     }
     gcn_tess_constants_t constants;

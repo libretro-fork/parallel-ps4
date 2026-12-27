@@ -15,8 +15,8 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 36u; // 36: where a stage's bindings begin
-static constexpr u32 ShaderMetaVersion = 19u;   // 19: what of its targets a shader is for
-static constexpr u32 PipelineKeyVersion = 4u;   // 4: blends that come to the same are
+static constexpr u32 ShaderMetaVersion = 20u;   // 20: what of the registers a vertex shader is for
+static constexpr u32 PipelineKeyVersion = 5u;   // 5: a class of primitives, blends set for a draw
 } // namespace Serialization
 
 namespace Vulkan {

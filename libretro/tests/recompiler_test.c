@@ -383,6 +383,54 @@ static void check_targets(gcn_pools_t* pools, shader_profile_t* host) {
     CHECK(others > 100u);
 }
 
+/* A vertex shader's code is the same for what gcn_runtime_reach_vertex leaves: over the ways it is
+ * told of instances, and what it hands on */
+static void check_vertices(gcn_pools_t* pools, const shader_profile_t* host) {
+    static const uint32_t code[] = {0xBEEB03FFu, 0x00000010u,
+                                    0x7E080D00u,              /* v_cvt_f32_u32 v4, v0 */
+                                    0x7E0A0D01u, 0x7E0C0D02u, /* v5, v1; v6, v2 */
+                                    0xF80008CFu, 0x04060504u, /* exp pos0 v4, v5, v6, v4 done */
+                                    0xF80000DFu, 0x06060504u, /* exp pos1 v4, v5, v6, v6 */
+                                    0xBF810000u};
+    uint32_t others = 0;
+    uint32_t round;
+
+    for (round = 0; round < 64u; round++) {
+        gcn_runtime_info_t runtime[2];
+        uint32_t* words[2];
+        size_t counts[2];
+        uint32_t k;
+
+        gcn_runtime_begin(&runtime[0], GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX);
+        runtime[0].props.num_user_data = 1;
+        runtime[0].props.num_input_vgprs = round & 3u;
+        runtime[0].sw.vs.vertex_sgpr_offset = runtime[0].sw.vs.instance_sgpr_offset = 0;
+        runtime[0].sw.vs.step_rate_0 = 2 + (round >> 2 & 1u);
+        runtime[0].sw.vs.step_rate_1 = 4;
+        runtime[0].sw.vs.tess_emulated_primitive = round >> 3 & 1u;
+        runtime[0].hw.vs.num_outputs = 1;
+        runtime[0].hw.vs.outputs[0][0] = round & 16u ? IR_OUTPUT_POINT_SIZE : IR_OUTPUT_NONE;
+        runtime[0].hw.vs.outputs[0][2] =
+            round & 32u ? IR_OUTPUT_RENDER_TARGET_INDEX : IR_OUTPUT_NONE;
+        runtime[1] = runtime[0];
+        gcn_runtime_reach_vertex(&runtime[1]);
+        others += !gcn_runtime_is_equal(&runtime[0], &runtime[1]);
+        for (k = 0; k < 2u; k++) {
+            gcn_program_t program;
+            gcn_info_t info;
+
+            start(&info, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX, code);
+            TRANSLATE(&program, pools, code, &info, &runtime[k], host);
+            words[k] = emit(pools, &program, &runtime[k], host, "vertices", &counts[k]);
+            gcn_info_free(&info);
+        }
+        CHECK(counts[0] == counts[1] && memcmp(words[0], words[1], counts[0] * 4u) == 0);
+        free(words[0]);
+        free(words[1]);
+    }
+    CHECK(others > 30u);
+}
+
 /* Where the bindings of a pipeline's stages begin */
 static void check_begins(void) {
     uint32_t count;
@@ -636,6 +684,7 @@ int main(int argc, char** argv) {
     check_reads();
     check_begins();
     check_targets(&pools, &host);
+    check_vertices(&pools, &host);
     for (round = 0; round < 3; round++) {
         check_table(&pools, &host);
         check_snapshot(&pools, &host);

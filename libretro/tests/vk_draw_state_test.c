@@ -13,6 +13,8 @@
 #endif
 #include <vulkan/vulkan_symbol_wrapper.h>
 
+#include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
 
 static int failures;
@@ -81,6 +83,29 @@ SETS_ONE(set_cull_mode, VkCullModeFlags, cull_mode)
 SETS_ONE(set_front_face, VkFrontFace, front_face)
 SETS_ONE(set_line_width, float, line_width)
 SETS_ONE(set_loops, VkImageAspectFlags, loop_aspects)
+SETS_ONE(set_topology, VkPrimitiveTopology, topology)
+
+static VkBool32 model_enables[VK_DRAW_STATE_TARGETS];
+static VkColorBlendEquationEXT model_equations[VK_DRAW_STATE_TARGETS];
+static int has_equations;
+static int has_enables;
+static VKAPI_ATTR void VKAPI_CALL set_blend_enables(VkCommandBuffer cmd, uint32_t first,
+                                                    uint32_t count, const VkBool32* enables) {
+    (void)cmd;
+    check(first == 0 && count == VK_DRAW_STATE_TARGETS, "blends of all targets");
+    memcpy(model_enables, enables, sizeof(model_enables));
+    has_enables = 1;
+    calls++;
+}
+static VKAPI_ATTR void VKAPI_CALL set_blend_equations(VkCommandBuffer cmd, uint32_t first,
+                                                      uint32_t count,
+                                                      const VkColorBlendEquationEXT* equations) {
+    (void)cmd;
+    check(first == 0 && count == VK_DRAW_STATE_TARGETS, "equations of all targets");
+    memcpy(model_equations, equations, sizeof(model_equations));
+    has_equations = 1;
+    calls++;
+}
 
 static VKAPI_ATTR void VKAPI_CALL set_bounds(VkCommandBuffer cmd, float least, float most) {
     float bounds[2];
@@ -181,6 +206,9 @@ PFN_vkCmdSetFrontFace vkCmdSetFrontFace = set_front_face;
 PFN_vkCmdSetBlendConstants vkCmdSetBlendConstants = set_blend;
 PFN_vkCmdSetColorWriteMaskEXT vkCmdSetColorWriteMaskEXT = set_write_masks;
 PFN_vkCmdSetLineWidth vkCmdSetLineWidth = set_line_width;
+PFN_vkCmdSetPrimitiveTopology vkCmdSetPrimitiveTopology = set_topology;
+PFN_vkCmdSetColorBlendEnableEXT vkCmdSetColorBlendEnableEXT = set_blend_enables;
+PFN_vkCmdSetColorBlendEquationEXT vkCmdSetColorBlendEquationEXT = set_blend_equations;
 PFN_vkCmdSetAttachmentFeedbackLoopEnableEXT vkCmdSetAttachmentFeedbackLoopEnableEXT = set_loops;
 PFN_vkCmdSetSampleLocationsEXT vkCmdSetSampleLocationsEXT = set_samples;
 
@@ -229,11 +257,50 @@ static void change(vk_draw_state_t* draw) {
     draw->front_face = (VkFrontFace)pick(2);
     draw->blend_constants[pick(4)] = (float)pick(2);
     draw->write_masks[pick(8)] = pick(2) ? 15u : 0;
+    draw->blends[pick(8)] = pick(2) ? 1u << 30 | pick(2) << 8 | (1u + pick(2)) << 16 : 0;
+    draw->topology = (VkPrimitiveTopology)pick(3);
     draw->line_width = pick(8) ? 1.0f : 2.0f;
     draw->loop_aspects = pick(8) == 0;
     draw->sample_grid = (uint8_t)pick(3);
     draw->sample_count = 2;
     draw->sample_locs[pick(8)] = (uint8_t)pick(16);
+}
+
+static void has_blends(const vk_draw_state_t* draw) {
+    uint32_t i;
+    check(has_enables && has_equations, "the blends were set");
+    for (i = 0; i < VK_DRAW_STATE_TARGETS; i++) {
+        VkPipelineColorBlendAttachmentState blend;
+        const VkColorBlendEquationEXT* const has = &model_equations[i];
+        liverpool_vk_blend(draw->blends[i], 0, &blend);
+        check(model_enables[i] == blend.blendEnable &&
+                  (!blend.blendEnable || (has->srcColorBlendFactor == blend.srcColorBlendFactor &&
+                                          has->dstColorBlendFactor == blend.dstColorBlendFactor &&
+                                          has->colorBlendOp == blend.colorBlendOp &&
+                                          has->srcAlphaBlendFactor == blend.srcAlphaBlendFactor &&
+                                          has->dstAlphaBlendFactor == blend.dstAlphaBlendFactor &&
+                                          has->alphaBlendOp == blend.alphaBlendOp)),
+              "each target's blend");
+    }
+}
+
+/* Every primitive is drawn as one of its class: of Vulkan's own classes, and a class is its own */
+static void test_classes(void) {
+    static const uint8_t kinds[11] = {0, 1, 1, 2, 2, 2, 1, 1, 2, 2, 3};
+    uint32_t type;
+    for (type = 0; type < 32u; type++) {
+        const uint32_t of = liverpool_vk_primitive_class(type);
+        check(kinds[liverpool_vk_topology(of)] == kinds[liverpool_vk_topology(type)],
+              "a primitive's class");
+        check(liverpool_vk_primitive_class(of) == of, "a class is of itself");
+        /* Those with stages of the renderer's own are by themselves */
+        check((of == LIVERPOOL_PRIMITIVE_RECT_LIST) == (type == LIVERPOOL_PRIMITIVE_RECT_LIST) &&
+                  (of == LIVERPOOL_PRIMITIVE_QUAD_LIST) == (type == LIVERPOOL_PRIMITIVE_QUAD_LIST),
+              "what is made triangles of");
+    }
+    check(liverpool_vk_primitive_class(LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP) ==
+              liverpool_vk_primitive_class(LIVERPOOL_PRIMITIVE_TRIANGLE_FAN),
+          "strips and fans are the same");
 }
 
 static void has_all(const vk_draw_state_t* draw, int has_optional) {
@@ -263,7 +330,8 @@ static void has_all(const vk_draw_state_t* draw, int has_optional) {
           "the stencil test");
     check(model.restarts_primitives == draw->restarts_primitives &&
               model.discards_all == draw->discards_all && model.cull_mode == draw->cull_mode &&
-              model.front_face == draw->front_face && model.line_width == draw->line_width &&
+              model.front_face == draw->front_face && model.topology == draw->topology &&
+              model.line_width == draw->line_width &&
               memcmp(model.blend_constants, draw->blend_constants, sizeof(model.blend_constants)) ==
                   0,
           "the rest");
@@ -271,6 +339,11 @@ static void has_all(const vk_draw_state_t* draw, int has_optional) {
               (memcmp(model.write_masks, draw->write_masks, sizeof(model.write_masks)) == 0 &&
                model.loop_aspects == draw->loop_aspects),
           "what a device can do without");
+    if (has_optional) {
+        has_blends(draw);
+    } else {
+        check(!has_enables && !has_equations, "no blends where they are the pipeline's");
+    }
     check(samples == 0 ||
               (model.sample_grid == draw->sample_grid && model.sample_count == draw->sample_count &&
                memcmp(model.sample_locs, draw->sample_locs, samples * 2u) == 0),
@@ -283,7 +356,7 @@ static void test_draws(void) {
     int has_optional;
     for (has_optional = 0; has_optional < 2; has_optional++) {
         uint32_t round;
-        vk_draw_states_init(&states, has_optional, has_optional, has_optional);
+        vk_draw_states_init(&states, has_optional, has_optional, has_optional, has_optional);
         memset(&model, 0xee, sizeof(model));
         memset(&draw, 0, sizeof(draw));
         draw.viewport_count = 1;
@@ -291,6 +364,7 @@ static void test_draws(void) {
             if (pick(50) == 0) {
                 vk_draw_states_forget(&states);
                 memset(&model, 0xee, sizeof(model));
+                has_enables = has_equations = 0;
             }
             change(&draw);
             vk_draw_states_set(&states, &draw, NULL);
@@ -312,7 +386,7 @@ static void test_bound(void) {
     memset(bindings, 0, sizeof(bindings));
     memset(attributes, 0, sizeof(attributes));
     memset(buffers, 0, sizeof(buffers));
-    vk_draw_states_init(&states, 1, 1, 1);
+    vk_draw_states_init(&states, 1, 1, 1, 1);
     check(vk_draw_states_new_vertex_inputs(&states, bindings, attributes, 0) &&
               !vk_draw_states_new_vertex_inputs(&states, bindings, attributes, 0),
           "no inputs, once");
@@ -347,6 +421,7 @@ static void test_bound(void) {
 }
 
 int main(void) {
+    test_classes();
     test_draws();
     test_bound();
     if (failures) {

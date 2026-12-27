@@ -129,7 +129,7 @@ void d3d12_pipeline_cache_failed(d3d12_pipeline_cache_entry_t* entry, int why) {
  *   u32 magic, u32 version, u32 the key's size, u32 1 for a compute pipeline,
  *   16 bytes of the adapter's identity, u64 the driver's part's size, u64 0 */
 #define D3D12_PIPELINE_RECORD_MAGIC 0x50323144u /* "D12P" */
-#define D3D12_PIPELINE_RECORD_VERSION 2u /* 2: blends that come to the same are */
+#define D3D12_PIPELINE_RECORD_VERSION 3u        /* 3: a class of primitives */
 
 static size_t d3d12_pipeline_record_key_end(void) {
     return (D3D12_PIPELINE_RECORD_HEAD + sizeof(d3d12_pipeline_key_t) + 7u) & ~(size_t)7u;

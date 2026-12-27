@@ -188,6 +188,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         VK_DYNAMIC_STATE_STENCIL_OP,           VK_DYNAMIC_STATE_CULL_MODE,
         VK_DYNAMIC_STATE_FRONT_FACE,           VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
         VK_DYNAMIC_STATE_LINE_WIDTH,           VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE,
+        VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
     };
 
     if (instance.IsDepthBoundsSupported()) {
@@ -196,6 +197,10 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     }
     if (instance.IsDynamicColorWriteMaskSupported()) {
         dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
+    }
+    if (instance.IsDynamicColorBlendSupported()) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
+        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
     }
     // The positions themselves are dynamic state, set before a draw
     const VkPipelineSampleLocationsStateCreateInfoEXT sample_locations = {

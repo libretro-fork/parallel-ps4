@@ -222,6 +222,12 @@ void gcn_runtime_add_tess(gcn_runtime_info_t* runtime, const gcn_tess_constants_
 void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores,
                       uint32_t patches);
 
+/* Leaves of what the registers say of a vertex shader what its code is made for: how often it is
+ * given another instance only where it is told in a register (what its attributes are read by is in
+ * its key), and that the host tessellates its primitives only where it hands on what the stage
+ * before that may not */
+void gcn_runtime_reach_vertex(gcn_runtime_info_t* runtime);
+
 /* Leaves of a pixel shader's targets what its code is made for: of those it writes (@written,
  * gcn_info_t's mrt_mask), and of their formats what is done to a color on its way there. So that
  * one drawn into other targets, or beside others, has the same code where it can. */

@@ -83,6 +83,25 @@ VkPrimitiveTopology liverpool_vk_topology(uint32_t primitive_type) {
     }
 }
 
+uint32_t liverpool_vk_primitive_class(uint32_t primitive_type) {
+    switch (primitive_type) {
+    case LIVERPOOL_PRIMITIVE_LINE_STRIP:
+    case LIVERPOOL_PRIMITIVE_LINE_LOOP:
+        return LIVERPOOL_PRIMITIVE_LINE_LIST;
+    case LIVERPOOL_PRIMITIVE_TRIANGLE_FAN:
+    case LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP:
+    case LIVERPOOL_PRIMITIVE_QUAD_STRIP:
+    case LIVERPOOL_PRIMITIVE_POLYGON:
+        return LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    case LIVERPOOL_PRIMITIVE_ADJ_LINE_STRIP:
+        return LIVERPOOL_PRIMITIVE_ADJ_LINE_LIST;
+    case LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_STRIP:
+        return LIVERPOOL_PRIMITIVE_ADJ_TRIANGLE_LIST;
+    default:
+        return primitive_type;
+    }
+}
+
 VkPolygonMode liverpool_vk_polygon_mode(uint32_t polygon_mode) {
     switch (polygon_mode) {
     case LIVERPOOL_POLYGON_POINT:
