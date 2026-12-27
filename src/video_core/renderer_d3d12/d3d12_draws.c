@@ -657,6 +657,40 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
 
 /* --- Targets --- */
 
+/* Whether @format is one of whole numbers: the texel's bits as they are */
+static int d3d12_draws_is_whole(uint16_t format) {
+    switch (format) {
+    case DXGI_FORMAT_R8_UINT:
+    case DXGI_FORMAT_R8_SINT:
+    case DXGI_FORMAT_R8G8_UINT:
+    case DXGI_FORMAT_R8G8_SINT:
+    case DXGI_FORMAT_R8G8B8A8_UINT:
+    case DXGI_FORMAT_R8G8B8A8_SINT:
+    case DXGI_FORMAT_R10G10B10A2_UINT:
+    case DXGI_FORMAT_R16_UINT:
+    case DXGI_FORMAT_R16_SINT:
+    case DXGI_FORMAT_R16G16_UINT:
+    case DXGI_FORMAT_R16G16_SINT:
+    case DXGI_FORMAT_R16G16B16A16_UINT:
+    case DXGI_FORMAT_R16G16B16A16_SINT:
+    case DXGI_FORMAT_R32_UINT:
+    case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_R32G32_UINT:
+    case DXGI_FORMAT_R32G32_SINT:
+    case DXGI_FORMAT_R32G32B32A32_UINT:
+    case DXGI_FORMAT_R32G32B32A32_SINT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Whether @format is one of blocks of 4 by 4 texels */
+static int d3d12_draws_is_blocks(uint16_t format) {
+    return (format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC5_SNORM) ||
+           (format >= DXGI_FORMAT_BC6H_TYPELESS && format <= DXGI_FORMAT_BC7_UNORM_SRGB);
+}
+
 /* Whether a target of @format is made so that it can be looked at under another number format
  * of its family. The ones games do that with: a typeless resource can cost the GPU its
  * compression. */
@@ -667,11 +701,10 @@ static int d3d12_draws_is_mutable(uint16_t format) {
     case DXGI_FORMAT_B8G8R8A8_UNORM:
     case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
     case DXGI_FORMAT_R32_FLOAT:
-    case DXGI_FORMAT_R32_UINT:
-    case DXGI_FORMAT_R32_SINT:
         return 1;
     default:
-        return 0;
+        /* What a shader puts in place as whole numbers is looked at as what it is */
+        return d3d12_draws_is_whole(format);
     }
 }
 
@@ -1364,6 +1397,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
                  : D3D12_IMAGE_TARGET | (d3d12_draws_is_mutable(format) ? D3D12_IMAGE_MUTABLE : 0u);
     d3d12_drawn_target_t* target;
     d3d12_image_desc_t desc;
+    const int is_whole = d3d12_draws_is_whole(format);
     uint32_t width;
     uint32_t height;
     uint32_t i;
@@ -1379,10 +1413,12 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
         if (target->address == wanted->address && target->width == wanted->width &&
             target->height == wanted->height && target->layers == layers &&
             (have->format == format ||
-             ((usage & D3D12_IMAGE_MUTABLE) &&
+             ((have->usage & D3D12_IMAGE_MUTABLE) &&
               liverpool_d3d12_typeless_format((DXGI_FORMAT)have->format) ==
                   liverpool_d3d12_typeless_format((DXGI_FORMAT)format))) &&
-            (have->usage & ~D3D12_IMAGE_WRITTEN) == usage && have->sample_count == samples) {
+            ((have->usage ^ usage) & ~(D3D12_IMAGE_WRITTEN | D3D12_IMAGE_MUTABLE)) == 0 &&
+            have->sample_count == samples) {
+            draws->whole_written = is_whole ? draws->draw_count : draws->whole_written;
             if (have->format != format) {
                 /* The same texels under another number format: the one image, looked at so */
                 target->image.desc.format = format;
@@ -1444,6 +1480,7 @@ static uint32_t d3d12_draws_target(d3d12_draws_t* draws, const d3d12_draw_target
         }
     }
     d3d12_draws_target_placed(draws, target);
+    draws->whole_written = is_whole ? draws->draw_count : draws->whole_written;
     draws->targets_version++;
     draws->targets_layered += layers > 1u;
     return draws->target_count++;
@@ -1834,6 +1871,149 @@ static d3d12_image_t* d3d12_draws_get_texture(d3d12_draws_t* draws, const d3d12_
                                     found->texture, 0, needs_submit);
     found->is_ready = made != NULL;
     return made;
+}
+
+static void d3d12_draws_clear_pending(d3d12_draws_t* draws, d3d12_drawn_target_t* target);
+
+/* What was written as whole numbers, of level @mip and layer @layer of @desc: a texel for each of
+ * its own, or for each block. The image of it, if it was written after *@number; which draw or
+ * dispatch did is then there, and its level in *@from_mip. */
+static d3d12_image_t* d3d12_draws_renamed_from(d3d12_draws_t* draws, const d3d12_texture_t* texture,
+                                               uint32_t mip, uint32_t layer, uint32_t* number,
+                                               uint32_t* from_mip, d3d12_drawn_target_t** target) {
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    const uint32_t side = desc->is_block ? 4u : 1u;
+    const uint32_t level_width = desc->image.width >> mip ? desc->image.width >> mip : 1u;
+    const uint32_t level_height = desc->image.height >> mip ? desc->image.height >> mip : 1u;
+    const uint32_t width = (level_width + side - 1u) / side;
+    const uint32_t height = (level_height + side - 1u) / side;
+    const uint64_t address =
+        desc->address + desc->levels[mip].offset + (uint64_t)layer * desc->levels[mip].layer_bytes;
+    d3d12_image_t* found = NULL;
+    uint32_t i;
+    *target = NULL;
+    for (i = d3d12_draws_next_at(draws, address, 0); i < draws->target_count;
+         i = d3d12_draws_next_at(draws, address, i + 1u)) {
+        d3d12_drawn_target_t* const other = &draws->targets[i];
+        const uint32_t content = d3d12_draws_content(other);
+        if (other->address != address || other->layers > 1u || other->width != width ||
+            other->height != height || content <= *number || other->image.desc.sample_count > 1 ||
+            !d3d12_draws_is_whole(other->image.desc.format) || d3d12_draws_is_smaller(other) ||
+            liverpool_d3d12_texel_bits((DXGI_FORMAT)other->image.desc.format) != desc->texel_bits) {
+            continue;
+        }
+        d3d12_textures_look(&draws->textures, &other->memory);
+        if (other->memory.is_dirty || other->memory_buffer) {
+            continue; /* the game, or a shader, wrote there since */
+        }
+        found = &other->image;
+        *target = other;
+        *number = content;
+        *from_mip = 0;
+    }
+    for (i = 0;
+         layer == 0 && draws->textures.written_count != 0 &&
+         (i = d3d12_lookup_next(draws->textures.begins, draws->textures.ends, draws->textures.count,
+                                address, address, i)) < draws->textures.count;
+         i++) {
+        d3d12_texture_t* const other = &draws->textures.textures[i];
+        const d3d12_image_desc_t* const have = &other->desc.image;
+        uint32_t level;
+        if (other == texture || !other->is_written || !other->image.resource ||
+            have->dimensions != 2 || other->desc.texel_bits != desc->texel_bits ||
+            !d3d12_draws_is_whole(have->format)) {
+            continue;
+        }
+        for (level = 0; level < have->mip_count; level++) {
+            if (other->desc.address + other->desc.levels[level].offset == address &&
+                (have->width >> level ? have->width >> level : 1u) == width &&
+                (have->height >> level ? have->height >> level : 1u) == height &&
+                other->level_numbers[level] > *number) {
+                found = &other->image;
+                *target = NULL;
+                *number = other->level_numbers[level];
+                *from_mip = level;
+            }
+        }
+    }
+    return found;
+}
+
+/* Whether the texture's format is none a picture of whole numbers can be looked at under, so that
+ * what was written there as those is copied into it. */
+static int d3d12_draws_is_renamed(d3d12_draws_t* draws, const d3d12_draw_image_t* image) {
+    const d3d12_drawn_target_t* target;
+    uint32_t layer;
+    if (draws->whole_written == 0 || d3d12_draws_is_whole(image->format)) {
+        return 0;
+    }
+    if (d3d12_draws_is_blocks(image->format)) {
+        return 1;
+    }
+    target = d3d12_draws_find_drawn(draws, image, &layer);
+    return target && d3d12_draws_is_whole(target->image.desc.format) &&
+           liverpool_d3d12_typeless_format((DXGI_FORMAT)target->image.desc.format) !=
+               liverpool_d3d12_typeless_format((DXGI_FORMAT)image->format);
+}
+
+/* What was written of the texture as whole numbers since it was last looked at is copied into it,
+ * by way of a buffer: the bits stay. Nothing of the draw is set on the list yet. Returns 0 with
+ * *@needs_submit. */
+static int d3d12_draws_renamed(d3d12_draws_t* draws, d3d12_texture_t* texture, int* needs_submit) {
+    const d3d12_texture_desc_t* const desc = &texture->desc;
+    const uint32_t since = texture->renamed_fills == texture->fills ? texture->renamed_at : 0;
+    d3d12_buffer_t* const scratch = &draws->buffers.scratch;
+    uint32_t mip;
+    uint32_t layer;
+    *needs_submit = 0;
+    if (!texture->image.resource || desc->image.dimensions != 2 || draws->whole_written < since) {
+        return 1;
+    }
+    for (mip = 0; mip < desc->image.mip_count; mip++) {
+        for (layer = 0; layer < desc->image.depth_or_layers; layer++) {
+            uint32_t number = since;
+            uint32_t from_mip = 0;
+            d3d12_drawn_target_t* target;
+            d3d12_image_t* const from =
+                d3d12_draws_renamed_from(draws, texture, mip, layer, &number, &from_mip, &target);
+            d3d12_image_upload_t rows;
+            d3d12_image_upload_t from_rows;
+            uint64_t at = 0;
+            if (!from ||
+                d3d12_image_upload_layout(&texture->image, &draws->device, mip, layer, &rows) ==
+                    0 ||
+                d3d12_image_upload_layout(from, &draws->device, from_mip, 0, &from_rows) == 0 ||
+                rows.row_pitch != from_rows.row_pitch || rows.row_count != from_rows.row_count) {
+                continue;
+            }
+            if (!d3d12_buffers_room(&draws->buffers, &draws->device,
+                                    (uint64_t)rows.row_pitch * rows.row_count,
+                                    D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &at, needs_submit)) {
+                if (*needs_submit) {
+                    return 0;
+                }
+                continue;
+            }
+            if (target) {
+                if (target->cleared) {
+                    d3d12_draws_clear_pending(draws, target);
+                }
+                target->used_frame = draws->frame;
+                target->last_mark = 0;
+            }
+            d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+            d3d12_image_copy_out(from, &draws->device, draws->list, from_mip, 0, scratch->resource,
+                                 at, &from_rows.placed);
+            d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            d3d12_image_upload_from(&texture->image, draws->list, scratch->resource, at, &rows);
+            texture->level_numbers[mip] = number;
+            texture->used_batch = draws->textures.batch;
+            draws->renamed_copied++;
+        }
+    }
+    texture->renamed_at = draws->draw_count;
+    texture->renamed_fills = texture->fills;
+    return 1;
 }
 
 /* What was cleared by its metadata and not drawn into since is cleared before it is read */
@@ -2258,7 +2438,8 @@ static int d3d12_draws_drawn_view(d3d12_draws_t* draws, const dxil_resource_bind
     D3D12_CPU_DESCRIPTOR_HANDLE descriptor;
     int multisampled;
     int is_depth;
-    if (!target || target->written_draw == draws->draw_count) {
+    if (!target || target->written_draw == draws->draw_count ||
+        d3d12_draws_is_blocks(image->format)) {
         return 0;
     }
     if (!part && d3d12_draws_written_after(draws, image, target)) {
@@ -2510,6 +2691,9 @@ static int d3d12_draws_written_view(d3d12_draws_t* draws, const dxil_resource_bi
         if (!draws->textures.host) {
             return 0;
         }
+        if (d3d12_draws_is_whole(image->format)) {
+            draws->whole_written = draws->draw_count;
+        }
         made = d3d12_textures_get(&draws->textures, &draws->device, draws->list, &draws->stream,
                                   image->words, draws->frame, draws->draw_count, needs_submit);
         if (!made || (view.view_kind == D3D12_IMAGE_VIEW_3D) != (made->desc.dimensions == 3) ||
@@ -2711,9 +2895,11 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
             uint32_t part_layer = 0;
             uint32_t drawn_mips = 0;
             int way;
+            int is_renamed;
             if (image->address == 0) {
                 continue;
             }
+            is_renamed = !is_written && d3d12_draws_is_renamed(draws, image);
             draws->may_untile = 1;
             way = d3d12_draws_layers(draws, image, is_written, &part, &part_layer, &drawn_mips,
                                      needs_submit);
@@ -2721,13 +2907,20 @@ static int d3d12_draws_gather(d3d12_draws_t* draws, const d3d12_draw_stage_t* st
             if (*needs_submit) {
                 return 0;
             }
-            if (draws->buffers.count != 0 && !(is_written && image->is_plain) &&
-                (way == D3D12_DRAWS_LAYERS_TEXTURE ||
-                 (way == D3D12_DRAWS_LAYERS_NONE && d3d12_draws_is_memory(draws, image)))) {
+            if (is_renamed ||
+                (draws->buffers.count != 0 && !(is_written && image->is_plain) &&
+                 (way == D3D12_DRAWS_LAYERS_TEXTURE ||
+                  (way == D3D12_DRAWS_LAYERS_NONE && d3d12_draws_is_memory(draws, image))))) {
                 draws->may_untile = 1;
                 d3d12_draws_get_texture(draws, image, needs_submit);
                 draws->may_untile = 0;
                 if (*needs_submit) {
+                    return 0;
+                }
+            }
+            if (is_renamed) {
+                d3d12_texture_t* const texture = d3d12_draws_find_texture(draws, image)->texture;
+                if (texture && !d3d12_draws_renamed(draws, texture, needs_submit)) {
                     return 0;
                 }
             }

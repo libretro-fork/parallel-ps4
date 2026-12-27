@@ -337,6 +337,8 @@ typedef struct d3d12_draws {
     int results_are_all;       /* what memory has in rows or is no wider than a tile, each time */
     d3d12_counting_t counting; /* the game's occlusion queries */
     uint32_t parts_copied;    /* levels of layers, into the textures they are of, since the start */
+    uint32_t whole_written;   /* the draw or dispatch that last wrote a picture of whole numbers */
+    uint32_t renamed_copied; /* levels of textures that came from such a picture, since the start */
     uint32_t twins_copied;    /* pictures carried to a target of another format, since the start */
     uint32_t targets_layered; /* targets there are of more than one layer */
     uint32_t targets_version; /* another when a target comes, goes or is of another size */

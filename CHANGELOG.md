@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a picture that a shader writes as whole numbers and that is read as colors, or as compressed blocks, was read from the game's memory, which has nothing of it. Unreal Engine games copy text and pictures that way: in Code Vein they were missing. Not run with the game.
 - Vulkan: an image with fewer layers than asked for, but more levels, was taken for the one asked for, and a layer it does not have was drawn into or read. That can write over other images in the GPU's memory. Another image is made for it now. The log of a Code Vein run whose colors went wrong after some warps has one such use; not run with the game.
 - Vulkan: an image with fewer levels or layers than asked for in another format is made larger and keeps what the GPU drew into it. It was thrown away.
 - Fewer pipelines and shaders made while playing. Not measured in a game:

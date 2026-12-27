@@ -99,6 +99,8 @@ typedef struct d3d12_texture {
     /* The draw or dispatch that last wrote each level, by those who write them; since it was read
      */
     uint32_t level_numbers[D3D12_TEXTURES_LEVELS];
+    uint32_t renamed_at;    /* the user's: the last draw that looked for its texels under another */
+    uint32_t renamed_fills; /* format, and how often it had been read then */
     uint32_t targets_version; /* the user's, of when it last knew this: */
     uint16_t layers_place;    /* where d3d12_layers.h last had it */
     uint8_t is_drawn;         /* a target is a part of it */

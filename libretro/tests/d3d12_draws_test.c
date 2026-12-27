@@ -2009,6 +2009,144 @@ static void draw_over_memory(d3d12_shader_t* const* vertex, const d3d12_shader_t
     texture_descs[7].bytes = 0;
 }
 
+/* A picture that a shader writes as whole numbers and a draw reads as colours: how a game has the
+ * GPU put a texture in its place (Unreal Engine 4 its fonts and its interface's pictures). The
+ * game's memory has none of it. Then the same of blocks, whose words are the texels of a picture a
+ * fourth as wide and high. */
+static void draw_renamed(d3d12_shader_t* const* vertex, const d3d12_shader_t* sampling,
+                         const d3d12_shader_t* stamping, ID3D12Resource* readback) {
+    enum { HALF = 0x3f800000 };
+    static const struct {
+        uint16_t written_as;
+        uint16_t read_as;
+        uint8_t bits;
+        uint8_t is_block;
+        uint32_t words[2][4]; /* the red and the green of each column */
+        float pairs[4][2];
+    } kinds[] = {
+        {DXGI_FORMAT_R8G8B8A8_UINT,
+         DXGI_FORMAT_R8G8B8A8_UNORM,
+         32,
+         0,
+         {{64, 128, 255, 0}, {255, 0, 128, 64}},
+         {{0.251f, 1.0f}, {0.502f, 0.0f}, {1.0f, 0.502f}, {0.0f, 0.251f}}},
+        {DXGI_FORMAT_R8_UINT,
+         DXGI_FORMAT_R8_UNORM,
+         8,
+         0,
+         {{64, 128, 255, 0}, {0, 0, 0, 0}},
+         {{0.251f, 0.0f}, {0.502f, 0.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+        {DXGI_FORMAT_R8G8_UINT,
+         DXGI_FORMAT_R8G8_UNORM,
+         16,
+         0,
+         {{64, 128, 255, 0}, {255, 0, 128, 64}},
+         {{0.251f, 1.0f}, {0.502f, 0.0f}, {1.0f, 0.502f}, {0.0f, 0.251f}}},
+        {DXGI_FORMAT_R16_UINT,
+         DXGI_FORMAT_R16_FLOAT,
+         16,
+         0,
+         {{0x3400, 0x3800, 0x3c00, 0}, {0, 0, 0, 0}},
+         {{0.25f, 0.0f}, {0.5f, 0.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+        {DXGI_FORMAT_R16G16B16A16_UINT,
+         DXGI_FORMAT_R16G16B16A16_FLOAT,
+         64,
+         0,
+         {{0x3400, 0x3800, 0x3c00, 0}, {0x3c00, 0, 0x3800, 0x3400}},
+         {{0.25f, 1.0f}, {0.5f, 0.0f}, {1.0f, 0.5f}, {0.0f, 0.25f}}},
+        {DXGI_FORMAT_R32G32B32A32_UINT,
+         DXGI_FORMAT_R32G32B32A32_FLOAT,
+         128,
+         0,
+         {{0x3e800000, 0x3f000000, HALF, 0}, {HALF, 0, 0x3f000000, 0x3e800000}},
+         {{0.25f, 1.0f}, {0.5f, 0.0f}, {1.0f, 0.5f}, {0.0f, 0.25f}}},
+        /* One the device has no whole numbers of: the words are copied */
+        {DXGI_FORMAT_R32_UINT,
+         DXGI_FORMAT_R11G11B10_FLOAT,
+         32,
+         0,
+         {{0x340u | 0x3c0u << 11, 0x380u, 0x3c0u | 0x380u << 11, 0x340u << 11}, {0, 0, 0, 0}},
+         {{0.25f, 1.0f}, {0.5f, 0.0f}, {1.0f, 0.5f}, {0.0f, 0.25f}}},
+        /* Each block of the first of its two colours: red, green, both, none */
+        {DXGI_FORMAT_R32G32_UINT,
+         DXGI_FORMAT_BC1_UNORM,
+         64,
+         1,
+         {{0xf800, 0x07e0, 0xffe0, 0}, {0, 0, 0, 0}},
+         {{1.0f, 0.0f}, {0.0f, 1.0f}, {1.0f, 1.0f}, {0.0f, 0.0f}}},
+        /* And of its red and its green, each with two reds of eight bits */
+        {DXGI_FORMAT_R32G32_UINT,
+         DXGI_FORMAT_BC4_UNORM,
+         64,
+         1,
+         {{0x40, 0x80, 0xff, 0}, {0, 0, 0, 0}},
+         {{0.251f, 0.0f}, {0.502f, 0.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}},
+        /* 128 bits: the half with the colour is what the shader leaves nought and one */
+        {DXGI_FORMAT_R32G32B32A32_UINT,
+         DXGI_FORMAT_BC5_UNORM,
+         128,
+         1,
+         {{0x40, 0x80, 0xff, 0}, {0, 0, 0, 0}},
+         {{0.251f, 0.0f}, {0.502f, 0.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}}};
+    const uint64_t to = COLOUR_ADDRESS + 0x3400000u;
+    uint32_t* const in = (uint32_t*)(void*)(texture_memory + WORDS_PAGE * PAGE);
+    uint8_t* const at = texture_memory + (WORDS_PAGE + 10u) * PAGE;
+    d3d12_draw_buffer_t buffers[2];
+    d3d12_draw_image_t images[2];
+    d3d12_draw_sampler_t sampler;
+    d3d12_draw_t draw;
+    unsigned kind;
+    unsigned again;
+    unsigned i;
+    memset(buffers, 0, sizeof(buffers));
+    memset(&sampler, 0, sizeof(sampler));
+    buffers[0].data = in;
+    buffers[0].bytes = 256;
+    texture_is_there = 1;
+    memset(at, 0, 12u * PAGE);
+    for (kind = 0; kind < sizeof(kinds) / sizeof(kinds[0]); kind++) {
+        const uint32_t side = kinds[kind].is_block ? 16u : 4u;
+        d3d12_texture_desc_t* desc;
+        texture_plain(5, at + kind * PAGE, kinds[kind].written_as, kinds[kind].bits, 4, 4);
+        desc = texture_plain(6, at + kind * PAGE, kinds[kind].read_as, kinds[kind].bits, 4, 4);
+        desc->image.width = desc->image.height = side;
+        desc->is_block = kinds[kind].is_block;
+        for (i = 0; i < 2; i++) {
+            texture_name(&images[i], 5u + i);
+            images[i].is_plain = 1;
+        }
+        images[0].number_format = LIVERPOOL_NUMBER_UINT;
+        if (kinds[kind].read_as == DXGI_FORMAT_BC5_UNORM) {
+            /* (the bits of its one pick between two greens) */
+            images[1].swizzle[1] = LIVERPOOL_SWIZZLE_ZERO;
+        }
+        /* Seen first, with nothing there; then written twice, as letters are added to a font */
+        for (again = 0; again < 3; again++) {
+            float pairs[4][2];
+            memset(pairs, 0, sizeof(pairs));
+            if (again != 0) {
+                for (i = 0; i < 8; i++) {
+                    const uint32_t word = kinds[kind].words[i / 4u][(i + again) % 4u];
+                    texture_write((uint8_t*)(in + i), &word, 4);
+                }
+                for (i = 0; i < 4; i++) {
+                    memcpy(pairs[i], kinds[kind].pairs[(i + again) % 4u], sizeof(pairs[i]));
+                }
+                dispatch_it(stamping, buffers, images, 1, 0, "whole numbers written");
+            }
+            describe(&draw, vertex[0], sampling, to);
+            draw.vertex_offset = 7000;
+            draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = &images[1];
+            draw.stages[D3D12_PIPELINE_STAGE_PIXEL].image_count = 1;
+            draw.stages[D3D12_PIPELINE_STAGE_PIXEL].samplers = &sampler;
+            draw.stages[D3D12_PIPELINE_STAGE_PIXEL].sampler_count = 1;
+            draw_it(&draw, "what was written as whole numbers");
+            expect_pairs(to, readback, (const float(*)[2])pairs,
+                         "a picture written as whole numbers and read as colours");
+        }
+    }
+}
+
 static void draw_dispatched(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel,
                             const d3d12_shader_t* sampling, const d3d12_shader_t* adding,
                             const d3d12_shader_t* writing, const d3d12_shader_t* halving,
@@ -4891,6 +5029,7 @@ int main(void) {
     d3d12_shader_t* adding;
     d3d12_shader_t* writing;
     d3d12_shader_t* halving;
+    d3d12_shader_t* stamping;
     ID3D12Resource* readback;
     uint32_t i;
     char why[96];
@@ -4947,12 +5086,16 @@ int main(void) {
     writing = translate();
     build_writing_program(1);
     halving = translate();
+    build_writing_program(0);
+    written_images[0].component = DXIL_SIGNATURE_UINT32;
+    stamping = translate();
     pixels[0] = pixel;
     pixels[1] = reading;
     readback = readback_create(&device, READBACK_BYTES);
     check(vertex[0] && vertex[1] && vertex[2] && vertex[3] && pixel && reading && whole &&
-              sampling && adding && writing && halving && starting && geometry && hull && domain &&
-              layered_shader && layering_shader && whole_layered_shader && readback,
+              sampling && adding && writing && halving && stamping && starting && geometry &&
+              hull && domain && layered_shader && layering_shader && whole_layered_shader &&
+              readback,
           "the shaders translated, memory to read");
     if (!failures) {
         for (i = 0; i < VERTEX_COUNT; i++) {
@@ -4976,6 +5119,7 @@ int main(void) {
         draw_multisampled(vertex, pixel, whole, sampling, readback);
         draw_textures(vertex, sampling, readback);
         draw_dispatched(vertex, pixel, sampling, adding, writing, halving, readback);
+        draw_renamed(vertex, sampling, stamping, readback);
         draw_untiled(vertex, sampling, adding, readback);
         draw_over_memory(vertex, pixel, sampling, adding, readback, &device);
         draw_tiled();
@@ -5027,6 +5171,7 @@ int main(void) {
     d3d12_shader_free(adding);
     d3d12_shader_free(writing);
     d3d12_shader_free(halving);
+    d3d12_shader_free(stamping);
     d3d12_shader_free(pixel);
     d3d12_device_destroy(&device);
     if (failures) {
