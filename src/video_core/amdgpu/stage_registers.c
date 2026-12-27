@@ -237,6 +237,63 @@ static void stage_domain(const uint32_t* regs, const amdgpu_stage_host_t* host,
     }
 }
 
+static void stage_plan_add(amdgpu_stage_plan_t* plan, uint32_t hw_stage, uint32_t sw_stage) {
+    plan->hw_stages[plan->stage_count] = (uint8_t)hw_stage;
+    plan->sw_stages[plan->stage_count] = (uint8_t)sw_stage;
+    plan->stage_count++;
+}
+
+int amdgpu_stage_plan(const uint32_t* regs, int has_geometry, int has_tessellation,
+                      amdgpu_stage_plan_t* plan) {
+    const uint32_t enabled = regs[AMDGPU_REG_STAGE_ENABLE];
+    /* (a geometry shader on the chip, or one whose output is streamed out, is not emulated) */
+    const int is_plain_geometry =
+        BITS(regs[AMDGPU_REG_GS_MODE], 21, 2) == 0 && regs[AMDGPU_REG_STREAM_OUT_CONFIG] == 0;
+    memset(plan, 0, sizeof(*plan));
+    plan->needs_all = 1;
+    switch (enabled) {
+    case 0x00u: /* a vertex shader alone */
+        plan->needs_all = 0;
+        stage_plan_add(plan, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX);
+        return AMDGPU_STAGE_PLAN_MADE;
+    case 0xB0u: /* a vertex shader that exports, and a geometry shader */
+        if (!has_geometry) {
+            return AMDGPU_STAGE_PLAN_NO_GEOMETRY;
+        }
+        if (!is_plain_geometry) {
+            return AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES;
+        }
+        stage_plan_add(plan, GCN_HARDWARE_EXPORT, GCN_STAGE_VERTEX);
+        stage_plan_add(plan, GCN_HARDWARE_GEOMETRY, GCN_STAGE_GEOMETRY);
+        return AMDGPU_STAGE_PLAN_MADE;
+    case 0x45u: /* tessellation: the hull shader first, the domain shader is told of it */
+        if (!has_tessellation) {
+            return AMDGPU_STAGE_PLAN_NO_TESSELLATION;
+        }
+        stage_plan_add(plan, GCN_HARDWARE_HULL, GCN_STAGE_HULL);
+        stage_plan_add(plan, GCN_HARDWARE_VERTEX, GCN_STAGE_DOMAIN);
+        stage_plan_add(plan, GCN_HARDWARE_LOCAL, GCN_STAGE_VERTEX);
+        return AMDGPU_STAGE_PLAN_MADE;
+    case 0xADu: /* tessellation, and a geometry shader after */
+        if (!has_tessellation) {
+            return AMDGPU_STAGE_PLAN_NO_TESSELLATION;
+        }
+        if (!has_geometry) {
+            return AMDGPU_STAGE_PLAN_NO_GEOMETRY;
+        }
+        if (!is_plain_geometry) {
+            return AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES;
+        }
+        stage_plan_add(plan, GCN_HARDWARE_HULL, GCN_STAGE_HULL);
+        stage_plan_add(plan, GCN_HARDWARE_EXPORT, GCN_STAGE_DOMAIN);
+        stage_plan_add(plan, GCN_HARDWARE_LOCAL, GCN_STAGE_VERTEX);
+        stage_plan_add(plan, GCN_HARDWARE_GEOMETRY, GCN_STAGE_GEOMETRY);
+        return AMDGPU_STAGE_PLAN_MADE;
+    default:
+        return AMDGPU_STAGE_PLAN_UNKNOWN;
+    }
+}
+
 void amdgpu_stage_runtime(const uint32_t* regs, uint32_t hw_stage, uint32_t sw_stage,
                           const amdgpu_stage_host_t* host, const amdgpu_stage_draw_t* draw,
                           gcn_runtime_info_t* out) {

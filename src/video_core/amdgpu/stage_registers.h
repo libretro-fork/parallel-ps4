@@ -42,6 +42,29 @@ void amdgpu_stage_runtime(const uint32_t* regs, uint32_t hw_stage, uint32_t sw_s
                           const amdgpu_stage_host_t* host, const amdgpu_stage_draw_t* draw,
                           gcn_runtime_info_t* out);
 
+/* The stages a draw has by what its registers enable, in the order they are bound after the
+ * pixel shader: each is told of those before it (stage_registers.c). */
+#define AMDGPU_STAGE_PLAN_STAGES 4u
+
+typedef struct amdgpu_stage_plan {
+    uint8_t hw_stages[AMDGPU_STAGE_PLAN_STAGES]; /* GCN_HARDWARE_* */
+    uint8_t sw_stages[AMDGPU_STAGE_PLAN_STAGES]; /* GCN_STAGE_* */
+    uint8_t stage_count;
+    /* The draw is not made where one of them is not bound. Not so of a vertex shader alone:
+     * whether the draw is made without it is the caller's to say. */
+    uint8_t needs_all;
+} amdgpu_stage_plan_t;
+
+#define AMDGPU_STAGE_PLAN_MADE 0
+#define AMDGPU_STAGE_PLAN_NO_GEOMETRY 1       /* the host has no geometry shaders */
+#define AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES 2 /* on-chip geometry shaders, or stream out */
+#define AMDGPU_STAGE_PLAN_NO_TESSELLATION 3   /* the host does not tessellate */
+#define AMDGPU_STAGE_PLAN_UNKNOWN 4           /* stages enabled in a way that is not known */
+
+/* @plan: all of it is given; no stages where the result is not AMDGPU_STAGE_PLAN_MADE */
+int amdgpu_stage_plan(const uint32_t* regs, int has_geometry, int has_tessellation,
+                      amdgpu_stage_plan_t* plan);
+
 /* The same of a compute shader. @program: its registers, from the first of a compute program's */
 void amdgpu_compute_runtime(const uint32_t* program, int knows_scale, gcn_runtime_info_t* out);
 

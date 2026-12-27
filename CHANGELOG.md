@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Which shader stages a draw has, and the order they are bound in, is said by C89 (`amdgpu_stage_plan`) from the registers, for both renderers. Nothing a game sees changes.
 - Direct3D 12: a vertex shader writes nought for what the pixel shader reads of it and it does not write. Direct3D 12 makes no pipeline of two shaders that do not fit, so such a draw was left out; the console draws it. Geometry and tessellation shaders did this already. None is known in a game: of the Code Vein frame at hand every pair fits.
 - Direct3D 12: what a compute shader writes into a volume is in the volume's slices when they are drawn into after. Unreal Engine clears the volumes it lights translucent things from in a dispatch each frame and then adds each light into their slices: the clearing never reached what was drawn into, so the light of every frame was added to that of all before. A capture of Code Vein has that dispatch and those draws; there translucent things (glows, beams of light) became brighter the longer they were looked at. Not run with a game.
 - Direct3D 12: when a game is closed the log says once how many draws and dispatches were made, and how many were left out for each reason there is (no pipeline, a shader not translated, no target and so on). It was only said in a stall report.

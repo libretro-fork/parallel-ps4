@@ -785,68 +785,27 @@ bool PipelineCache::RefreshGraphicsStages() {
         return false;
     }
 
-    switch (regs.stage_enable.raw) {
-    case AmdGpu::ShaderStageEnable::VgtStages::EsGs:
-        if (!front.geometry_stage) {
-            LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
-            return false;
-        }
-        if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
-            LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Export, SwStage::Vertex)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Geometry, SwStage::Geometry)) {
-            return false;
-        }
+    amdgpu_stage_plan_t plan;
+    switch (amdgpu_stage_plan(regs.reg_array, front.geometry_stage, front.tessellation, &plan)) {
+    case AMDGPU_STAGE_PLAN_MADE:
         break;
-    case AmdGpu::ShaderStageEnable::VgtStages::LsHs:
-        if (!front.tessellation) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Hull, SwStage::TessellationControl)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Vertex, SwStage::TessellationEval)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Local, SwStage::Vertex)) {
-            return false;
-        }
-        break;
-    case AmdGpu::ShaderStageEnable::VgtStages::LsHsEsGs:
-        if (!front.tessellation) {
-            return false;
-        }
-        if (!front.geometry_stage) {
-            LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
-            return false;
-        }
-        if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
-            LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Hull, SwStage::TessellationControl)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Export, SwStage::TessellationEval)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Local, SwStage::Vertex)) {
-            return false;
-        }
-        if (!BindStage(binding, HwStage::Geometry, SwStage::Geometry)) {
-            return false;
-        }
-        break;
-    case AmdGpu::ShaderStageEnable::VgtStages::Vs:
-        BindStage(binding, HwStage::Vertex, SwStage::Vertex);
-        break;
+    case AMDGPU_STAGE_PLAN_NO_GEOMETRY:
+        LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
+        return false;
+    case AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES:
+        LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
+        return false;
+    case AMDGPU_STAGE_PLAN_NO_TESSELLATION:
+        return false;
     default:
         LOG_WARNING(Render_Vulkan, "unimplemented shader stage %u", (u32)regs.stage_enable.raw);
         return false;
+    }
+    for (u32 i = 0; i < plan.stage_count; ++i) {
+        if (!BindStage(binding, HwStage(plan.hw_stages[i]), SwStage(plan.sw_stages[i])) &&
+            plan.needs_all) {
+            return false;
+        }
     }
 
     if (stage_pending) {

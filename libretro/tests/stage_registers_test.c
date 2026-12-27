@@ -168,6 +168,64 @@ static void meet(void) {
     check(is.hw.vs.extra_parameters == 0, "and none where the stages need not meet");
 }
 
+/* The stages a draw has, and the order they are bound in */
+static void plans(void) {
+    static const struct {
+        uint32_t enabled;
+        uint8_t count;
+        uint8_t hw_stages[4];
+        uint8_t sw_stages[4];
+    } known[4] = {
+        {0x00u, 1, {GCN_HARDWARE_VERTEX}, {GCN_STAGE_VERTEX}},
+        {0xB0u,
+         2,
+         {GCN_HARDWARE_EXPORT, GCN_HARDWARE_GEOMETRY},
+         {GCN_STAGE_VERTEX, GCN_STAGE_GEOMETRY}},
+        {0x45u,
+         3,
+         {GCN_HARDWARE_HULL, GCN_HARDWARE_VERTEX, GCN_HARDWARE_LOCAL},
+         {GCN_STAGE_HULL, GCN_STAGE_DOMAIN, GCN_STAGE_VERTEX}},
+        {0xADu,
+         4,
+         {GCN_HARDWARE_HULL, GCN_HARDWARE_EXPORT, GCN_HARDWARE_LOCAL, GCN_HARDWARE_GEOMETRY},
+         {GCN_STAGE_HULL, GCN_STAGE_DOMAIN, GCN_STAGE_VERTEX, GCN_STAGE_GEOMETRY}}};
+    amdgpu_stage_plan_t plan;
+    unsigned i;
+    begin();
+    for (i = 0; i < 4; i++) {
+        regs[AMDGPU_REG_STAGE_ENABLE] = known[i].enabled;
+        check(amdgpu_stage_plan(regs, 1, 1, &plan) == AMDGPU_STAGE_PLAN_MADE &&
+                  plan.stage_count == known[i].count && plan.needs_all == (i != 0) &&
+                  memcmp(plan.hw_stages, known[i].hw_stages, 4) == 0 &&
+                  memcmp(plan.sw_stages, known[i].sw_stages, 4) == 0,
+              "the stages of a draw");
+        if (i & 1u) {
+            check(amdgpu_stage_plan(regs, 0, 1, &plan) == AMDGPU_STAGE_PLAN_NO_GEOMETRY &&
+                      plan.stage_count == 0,
+                  "none without geometry shaders");
+            regs[AMDGPU_REG_GS_MODE] = 1u << 21;
+            check(amdgpu_stage_plan(regs, 1, 1, &plan) == AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES,
+                  "none of a geometry shader on the chip");
+            regs[AMDGPU_REG_GS_MODE] = 0x1FFFFFu;
+            regs[AMDGPU_REG_STREAM_OUT_CONFIG] = 1;
+            check(amdgpu_stage_plan(regs, 1, 1, &plan) == AMDGPU_STAGE_PLAN_GEOMETRY_FEATURES,
+                  "nor of one streamed out");
+            regs[AMDGPU_REG_STREAM_OUT_CONFIG] = 0;
+            check(amdgpu_stage_plan(regs, 1, 1, &plan) == AMDGPU_STAGE_PLAN_MADE,
+                  "the rest of its mode is nothing to it");
+            regs[AMDGPU_REG_GS_MODE] = 0;
+        }
+        if (i >= 2) {
+            check(amdgpu_stage_plan(regs, 0, 0, &plan) == AMDGPU_STAGE_PLAN_NO_TESSELLATION,
+                  "none without tessellation, said first");
+        }
+    }
+    regs[AMDGPU_REG_STAGE_ENABLE] = 0x44u;
+    check(amdgpu_stage_plan(regs, 1, 1, &plan) == AMDGPU_STAGE_PLAN_UNKNOWN &&
+              plan.stage_count == 0,
+          "none of stages not known");
+}
+
 static uint32_t seed = 12345;
 static uint32_t any(void) {
     seed ^= seed << 13;
@@ -246,6 +304,7 @@ int main(void) {
     pixel();
     compute();
     meet();
+    plans();
     many();
     free(regs);
     if (!failures) {
