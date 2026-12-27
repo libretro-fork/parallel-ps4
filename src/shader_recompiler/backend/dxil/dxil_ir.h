@@ -236,7 +236,14 @@ typedef struct dxil_ir_program {
      * whole numbers as floats. */
     uint32_t target_types;
     uint32_t pixel_ways; /* and DXIL_IR_PIXEL_* */
+    /* How each of its parameters is interpolated: DXIL_INTERPOLATION_*, or
+     * DXIL_IR_INPUT_PER_VERTEX; nought where nothing says it, which is linear, or per vertex in a
+     * program that takes the weights */
+    uint8_t input_ways[32];
 } dxil_ir_program_t;
+
+/* It is not: the program reads it at the vertices */
+#define DXIL_IR_INPUT_PER_VERTEX 8u
 
 /* The depth and stencil tests are before a pixel shader, which does not run where they fail. Not
  * for one that writes what they test. */

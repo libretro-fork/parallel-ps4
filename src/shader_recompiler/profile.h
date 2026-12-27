@@ -49,6 +49,8 @@ typedef struct shader_profile {
     bool has_broken_spirv_clamp;
     bool lower_left_origin_mode;
     bool needs_manual_interpolation;
+    /* A flat input is read as one, not at its first vertex, though the host could do that too */
+    bool prefers_flat_inputs;
     bool needs_lds_barriers;
     bool needs_buffer_offsets;
     bool needs_unorm_fixup;

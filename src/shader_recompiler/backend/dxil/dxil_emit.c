@@ -1254,6 +1254,14 @@ static dxil_value_t emit_lane_index(emit_context_t* ctx) {
     return dxil_inst_call(ctx->module, emit_function(ctx, EMIT_FN_LANE_INDEX), &operation, 1);
 }
 
+/* How a pixel shader's parameter comes to it: DXIL_INTERPOLATION_* or DXIL_IR_INPUT_PER_VERTEX */
+static unsigned emit_input_way(const emit_context_t* ctx, unsigned attribute) {
+    const unsigned way = ctx->program->input_ways[attribute - DXIL_IR_ATTRIBUTE_PARAM0];
+    return way != 0          ? way
+           : ctx->per_vertex ? DXIL_IR_INPUT_PER_VERTEX
+                             : (unsigned)DXIL_INTERPOLATION_LINEAR;
+}
+
 /* A signature element for attribute @attribute, read (@output 0) or written: what it is
  * called, what it holds and the register it is in. Returns 0 for an attribute this stage does
  * not have that way yet.
@@ -1277,10 +1285,12 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
          * vertex's own inputs are not */
         if (stage == DXIL_SHADER_PIXEL || stage == DXIL_SHADER_HULL ||
             stage == DXIL_SHADER_DOMAIN || output) {
-            element->interpolation =
-                (uint8_t)(stage == DXIL_SHADER_PIXEL && ctx->per_vertex
-                              ? DXIL_INTERPOLATION_CONSTANT
-                              : DXIL_INTERPOLATION_LINEAR);
+            element->interpolation = DXIL_INTERPOLATION_LINEAR;
+            if (stage == DXIL_SHADER_PIXEL) {
+                const unsigned way = emit_input_way(ctx, attribute);
+                element->interpolation =
+                    (uint8_t)(way == DXIL_IR_INPUT_PER_VERTEX ? DXIL_INTERPOLATION_CONSTANT : way);
+            }
         }
         return element->row < 32;
     }
@@ -2155,6 +2165,11 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             result->inputs[inputs].used = (uint8_t)(
                 ctx->input_used[attribute] & ((1u << result->inputs[inputs].columns) - 1u));
+            if (program->stage == DXIL_SHADER_PIXEL && attribute >= DXIL_IR_ATTRIBUTE_PARAM0 &&
+                attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
+                emit_input_way(ctx, attribute) == DXIL_IR_INPUT_PER_VERTEX) {
+                result->shader.features |= DXIL_SHADER_FEATURE_BARYCENTRICS;
+            }
             ctx->input_of[attribute] = (uint8_t)inputs++;
         }
         if (ctx->output_used[attribute] != 0) {
@@ -2890,8 +2905,9 @@ static int emit_inst(emit_context_t* ctx, uint32_t index) {
         if (emit_barycentric(attribute)) {
             component++;
         }
-        if (ctx->per_vertex && attribute >= DXIL_IR_ATTRIBUTE_PARAM0 &&
-            attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32) {
+        if (ctx->program->stage == DXIL_SHADER_PIXEL && attribute >= DXIL_IR_ATTRIBUTE_PARAM0 &&
+            attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
+            emit_input_way(ctx, attribute) == DXIL_IR_INPUT_PER_VERTEX) {
             /* The parameter as it is at one of the triangle's vertices */
             unsigned vertex;
             if (inst->arg_count < 3 || !emit_small(&args[2], 3, &vertex)) {

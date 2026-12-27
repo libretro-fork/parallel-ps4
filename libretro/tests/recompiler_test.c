@@ -431,6 +431,73 @@ static void check_vertices(gcn_pools_t* pools, const shader_profile_t* host) {
     CHECK(others > 30u);
 }
 
+/* Of a pixel shader's inputs, those that are only mixed are the host's to mix where it does that
+ * (Direct3D 12), and nothing asks for the weights: a texture was looked up at its triangle's first
+ * vertex all over where the device gave none. Each comes as the register it is mixed by says. */
+static void check_ways(gcn_pools_t* pools, shader_profile_t* host) {
+    static const uint32_t code[] = {
+        0xC8200000u,              /* v_interp_p1_f32 v8, v0, attr0.x */
+        0xC8210001u,              /* v_interp_p2_f32 v8, v1, attr0.x */
+        0xC8240402u,              /* v_interp_p1_f32 v9, v2, attr1.x */
+        0xC8250403u,              /* v_interp_p2_f32 v9, v3, attr1.x */
+        0xC82A0802u,              /* v_interp_mov_f32 v10, p0, attr2.x */
+        0xC82E0C00u,              /* v_interp_mov_f32 v11, p10, attr3.x */
+        0xF800180Fu, 0x0B0A0908u, /* exp mrt0 v8, v9, v10, v11 done vm */
+        0xBF810000u               /* s_endpgm */
+    };
+    int by_hand;
+
+    for (by_hand = 0; by_hand < 2; by_hand++) {
+        gcn_runtime_info_t runtime;
+        dxil_ir_program_t flat;
+        gcn_program_t program;
+        gcn_info_t info;
+        uint32_t weights = 0;
+        uint32_t i;
+
+        host->needs_manual_interpolation = by_hand != 0;
+        host->prefers_flat_inputs = !by_hand;
+        gcn_runtime_begin(&runtime, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL);
+        /* At the center, and in the middle of what is covered and flat on the screen */
+        runtime.hw.fs.enabled_registers = runtime.hw.fs.addressed_registers = 2u | 64u;
+        runtime.hw.fs.num_inputs = 4;
+        for (i = 0; i < 4u; i++) {
+            runtime.hw.fs.inputs[i] = GCN_MAKE_INPUT(i, 0, i == 2u, 0);
+        }
+        runtime.hw.fs.num_samples = 1;
+        runtime.hw.fs.color_buffers[0].data_format = IR_FORMAT_8_8_8_8;
+        runtime.hw.fs.color_buffers[0].export_format = 9;
+        for (i = 0; i < 4u; i++) {
+            runtime.hw.fs.color_buffers[0].selectors[i] = (uint8_t)(4u + i);
+        }
+        start(&info, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL, code);
+        TRANSLATE(&program, pools, code, &info, &runtime, host);
+        gcn_flatten_program(&flat, &program, &runtime);
+        for (i = 0; i < flat.inst_count; i++) {
+            const dxil_ir_inst_t* const inst = &flat.insts[i];
+            const uint64_t attribute = flat.args[inst->first_arg].payload;
+
+            weights += inst->opcode == DXIL_IR_OP_GetAttribute &&
+                       attribute >= IR_ATTRIBUTE_BARYCENTRIC_NO_PERSPECTIVE &&
+                       attribute <= IR_ATTRIBUTE_BARYCENTRIC_PULL_MODEL;
+        }
+        if (by_hand) {
+            CHECK(weights == 4u);
+            CHECK(flat.input_ways[0] == DXIL_IR_INPUT_PER_VERTEX &&
+                  flat.input_ways[2] == DXIL_IR_INPUT_PER_VERTEX);
+        } else {
+            CHECK(weights == 0);
+            CHECK(flat.input_ways[0] == DXIL_INTERPOLATION_LINEAR);
+            CHECK(flat.input_ways[1] == DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID);
+            CHECK(flat.input_ways[2] == DXIL_INTERPOLATION_CONSTANT);
+            CHECK(flat.input_ways[3] == DXIL_IR_INPUT_PER_VERTEX);
+        }
+        gcn_info_free(&info);
+    }
+    host->needs_manual_interpolation = false;
+    host->prefers_flat_inputs = false;
+}
+
 /* Where the bindings of a pipeline's stages begin */
 static void check_begins(void) {
     uint32_t count;
@@ -689,6 +756,7 @@ int main(int argc, char** argv) {
         check_table(&pools, &host);
         check_snapshot(&pools, &host);
         check_pixel(&pools, &host);
+        check_ways(&pools, &host);
         check_dump(&pools, &host);
         check_wrong(&pools, &host);
     }

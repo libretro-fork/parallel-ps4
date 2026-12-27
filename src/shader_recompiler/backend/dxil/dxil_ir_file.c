@@ -73,6 +73,7 @@ static int dxil_ir_file_layout(const dxil_ir_file_header_t* header, size_t limit
 
 static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
                                    dxil_ir_file_header_t* header) {
+    unsigned i;
     memcpy(header->magic, dxil_ir_file_magic, sizeof(header->magic));
     header->version = DXIL_IR_FILE_VERSION;
     header->stage = (uint32_t)program->stage;
@@ -106,6 +107,15 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
     header->tess[7] = program->tess_parameters_out;
     header->tess[8] = program->tess_one_thread;
     header->tess[9] = program->scale_buffer;
+    if (program->stage == DXIL_SHADER_PIXEL) {
+        /* It has none of those: there, how its parameters are interpolated, four bits each */
+        for (i = 0; i < 4u; i++) {
+            header->tess[1u + i] = 0;
+        }
+        for (i = 0; i < 32u; i++) {
+            header->tess[1u + i / 8u] |= (uint32_t)(program->input_ways[i] & 15u) << i % 8u * 4u;
+        }
+    }
 }
 
 size_t dxil_ir_file_size(const dxil_ir_program_t* program) {
@@ -158,6 +168,7 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     const uint8_t* at = (const uint8_t*)bytes;
     dxil_ir_file_header_t header;
     size_t sizes[6];
+    unsigned i;
     if (!bytes || size < sizeof(header) || ((size_t)at & 7u) != 0) {
         return 0;
     }
@@ -183,6 +194,7 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->position_run = 0;
     program->target_types = 0;
     program->pixel_ways = 0;
+    memset(program->input_ways, 0, sizeof(program->input_ways));
     program->absent_parameters = header.parameters[0];
     program->extra_parameters = header.parameters[1];
     program->absent_patches = header.tess[0];
@@ -200,6 +212,11 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     } else if (program->stage == DXIL_SHADER_PIXEL) {
         program->target_types = header.stage_own & 0xffffu;
         program->pixel_ways = header.stage_own >> 16;
+        for (i = 0; i < 32u; i++) {
+            program->input_ways[i] = (uint8_t)(header.tess[1u + i / 8u] >> i % 8u * 4u & 15u);
+        }
+        program->tess_domain = program->tess_partitioning = 0;
+        program->tess_output = program->tess_points_in = 0;
     } else {
         program->position_changes = header.stage_own & 0xffu;
         program->position_buffer = header.stage_own >> 8 & 0xffu;

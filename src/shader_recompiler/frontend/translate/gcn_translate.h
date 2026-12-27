@@ -48,6 +48,7 @@ typedef struct gcn_pixel_stage {
     int has_dual_source;    /* target 1 is target 0's second source */
     int reads_vertices;     /* the host gives an input's value at each of the three vertices */
     int is_by_hand;         /* and has to have it interpolated by the shader */
+    int prefers_flat;       /* a flat input is read as one all the same */
     const uint16_t* inputs; /* GCN_INPUT_* of each of the 32 */
     /* By vector register, how it interpolates: the two qualifiers, or GCN_QUALIFIER_NONE twice */
     uint8_t register_qualifiers[GCN_BARYCENTRIC_REGISTERS][2];

@@ -38,6 +38,29 @@ static enum dxil_shader_kind flat_stage(uint32_t hw_stage, uint32_t sw_stage) {
     }
 }
 
+/* How a pixel shader's input is interpolated, by its two qualifiers; 0 for one it does not read */
+static uint8_t flat_way(const uint8_t qualifiers[2]) {
+    const int is_centroid = qualifiers[1] == GCN_QUALIFIER_CENTROID;
+    const int is_sample = qualifiers[1] == GCN_QUALIFIER_SAMPLE;
+
+    switch (qualifiers[0]) {
+    case GCN_QUALIFIER_SMOOTH:
+        return is_centroid ? DXIL_INTERPOLATION_LINEAR_CENTROID
+               : is_sample ? DXIL_INTERPOLATION_LINEAR_SAMPLE
+                           : DXIL_INTERPOLATION_LINEAR;
+    case GCN_QUALIFIER_NO_PERSPECTIVE:
+        return is_centroid ? DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID
+               : is_sample ? DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_SAMPLE
+                           : DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE;
+    case GCN_QUALIFIER_FLAT:
+        return DXIL_INTERPOLATION_CONSTANT;
+    case GCN_QUALIFIER_PER_VERTEX:
+        return DXIL_IR_INPUT_PER_VERTEX;
+    default:
+        return 0;
+    }
+}
+
 static uint32_t flat_component(uint32_t number_format) {
     return number_format == IR_NUMBER_UINT   ? DXIL_SIGNATURE_UINT32
            : number_format == IR_NUMBER_SINT ? DXIL_SIGNATURE_SINT32
@@ -249,6 +272,9 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
         break;
     }
     case GCN_HARDWARE_PIXEL:
+        for (i = 0; i < GCN_RUNTIME_INPUTS; i++) {
+            flat->input_ways[i] = flat_way(info->fs_interpolation[i]);
+        }
         /* Whole numbers go to a target of them as they are (SPIR-V: the output's type) */
         for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
             /* A second color goes to the first target */

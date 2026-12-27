@@ -2001,9 +2001,10 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     profile.subgroup_size = caps.wave_lanes_min != 0 ? caps.wave_lanes_min : 64;
     profile.support_int64 = caps.int64_ops != 0;
     profile.support_float64 = caps.doubles != 0;
-    // Weights read and the attributes mixed by the shader, as the console's shader does it
+    // The device interpolates. A shader that asks for a vertex's own value gets that, or mixes
+    // them itself with the weights; one that only has them mixed is not made to.
     profile.supports_fragment_shader_barycentric = caps.barycentrics != 0;
-    profile.needs_manual_interpolation = caps.barycentrics != 0;
+    profile.prefers_flat_inputs = true;
     profile.fast_shader_math = emu_settings_get_fast_shader_math();
     profile.numbers_from_draw_start = true;
     profile.supports_shader_stencil_export = caps.stencil_from_shader != 0;

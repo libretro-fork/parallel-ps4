@@ -258,6 +258,31 @@ static void build_weights(void) {
     node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
 }
 
+/* A pixel shader whose parameters each come to it in a way of their own, the last read at a
+ * vertex: the others are not, though it asks for the weights too */
+static void build_ways(void) {
+    static const uint8_t ways[5] = {
+        DXIL_INTERPOLATION_LINEAR, DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID,
+        DXIL_INTERPOLATION_CONSTANT, DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE,
+        DXIL_IR_INPUT_PER_VERTEX};
+    uint32_t value;
+    unsigned i;
+    begin(DXIL_SHADER_PIXEL);
+    block();
+    value = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                ATTRIBUTE(DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH), U32(0), U32(0));
+    for (i = 0; i < 5; i++) {
+        program.input_ways[i] = ways[i];
+        value = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(value),
+                    INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                             ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + i), U32(1), U32(i == 4 ? 2 : 0))));
+    }
+    add(DXIL_IR_OP_SetAttribute, DXIL_IR_TYPE_VOID, 3,
+        ATTRIBUTE(DXIL_IR_ATTRIBUTE_RENDER_TARGET0), INST(value), U32(0));
+    node(DXIL_IR_NODE_BLOCK, 0, 0, 0, U1(0));
+    node(DXIL_IR_NODE_RETURN, 0, 0, 0, U1(0));
+}
+
 /* A pixel shader that samples: a 2D texture with the filter's own level and with a bias, a
  * layered one at a level with an offset in whole texels, and a cube */
 static dxil_ir_image_t sampled_images[3];
@@ -1382,6 +1407,16 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
                       result.inputs[2].interpolation == DXIL_INTERPOLATION_LINEAR &&
                       result.shader.features == DXIL_SHADER_FEATURE_BARYCENTRICS,
                   "weights: a parameter read at the vertices, and both sets of weights");
+        } else if (which == 20) {
+            check(result.shader.input_count == 6 &&
+                      result.inputs[0].interpolation == DXIL_INTERPOLATION_LINEAR &&
+                      result.inputs[1].interpolation ==
+                          DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID &&
+                      result.inputs[2].interpolation == DXIL_INTERPOLATION_CONSTANT &&
+                      result.inputs[3].interpolation == DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE &&
+                      result.inputs[4].interpolation == DXIL_INTERPOLATION_CONSTANT &&
+                      result.shader.features == DXIL_SHADER_FEATURE_BARYCENTRICS,
+                  "ways: each parameter as it is said to come");
         } else if (buffers) {
             check(result.shader.resource_count == 2 &&
                       result.resources[0].type == DXIL_RESOURCE_SRV_RAW &&
@@ -1479,6 +1514,8 @@ int main(int argc, char** argv) {
     translate(dir, "buffers_ps.dxil", 1, 1);
     build_weights();
     translate(dir, "weights_ps.dxil", 1, 2);
+    build_ways();
+    translate(dir, "ways_ps.dxil", 1, 20);
     build_samples();
     translate(dir, "samples_ps.dxil", 1, 3);
     build_reads();

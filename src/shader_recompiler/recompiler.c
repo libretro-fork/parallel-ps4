@@ -82,6 +82,7 @@ static void describe_pixel_stage(gcn_pixel_stage_t* pixel, gcn_info_t* info,
     pixel->reads_vertices = host->supports_amd_shader_explicit_vertex_parameter ||
                             host->supports_fragment_shader_barycentric;
     pixel->is_by_hand = host->needs_manual_interpolation;
+    pixel->prefers_flat = host->prefers_flat_inputs;
     pixel->inputs = fs->inputs;
     pixel->input_qualifiers = info->fs_interpolation;
     pixel->target_mask = &info->mrt_mask;

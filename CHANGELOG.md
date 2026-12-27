@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: the GPU's own hardware interpolates what a pixel shader gets from its vertices. On GPUs that can give a shader its weights in the triangle (`SV_Barycentrics`, such as recent NVIDIA ones) every shader did it by hand. Screenshots of Code Vein show each picture and letter in the one color of its corner, which is what it looks like when that gives nothing. Why it would is not known. Not run with a game or on such a GPU.
+- Direct3D 12: an input that is to be interpolated without perspective, at the centroid, at the sample or not at all is. All of them were taken as the plain kind where the GPU does it.
 - Direct3D 12: how a draw or dispatch, its targets and its textures are described from the registers and descriptors is C89 (`renderer_d3d12/d3d12_describe.c`), with a test. It was C++ that only the build for Windows had. It was compared with that over hundreds of thousands of random draws. Not run with a game.
 - Vulkan and Direct3D 12: so is what the viewports and scissors are worked out from.
 - Vulkan on Linux: the order of a target's components reached the pixel shader's compiler shifted by one, so that colors could go to the wrong component. Builds for Windows were not affected. Not run with a game.

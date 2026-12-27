@@ -320,7 +320,9 @@ static void read_vertex(const gcn_translator_t* translator, const gcn_inst_t* in
         sprintf(message, "Unexpected V_INTERP_MOV_F32 of %u", (unsigned)which);
         c_unreachable(__FILE__, __LINE__, "read_vertex", message);
     }
-    if (!pixel->reads_vertices) {
+    if (!pixel->reads_vertices ||
+        (pixel->prefers_flat && which == 2 && (described & GCN_INPUT_IS_FLAT) &&
+         pixel->input_qualifiers[input][0] != GCN_QUALIFIER_PER_VERTEX)) {
         set_qualifiers(pixel, input, GCN_QUALIFIER_FLAT);
         gcn_store(translator, &inst->dst[0], input_value(translator, input, component, 0));
         return;
