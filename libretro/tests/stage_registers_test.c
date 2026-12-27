@@ -142,6 +142,26 @@ static void compute(void) {
     check(!gcn_runtime_is_equal(&is, &kept), "and one that is another");
 }
 
+/* What the stage before the pixels has to write for it: the parameters the game says the pixel
+ * shader's are, not their numbers there */
+static void meet(void) {
+    gcn_runtime_info_t is;
+    begin();
+    host.has_stages_meet = 1;
+    bound[GCN_STAGE_VERTEX] = &infos[GCN_STAGE_VERTEX];
+    bound[GCN_STAGE_HULL] = &infos[GCN_STAGE_HULL];
+    bound[GCN_STAGE_PIXEL] = &infos[GCN_STAGE_PIXEL];
+    infos[GCN_STAGE_PIXEL].loads[IR_ATTRIBUTE_PARAMETER_0] = 1;
+    infos[GCN_STAGE_PIXEL].loads[IR_ATTRIBUTE_PARAMETER_0 + 2] = 1;
+    regs[AMDGPU_REG_PS_INPUTS] = 6;
+    regs[AMDGPU_REG_PS_INPUTS + 1] = 9;
+    regs[AMDGPU_REG_PS_INPUTS + 2] = 3u | 1u << 10;
+    is = of(GCN_HARDWARE_GEOMETRY, GCN_STAGE_GEOMETRY);
+    check(is.hw.gs.extra_parameters == (1u << 6 | 1u << 3), "a geometry shader's for the pixels");
+    is = of(GCN_HARDWARE_VERTEX, GCN_STAGE_DOMAIN);
+    check(is.sw.tes.extra_parameters == (1u << 6 | 1u << 3), "a domain shader's for the pixels");
+}
+
 static uint32_t seed = 12345;
 static uint32_t any(void) {
     seed ^= seed << 13;
@@ -205,8 +225,8 @@ static void many(void) {
             runtimes[pairs[i][1]] = is;
         }
     }
-    check(sum == 0x7c7a7f1au, "many as they were");
-    if (sum != 0x7c7a7f1au) {
+    check(sum == 0xb93dcd7au, "many as they were");
+    if (sum != 0xb93dcd7au) {
         fprintf(stderr, "stage_registers_test: the sum is 0x%08x\n", (unsigned)sum);
     }
 }
@@ -219,6 +239,7 @@ int main(void) {
     vertex();
     pixel();
     compute();
+    meet();
     many();
     free(regs);
     if (!failures) {

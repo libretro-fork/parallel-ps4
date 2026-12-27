@@ -462,7 +462,8 @@ static void check_ways(gcn_pools_t* pools, shader_profile_t* host) {
         runtime.hw.fs.enabled_registers = runtime.hw.fs.addressed_registers = 2u | 64u;
         runtime.hw.fs.num_inputs = 4;
         for (i = 0; i < 4u; i++) {
-            runtime.hw.fs.inputs[i] = GCN_MAKE_INPUT(i, 0, i == 2u, 0);
+            /* Each is another of the vertex shader's than its own number */
+            runtime.hw.fs.inputs[i] = GCN_MAKE_INPUT(5u - i, 0, i == 2u, 0);
         }
         runtime.hw.fs.num_samples = 1;
         runtime.hw.fs.color_buffers[0].data_format = IR_FORMAT_8_8_8_8;
@@ -480,6 +481,9 @@ static void check_ways(gcn_pools_t* pools, shader_profile_t* host) {
             weights += inst->opcode == DXIL_IR_OP_GetAttribute &&
                        attribute >= IR_ATTRIBUTE_BARYCENTRIC_NO_PERSPECTIVE &&
                        attribute <= IR_ATTRIBUTE_BARYCENTRIC_PULL_MODEL;
+        }
+        for (i = 0; i < 32u; i++) {
+            CHECK(flat.input_parameters[i] == (i < 4u ? 6u - i : 0u));
         }
         if (by_hand) {
             CHECK(weights == 4u);

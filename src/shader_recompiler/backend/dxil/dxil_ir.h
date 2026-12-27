@@ -240,6 +240,9 @@ typedef struct dxil_ir_program {
      * DXIL_IR_INPUT_PER_VERTEX; nought where nothing says it, which is linear, or per vertex in a
      * program that takes the weights */
     uint8_t input_ways[32];
+    /* The parameter of the stage before that each of a pixel shader's parameters is, and one:
+     * nought where it is the one of its own number */
+    uint8_t input_parameters[32];
 } dxil_ir_program_t;
 
 /* It is not: the program reads it at the vertices */

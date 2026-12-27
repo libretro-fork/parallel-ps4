@@ -115,6 +115,14 @@ static void dxil_ir_file_header_of(const dxil_ir_program_t* program,
         for (i = 0; i < 32u; i++) {
             header->tess[1u + i / 8u] |= (uint32_t)(program->input_ways[i] & 15u) << i % 8u * 4u;
         }
+        /* And which of the stage before's each is, six bits each, five to a word */
+        for (i = 0; i < 7u; i++) {
+            *(i < 4u ? &header->geometry[i] : &header->tess[1u + i]) = 0;
+        }
+        for (i = 0; i < 32u; i++) {
+            *(i / 5u < 4u ? &header->geometry[i / 5u] : &header->tess[1u + i / 5u]) |=
+                (uint32_t)(program->input_parameters[i] & 63u) << i % 5u * 6u;
+        }
     }
 }
 
@@ -195,6 +203,7 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
     program->target_types = 0;
     program->pixel_ways = 0;
     memset(program->input_ways, 0, sizeof(program->input_ways));
+    memset(program->input_parameters, 0, sizeof(program->input_parameters));
     program->absent_parameters = header.parameters[0];
     program->extra_parameters = header.parameters[1];
     program->absent_patches = header.tess[0];
@@ -215,8 +224,18 @@ int dxil_ir_file_read(const void* bytes, size_t size, dxil_ir_program_t* program
         for (i = 0; i < 32u; i++) {
             program->input_ways[i] = (uint8_t)(header.tess[1u + i / 8u] >> i % 8u * 4u & 15u);
         }
+        for (i = 0; i < 32u; i++) {
+            program->input_parameters[i] =
+                (uint8_t)((i / 5u < 4u ? header.geometry[i / 5u] : header.tess[1u + i / 5u]) >>
+                              i % 5u * 6u &
+                          63u);
+        }
         program->tess_domain = program->tess_partitioning = 0;
         program->tess_output = program->tess_points_in = 0;
+        program->tess_points_out = program->tess_parameters_in = 0;
+        program->tess_parameters_out = 0;
+        program->geometry_input = program->geometry_output = 0;
+        program->geometry_max_vertices = program->geometry_instances = 0;
     } else {
         program->position_changes = header.stage_own & 0xffu;
         program->position_buffer = header.stage_own >> 8 & 0xffu;

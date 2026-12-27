@@ -1254,9 +1254,31 @@ static dxil_value_t emit_lane_index(emit_context_t* ctx) {
     return dxil_inst_call(ctx->module, emit_function(ctx, EMIT_FN_LANE_INDEX), &operation, 1);
 }
 
-/* How a pixel shader's parameter comes to it: DXIL_INTERPOLATION_* or DXIL_IR_INPUT_PER_VERTEX */
+/* Which of the parameters that the stage before writes a pixel shader's parameter is */
+static unsigned emit_input_parameter(const emit_context_t* ctx, unsigned attribute) {
+    const unsigned parameter =
+        ctx->program->input_parameters[attribute - DXIL_IR_ATTRIBUTE_PARAM0];
+    return parameter != 0 ? parameter - 1u : attribute - DXIL_IR_ATTRIBUTE_PARAM0;
+}
+
+/* The first of a pixel shader's parameters that is the same one of the stage before's as
+ * @attribute, and read: one element stands for all of them */
+static unsigned emit_input_first(const emit_context_t* ctx, unsigned attribute) {
+    const unsigned parameter = emit_input_parameter(ctx, attribute);
+    unsigned other;
+    for (other = DXIL_IR_ATTRIBUTE_PARAM0; other < attribute; other++) {
+        if (ctx->input_used[other] != 0 && emit_input_parameter(ctx, other) == parameter) {
+            return other;
+        }
+    }
+    return attribute;
+}
+
+/* How a pixel shader's parameter comes to it: DXIL_INTERPOLATION_* or DXIL_IR_INPUT_PER_VERTEX.
+ * Where several are one of the stage before's, as the first of them does. */
 static unsigned emit_input_way(const emit_context_t* ctx, unsigned attribute) {
-    const unsigned way = ctx->program->input_ways[attribute - DXIL_IR_ATTRIBUTE_PARAM0];
+    const unsigned way = ctx->program->input_ways[emit_input_first(ctx, attribute) -
+                                                  DXIL_IR_ATTRIBUTE_PARAM0];
     return way != 0          ? way
            : ctx->per_vertex ? DXIL_IR_INPUT_PER_VERTEX
                              : (unsigned)DXIL_INTERPOLATION_LINEAR;
@@ -1268,7 +1290,7 @@ static unsigned emit_input_way(const emit_context_t* ctx, unsigned attribute) {
  *
  * The registers are the same in the stage that writes and the stage that reads: the position
  * in 0, parameter n in n + 1, target n in n. (A vertex shader's inputs are numbered apart, by
- * emit_signatures.) */
+ * emit_signatures.) Which parameter a pixel shader's is, the game says: input_parameters. */
 static int emit_element(const emit_context_t* ctx, unsigned attribute, int output,
                         dxil_signature_element_t* element) {
     const enum dxil_shader_kind stage = ctx->program->stage;
@@ -1277,10 +1299,13 @@ static int emit_element(const emit_context_t* ctx, unsigned attribute, int outpu
     element->columns = 4;
     if (attribute >= DXIL_IR_ATTRIBUTE_PARAM0 && attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
         (stage != DXIL_SHADER_PIXEL || !output)) {
+        const unsigned parameter = stage == DXIL_SHADER_PIXEL
+                                       ? emit_input_parameter(ctx, attribute)
+                                       : attribute - DXIL_IR_ATTRIBUTE_PARAM0;
         element->name = "TEXCOORD";
-        element->index = attribute - DXIL_IR_ATTRIBUTE_PARAM0;
+        element->index = parameter;
         element->semantic = DXIL_SEMANTIC_ARBITRARY;
-        element->row = (uint8_t)(attribute - DXIL_IR_ATTRIBUTE_PARAM0 + 1);
+        element->row = (uint8_t)(parameter + 1);
         /* Between stages it is interpolated, unless the pixel shader does that itself; a
          * vertex's own inputs are not */
         if (stage == DXIL_SHADER_PIXEL || stage == DXIL_SHADER_HULL ||
@@ -2126,7 +2151,15 @@ static int emit_signatures(emit_context_t* ctx) {
             }
             continue;
         }
-        if (ctx->input_used[attribute] != 0) {
+        if (ctx->input_used[attribute] != 0 && program->stage == DXIL_SHADER_PIXEL &&
+            attribute >= DXIL_IR_ATTRIBUTE_PARAM0 && attribute < DXIL_IR_ATTRIBUTE_PARAM0 + 32 &&
+            emit_input_first(ctx, attribute) != attribute) {
+            /* The same parameter of the stage before as one above: its element */
+            const unsigned element = ctx->input_of[emit_input_first(ctx, attribute)];
+            result->inputs[element].used |= (uint8_t)(
+                ctx->input_used[attribute] & ((1u << result->inputs[element].columns) - 1u));
+            ctx->input_of[attribute] = (uint8_t)element;
+        } else if (ctx->input_used[attribute] != 0) {
             if (inputs >= DXIL_SIGNATURE_ELEMENTS_MAX ||
                 !emit_element(ctx, attribute, 0, &result->inputs[inputs])) {
                 result->refused_attribute = attribute;

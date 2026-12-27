@@ -95,6 +95,19 @@ static uint32_t stage_parameters(const uint8_t* attributes) {
     return bits;
 }
 
+/* The parameters of the stage before that a pixel shader with these loads reads: the game says
+ * which each of its own is */
+static uint32_t stage_pixel_parameters(const uint32_t* regs, const uint8_t* loads) {
+    uint32_t bits = 0;
+    uint32_t i;
+    for (i = 0; i < 32u; i++) {
+        if (loads[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            bits |= (uint32_t)1 << BITS(regs[AMDGPU_REG_PS_INPUTS + i], 0, 5);
+        }
+    }
+    return bits;
+}
+
 /* The primitive a tessellation's output reaches the geometry shader as */
 static uint32_t stage_tessellated(uint32_t topology) {
     return topology == 0   ? LIVERPOOL_PRIMITIVE_POINT_LIST
@@ -130,7 +143,7 @@ static void stage_geometry(const uint32_t* regs, const amdgpu_stage_host_t* host
         const gcn_info_t* const pixel = draw->infos[GCN_STAGE_PIXEL];
         const stage_position_t position = stage_position_of(regs, host);
         gs->absent_parameters = ~stage_parameters(before->stores);
-        gs->extra_parameters = pixel ? stage_parameters(pixel->loads) : 0;
+        gs->extra_parameters = pixel ? stage_pixel_parameters(regs, pixel->loads) : 0;
         gs->emulate_depth_negative_one_to_one = position.emulate_depth_negative_one_to_one;
         gs->clip_disable = position.clip_disable;
         gs->turn_y = position.turn_y;
@@ -217,8 +230,9 @@ static void stage_domain(const uint32_t* regs, const amdgpu_stage_host_t* host,
         tes->num_control_points = gcn_is_passthrough(&runtime.sw.tcs)
                                       ? runtime.sw.tcs.num_input_control_points
                                       : runtime.sw.tcs.num_threads;
-        tes->extra_parameters =
-            pixel && hw_stage == GCN_HARDWARE_VERTEX ? stage_parameters(pixel->loads) : 0;
+        tes->extra_parameters = pixel && hw_stage == GCN_HARDWARE_VERTEX
+                                    ? stage_pixel_parameters(regs, pixel->loads)
+                                    : 0;
         tes->absent_patches = ~hull->uses_patches;
     }
 }

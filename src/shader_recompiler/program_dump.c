@@ -274,6 +274,11 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
     case GCN_HARDWARE_PIXEL:
         for (i = 0; i < GCN_RUNTIME_INPUTS; i++) {
             flat->input_ways[i] = flat_way(info->fs_interpolation[i]);
+            /* The game says which of the stage before's parameters each is (SPIR-V: the input's
+             * location) */
+            flat->input_parameters[i] =
+                (uint8_t)(i < runtime->hw.fs.num_inputs ? (runtime->hw.fs.inputs[i] & 0x1Fu) + 1u
+                                                        : 0);
         }
         /* Whole numbers go to a target of them as they are (SPIR-V: the output's type) */
         for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {

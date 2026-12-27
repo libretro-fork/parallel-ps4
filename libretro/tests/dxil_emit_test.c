@@ -259,7 +259,8 @@ static void build_weights(void) {
 }
 
 /* A pixel shader whose parameters each come to it in a way of their own, the last read at a
- * vertex: the others are not, though it asks for the weights too */
+ * vertex: the others are not, though it asks for the weights too. Each is the parameter of the
+ * stage before that the game says, the second and a sixth the same one. */
 static void build_ways(void) {
     static const uint8_t ways[5] = {
         DXIL_INTERPOLATION_LINEAR, DXIL_INTERPOLATION_LINEAR_NOPERSPECTIVE_CENTROID,
@@ -271,8 +272,14 @@ static void build_ways(void) {
     block();
     value = add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
                 ATTRIBUTE(DXIL_IR_ATTRIBUTE_BARY_COORD_SMOOTH), U32(0), U32(0));
+    program.input_parameters[5] = 7 + 1;
+    value = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(value),
+                INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
+                         ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + 5), U32(3), U32(0))));
     for (i = 0; i < 5; i++) {
+        static const uint8_t parameters[5] = {3, 7, 0, 9, 1};
         program.input_ways[i] = ways[i];
+        program.input_parameters[i] = (uint8_t)(parameters[i] + 1);
         value = add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, INST(value),
                     INST(add(DXIL_IR_OP_GetAttribute, DXIL_IR_TYPE_F32, 3,
                              ATTRIBUTE(DXIL_IR_ATTRIBUTE_PARAM0 + i), U32(1), U32(i == 4 ? 2 : 0))));
@@ -1408,6 +1415,12 @@ static void translate(const char* dir, const char* file, int pixel, int which) {
                       result.shader.features == DXIL_SHADER_FEATURE_BARYCENTRICS,
                   "weights: a parameter read at the vertices, and both sets of weights");
         } else if (which == 20) {
+            check(result.inputs[0].index == 3 && result.inputs[0].row == 4 &&
+                      result.inputs[1].index == 7 && result.inputs[1].row == 8 &&
+                      result.inputs[1].used == (2u | 8u) && result.inputs[2].index == 0 &&
+                      result.inputs[2].row == 1 && result.inputs[3].index == 9 &&
+                      result.inputs[4].index == 1 && result.inputs[4].row == 2,
+                  "ways: each parameter is the one of the stage before that the game says");
             check(result.shader.input_count == 6 &&
                       result.inputs[0].interpolation == DXIL_INTERPOLATION_LINEAR &&
                       result.inputs[1].interpolation ==
