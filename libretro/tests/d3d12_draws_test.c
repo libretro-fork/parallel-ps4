@@ -5203,6 +5203,14 @@ int main(void) {
         draw_strictly(vertex, pixel, adding, writing, readback);
 #endif
     }
+    {
+        /* What became of the draws and the dispatches, as the log has it when a game is closed */
+        char said[512];
+        d3d12_draws_describe(&draws, said, sizeof(said));
+        check(strncmp(said, "Direct3D 12 draws: drawn ", 25) == 0 &&
+                  strstr(said, "; dispatches: made ") != NULL,
+              "what became of the draws is said");
+    }
     d3d12_draws_destroy(&draws);
     if (!failures) {
         draw_next_run(vertex, pixel, halving, readback, &device);

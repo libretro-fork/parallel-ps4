@@ -5755,6 +5755,7 @@ void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
                                                           "shader refused",
                                                           "stages"};
     size_t at = 0;
+    int any_dispatch = 0;
     unsigned i;
     if (size == 0) {
         return;
@@ -5765,6 +5766,15 @@ void d3d12_draws_describe(const d3d12_draws_t* draws, char* text, size_t size) {
             at +=
                 (size_t)sprintf(text + at, "%s%s %lu", at ? ", " : "Direct3D 12 draws: ", names[i],
                                 (unsigned long)draws->results[i]);
+        }
+    }
+    for (i = 0; i < D3D12_DRAW_RESULTS && at + 64u < size; i++) {
+        if (draws->dispatch_results[i] != 0) {
+            at +=
+                (size_t)sprintf(text + at, "%s%s %lu",
+                                any_dispatch ? ", " : "; dispatches: ", i == 0 ? "made" : names[i],
+                                (unsigned long)draws->dispatch_results[i]);
+            any_dispatch = 1;
         }
     }
 }

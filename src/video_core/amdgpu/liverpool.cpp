@@ -207,6 +207,14 @@ Liverpool::~Liverpool() {
     stop_thread_request(&process_thread);
     retro_eventcount_notify(&work_ec);
     stop_thread_join(&process_thread);
+    if (rasterizer) {
+        // What was drawn and what was left out, and why: once, when the game is closed
+        char drawn[512] = "";
+        gpu_rasterizer_describe_progress(rasterizer, drawn, sizeof(drawn));
+        if (drawn[0] != 0) {
+            LOG_INFO(Render, "%s", drawn);
+        }
+    }
     // ce_submits, then each queue's
     for (u32 q = 0; q <= NumTotalQueues; ++q) {
         TaskQueue& queue = q == 0 ? ce_submits : mapped_queues[q - 1].submits;
