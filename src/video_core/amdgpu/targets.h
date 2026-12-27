@@ -25,6 +25,7 @@ RETRO_BEGIN_DECLS
 #define AMDGPU_COLOUR_ORDER(words) ((words)[4] >> 11 & 3u)
 #define AMDGPU_COLOUR_IS_FAST_CLEAR(words) ((words)[4] >> 13 & 1u)
 #define AMDGPU_COLOUR_IS_COMPRESSED(words) ((words)[4] >> 14 & 1u)
+#define AMDGPU_COLOUR_IS_BLEND_BYPASSED(words) ((words)[4] >> 16 & 1u)
 #define AMDGPU_COLOUR_IS_ALT_TILED(words) ((words)[4] >> 31)
 #define AMDGPU_COLOUR_TILE_MODE(words) ((words)[5] & 31u)
 #define AMDGPU_COLOUR_SAMPLES(words) (1u << ((words)[5] >> 15 & 3u))

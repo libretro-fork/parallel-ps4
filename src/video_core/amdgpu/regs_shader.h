@@ -82,11 +82,6 @@ struct ShaderProgram {
     const T Address() const {
         return Common::BitCast<T>(address << 8);
     }
-
-    [[nodiscard]] u32 NumVgprs() const {
-        // Each increment allocates 4 registers, where 0 = 4 registers.
-        return (settings.num_vgprs + 1) * 4;
-    }
 };
 
 struct VsOutputConfig {
@@ -164,10 +159,6 @@ enum class ShaderExportFormat : u32 {
 
 struct ColorExportFormat {
     u32 raw;
-
-    [[nodiscard]] ShaderExportFormat GetFormat(const u32 buf_idx) const {
-        return static_cast<ShaderExportFormat>((raw >> (buf_idx * 4)) & 0xfu);
-    }
 };
 
 struct ComputeProgram {
@@ -223,10 +214,6 @@ struct ComputeProgram {
 
     u32 NumWorkgroups() const noexcept {
         return dim_x * dim_y * dim_z;
-    }
-
-    bool IsTgidEnabled(u32 i) const noexcept {
-        return (settings.tgid_enable >> i) & 1;
     }
 };
 

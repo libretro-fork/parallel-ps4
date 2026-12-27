@@ -123,7 +123,7 @@ typedef struct gcn_geometry_info {
     uint64_t copy_hash;
 } gcn_geometry_info_t;
 
-/* A render target, laid out as Shader::PsColorBuffer, of which it is a copy */
+/* A render target */
 typedef struct gcn_target_info {
     uint32_t data_format : 6;       /* AmdGpu::DataFormat */
     uint32_t number_format : 4;     /* AmdGpu::NumberFormat */
@@ -236,8 +236,9 @@ void gcn_runtime_reach(gcn_runtime_info_t* runtime, uint32_t written);
 /* The parameters in so many bytes of a vertex or control point */
 uint32_t gcn_parameters_in(uint32_t bytes);
 
-/* Whether code made for one does for the other. The size of a compute shader's shared memory is
- * the shader's own, and not looked at; nor a copy shader's code, whose hash is. */
+/* Whether code made for one does for the other. The size of a compute shader's shared memory and
+ * how many registers it has are the shader's own, and not looked at; nor a copy shader's code,
+ * whose hash is. */
 int gcn_runtime_is_equal(const gcn_runtime_info_t* runtime, const gcn_runtime_info_t* other);
 
 /* A hull shader that hands its control points on as they are. One that does not may look as if:

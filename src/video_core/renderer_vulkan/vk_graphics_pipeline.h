@@ -7,6 +7,8 @@
 #include "common/small_vector.h"
 
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "video_core/amdgpu/graphics_key.h"
+#include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
@@ -29,37 +31,8 @@ class DescriptorHeap;
 template <typename T>
 using VertexInputs = Common::StaticVector<T, MaxVertexBufferCount>;
 
-struct GraphicsPipelineKey {
-    size_t stage_hashes[MaxShaderStages];
-    VkFormat vertex_buffer_formats[MaxVertexBufferCount];
-    u32 patch_control_points;
-    u32 num_color_attachments;
-    Shader::PsColorBuffer color_buffers[AmdGpu::NUM_COLOR_BUFFERS];
-    /// amdgpu_blend_of; 0 for none, and where they are set for each draw (blends_dynamic)
-    u32 blends[AmdGpu::NUM_COLOR_BUFFERS];
-    /// Nought where they are set for each draw (ShaderFrontDevice::write_masks_dynamic): a
-    /// pipeline is not made again for another
-    VkColorComponentFlags write_masks[AmdGpu::NUM_COLOR_BUFFERS];
-    AmdGpu::ColorControl::LogicOp logic_op;
-    u8 num_samples;
-    u8 depth_samples;
-    u8 color_samples[AmdGpu::NUM_COLOR_BUFFERS];
-    u32 mrt_mask;
-    struct {
-        AmdGpu::DepthBuffer::ZFormat z_format : 2;
-        AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;
-        u32 depth_clamp_enable : 1;
-        u32 sample_locations : 1; // the game's own sample positions, set before each draw
-        u32 alpha_to_coverage : 1;
-    };
-    struct {
-        AmdGpu::PrimitiveType prim_type : 5;
-        AmdGpu::PolygonMode polygon_mode : 2;
-        AmdGpu::ClipSpace clip_space : 1;
-        AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
-        u32 depth_clip_enable : 1;
-    };
-
+/// amdgpu_graphics_key_t with how it is made, compared and kept
+struct GraphicsPipelineKey : amdgpu_graphics_key_t {
     GraphicsPipelineKey() {
         memset(this, 0, sizeof(*this));
     }
@@ -76,6 +49,10 @@ struct GraphicsPipelineKey {
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
+
+static_assert(sizeof(GraphicsPipelineKey) == sizeof(amdgpu_graphics_key_t) &&
+              MaxShaderStages == AMDGPU_KEY_STAGES &&
+              MaxVertexBufferCount == AMDGPU_KEY_VERTEX_BUFFERS);
 
 class GraphicsPipeline : public Pipeline {
 public:

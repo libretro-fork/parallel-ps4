@@ -25,8 +25,11 @@
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/blend.h"
+#include "video_core/amdgpu/graphics_key.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/sample_locs.h"
+#include "video_core/amdgpu/stage_registers.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_cache_blob.h"
@@ -154,37 +157,6 @@ constexpr static VkDescriptorPoolSize DescriptorHeapSizes[] = {
     {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
 };
 
-static u32 MapOutputs(u8 (*outputs)[4], const AmdGpu::VsOutputControl& ctl) {
-    u32 num_outputs = 0;
-
-    if (ctl.vs_out_misc_enable) {
-        u8* const misc_vec = outputs[num_outputs++];
-        misc_vec[0] = ctl.use_vtx_point_size ? IR_OUTPUT_POINT_SIZE : IR_OUTPUT_NONE;
-        misc_vec[1] = ctl.use_vtx_edge_flag
-                          ? IR_OUTPUT_EDGE_FLAG
-                          : (ctl.use_vtx_gs_cut_flag ? IR_OUTPUT_GS_CUT_FLAG : IR_OUTPUT_NONE);
-        misc_vec[2] =
-            ctl.use_vtx_kill_flag
-                ? IR_OUTPUT_KILL_FLAG
-                : (ctl.use_vtx_render_target_idx ? IR_OUTPUT_RENDER_TARGET_INDEX : IR_OUTPUT_NONE);
-        misc_vec[3] = ctl.use_vtx_viewport_idx ? IR_OUTPUT_VIEWPORT_INDEX : IR_OUTPUT_NONE;
-    }
-
-    // Then two of clip and cull distances
-    const bool has_distances[] = {ctl.vs_out_ccdist0_enable != 0, ctl.vs_out_ccdist1_enable != 0};
-    for (u32 i = 0; i < 8; ++i) {
-        if (!has_distances[i / 4]) {
-            continue;
-        }
-        outputs[num_outputs][i % 4] = ctl.IsClipDistEnabled(i)   ? IR_OUTPUT_CLIP_DISTANCE_0 + i
-                                      : ctl.IsCullDistEnabled(i) ? IR_OUTPUT_CULL_DISTANCE_0 + i
-                                                                 : IR_OUTPUT_NONE;
-        num_outputs += i % 4 == 3;
-    }
-
-    return num_outputs;
-}
-
 #if defined(ARCH_X86_64) || defined(__linux__)
 /// A read of an SRT walker's that faulted (srt_walker.h)
 static bool WalkerFault(void* context, void* fault_address) {
@@ -229,254 +201,51 @@ static void ReadGame(uint64_t address, void* out, size_t size) {
     Core::Memory::Instance()->CopySparseMemory(address, static_cast<u8*>(out), size);
 }
 
-/// What every stage's runtime info takes from its program's registers
-static void BuildCommon(Shader::RuntimeInfo& info, const AmdGpu::ShaderProgram& program) {
-    info.props.fp_denorm_mode32 = u8(program.settings.fp_denorm_mode32);
-    info.props.fp_denorm_mode16_64 = u8(program.settings.fp_denorm_mode64);
-    info.props.fp_round_mode32 = u8(program.settings.fp_round_mode32);
-    info.props.fp_round_mode16_64 = u8(program.settings.fp_round_mode64);
-    info.props.num_allocated_vgprs = program.NumVgprs();
-    info.props.num_user_data = program.settings.num_user_regs;
-    info.props.num_input_vgprs = program.settings.vgpr_comp_cnt;
-    info.props.dx10_clamp = program.settings.dx10_clamp;
-}
-
-/// What is done to the position of the last stage before the rasterizer
-template <typename LastStage>
-static void PositionInfo(LastStage& stage, const AmdGpu::Regs& regs,
-                         const ShaderFrontDevice& front) {
-    stage.emulate_depth_negative_one_to_one =
-        !front.depth_clip_control &&
-        regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW;
-    stage.clip_disable = regs.IsClipDisabled();
-    // As amdgpu_viewports has them: with clipping off the viewport is the whole window
-    stage.turn_y = front.viewport_y_up &&
-                   (stage.clip_disable ||
-                    (regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f) > 0.f);
-}
-
-/// The parameters among @attributes (gcn_info_t's loads or stores), a bit each
-static u32 ParameterBits(const u8* attributes) {
-    u32 bits = 0;
-    for (u32 i = 0; i < 32; ++i) {
-        bits |= u32(attributes[IR_ATTRIBUTE_PARAMETER_0 + i] != 0) << i;
-    }
-    return bits;
-}
-
-/// The primitive a tessellation's output reaches the geometry shader as
-static AmdGpu::PrimitiveType TessellatedPrimitive(AmdGpu::TessellationTopology topology) {
-    switch (topology) {
-    case AmdGpu::TessellationTopology::Point:
-        return AmdGpu::PrimitiveType::PointList;
-    case AmdGpu::TessellationTopology::Line:
-        return AmdGpu::PrimitiveType::LineList;
-    case AmdGpu::TessellationTopology::TriangleCw:
-    case AmdGpu::TessellationTopology::TriangleCcw:
-        return AmdGpu::PrimitiveType::TriangleList;
-    default:
-        UNREACHABLE();
-    }
-}
-
 const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStage l_stage) {
     Shader::RuntimeInfo& info = runtime_infos[u32(l_stage)];
+    const bool knows_scale = retro_atomic_load_acquire_int(&draws_smaller) != 0;
+    static_assert(sizeof(Shader::RuntimeInfo) == sizeof(gcn_runtime_info_t));
+    if (stage == HwStage::Compute) {
+        amdgpu_compute_runtime(reinterpret_cast<const u32*>(&liverpool->GetCsRegs()), knows_scale,
+                               &info);
+        return info;
+    }
     const AmdGpu::Regs& regs = liverpool->regs;
-    info.Initialize(stage, l_stage);
-    info.props.knows_scale = retro_atomic_load_acquire_int(&draws_smaller) != 0;
-    switch (stage) {
-    case HwStage::Local: {
-        BuildCommon(info, regs.ls_program);
-        gcn_tess_constants_t tess_constants{};
-        const Shader::Info* hull_info = infos[u32(SwStage::TessellationControl)];
-        hull_info->ReadTessConstants(tess_constants);
-        info.hw.ls.ls_stride = tess_constants.ls_stride;
-        break;
-    }
-    case HwStage::Hull:
-        BuildCommon(info, regs.hs_program);
-        break;
-    case HwStage::Export:
-        BuildCommon(info, regs.es_program);
-        info.hw.es.vertex_data_size = regs.vgt_esgs_ring_itemsize;
-        break;
-    case HwStage::Geometry: {
-        BuildCommon(info, regs.gs_program);
-        info.hw.gs.num_outputs = MapOutputs(info.hw.gs.outputs, regs.vs_output_control);
-        info.hw.gs.output_vertices = regs.vgt_gs_max_vert_out;
-        info.hw.gs.num_invocations =
-            regs.vgt_gs_instance_cnt.IsEnabled() ? regs.vgt_gs_instance_cnt.count : 1;
-        if (regs.stage_enable.raw == AmdGpu::ShaderStageEnable::LsHsEsGs) {
-            info.hw.gs.in_primitive = u32(TessellatedPrimitive(regs.tess_config.topology));
-        } else {
-            info.hw.gs.in_primitive = u32(regs.primitive_type);
-        }
-        for (u32 stream_id = 0; stream_id < GCN_GEOMETRY_STREAMS; ++stream_id) {
-            info.hw.gs.out_primitive[stream_id] =
-                u32(regs.vgt_gs_out_prim_type.GetPrimitiveType(stream_id));
-        }
-        info.hw.gs.in_vertex_data_size = regs.vgt_esgs_ring_itemsize;
-        info.hw.gs.out_vertex_data_size = regs.vgt_gs_vert_itemsize[0];
-        info.hw.gs.gs_scenario = u32(regs.vgt_gs_mode.mode);
-        if (front.stages_meet) {
-            // Both are bound before it (RefreshGraphicsStages). The vertex shader's own: of a
-            // tessellation's stages, the last
-            const Shader::Info* const before = infos[u32(SwStage::TessellationEval)]
-                                                   ? infos[u32(SwStage::TessellationEval)]
-                                                   : infos[u32(SwStage::Vertex)];
-            const Shader::Info* const pixel = infos[u32(SwStage::Fragment)];
-            info.hw.gs.absent_parameters = ~ParameterBits(before->stores);
-            info.hw.gs.extra_parameters = pixel ? ParameterBits(pixel->loads) : 0;
-            PositionInfo(info.hw.gs, regs, front);
-        }
-        const Shader::ShaderParams params_vc = AmdGpu::GetParams(regs.vs_program);
-        info.hw.gs.copy_code = params_vc.code.data();
-        info.hw.gs.copy_word_count = params_vc.code.size();
-        info.hw.gs.copy_hash = params_vc.hash;
-        DumpShader(params_vc.code, params_vc.hash, Shader::HwStage::Vertex, 0, "copy.bin");
-        break;
-    }
-    case HwStage::Vertex: {
-        BuildCommon(info, regs.vs_program);
-        info.hw.vs.user_clip_plane_mask = regs.clipper_control.user_clip_plane_enable;
-        info.hw.vs.num_outputs = MapOutputs(info.hw.vs.outputs, regs.vs_output_control);
-        PositionInfo(info.hw.vs, regs, front);
-        info.hw.vs.store_positions = store_positions && l_stage == SwStage::Vertex;
-        break;
-    }
-    case HwStage::Fragment: {
-        BuildCommon(info, regs.ps_program);
-        info.hw.fs.enabled_registers = std::bit_cast<u32>(regs.ps_input_ena);
-        info.hw.fs.addressed_registers = std::bit_cast<u32>(regs.ps_input_addr);
-        info.hw.fs.num_inputs = regs.num_interp;
-        info.hw.fs.front_face_all_bits = regs.barycentric_control.front_face_all_bits;
-        info.hw.fs.depth_before_shader = regs.depth_shader_control.depth_before_shader;
-        info.hw.fs.num_samples =
-            regs.ps_input_addr.sample_coverage_ena && regs.ps_input_ena.sample_coverage_ena
-                ? regs.aa_config.NumSamples()
-                : 1;
-        info.hw.fs.z_export_format = u8(regs.z_export_format);
-        u8 stencil_ref_export_enable = regs.depth_shader_control.stencil_op_val_export_enable |
-                                       regs.depth_shader_control.stencil_test_val_export_enable;
-        info.hw.fs.mrtz_mask = regs.depth_shader_control.z_export_enable |
-                               (stencil_ref_export_enable << 1) |
-                               (regs.depth_shader_control.mask_export_enable << 2) |
-                               (regs.depth_shader_control.coverage_to_mask_enable << 3);
-        // The console tests depth and stencil before the pixel shader when Z_ORDER asks for it, so
-        // a fragment that fails never runs. A shader that writes storage needs to be told so
-        // here, or the writes of failing fragments land too (the deferred decals of Shadow of the
-        // Colossus painted their whole box into the G-buffer, as its PC port found). Not with a
-        // depth, stencil reference or sample mask export, which the tests need.
-        {
-            const AmdGpu::ZOrder z_order = regs.depth_shader_control.z_order;
-            // EXEC_ON_HIER_FAIL and EXEC_ON_NOOP ask for the shader to run even where the
-            // tests reject the pixel, for what it writes besides its colour: then it must
-            info.hw.fs.early_z =
-                (z_order == AmdGpu::ZOrder::EarlyZLateZ || z_order == AmdGpu::ZOrder::EarlyZReZ) &&
-                (info.hw.fs.mrtz_mask & 0x7) == 0 && !regs.depth_shader_control.exec_on_hier_fail &&
-                !regs.depth_shader_control.exec_on_noop;
-        }
-        const AmdGpu::BlendControl& cb0_blend = regs.blend_control[0];
-        if (cb0_blend.enable) {
-            info.hw.fs.dual_source_blending =
-                LiverpoolToVK::IsDualSourceBlendFactor(cb0_blend.color_dst_factor) ||
-                LiverpoolToVK::IsDualSourceBlendFactor(cb0_blend.color_src_factor);
-            if (cb0_blend.separate_alpha_blend) {
-                info.hw.fs.dual_source_blending |=
-                    LiverpoolToVK::IsDualSourceBlendFactor(cb0_blend.alpha_dst_factor) ||
-                    LiverpoolToVK::IsDualSourceBlendFactor(cb0_blend.alpha_src_factor);
-            }
-        } else {
-            info.hw.fs.dual_source_blending = false;
-        }
-        for (u32 i = 0; i < regs.num_interp; i++) {
-            const AmdGpu::PsInputControl& input = regs.ps_inputs[i];
-            info.hw.fs.inputs[i] = GCN_MAKE_INPUT(input.input_offset, input.use_default,
-                                                  input.flat_shade, input.default_value);
-        }
-        for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {
-            info.hw.fs.color_buffers[i] =
-                std::bit_cast<gcn_target_info_t>(graphics_key.color_buffers[i]);
-        }
-        // Lowered user clip planes ride the same emulation path as guest-exported distances, so
-        // the fragment side arms whenever the hardware vertex stage lowers them, keeping its input
-        // locations in sync with the shifted vertex outputs.
-        const bool lowers_user_clip_planes =
-            regs.clipper_control.user_clip_plane_enable &&
-            !regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Geometry));
-        info.hw.fs.clip_distance_emulation =
-            ((regs.vs_output_control.clip_distance_enable &&
-              !regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Local))) ||
-             lowers_user_clip_planes) &&
-            profile.needs_clip_distance_emulation;
-        break;
-    }
-    case HwStage::Compute: {
-        const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
-        info.props.num_user_data = cs_pgm.settings.num_user_regs;
-        info.props.num_allocated_vgprs = cs_pgm.settings.num_vgprs * 4;
-        info.props.fp_denorm_mode32 = u8(cs_pgm.settings.fp_denorm_mode32);
-        info.props.fp_denorm_mode16_64 = u8(cs_pgm.settings.fp_denorm_mode64);
-        info.props.fp_round_mode32 = u8(cs_pgm.settings.fp_round_mode32);
-        info.props.fp_round_mode16_64 = u8(cs_pgm.settings.fp_round_mode64);
-        info.props.dx10_clamp = cs_pgm.settings.dx10_clamp;
-        info.hw.cs.workgroup_size[0] = cs_pgm.num_thread_x.full;
-        info.hw.cs.workgroup_size[1] = cs_pgm.num_thread_y.full;
-        info.hw.cs.workgroup_size[2] = cs_pgm.num_thread_z.full;
-        for (u32 i = 0; i < 3; ++i) {
-            info.hw.cs.tgid_enable[i] = cs_pgm.IsTgidEnabled(i);
-        }
-        info.hw.cs.shared_memory_size = cs_pgm.SharedMemSize();
-        break;
-    }
-    default:
-        break;
-    }
-    switch (l_stage) {
-    case SwStage::Vertex:
-        info.sw.vs.step_rate_0 = regs.vgt_instance_step_rate_0;
-        info.sw.vs.step_rate_1 = regs.vgt_instance_step_rate_1;
-        info.sw.vs.vertex_sgpr_offset = draw_indirect_params.vertex_sgpr_offset;
-        info.sw.vs.instance_sgpr_offset = draw_indirect_params.instance_sgpr_offset;
-        info.sw.vs.is_indirect = draw_indirect_params.is_indirect;
+    const amdgpu_stage_host_t host = {
+        .has_depth_clip_control = front.depth_clip_control,
+        .has_viewport_y_up = front.viewport_y_up,
+        .has_stages_meet = front.stages_meet,
         // (another renderer has no such stages: what the shader says of layers is taken there)
-        info.sw.vs.tess_emulated_primitive =
-            !front.module_from_program && (regs.primitive_type == AmdGpu::PrimitiveType::RectList ||
-                                           regs.primitive_type == AmdGpu::PrimitiveType::QuadList);
-        break;
-    case SwStage::TessellationControl: {
-        info.sw.tcs.num_input_control_points = regs.ls_hs_config.hs_input_control_points;
-        info.sw.tcs.num_threads = regs.ls_hs_config.hs_output_control_points;
-        info.sw.tcs.tess_type = u32(regs.tess_config.type);
-        info.sw.tcs.offchip_lds_enable = regs.hs_program.settings.oc_lds_en;
-        if (front.stages_meet) {
-            info.sw.tcs.tess_topology = u32(regs.tess_config.topology);
-            info.sw.tcs.tess_partitioning = u32(regs.tess_config.partitioning);
-        }
-        break;
+        .tessellates_rects = !front.module_from_program,
+        .emulates_clip_distances = profile.needs_clip_distance_emulation,
+    };
+    const gcn_info_t* bound[MaxShaderStages];
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        bound[i] = infos[i];
     }
-    case SwStage::TessellationEval: {
-        info.sw.tes.tess_type = u32(regs.tess_config.type);
-        info.sw.tes.tess_topology = u32(regs.tess_config.topology);
-        info.sw.tes.tess_partitioning = u32(regs.tess_config.partitioning);
-        if (front.stages_meet) {
-            // The hull and the pixel shader are bound before it (RefreshGraphicsStages)
-            const Shader::Info* const hull = infos[u32(SwStage::TessellationControl)];
-            const Shader::Info* const pixel = infos[u32(SwStage::Fragment)];
-            Shader::RuntimeInfo storage;
-            const gcn_tess_control_info_t& tcs =
-                Shader::WithItsOwn(*hull, runtime_infos[u32(SwStage::TessellationControl)], storage)
-                    .sw.tcs;
-            info.sw.tes.num_control_points =
-                gcn_is_passthrough(&tcs) ? tcs.num_input_control_points : tcs.num_threads;
-            info.sw.tes.extra_parameters =
-                pixel && stage == HwStage::Vertex ? ParameterBits(pixel->loads) : 0;
-            info.sw.tes.absent_patches = ~hull->uses_patches;
-        }
-        break;
+    gcn_tess_constants_t tess{};
+    if (const Shader::Info* const hull = infos[u32(SwStage::TessellationControl)];
+        hull && (stage == HwStage::Local || l_stage == SwStage::TessellationEval)) {
+        hull->ReadTessConstants(tess);
     }
-    default:
-        break;
+    const amdgpu_stage_draw_t draw = {
+        .targets = graphics_key.color_buffers,
+        .infos = bound,
+        .runtimes = runtime_infos,
+        .tess = &tess,
+        .vertex_sgpr_offset = draw_indirect_params.vertex_sgpr_offset,
+        .instance_sgpr_offset = u16(draw_indirect_params.instance_sgpr_offset),
+        .is_indirect = draw_indirect_params.is_indirect,
+        .knows_scale = knows_scale,
+        .stores_positions = store_positions,
+    };
+    amdgpu_stage_runtime(regs.reg_array, stage, l_stage, &host, &draw, &info);
+    if (stage == HwStage::Geometry) {
+        const Shader::ShaderParams copy = AmdGpu::GetParams(regs.vs_program);
+        info.hw.gs.copy_code = copy.code.data();
+        info.hw.gs.copy_word_count = copy.code.size();
+        info.hw.gs.copy_hash = copy.hash;
+        DumpShader(copy.code, copy.hash, Shader::HwStage::Vertex, 0, "copy.bin");
     }
     return info;
 }
@@ -954,166 +723,48 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     return pipeline;
 }
 
-u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const Shader::PsColorBuffer& target) {
-    if (!regs.blend_control[cb].enable || regs.color_buffers[cb].info.blend_bypass) {
-        return 0;
-    }
-    u32 control;
-    static_assert(sizeof(control) == sizeof(regs.blend_control[cb]));
-    memcpy(&control, &regs.blend_control[cb], sizeof(control));
-    // (what the shader does not give the target is taken for one)
-    const bool has_alpha =
-        (regs.color_shader_mask.GetMask(cb) & AmdGpu::ColorBufferMask::ComponentA) != 0;
-    int is_exact = 1;
-    const u32 blend = amdgpu_blend_of(control, has_alpha, target.blend_self_scale,
-                                      static_cast<u32>(target.num_format), &is_exact);
-    if (!is_exact) [[unlikely]] {
-        static retro_atomic_int_t said{0};
-        if (retro_atomic_load_relaxed_int(&said) < 4 && retro_atomic_fetch_add_int(&said, 1) < 4) {
+/// Said for the first few: these targets take the least or most of what is scaled
+static void SayInexactBlends(const AmdGpu::Regs& regs, u32 targets) {
+    static retro_atomic_int_t said{0};
+    for (u32 cb = 0; targets != 0; ++cb, targets >>= 1) {
+        if ((targets & 1) != 0 && retro_atomic_load_relaxed_int(&said) < 4 &&
+            retro_atomic_fetch_add_int(&said, 1) < 4) {
             LOG_WARNING(Render,
-                        "Target %d takes the least or most of what is scaled, which is done "
+                        "Target %u takes the least or most of what is scaled, which is done "
                         "without that: 0x%x",
-                        static_cast<int>(cb), control);
+                        cb, regs.reg_array[AMDGPU_REG_BLEND_CONTROL + cb]);
         }
+    }
+}
+
+u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const gcn_target_info_t& target) {
+    int is_exact;
+    const u32 blend = amdgpu_target_blend(regs.reg_array, cb, &target, &is_exact);
+    if (!is_exact) [[unlikely]] {
+        SayInexactBlends(regs, 1u << cb);
     }
     return blend;
 }
 
 bool PipelineCache::RefreshGraphicsKey() {
-    memset(&graphics_key, 0, sizeof(GraphicsPipelineKey));
     const AmdGpu::Regs& regs = liverpool->regs;
-    GraphicsPipelineKey& key = graphics_key;
-
-    const bool db_enabled = regs.depth_buffer.DepthValid() || regs.depth_buffer.StencilValid();
-
-    key.z_format = regs.depth_buffer.DepthValid() ? regs.depth_buffer.z_info.format
-                                                  : AmdGpu::DepthBuffer::ZFormat::Invalid;
-    key.stencil_format = regs.depth_buffer.StencilValid()
-                             ? regs.depth_buffer.stencil_info.format
-                             : AmdGpu::DepthBuffer::StencilFormat::Invalid;
-    key.depth_clamp_enable = !regs.depth_render_override.disable_viewport_clamp;
-    key.depth_clip_enable = regs.clipper_control.ZclipEnable();
-    key.clip_space = regs.clipper_control.clip_space;
-    key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;
-    key.prim_type = static_cast<AmdGpu::PrimitiveType>(
-        liverpool_vk_primitive_class(static_cast<u32>(regs.primitive_type)));
-    key.polygon_mode = regs.polygon_control.PolyMode();
-    key.patch_control_points =
-        regs.stage_enable.hs_en ? regs.ls_hs_config.hs_input_control_points : 0;
-    key.logic_op = regs.color_control.rop3;
-    key.depth_samples = db_enabled ? regs.depth_buffer.NumSamples() : 1;
-    key.num_samples = key.depth_samples;
-
-    const bool skip_cb_binding =
-        regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
-
-    // First pass to fill render target information needed by shader recompiler
-    for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
-        const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-        if (!col_buf || !regs.color_target_mask.GetMask(cb)) {
-            // No attachment bound or writing to it is disabled.
-            continue;
-        }
-
-        // Fill color target information
-        Shader::PsColorBuffer& color_buffer = key.color_buffers[cb];
-        color_buffer.data_format = col_buf.GetDataFmt();
-        color_buffer.num_format = col_buf.GetNumberFmt();
-        color_buffer.num_conversion = col_buf.GetNumberConversion();
-        color_buffer.export_format = regs.color_export_format.GetFormat(cb);
-        color_buffer.swizzle = col_buf.Swizzle();
-
-        const AmdGpu::BlendControl& bc = regs.blend_control[cb];
-        color_buffer.blend_self_scale =
-            bc.enable && !col_buf.info.blend_bypass &&
-            (bc.color_func == AmdGpu::BlendControl::BlendFunc::Min ||
-             bc.color_func == AmdGpu::BlendControl::BlendFunc::Max) &&
-            bc.color_src_factor == AmdGpu::BlendControl::BlendFactor::SrcColor &&
-            bc.color_dst_factor == AmdGpu::BlendControl::BlendFactor::DstColor;
-    }
-
-    // Compile and bind shader stages
+    // What the shaders are made for of it, then those, then what is left by what they write
+    amdgpu_graphics_key_begin(regs.reg_array, &graphics_key);
     if (!RefreshGraphicsStages()) {
         return false;
     }
-
-    // Second pass to mask out render targets not written by shader and fill remaining info
-    u8 color_samples = 0;
-    bool all_color_samples_same = true;
-    bool writes_targets = false;
-    // (those behind the last that is written too: they are nothing to the pipeline)
-    for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
-        const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-        const u32 target_mask = regs.color_target_mask.GetMask(cb);
-        if (!col_buf || !target_mask) {
-            continue;
-        }
-        if ((key.mrt_mask & (1u << cb)) == 0) {
-            memset(&key.color_buffers[cb], 0, sizeof(Shader::PsColorBuffer));
-            continue;
-        }
-        // What is only the shader's: another one has another hash
-        key.color_buffers[cb].num_conversion = {};
-        key.color_buffers[cb].export_format = {};
-        writes_targets = true;
-
-        // Fill color blending information
-        if (!front.blends_dynamic) {
-            key.blends[cb] = TargetBlend(regs, cb, key.color_buffers[cb]);
-        }
-
-        // Apply swizzle to target mask
-        if (!front.write_masks_dynamic) {
-            key.write_masks[cb] = key.color_buffers[cb].swizzle.ApplyMask(target_mask);
-        }
-
-        // Fill color samples
-        const u8 prev_color_samples = color_samples;
-        color_samples = col_buf.NumSamples();
-        all_color_samples_same &= color_samples == prev_color_samples || prev_color_samples == 0;
-        key.color_samples[cb] = color_samples;
-        key.num_samples = key.num_samples > color_samples ? key.num_samples : color_samples;
+    const amdgpu_key_host_t host = {
+        .has_blends_dynamic = front.blends_dynamic,
+        .has_write_masks_dynamic = front.write_masks_dynamic,
+        .has_mixed_any_samples = front.mixed_any_samples,
+        .has_mixed_depth_samples = front.mixed_depth_samples,
+        .sample_grids = {0, u8(front.sample_location_grids[1]), u8(front.sample_location_grids[2]),
+                         u8(front.sample_location_grids[3])},
+    };
+    if (const u32 inexact = amdgpu_graphics_key_end(
+            regs.reg_array, &host, infos[u32(SwStage::Fragment)], &graphics_key)) [[unlikely]] {
+        SayInexactBlends(regs, inexact);
     }
-
-    if (!writes_targets) {
-        key.logic_op = AmdGpu::ColorControl::LogicOp::Copy; // of nothing
-    }
-
-    // Force all color samples to match depth samples to avoid unsupported MSAA configuration
-    if (color_samples != 0) {
-        const bool depth_mismatch = db_enabled && color_samples != key.depth_samples;
-        // A fragment shader that runs once for each sample (it reads the sample's number, or an
-        // input taken at the sample) writes a colour for each. With fewer colour samples than
-        // depth samples (what VK_NV_framebuffer_mixed_samples allows, and forbids together with
-        // sample shading) the samples past the colour target's have nowhere to go: Sekiro's
-        // checkerboard pass, one colour sample over two of depth, lost the GPU device that way
-        // with a write to address nothing. Such a pass gets as many colour samples as depth.
-        const Shader::Info* fs_info = infos[static_cast<u32>(Shader::SwStage::Fragment)];
-        const bool per_sample =
-            regs.ps_input_addr.persp_sample_ena || regs.ps_input_addr.linear_sample_ena ||
-            (fs_info && (fs_info->loads[IR_ATTRIBUTE_SAMPLE_INDEX] ||
-                         fs_info->loads[IR_ATTRIBUTE_BARYCENTRIC_NO_PERSPECTIVE + 2] ||
-                         fs_info->loads[IR_ATTRIBUTE_BARYCENTRIC_SMOOTH + 2]));
-        if (!all_color_samples_same && !front.mixed_any_samples ||
-            all_color_samples_same && depth_mismatch &&
-                (!front.mixed_depth_samples || (per_sample && color_samples < key.depth_samples))) {
-            memset(key.color_samples, key.depth_samples, sizeof(key.color_samples));
-            key.num_samples = key.depth_samples;
-        }
-    }
-
-    key.alpha_to_coverage = key.num_samples > 1 && (regs.db_alpha_to_mask & 1) != 0 &&
-                            !regs.depth_shader_control.alpha_to_mask_disable;
-
-    // A pass whose samples the game has moved (a checkerboard does, from row to row and frame
-    // to frame) gets them where the game put them, on a device that can
-    key.sample_locations = 0;
-    if (const u32 grid = key.num_samples > 1 ? front.SampleLocationGrid(key.num_samples) : 0) {
-        u8 locs[AMDGPU_SAMPLE_LOCS_MAX];
-        key.sample_locations =
-            amdgpu_sample_locs(regs.aa_sample_locs, key.num_samples, grid, locs) != 0;
-    }
-
     return true;
 }
 
@@ -1133,15 +784,6 @@ bool PipelineCache::RefreshGraphicsStages() {
     if (stage_pending) {
         return false;
     }
-
-    const Shader::Info* fs_info = infos[static_cast<u32>(SwStage::Fragment)];
-    key.mrt_mask = fs_info ? fs_info->mrt_mask : 0u;
-    // One past the highest colour target written
-    u32 num_color_attachments = 0;
-    for (u32 mask = key.mrt_mask; mask; mask >>= 1) {
-        ++num_color_attachments;
-    }
-    key.num_color_attachments = num_color_attachments;
 
     switch (regs.stage_enable.raw) {
     case AmdGpu::ShaderStageEnable::VgtStages::EsGs:
@@ -1426,11 +1068,17 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     const Shader::RuntimeInfo& runtime_now =
         Shader::WithItsOwn(info, runtime_info, tess_runtime_info);
 
-    size_t found = 0;
-    while (found < program->modules.size() &&
-           !program->modules[found].spec.DoesFor(runtime_now, fetch, stage_key)) {
-        ++found;
+    // The one the shader's last draw had, then the others
+    size_t found = program->last_found;
+    if (found >= program->modules.size() ||
+        !program->modules[found].spec.DoesFor(runtime_now, fetch, stage_key)) {
+        found = 0;
+        while (found < program->modules.size() &&
+               !program->modules[found].spec.DoesFor(runtime_now, fetch, stage_key)) {
+            ++found;
+        }
     }
+    program->last_found = static_cast<u32>(found);
     if (found == program->modules.size()) {
         // Another permutation: filed now with its specialization, compiled on the thread
         const size_t perm_idx = program->modules.size();

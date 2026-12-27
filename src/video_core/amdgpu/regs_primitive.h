@@ -111,14 +111,6 @@ struct VsOutputControl {
     u32 vs_out_ccdist1_enable : 1;
     u32 vs_out_misc_side_bus_ena : 1;
     u32 use_vtx_gs_cut_flag : 1;
-
-    bool IsClipDistEnabled(u32 index) const {
-        return (clip_distance_enable >> index) & 1;
-    }
-
-    bool IsCullDistEnabled(u32 index) const {
-        return (cull_distance_enable >> index) & 1;
-    }
 };
 
 struct LineControl {

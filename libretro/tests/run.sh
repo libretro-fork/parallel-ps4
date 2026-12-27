@@ -1627,6 +1627,24 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -Isrc -I$L/include libretro/tests/depth_stencil_test.c src/video_core/amdgpu/depth_stencil.c \
     -lm -o "$OUT/depth_stencil_test"
 "$OUT/depth_stencil_test"
+# What the registers say of a shader's stage: as the C++ had it
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -isystem externals/spirv-headers/include \
+    -Isrc -I$L/include libretro/tests/stage_registers_test.c \
+    src/video_core/amdgpu/stage_registers.c src/shader_recompiler/gcn_runtime_info.c \
+    -lm -o "$OUT/stage_registers_test"
+"$OUT/stage_registers_test"
+# A graphics pipeline's key: as the C++ had it, and where the shader compiler looks for it
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -isystem externals/spirv-headers/include \
+    -Isrc -I$L/include libretro/tests/graphics_key_test.c \
+    src/video_core/amdgpu/graphics_key.c src/video_core/amdgpu/blend.c \
+    src/video_core/amdgpu/targets.c src/video_core/amdgpu/sample_locs.c \
+    src/video_core/amdgpu/data_format.c src/video_core/renderer_vulkan/liverpool_vk.c \
+    -lm -o "$OUT/graphics_key_test"
+"$OUT/graphics_key_test"
 # A target's blend on a host, against the console's in numbers
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined \

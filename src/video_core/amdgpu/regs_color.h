@@ -257,10 +257,6 @@ struct ColorBuffer {
         return RemapNumberFormat(GetFixedNumberFormat(), DataFormat(info.format));
     }
 
-    NumberConversion GetNumberConversion() const {
-        return MapNumberConversion(GetFixedNumberFormat(), DataFormat(info.format));
-    }
-
     /// The registers as words (targets.h)
     const u32* Words() const {
         return &base_address;

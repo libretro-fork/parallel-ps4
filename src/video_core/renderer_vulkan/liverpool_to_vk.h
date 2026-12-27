@@ -33,10 +33,6 @@ inline VkPrimitiveTopology PrimitiveType(AmdGpu::PrimitiveType type) {
     return liverpool_vk_topology(static_cast<u32>(type));
 }
 
-inline VkPolygonMode PolygonMode(AmdGpu::PolygonMode mode) {
-    return liverpool_vk_polygon_mode(static_cast<u32>(mode));
-}
-
 inline VkCullModeFlags CullMode(AmdGpu::CullMode mode) {
     return liverpool_vk_cull_mode(static_cast<u32>(mode));
 }
@@ -49,26 +45,13 @@ inline VkBlendFactor BlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
     return liverpool_vk_blend_factor(static_cast<u32>(factor));
 }
 
-inline bool IsDualSourceBlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
-    return liverpool_vk_is_dual_source(static_cast<u32>(factor));
-}
-
 inline VkBlendOp BlendOp(AmdGpu::BlendControl::BlendFunc func) {
     return liverpool_vk_blend_op(static_cast<u32>(func));
-}
-
-inline VkLogicOp LogicOp(AmdGpu::ColorControl::LogicOp logic_op) {
-    return liverpool_vk_logic_op(static_cast<u32>(logic_op));
 }
 
 inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat number_format) {
     return liverpool_vk_surface_format_or_near(static_cast<u32>(data_format),
                                                static_cast<u32>(number_format));
-}
-
-inline VkFormat DepthFormat(AmdGpu::DepthBuffer::ZFormat z_format,
-                            AmdGpu::DepthBuffer::StencilFormat stencil_format) {
-    return liverpool_vk_depth_format(static_cast<u32>(z_format), static_cast<u32>(stencil_format));
 }
 
 inline VkClearValue ColorBufferClearValue(const AmdGpu::ColorBuffer& color_buffer) {

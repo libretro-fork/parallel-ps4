@@ -180,8 +180,13 @@ static int gcn_runtime_is_pixel_equal(const gcn_pixel_info_t* a, const gcn_pixel
 }
 
 int gcn_runtime_is_equal(const gcn_runtime_info_t* runtime, const gcn_runtime_info_t* other) {
+    gcn_stage_props_t props = other->props;
+    if (runtime->hw_stage == GCN_HARDWARE_COMPUTE) {
+        /* The code's own, as its shared memory. (Of shaders kept from before it is four less.) */
+        props.num_allocated_vgprs = runtime->props.num_allocated_vgprs;
+    }
     if (runtime->hw_stage != other->hw_stage || runtime->sw_stage != other->sw_stage ||
-        memcmp(&runtime->props, &other->props, sizeof(runtime->props)) != 0 ||
+        memcmp(&runtime->props, &props, sizeof(props)) != 0 ||
         !gcn_runtime_is_software_equal(runtime, other)) {
         return 0;
     }

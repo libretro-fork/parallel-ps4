@@ -119,11 +119,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
     const VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = static_cast<VkPrimitiveTopology>(LiverpoolToVK::PrimitiveType(key.prim_type)),
+        .topology = liverpool_vk_topology(key.prim_type),
     };
 
-    const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_rect_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_RECT_LIST);
+    const bool is_quad_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_QUAD_LIST);
     const VkPipelineTessellationStateCreateInfo tessellation_state = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
@@ -137,16 +137,15 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     };
     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking_vertex = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT,
-        .provokingVertexMode = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::First
-                                   ? VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT
-                                   : VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT,
+        .provokingVertexMode = !key.provoking_vtx_last ? VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT
+                                                       : VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT,
     };
     VkPipelineRasterizationStateCreateInfo rasterization = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .depthClampEnable = key.depth_clamp_enable &&
                             (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
         .rasterizerDiscardEnable = VK_FALSE,
-        .polygonMode = static_cast<VkPolygonMode>(LiverpoolToVK::PolygonMode(key.polygon_mode)),
+        .polygonMode = liverpool_vk_polygon_mode(key.polygon_mode),
         .lineWidth = 1.0f,
     };
     const void** raster_next = const_cast<const void**>(&rasterization.pNext);
@@ -170,7 +169,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
     const VkPipelineViewportDepthClipControlCreateInfoEXT clip_control = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT,
-        .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
+        .negativeOneToOne = key.clip_space == u32(AmdGpu::ClipSpace::MinusWToW),
     };
 
     const VkPipelineViewportStateCreateInfo viewport_info = {
@@ -283,13 +282,13 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     }
 
     const VkFormat depth_format = static_cast<VkFormat>(
-        instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
+        instance.GetSupportedFormat(liverpool_vk_depth_format(key.z_format, key.stencil_format),
                                     VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
     VkFormat color_formats[GCN_COLOR_TARGETS];
     for (u32 i = 0; i < key.num_color_attachments; ++i) {
-        const Shader::PsColorBuffer& col_buf = key.color_buffers[i];
-        const VkFormat format =
-            LiverpoolToVK::SurfaceFormat(col_buf.data_format, col_buf.num_format);
+        const gcn_target_info_t& target = key.color_buffers[i];
+        const VkFormat format = LiverpoolToVK::SurfaceFormat(
+            AmdGpu::DataFormat{target.data_format}, AmdGpu::NumberFormat{target.number_format});
         const VkFormat color_format =
             instance.GetSupportedFormat(format, VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT);
         if (!instance.IsFormatSupported(color_format, VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)) {
@@ -320,10 +319,9 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         .pNext = instance.IsMixedDepthSamplesSupported() ? &mixed_samples : nullptr,
         .colorAttachmentCount = key.num_color_attachments,
         .pColorAttachmentFormats = color_formats,
-        .depthAttachmentFormat = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
-                                     ? depth_format
-                                     : VK_FORMAT_UNDEFINED,
-        .stencilAttachmentFormat = key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid
+        .depthAttachmentFormat =
+            key.z_format != u32(LIVERPOOL_Z_INVALID) ? depth_format : VK_FORMAT_UNDEFINED,
+        .stencilAttachmentFormat = key.stencil_format != u32(LIVERPOOL_STENCIL_FORMAT_INVALID)
                                        ? depth_format
                                        : VK_FORMAT_UNDEFINED,
     };
@@ -340,9 +338,8 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
     const VkPipelineColorBlendStateCreateInfo color_blending = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .logicOpEnable =
-            instance.IsLogicOpSupported() && key.logic_op != AmdGpu::ColorControl::LogicOp::Copy,
-        .logicOp = static_cast<VkLogicOp>(LiverpoolToVK::LogicOp(key.logic_op)),
+        .logicOpEnable = instance.IsLogicOpSupported() && key.logic_op != u32(LIVERPOOL_LOGIC_COPY),
+        .logicOp = liverpool_vk_logic_op(key.logic_op),
         .attachmentCount = key.num_color_attachments,
         .pAttachments = attachments,
         .blendConstants = {1.0f, 1.0f, 1.0f, 1.0f},

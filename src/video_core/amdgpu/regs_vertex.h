@@ -159,25 +159,6 @@ union GsOutPrimitiveType {
         u32 reserved : 3;
         u32 unique_type_per_stream : 1;
     };
-
-    GsOutputPrimitiveType GetPrimitiveType(u32 stream) const {
-        if (unique_type_per_stream == 0) {
-            return outprim_type;
-        }
-
-        switch (stream) {
-        case 0:
-            return outprim_type;
-        case 1:
-            return outprim_type1;
-        case 2:
-            return outprim_type2;
-        case 3:
-            return outprim_type3;
-        default:
-            UNREACHABLE();
-        }
-    }
 };
 
 enum class GsScenario : u32 {

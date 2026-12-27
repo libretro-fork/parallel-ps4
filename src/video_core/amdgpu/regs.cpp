@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/amdgpu/viewports.h"
@@ -182,6 +183,56 @@ static_assert(GFX6_3D_REG_INDEX(vgt_gsvs_ring_size) == 0xC241);
 static_assert(GFX6_3D_REG_INDEX(primitive_type) == 0xC242);
 static_assert(GFX6_3D_REG_INDEX(num_instances) == 0xC24D);
 static_assert(GFX6_3D_REG_INDEX(vgt_tf_memory_base) == 0xc250);
+
+// The same for C (registers.h). Two of them are bits of a word, whose neighbours are told
+static_assert(GFX6_3D_REG_INDEX(ps_program) == AMDGPU_REG_PS_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(vs_program) == AMDGPU_REG_VS_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(gs_program) == AMDGPU_REG_GS_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(es_program) == AMDGPU_REG_ES_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(hs_program) == AMDGPU_REG_HS_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(ls_program) == AMDGPU_REG_LS_PROGRAM);
+static_assert(GFX6_3D_REG_INDEX(viewports) == AMDGPU_REG_VIEWPORTS);
+static_assert(GFX6_3D_REG_INDEX(ps_inputs) == AMDGPU_REG_PS_INPUTS);
+static_assert(GFX6_3D_REG_INDEX(ps_input_ena) == AMDGPU_REG_PS_INPUT_ENA);
+static_assert(GFX6_3D_REG_INDEX(ps_input_addr) == AMDGPU_REG_PS_INPUT_ADDR);
+static_assert(GFX6_3D_REG_INDEX(barycentric_control) == AMDGPU_REG_BARYCENTRIC_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(z_export_format) == AMDGPU_REG_Z_EXPORT_FORMAT);
+static_assert(GFX6_3D_REG_INDEX(blend_control) == AMDGPU_REG_BLEND_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(depth_shader_control) == AMDGPU_REG_DEPTH_SHADER_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(clipper_control) == AMDGPU_REG_CLIPPER_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(viewport_control) == AMDGPU_REG_VIEWPORT_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(vs_output_control) == AMDGPU_REG_VS_OUTPUT_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(vgt_gs_mode) == AMDGPU_REG_GS_MODE);
+static_assert(GFX6_3D_REG_INDEX(vgt_gs_out_prim_type) == AMDGPU_REG_GS_OUT_PRIMITIVE);
+static_assert(GFX6_3D_REG_INDEX(vgt_instance_step_rate_0) == AMDGPU_REG_INSTANCE_STEP_RATE_0);
+static_assert(GFX6_3D_REG_INDEX(vgt_instance_step_rate_1) == AMDGPU_REG_INSTANCE_STEP_RATE_1);
+static_assert(GFX6_3D_REG_INDEX(vgt_esgs_ring_itemsize) == AMDGPU_REG_ESGS_RING_ITEMSIZE);
+static_assert(GFX6_3D_REG_INDEX(stage_enable) == AMDGPU_REG_STAGE_ENABLE);
+static_assert(GFX6_3D_REG_INDEX(ls_hs_config) == AMDGPU_REG_LS_HS_CONFIG);
+static_assert(GFX6_3D_REG_INDEX(vgt_gs_vert_itemsize) == AMDGPU_REG_GS_VERT_ITEMSIZE);
+static_assert(GFX6_3D_REG_INDEX(tess_config) == AMDGPU_REG_TESS_CONFIG);
+static_assert(GFX6_3D_REG_INDEX(vgt_gs_instance_cnt) == AMDGPU_REG_GS_INSTANCE_COUNT);
+static_assert(GFX6_3D_REG_INDEX(aa_config) == AMDGPU_REG_AA_CONFIG);
+static_assert(GFX6_3D_REG_INDEX(primitive_type) == AMDGPU_REG_PRIMITIVE_TYPE);
+static_assert(GFX6_3D_REG_INDEX(depth_render_override) == AMDGPU_REG_DEPTH_RENDER_OVERRIDE);
+static_assert(GFX6_3D_REG_INDEX(depth_buffer) == AMDGPU_REG_DEPTH_BUFFER);
+static_assert(GFX6_3D_REG_INDEX(color_target_mask) == AMDGPU_REG_COLOR_TARGET_MASK);
+static_assert(GFX6_3D_REG_INDEX(color_shader_mask) == AMDGPU_REG_COLOR_SHADER_MASK);
+static_assert(GFX6_3D_REG_INDEX(color_export_format) == AMDGPU_REG_COLOR_EXPORT_FORMAT);
+static_assert(GFX6_3D_REG_INDEX(color_control) == AMDGPU_REG_COLOR_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(polygon_control) == AMDGPU_REG_POLYGON_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(db_alpha_to_mask) == AMDGPU_REG_ALPHA_TO_MASK);
+static_assert(GFX6_3D_REG_INDEX(aa_sample_locs) == AMDGPU_REG_AA_SAMPLE_LOCS);
+static_assert(GFX6_3D_REG_INDEX(color_buffers) == AMDGPU_REG_COLOR_BUFFERS);
+static_assert(GFX6_3D_REG_INDEX(barycentric_control) - 2 == AMDGPU_REG_NUM_INTERP);
+static_assert(GFX6_3D_REG_INDEX(stage_enable) - 7 == AMDGPU_REG_GS_MAX_VERT_OUT);
+static_assert(offsetof(ShaderProgram, settings) / sizeof(u32) == AMDGPU_PROGRAM_RESOURCES_1);
+static_assert(offsetof(ShaderProgram, user_data) / sizeof(u32) == AMDGPU_PROGRAM_USER_DATA);
+static_assert(offsetof(ComputeProgram, num_thread_x) / sizeof(u32) == AMDGPU_COMPUTE_THREADS_X);
+static_assert(offsetof(ComputeProgram, settings) / sizeof(u32) == AMDGPU_COMPUTE_RESOURCES_1);
+static_assert(u32{ShaderStageEnable::LsHs} == AMDGPU_STAGES_LS_HS);
+static_assert(u32{ShaderStageEnable::LsHsEsGs} == AMDGPU_STAGES_LS_HS_ES_GS);
+static_assert(u32{ShaderStageEnable::EsGs} == AMDGPU_STAGES_ES_GS);
 
 #undef GFX6_3D_REG_INDEX
 

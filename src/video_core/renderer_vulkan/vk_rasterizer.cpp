@@ -435,7 +435,7 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
                 draw->front_face = static_cast<u8>(state.front_face);
                 draw->restart = state.restarts_primitives;
                 draw->clip_minus_w_to_w = instance.IsDepthClipControlSupported() &&
-                                          key.clip_space == AmdGpu::ClipSpace::MinusWToW;
+                                          key.clip_space == u32(AmdGpu::ClipSpace::MinusWToW);
                 // As the game's pipeline has them (GraphicsPipeline)
                 draw->depth_clip = key.depth_clip_enable;
                 draw->depth_clamp =
@@ -3013,8 +3013,7 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
     for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
         const bool is_written = cb < key.num_color_attachments && (key.mrt_mask & (1u << cb)) != 0;
         draw.write_masks[cb] =
-            is_written ? key.color_buffers[cb].swizzle.ApplyMask(regs.color_target_mask.GetMask(cb))
-                       : 0;
+            is_written ? amdgpu_target_writes(regs.reg_array, cb, &key.color_buffers[cb]) : 0;
         draw.blends[cb] = is_written && instance.IsDynamicColorBlendSupported()
                               ? TargetBlend(regs, cb, key.color_buffers[cb])
                               : 0;
@@ -3035,7 +3034,7 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
 
 u32 Rasterizer::DepthBits(const GraphicsPipelineKey& key) const {
     const VkFormat format = static_cast<VkFormat>(
-        instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
+        instance.GetSupportedFormat(liverpool_vk_depth_format(key.z_format, key.stencil_format),
                                     VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
     switch (format) {
     case VK_FORMAT_D16_UNORM:

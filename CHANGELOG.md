@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan on Linux: the order of a target's components reached the pixel shader's compiler shifted by one, so that colors could go to the wrong component. Builds for Windows were not affected. Not run with a game.
+- Vulkan and Direct3D 12: what the registers say of a draw's shaders and of its pipeline is worked out by C89 (`amdgpu/stage_registers.c`, `amdgpu/graphics_key.c`), with tests. It was compared with the C++ before it over millions of random registers. Shaders and pipelines kept from before this version stay good.
+- Vulkan and Direct3D 12: of the variants of a shader, the one its last draw had is looked at first.
+- Vulkan and Direct3D 12: a compute shader was said to have four registers fewer than it has, which one that picks its registers by number can go past. What is kept of such a shader is replaced when it is met.
 - Direct3D 12: a picture that a shader writes as whole numbers and that is read as colors, or as compressed blocks, was read from the game's memory, which has nothing of it. Unreal Engine games copy text and pictures that way: in Code Vein they were missing. Not run with the game.
 - Vulkan: an image with fewer layers than asked for, but more levels, was taken for the one asked for, and a layer it does not have was drawn into or read. That can write over other images in the GPU's memory. Another image is made for it now. The log of a Code Vein run whose colors went wrong after some warps has one such use; not run with the game.
 - Vulkan: an image with fewer levels or layers than asked for in another format is made larger and keeps what the GPU drew into it. It was thrown away.

@@ -60,21 +60,6 @@ inline const char* NameOf(HwStage stage) {
     return gcn_stage_name(stage);
 }
 
-static constexpr u32 MaxColorBuffers = GCN_RUNTIME_TARGETS;
-
-/// gcn_target_info_t with what it is of
-struct PsColorBuffer {
-    AmdGpu::DataFormat data_format : 6;
-    AmdGpu::NumberFormat num_format : 4;
-    AmdGpu::NumberConversion num_conversion : 3;
-    AmdGpu::ShaderExportFormat export_format : 4;
-    u32 blend_self_scale : 1;
-    AmdGpu::CompMapping swizzle;
-
-    bool operator==(const PsColorBuffer& other) const = default;
-};
-static_assert(sizeof(PsColorBuffer) == sizeof(gcn_target_info_t));
-
 // The C code has the numbers of these
 static_assert(u32(AmdGpu::PrimitiveType::PointList) == 1 &&
               u32(AmdGpu::PrimitiveType::LineStrip) == 3 &&

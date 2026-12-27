@@ -93,16 +93,10 @@ struct ShaderFrontDevice {
     bool (*is_packed)(void* ctx, ShaderModuleHandle module, const void* data, size_t size);
     /// The file of the cache they are kept in (Storage::DataBase::Open)
     const char* pack_name;
-
-    u32 SampleLocationGrid(u32 num_samples) const {
-        return num_samples == 2 || num_samples == 4 || num_samples == 8
-                   ? sample_location_grids[__builtin_ctz(num_samples)]
-                   : 0;
-    }
 };
 
 /// The blend of colour target @cb (amdgpu_blend_of), whose draw has it as @target; 0 for none
-u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const Shader::PsColorBuffer& target);
+u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const gcn_target_info_t& target);
 
 struct Program {
     struct Module {
@@ -121,6 +115,8 @@ struct Program {
 
     Shader::Info info;
     ModuleList modules{};
+    /// Which of them the last draw had: looked at first
+    u32 last_found = 0;
     /// Being translated on the compiler thread: info and modules are not there yet
     bool pending = false;
     /// While pending: the discovery is submitted, then filed (info holds its walker), then the
