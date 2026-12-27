@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_motion.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/texture_cache/image_uses.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace AmdGpu {
@@ -293,7 +294,22 @@ private:
     /// A frame's notes (frame_notes.h): the first words of a buffer a shader is given
     void NoteBufferWords(const Shader::Info& stage, u32 index, VAddr address, u64 size,
                          const u8* words, bool from_pipe);
+    /// Finds the textures of @stage and describes its bindings; SettleTextures has the rest,
+    /// once those of all the stages are found
     void BindTextures(const Shader::Info& stage, gcn_bindings_t& binding);
+    /// The views of the textures found, and each image made ready for all that the draw or
+    /// dispatch has it for (image_uses.h)
+    void SettleTextures();
+    /// What the game asks for with @sharp, the @entry-th of those it is bound as
+    void DescribeTexture(VideoCore::TextureCache::TextureDesc& desc, const AmdGpu::Image& sharp,
+                         const Shader::ImageResource& image_desc, u32 entry);
+    /// Whether what is seen of @image, a target of the draw's, is drawn into by it too
+    bool MeetsTarget(VideoCore::ImageId image_id, const VideoCore::Image& image,
+                     const view_shape_range_t& range) const;
+    /// What the draw has @image for: with the textures settled, all of it
+    image_uses_t UsesOf(const VideoCore::Image& image);
+    void ReadyTarget(VideoCore::Image& image, const image_uses_t& uses,
+                     const view_shape_range_t& range);
 
     /// The textures a stage bound at its last draw, for the next: most draws bind the same
     /// textures as the draw of the same shader before them. Kept after a draw that found
@@ -313,16 +329,16 @@ private:
             VideoCore::ImageViewInfo view_info;
             VkImageView view;
             const void* backing;
+            u8 resource;
+            u8 entry; // of those the resource is bound as
         };
         const Shader::Info* stage;
         u64 pgm_hash;
         u64 generation;
         u32 num_resources;
         u32 num_images;
-        u32 num_arrays;
         bool valid;
         AmdGpu::Image sharps[MaxResources];
-        u32 array_sizes[MaxResources];
         Binding bindings[MaxBindings];
     };
     static constexpr u32 TextureSetSlots = 256;
@@ -331,11 +347,10 @@ private:
         const u64 p = reinterpret_cast<u64>(stage);
         return static_cast<u32>((p >> 4) ^ (p >> 12) ^ (p >> 20)) & (TextureSetSlots - 1);
     }
-    /// BindTextures' finding of the textures (both passes) from @memo; false, with nothing
-    /// done, when the memo is not this stage's or no longer holds
-    bool BindTexturesFromMemo(TextureSetMemo& memo, const Shader::Info& stage,
-                              const AmdGpu::Image* sharps, u32 num_resources, u32& num_images,
-                              Common::SmallVector<u32, 8>& array_sizes);
+    /// BindTextures' finding of the textures from @memo; false, with nothing done, when the
+    /// memo is not this stage's or no longer holds
+    bool BindTexturesFromMemo(const TextureSetMemo& memo, const Shader::Info& stage,
+                              const AmdGpu::Image* sharps, u32 num_resources);
     bool BindResources(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
@@ -373,9 +388,27 @@ private:
     };
     struct TextureBinding {
         VideoCore::ImageId image_id;
-        VideoCore::TextureCache::TextureDesc desc;
+        VideoCore::ImageId found_id; // before a stencil was found to be its depth buffer's
+        VideoCore::TextureCache::TextureDesc desc; // no info when the memo had it
+        VkDescriptorImageInfo* image_info;
+        const void* backing; // the view's
+        u32 unified;         // the shader's binding, ~0 when not the first of it
+        u8 resource;
+        u8 entry;
     };
+    /// Those of all the stages, one after the other
     TextureBinding image_bindings[Shader::NUM_IMAGES];
+    u32 num_image_bindings{};
+    struct StageTextures {
+        const Shader::Info* stage;
+        TextureSetMemo* memo; // null when it is not kept
+        u32 first;
+        u32 count;
+        bool is_from_memo;
+        bool is_kept;
+    };
+    StageTextures stage_textures[MaxShaderStages];
+    u32 num_stage_textures{};
     ImageBinding cb_descs[AmdGpu::NUM_COLOR_BUFFERS];
     ImageBinding db_desc;
 
@@ -412,7 +445,8 @@ private:
     /// that scale; returns how many
     u32 DescribeViewports(amdgpu_viewport_t* out, u32 scale_num, u32 scale_den) const;
 
-    bool attachment_feedback_loop{};
+    /// What the draw being put together samples of what it draws into (image_uses_loop)
+    VkImageAspectFlags attachment_feedback_loop{};
     const AmdGpu::Regs* regs_view{};
     const AmdGpu::CbDbExtent* cb_extent_view{};
     const AmdGpu::CbDbExtent* db_extent_view{};

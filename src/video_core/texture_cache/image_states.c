@@ -34,9 +34,19 @@ static int image_states_covers(VkPipelineStageFlags2 had, VkPipelineStageFlags2 
            ((had & VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT) != 0 && (wanted & not_drawn) == 0);
 }
 
+/* What a draw both draws into and samples: the next draw's shader waits for what it drew */
+static int image_states_is_loop(const image_state_t* state) {
+    return (state->access_mask & VK_ACCESS_2_SHADER_READ_BIT) != 0 &&
+           (state->layout == VK_IMAGE_LAYOUT_GENERAL ||
+            state->layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) &&
+           (state->access_mask & (VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
+}
+
+/* (made ready for more than is asked for now is ready too) */
 static int image_states_is_there(const image_state_t* state, const image_state_t* next) {
-    return state->layout == next->layout && state->access_mask == next->access_mask &&
-           (state->access_mask & IMAGE_STATES_WRITES) == 0 &&
+    return state->layout == next->layout && (next->access_mask & ~state->access_mask) == 0 &&
+           (state->access_mask & IMAGE_STATES_WRITES) == 0 && !image_states_is_loop(state) &&
            image_states_covers(state->pl_stage, next->pl_stage);
 }
 

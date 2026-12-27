@@ -124,7 +124,7 @@ struct DynamicState {
         bool blend_constants : 1;
         bool color_write_masks : 1;
         bool line_width : 1;
-        bool feedback_loop_enabled : 1;
+        bool feedback_loop_aspects : 1;
         bool sample_locations : 1;
         bool vertex_inputs : 1;
         bool pipeline : 1;
@@ -168,7 +168,7 @@ struct DynamicState {
     float blend_constants[4]{};
     VkColorComponentFlags color_write_masks[AmdGpu::NUM_COLOR_BUFFERS]{};
     float line_width{};
-    bool feedback_loop_enabled{};
+    VkImageAspectFlags feedback_loop_aspects{};
     /// The game's sample positions: side of the pixel block they repeat over (0: none set),
     /// samples in a pixel, and an x and a y for each in sixteenths of a pixel
     u8 sample_locs_grid{};
@@ -443,10 +443,10 @@ struct DynamicState {
         }
     }
 
-    void SetAttachmentFeedbackLoopEnabled(const bool enabled) {
-        if (feedback_loop_enabled != enabled) {
-            feedback_loop_enabled = enabled;
-            dirty_state.feedback_loop_enabled = true;
+    void SetAttachmentFeedbackLoop(const VkImageAspectFlags aspects) {
+        if (feedback_loop_aspects != aspects) {
+            feedback_loop_aspects = aspects;
+            dirty_state.feedback_loop_aspects = true;
         }
     }
 };

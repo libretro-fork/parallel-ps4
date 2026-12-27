@@ -1698,6 +1698,13 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/image_states_test.c src/video_core/texture_cache/image_states.c \
     src/video_core/texture_cache/image_ask.c -o "$OUT/image_states_test"
 "$OUT/image_states_test"
+# What an image is in for all that a draw has it for
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -isystem externals/spirv-headers/include -Isrc -I$L/include \
+    libretro/tests/image_uses_test.c src/video_core/texture_cache/image_uses.c \
+    src/video_core/texture_cache/image_states.c -o "$OUT/image_uses_test"
+"$OUT/image_uses_test"
 # Which images are where, with threads that look while they come and go, and what was asked for
 # before; once more with the tool that finds races
 for san in address,undefined thread; do

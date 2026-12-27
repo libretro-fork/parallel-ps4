@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: what an image has to be in for a draw is decided once, from all that the draw has it for, when all its textures are found (`texture_cache/image_uses.c`, C89, with a test). It was changed for each use by itself, one after the other. None of it was run with a game. These were wrong:
+  - a draw that samples the depth buffer it is tested against (soft particles, decals, fog) had the texture described in one layout while the buffer was in another, and both changes were asked for at once, in no order. Each such draw also ended the render pass. While nothing writes the depth they all go on in one pass now, with the draws between them that do not sample it;
+  - a draw that samples depth or stencil it also writes had no layout for that. It has the general one now, and waits for the draw before it;
+  - an image a shader writes and another shader of the draw, or a later binding of the same one, samples was described in two layouts;
+  - an image made again for a texture of one shader stage was still the old one for the stage before it, with what was in it then;
+  - an image that a shader writes and that is a target of the draw stopped the core.
+- Vulkan: a draw that samples a level or layer of the image it draws another of into (making mip levels) is no longer taken for one that reads what it writes. Those that are wait once for each draw in place of twice.
+- Vulkan: depth and stencil that a render pass only reads are not stored at its end.
 - Vulkan and Direct3D 12: a draw that clears depth or stencil cleared all of the target, also when its viewport and scissor cover a part of it. A game that keeps several shadow maps in one target and clears them one at a time lost all of them but the last. What the viewport and the scissor let through is cleared now (`amdgpu_clear_area`), with a test, and one of a Direct3D 12 device. Neither was run with a game.
 - Vulkan and Direct3D 12: a scissor that ends before it begins let everything through in place of nothing. One that begins left of or above the target lost as much at its other end.
 - Vulkan: a compute shader with more memory for its groups together than the GPU has for one is given it filled by the GPU, when it is more than 64 KB. The CPU filled it, and with more than 128 MB the core stopped.

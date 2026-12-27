@@ -268,7 +268,15 @@ public:
         u32 is_bound : 1;
         u32 is_target : 1;
         u32 needs_rebind : 1;
-        u32 force_general : 1;
+        // For image_uses_t: of all the textures of the draw together
+        u32 is_viewed : 1;
+        u32 is_shared : 1;
+        u32 is_stored : 1;
+        u32 meets_target : 1;
+        u32 reads_depth : 1;
+        u32 reads_stencil : 1;
+        // All of it was made ready for the draw
+        u32 is_ready : 1;
     } binding{};
 
 private:

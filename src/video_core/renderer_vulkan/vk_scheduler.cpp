@@ -113,8 +113,17 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     depth_attachment.imageView = db.image_view;
     depth_attachment.imageLayout = db.image_layout;
-    depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // What is only read is not stored: that is a write, which those who read it too wait for
+    const bool is_all_read = db.image_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     VkRenderingAttachmentInfo stencil_attachment = depth_attachment;
+    depth_attachment.storeOp =
+        is_all_read || db.image_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
+            ? VK_ATTACHMENT_STORE_OP_NONE
+            : VK_ATTACHMENT_STORE_OP_STORE;
+    stencil_attachment.storeOp =
+        is_all_read || db.image_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL
+            ? VK_ATTACHMENT_STORE_OP_NONE
+            : VK_ATTACHMENT_STORE_OP_STORE;
     depth_attachment.loadOp =
         db.depth_clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     memcpy(&depth_attachment.clearValue.depthStencil.depth, &db.clear_value[0], sizeof(float));
@@ -513,10 +522,9 @@ void DynamicState::Commit(const Instance& instance, VkCommandBuffer cmdbuf) {
         sample_locations.pSampleLocations = locations;
         vkCmdSetSampleLocationsEXT(cmdbuf, &sample_locations);
     }
-    if (dirty_state.feedback_loop_enabled && instance.IsAttachmentFeedbackLoopLayoutSupported()) {
-        dirty_state.feedback_loop_enabled = false;
-        vkCmdSetAttachmentFeedbackLoopEnableEXT(
-            cmdbuf, feedback_loop_enabled ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_NONE);
+    if (dirty_state.feedback_loop_aspects && instance.IsAttachmentFeedbackLoopLayoutSupported()) {
+        dirty_state.feedback_loop_aspects = false;
+        vkCmdSetAttachmentFeedbackLoopEnableEXT(cmdbuf, feedback_loop_aspects);
     }
 }
 

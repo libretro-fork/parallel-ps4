@@ -32,7 +32,7 @@ static uint32_t pick(uint32_t below) {
 }
 
 /* The uses the renderer has */
-static const image_state_t uses[10] = {
+static const image_state_t uses[13] = {
     {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT,
      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
     {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
@@ -53,7 +53,18 @@ static const image_state_t uses[10] = {
      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
     {VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}};
+     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL},
+    /* Drawn into and sampled at once */
+    {VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
+     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+         VK_ACCESS_2_SHADER_READ_BIT,
+     VK_IMAGE_LAYOUT_GENERAL},
+    /* Depth that is only read: tested against as well, or not */
+    {VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
+     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT,
+     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+    {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}};
 
 /* A level of a layer as Vulkan has it: its layout, and for which of the uses' stages what was
  * written last can be seen; and who has it in use since, for the next who writes */
@@ -67,6 +78,7 @@ typedef struct model_part {
     VkImageLayout layout;
     VkPipelineStageFlags2 seen_by;
     VkPipelineStageFlags2 used_by;
+    VkAccessFlags2 seen_as; /* what the last barrier made it ready for */
     int is_written; /* and not made ready for any but who wrote it */
 } model_part_t;
 
@@ -93,6 +105,7 @@ static void model_barrier(model_part_t* part, const VkImageMemoryBarrier2* barri
     }
     part->layout = barrier->newLayout;
     part->seen_by |= stages_of(barrier->dstStageMask);
+    part->seen_as = barrier->dstAccessMask;
     part->used_by = 0;
     part->is_written = 0;
 }
@@ -101,6 +114,7 @@ static void model_use(model_part_t* part, const image_state_t* use) {
     const VkPipelineStageFlags2 stages = stages_of(use->pl_stage);
     check(part->layout == use->layout, "used in its layout");
     check((stages & ~part->seen_by) == 0, "what was written can be seen by all who use it");
+    check((use->access_mask & ~part->seen_as) == 0, "and in the way they do");
     /* A target drawn into again is in order by itself: nothing else is */
     check(!part->is_written || use->layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           "what was written is waited for");
@@ -130,10 +144,11 @@ static void test_many(void) {
             model[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
             model[i].seen_by = 0;
             model[i].used_by = 0;
+            model[i].seen_as = 0;
             model[i].is_written = 0;
         }
         for (step = 0; step < 60u; step++) {
-            const image_state_t* const use = &uses[pick(10)];
+            const image_state_t* const use = &uses[pick(13)];
             view_shape_range_t range;
             const view_shape_range_t* const asked = pick(3) ? &range : NULL;
             uint32_t level;
