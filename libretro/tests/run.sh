@@ -1621,6 +1621,19 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/data_format.c \
     -lm -o "$OUT/known_dispatch_test"
 "$OUT/known_dispatch_test"
+# The stencil test and the depth bias on a host, against the console's
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/depth_stencil_test.c src/video_core/amdgpu/depth_stencil.c \
+    -lm -o "$OUT/depth_stencil_test"
+"$OUT/depth_stencil_test"
+# What is set for draws one after another: that the command buffer has it, and nothing twice
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -Isrc -isystem $L/include \
+    libretro/tests/vk_draw_state_test.c src/video_core/renderer_vulkan/vk_draw_state.c \
+    -o "$OUT/vk_draw_state_test"
+"$OUT/vk_draw_state_test"
 # The GPU's texture detail statistics, which a game streams its textures by
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/lod_stats_test.c src/video_core/amdgpu/lod_stats.c -o "$OUT/lod_stats_test"

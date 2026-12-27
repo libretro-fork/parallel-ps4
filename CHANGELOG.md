@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan and Direct3D 12: the stencil test is worked out by one piece of C89 for both (`amdgpu/depth_stencil.c`), with a test that compares it with the console's for every value over many random registers. Not run with a game. These were wrong:
+  - the console has one value to compare the stencil with and another to write, where a host has one for both. With both in use the test was done with the one that is written. When other bits are compared than are written both are had now;
+  - the operation that writes all ones wrote the value compared with;
+  - setting, clearing and turning over some of the bits did nothing. Most of that can be done with the write mask;
+  - counting up or down by nought counted by one;
+  - Direct3D 12: with front faces culled, the masks and the value were the front's in place of the back's.
+- Vulkan and Direct3D 12: the depth bias is in the steps of the console's depth buffer. A 16-bit depth buffer with a stencil is one of 24 bits or of floats on some GPUs, NVIDIA's among them, and there the bias was 256 times too small, which shows as shadows in stripes on what throws them. The back's bias is taken when front faces are culled.
+- Vulkan: what is set beside the pipeline for a draw is C89 (`renderer_vulkan/vk_draw_state.c`), with a test that has a model of a command buffer. It is compared with what was set in one step, in place of being noted as changed in one place and set in another.
 - Direct3D 12: a compute shader that fills the memory of a depth buffer's stencil clears the stencil, as it does with Vulkan. Unreal Engine 4 does that three times a frame. The stencil kept what earlier draws had written, so a shadow or decal made for one object could be laid over everything in its box. Tested on a device in the test rig, not with a game.
 - Vulkan and Direct3D 12: compute shaders that clear, fill or copy a target as memory are recognized by one piece of C89 (`amdgpu/known_dispatch.c`), with a test. A shader's buffers are looked up once for that in place of up to four times. Not run with a game. These were wrong:
   - a shader that fills what the console keeps beside a target (CMASK, HTILE) and writes something else as well was not run, and what else it writes was lost. Only the first of several it fills was taken as cleared;

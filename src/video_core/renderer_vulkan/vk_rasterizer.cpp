@@ -15,6 +15,7 @@
 #include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/amdgpu/depth_stencil.h"
 #include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
@@ -410,7 +411,7 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
             push.count = vertices;
             if (vk_motion_draw_t* const draw = vk_motion_add(&motion)) {
                 const GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
-                const DynamicState& state = scheduler.GetDynamicState();
+                const vk_draw_state_t& state = scheduler.DrawStates().had;
                 draw->push.now = push.run;
                 draw->push.before =
                     before.count != 0 ? places + (1ull + before.first) * 16 : push.run;
@@ -425,14 +426,14 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
                 }
                 draw->count = count;
                 draw->instances = instances;
-                draw->bias = state.depth_bias_enabled;
-                draw->bias_constant = state.depth_bias_constant;
-                draw->bias_clamp = state.depth_bias_clamp;
-                draw->bias_slope = state.depth_bias_slope;
+                draw->bias = state.has_depth_bias;
+                draw->bias_constant = state.depth_bias.constant;
+                draw->bias_clamp = state.depth_bias.clamp;
+                draw->bias_slope = state.depth_bias.slope;
                 draw->topology = static_cast<u8>(LiverpoolToVK::PrimitiveType(regs.primitive_type));
                 draw->cull_mode = static_cast<u8>(state.cull_mode);
                 draw->front_face = static_cast<u8>(state.front_face);
-                draw->restart = state.primitive_restart_enable;
+                draw->restart = state.restarts_primitives;
                 draw->clip_minus_w_to_w = instance.IsDepthClipControlSupported() &&
                                           key.clip_space == AmdGpu::ClipSpace::MinusWToW;
                 // As the game's pipeline has them (GraphicsPipeline)
@@ -903,7 +904,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     if (pipeline->KnowsScale()) [[unlikely]] {
         PushScale(pipeline);
     }
-    UpdateDynamicState(pipeline, is_indexed);
+    SetDrawState(pipeline, is_indexed);
     scheduler.BeginRendering(state);
     if (depth_area_clear.aspects != 0) [[unlikely]] {
         ClearDepthArea(state);
@@ -919,7 +920,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    if (scheduler.GetDynamicState().PipelineChanged(pipeline->Handle())) {
+    if (vk_draw_states_new_pipeline(&scheduler.DrawStates(), pipeline->Handle())) {
         vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
     }
     instance.Note("draw: vertex shader, fragment shader, indices|indexed<<32, instances",
@@ -1008,14 +1009,14 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     if (pipeline->KnowsScale()) [[unlikely]] {
         PushScale(pipeline);
     }
-    UpdateDynamicState(pipeline, is_indexed);
+    SetDrawState(pipeline, is_indexed);
     scheduler.BeginRendering(state);
     if (depth_area_clear.aspects != 0) [[unlikely]] {
         ClearDepthArea(state);
     }
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
-    if (scheduler.GetDynamicState().PipelineChanged(pipeline->Handle())) {
+    if (vk_draw_states_new_pipeline(&scheduler.DrawStates(), pipeline->Handle())) {
         vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
     }
     instance.Note("indirect draw: vertex shader, fragment shader, arguments at, count",
@@ -1313,7 +1314,7 @@ void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_i
     }
 }
 
-static_assert(DynamicState::MaxVertexInputs == MaxVertexBufferCount);
+static_assert(VK_DRAW_STATE_VERTEX_INPUTS == MaxVertexBufferCount);
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     const AmdGpu::Regs& regs = Regs();
@@ -1325,8 +1326,8 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
                               regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
 
     if (instance.IsVertexInputDynamicState() &&
-        scheduler.GetDynamicState().VertexInputsChanged(bindings.data(), attributes.data(),
-                                                        static_cast<u32>(bindings.size()))) {
+        vk_draw_states_new_vertex_inputs(&scheduler.DrawStates(), bindings.data(),
+                                         attributes.data(), static_cast<u32>(bindings.size()))) {
         // Other than the command buffer has them: most draws follow one of the same layout
         vkCmdSetVertexInputEXT(scheduler.CommandBuffer(), static_cast<u32>(bindings.size()),
                                bindings.data(), static_cast<u32>(attributes.size()),
@@ -1441,8 +1442,8 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
         // (its strides are the command buffer's too)
         vkCmdBindVertexBuffers2(cmdbuf, 0, num_buffers, host_buffers, host_offsets, host_sizes,
                                 host_strides);
-    } else if (scheduler.GetDynamicState().VertexBuffersChanged(host_buffers, host_offsets,
-                                                                num_buffers)) {
+    } else if (vk_draw_states_new_vertex_buffers(&scheduler.DrawStates(), host_buffers,
+                                                 host_offsets, num_buffers)) {
         vkCmdBindVertexBuffers(cmdbuf, 0, num_buffers, host_buffers, host_offsets);
     }
 }
@@ -1486,8 +1487,8 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
     bound_index_offset = buffer_offset;
     bound_index_bytes = mapped_size != 0 ? index_buffer_size : 0;
 
-    if (!scheduler.GetDynamicState().IndexBufferChanged(index_buffer, buffer_offset,
-                                                        index_buffer_size, index_type)) {
+    if (!vk_draw_states_new_index_buffer(&scheduler.DrawStates(), index_buffer, buffer_offset,
+                                         index_buffer_size, index_type)) {
         return;
     }
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
@@ -2854,25 +2855,6 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     mapped_ranges.Update([&](IntervalList<>& ranges) { ranges.Subtract(addr, addr + size); });
 }
 
-void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    UpdateViewportScissorState();
-    UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
-    UpdateRasterizationState();
-    UpdateColorBlendingState(pipeline);
-
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-    if (const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey(); key.sample_locations) {
-        u8 locs[AMDGPU_SAMPLE_LOCS_MAX];
-        if (const u32 grid =
-                amdgpu_sample_locs(Regs().aa_sample_locs, key.num_samples,
-                                   instance.SampleLocationGrid(key.num_samples), locs)) {
-            dynamic_state.SetSampleLocations(static_cast<u8>(grid), key.num_samples, locs);
-        }
-    }
-    dynamic_state.Commit(instance, scheduler.CommandBuffer());
-}
-
 void Rasterizer::ClearDepthArea(const RenderState& state) {
     const amdgpu_area_t& area = depth_area_clear.area;
     const s32 right = Common::Min<s32>(area.right, state.width);
@@ -2905,142 +2887,6 @@ u32 Rasterizer::DescribeViewports(amdgpu_viewport_t* out, u32 scale_num, u32 sca
     return amdgpu_viewports(&in, out);
 }
 
-void Rasterizer::UpdateViewportScissorState() const {
-    const AmdGpu::Regs& regs = Regs();
-
-    if (regs.polygon_control.enable_window_offset &&
-        (regs.window_offset.window_x_offset != 0 || regs.window_offset.window_y_offset != 0)) {
-        LOG_ERROR(Render_Vulkan,
-                  "PA_SU_SC_MODE_CNTL.VTX_WINDOW_OFFSET_ENABLE support is not yet implemented.");
-    }
-
-    amdgpu_viewport_t set[AmdGpu::NUM_VIEWPORTS];
-    const u32 count = DescribeViewports(set, target_scale_num, target_scale_den);
-
-    VkViewport viewports[AmdGpu::NUM_VIEWPORTS];
-    VkRect2D scissors[AmdGpu::NUM_VIEWPORTS];
-    for (u32 i = 0; i < count; i++) {
-        viewports[i] = VkViewport{set[i].x,      set[i].y,         set[i].width,
-                                  set[i].height, set[i].min_depth, set[i].max_depth};
-        scissors[i] = VkRect2D{{set[i].scissor_x, set[i].scissor_y},
-                               {set[i].scissor_width, set[i].scissor_height}};
-    }
-
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-    if (count == 0) {
-        // Vulkan requires providing at least one viewport.
-        constexpr VkViewport empty_viewport = {
-            .x = -1.0f,
-            .y = -1.0f,
-            .width = 1.0f,
-            .height = 1.0f,
-            .minDepth = 0.0f,
-            .maxDepth = 1.0f,
-        };
-        constexpr VkRect2D empty_scissor = {
-            .offset = {0, 0},
-            .extent = {1, 1},
-        };
-        dynamic_state.SetViewports(&empty_viewport, 1);
-        dynamic_state.SetScissors(&empty_scissor, 1);
-        return;
-    }
-    dynamic_state.SetViewports(viewports, count);
-    dynamic_state.SetScissors(scissors, count);
-}
-
-/// Whether a face's stencil ops write the op value (GCN's REPLACE_OP)
-static bool StencilUsesOpVal(AmdGpu::StencilFunc fail, AmdGpu::StencilFunc zpass,
-                             AmdGpu::StencilFunc zfail) {
-    return fail == AmdGpu::StencilFunc::ReplaceOp || zpass == AmdGpu::StencilFunc::ReplaceOp ||
-           zfail == AmdGpu::StencilFunc::ReplaceOp;
-}
-
-/// Whether a face's test reads a reference other than the one its ops write
-static bool StencilRefConflict(AmdGpu::CompareFunc func, const AmdGpu::StencilRefMask& ref) {
-    return func != AmdGpu::CompareFunc::Always && func != AmdGpu::CompareFunc::Never &&
-           ref.stencil_test_val != ref.stencil_op_val;
-}
-
-void Rasterizer::UpdateDepthStencilState() const {
-    const AmdGpu::Regs& regs = Regs();
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-
-    const bool depth_test_enabled =
-        regs.depth_control.depth_enable && regs.depth_buffer.DepthValid();
-    dynamic_state.SetDepthTestEnabled(depth_test_enabled);
-    if (depth_test_enabled) {
-        dynamic_state.SetDepthWriteEnabled(regs.depth_control.depth_write_enable &&
-                                           !regs.depth_render_control.depth_clear_enable);
-        dynamic_state.SetDepthCompareOp(
-            static_cast<VkCompareOp>(LiverpoolToVK::CompareOp(regs.depth_control.depth_func)));
-    }
-
-    const u32 depth_bounds_test_enabled = regs.depth_control.depth_bounds_enable;
-    dynamic_state.SetDepthBoundsTestEnabled(depth_bounds_test_enabled);
-    if (depth_bounds_test_enabled) {
-        dynamic_state.SetDepthBounds(regs.depth_bounds_min, regs.depth_bounds_max);
-    }
-
-    const bool depth_bias_enabled = regs.polygon_control.NeedsBias();
-    dynamic_state.SetDepthBiasEnabled(depth_bias_enabled);
-    if (depth_bias_enabled) {
-        const bool front = regs.polygon_control.enable_polygon_offset_front;
-        dynamic_state.SetDepthBias(
-            front ? regs.poly_offset.front_offset : regs.poly_offset.back_offset,
-            regs.poly_offset.depth_bias,
-            (front ? regs.poly_offset.front_scale : regs.poly_offset.back_scale) / 16.f);
-    }
-
-    const bool stencil_test_enabled =
-        regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid();
-    dynamic_state.SetStencilTestEnabled(stencil_test_enabled);
-    if (stencil_test_enabled) {
-        const StencilOps front_ops{
-            .fail_op = static_cast<VkStencilOp>(
-                LiverpoolToVK::StencilOp(regs.stencil_control.stencil_fail_front)),
-            .pass_op = static_cast<VkStencilOp>(
-                LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zpass_front)),
-            .depth_fail_op = static_cast<VkStencilOp>(
-                LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zfail_front)),
-            .compare_op = static_cast<VkCompareOp>(
-                LiverpoolToVK::CompareOp(regs.depth_control.stencil_ref_func)),
-        };
-        const StencilOps back_ops = regs.depth_control.backface_enable ? StencilOps{
-            .fail_op = static_cast<VkStencilOp>(LiverpoolToVK::StencilOp(regs.stencil_control.stencil_fail_back)),
-            .pass_op = static_cast<VkStencilOp>(LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zpass_back)),
-            .depth_fail_op = static_cast<VkStencilOp>(LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zfail_back)),
-            .compare_op = static_cast<VkCompareOp>(LiverpoolToVK::CompareOp(regs.depth_control.stencil_bf_func)),
-        } : front_ops;
-        dynamic_state.SetStencilOps(front_ops, back_ops);
-
-        const bool stencil_clear = regs.depth_render_control.stencil_clear_enable;
-        const AmdGpu::StencilRefMask front = regs.stencil_ref_front;
-        const AmdGpu::StencilRefMask back =
-            regs.depth_control.backface_enable ? regs.stencil_ref_back : regs.stencil_ref_front;
-        // GCN REPLACE_OP writes DB_STENCILREFMASK.STENCILOPVAL, so a face whose stencil ops
-        // include ReplaceOp takes its Vulkan reference from op_val.
-        const AmdGpu::StencilControl& sc = regs.stencil_control;
-        const bool front_op =
-            StencilUsesOpVal(sc.stencil_fail_front, sc.stencil_zpass_front, sc.stencil_zfail_front);
-        const bool back_op = regs.depth_control.backface_enable
-                                 ? StencilUsesOpVal(sc.stencil_fail_back, sc.stencil_zpass_back,
-                                                    sc.stencil_zfail_back)
-                                 : front_op;
-        if ((front_op && StencilRefConflict(regs.depth_control.stencil_ref_func, front)) ||
-            (back_op && regs.depth_control.backface_enable &&
-             StencilRefConflict(regs.depth_control.stencil_bf_func, back))) {
-            LOG_WARNING(Render_Vulkan, "Stencil test requires test_val while ReplaceOp requires "
-                                       "op_val; the stencil test will use op_val");
-        }
-        dynamic_state.SetStencilReferences(front_op ? front.stencil_op_val : front.stencil_test_val,
-                                           back_op ? back.stencil_op_val : back.stencil_test_val);
-        dynamic_state.SetStencilWriteMasks(!stencil_clear ? front.stencil_write_mask : 0U,
-                                           !stencil_clear ? back.stencil_write_mask : 0U);
-        dynamic_state.SetStencilCompareMasks(front.stencil_mask, back.stencil_mask);
-    }
-}
-
 static bool IsListTopology(const AmdGpu::PrimitiveType type) {
     const VkPrimitiveTopology topology =
         static_cast<VkPrimitiveTopology>(LiverpoolToVK::PrimitiveType(type));
@@ -3057,9 +2903,89 @@ static bool IsPatchListTopology(const AmdGpu::PrimitiveType type) {
            type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
 }
 
-void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
+void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed) {
     const AmdGpu::Regs& regs = Regs();
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
+    const GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
+    vk_draw_state_t draw;
+
+    if (regs.polygon_control.enable_window_offset &&
+        (regs.window_offset.window_x_offset != 0 || regs.window_offset.window_y_offset != 0)) {
+        LOG_ERROR(Render_Vulkan,
+                  "PA_SU_SC_MODE_CNTL.VTX_WINDOW_OFFSET_ENABLE support is not yet implemented.");
+    }
+    static_assert(VK_DRAW_STATE_VIEWPORTS == AmdGpu::NUM_VIEWPORTS &&
+                  VK_DRAW_STATE_TARGETS == AmdGpu::NUM_COLOR_BUFFERS &&
+                  VK_DRAW_STATE_SAMPLE_LOCS >= AMDGPU_SAMPLE_LOCS_MAX);
+    amdgpu_viewport_t set[AmdGpu::NUM_VIEWPORTS];
+    draw.viewport_count = DescribeViewports(set, target_scale_num, target_scale_den);
+    for (u32 i = 0; i < draw.viewport_count; i++) {
+        draw.viewports[i] = VkViewport{set[i].x,      set[i].y,         set[i].width,
+                                       set[i].height, set[i].min_depth, set[i].max_depth};
+        draw.scissors[i] = VkRect2D{{set[i].scissor_x, set[i].scissor_y},
+                                    {set[i].scissor_width, set[i].scissor_height}};
+    }
+    if (draw.viewport_count == 0) {
+        // Vulkan requires providing at least one viewport.
+        draw.viewport_count = 1;
+        draw.viewports[0] = VkViewport{-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+        draw.scissors[0] = VkRect2D{{0, 0}, {1, 1}};
+    }
+
+    const AmdGpu::DepthControl depth_control = regs.depth_control;
+    const bool has_depth = regs.depth_buffer.DepthValid();
+    draw.has_depth_test = depth_control.depth_enable && has_depth;
+    draw.writes_depth =
+        depth_control.depth_write_enable && !regs.depth_render_control.depth_clear_enable;
+    draw.depth_compare =
+        static_cast<VkCompareOp>(LiverpoolToVK::CompareOp(depth_control.depth_func));
+    draw.has_depth_bounds = depth_control.depth_bounds_enable;
+    draw.depth_bounds[0] = regs.depth_bounds_min;
+    draw.depth_bounds[1] = regs.depth_bounds_max;
+
+    // What is not made of triangles has no face to be culled
+    const bool has_faces = LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type);
+    u32 polygon_control = Raw(regs.polygon_control);
+    if (!has_faces) {
+        polygon_control &= ~3u;
+    }
+    amdgpu_depth_bias_t bias;
+    static_assert(sizeof(regs.poly_offset) == 5 * sizeof(float));
+    draw.has_depth_bias = regs.polygon_control.NeedsBias() &&
+                          amdgpu_depth_bias(polygon_control, regs.poly_offset_db_fmt_cntl,
+                                            &regs.poly_offset.depth_bias, DepthBits(key), &bias);
+    if (draw.has_depth_bias) {
+        draw.depth_bias = {bias.constant, bias.clamp, bias.slope};
+    }
+
+    draw.has_stencil_test = depth_control.stencil_enable && regs.depth_buffer.StencilValid();
+    if (draw.has_stencil_test) {
+        amdgpu_stencil_face_t faces[2];
+        amdgpu_stencil_faces(Raw(depth_control), Raw(regs.stencil_control),
+                             Raw(regs.stencil_ref_front), Raw(regs.stencil_ref_back),
+                             regs.depth_render_control.stencil_clear_enable, has_depth, faces);
+        for (u32 i = 0; i < 2; ++i) {
+            draw.stencil[i] = {
+                .fail = liverpool_vk_stencil_op(faces[i].fail),
+                .pass = liverpool_vk_stencil_op(faces[i].pass),
+                .depth_fail = liverpool_vk_stencil_op(faces[i].depth_fail),
+                .compare = liverpool_vk_compare(faces[i].compare),
+                .reference = faces[i].reference,
+                .write_mask = faces[i].write_mask,
+                .compare_mask = faces[i].compare_mask,
+            };
+        }
+        if (!faces[0].is_exact || !faces[1].is_exact) [[unlikely]] {
+            static retro_atomic_int_t said{0};
+            if (retro_atomic_load_relaxed_int(&said) < 4 &&
+                retro_atomic_fetch_add_int(&said, 1) < 4) {
+                LOG_WARNING(Render_Vulkan,
+                            "A stencil test the host has no equal of: control 0x%x, depth 0x%x, "
+                            "values 0x%x, 0x%x",
+                            Raw(regs.stencil_control), Raw(depth_control),
+                            Raw(regs.stencil_ref_front), Raw(regs.stencil_ref_back));
+            }
+        }
+    }
 
     const bool prim_restart =
         (regs.enable_primitive_restart & 1) != 0 &&
@@ -3069,37 +2995,49 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
         regs.primitive_restart_index != 0xFFFFFFFF) {
         // It stopped the core here before
         static retro_atomic_int_t said{0};
-        if (retro_atomic_fetch_add_int(&said, 1) < 4) {
+        if (retro_atomic_load_relaxed_int(&said) < 4 && retro_atomic_fetch_add_int(&said, 1) < 4) {
             LOG_ERROR(Render_Vulkan, "Primitives are restarted by index 0x%x, which is not done",
                       regs.primitive_restart_index);
         }
     }
-
-    const VkCullModeFlags cull_mode = LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)
-                                          ? static_cast<VkCullModeFlags>(LiverpoolToVK::CullMode(
-                                                regs.polygon_control.CullingMode()))
-                                          : VK_CULL_MODE_NONE;
-    const VkFrontFace front_face =
+    draw.restarts_primitives = prim_restart;
+    draw.discards_all = regs.clipper_control.dx_rasterization_kill;
+    draw.cull_mode = has_faces ? static_cast<VkCullModeFlags>(
+                                     LiverpoolToVK::CullMode(regs.polygon_control.CullingMode()))
+                               : static_cast<VkCullModeFlags>(VK_CULL_MODE_NONE);
+    draw.front_face =
         static_cast<VkFrontFace>(LiverpoolToVK::FrontFace(regs.polygon_control.front_face));
 
-    dynamic_state.SetPrimitiveRestartEnabled(prim_restart);
-    dynamic_state.SetRasterizerDiscardEnabled(regs.clipper_control.dx_rasterization_kill);
-    dynamic_state.SetCullMode(cull_mode);
-    dynamic_state.SetFrontFace(front_face);
+    static_assert(sizeof(draw.blend_constants) == sizeof(regs.blend_constants) &&
+                  sizeof(draw.write_masks) == sizeof(key.write_masks));
+    memcpy(draw.blend_constants, regs.blend_constants, sizeof(draw.blend_constants));
+    memcpy(draw.write_masks, key.write_masks, sizeof(draw.write_masks));
+    draw.line_width = regs.line_control.Width();
+    draw.loop_aspects = attachment_feedback_loop;
+    draw.sample_grid = 0;
+    if (key.sample_locations) {
+        draw.sample_grid = static_cast<u8>(
+            amdgpu_sample_locs(regs.aa_sample_locs, key.num_samples,
+                               instance.SampleLocationGrid(key.num_samples), draw.sample_locs));
+        draw.sample_count = key.num_samples;
+    }
+    vk_draw_states_set(&scheduler.DrawStates(), &draw, scheduler.CommandBuffer());
 }
 
-void Rasterizer::UpdateRasterizationState() const {
-    const AmdGpu::Regs& regs = Regs();
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-    dynamic_state.SetLineWidth(regs.line_control.Width());
-}
-
-void Rasterizer::UpdateColorBlendingState(const GraphicsPipeline* pipeline) const {
-    const AmdGpu::Regs& regs = Regs();
-    DynamicState& dynamic_state = scheduler.GetDynamicState();
-    dynamic_state.SetBlendConstants(regs.blend_constants);
-    dynamic_state.SetColorWriteMasks(pipeline->GetGraphicsKey().write_masks);
-    dynamic_state.SetAttachmentFeedbackLoop(attachment_feedback_loop);
+u32 Rasterizer::DepthBits(const GraphicsPipelineKey& key) const {
+    const VkFormat format = static_cast<VkFormat>(
+        instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
+                                    VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT));
+    switch (format) {
+    case VK_FORMAT_D16_UNORM:
+    case VK_FORMAT_D16_UNORM_S8_UINT:
+        return 16;
+    case VK_FORMAT_D24_UNORM_S8_UINT:
+    case VK_FORMAT_X8_D24_UNORM_PACK32:
+        return 24;
+    default:
+        return AMDGPU_DEPTH_IS_FLOAT;
+    }
 }
 
 void Rasterizer::HostMarkerBegin(const char* format, ...) {

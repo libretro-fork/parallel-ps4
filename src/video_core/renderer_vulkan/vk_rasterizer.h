@@ -269,12 +269,10 @@ private:
     void DepthToColor(bool is_stencil, u32 sample);
     void EliminateFastClear();
 
-    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
-    void UpdateViewportScissorState() const;
-    void UpdateDepthStencilState() const;
-    void UpdatePrimitiveState(bool is_indexed) const;
-    void UpdateRasterizationState() const;
-    void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
+    /// What is set for the draw beside its pipeline (vk_draw_state.h)
+    void SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed);
+    /// The bits of the host's depth buffer of @key, or AMDGPU_DEPTH_IS_FLOAT
+    u32 DepthBits(const GraphicsPipelineKey& key) const;
 
     bool FilterDraw();
     /// What a draw with @regs is instead of a draw with its pipeline (anything but None:

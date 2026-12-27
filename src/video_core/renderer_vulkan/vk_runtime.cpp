@@ -98,7 +98,7 @@ void Runtime::DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageV
     scheduler.BeginRendering(state);
     vk_helpers_draw(&helpers, scheduler.CommandBuffer(), pipeline, from, state.width, state.height);
     scheduler.EndRendering();
-    scheduler.GetDynamicState().Invalidate();
+    vk_draw_states_forget(&scheduler.DrawStates());
 }
 
 /// One layer of @view, for a triangle over all of it
@@ -777,7 +777,7 @@ void Runtime::DrawMotion(vk_motion_t* motion, VideoCore::Image* depth, VkImage m
         .height = size.height,
     };
     vk_motion_record(motion, scheduler.CommandBuffer(), &target);
-    scheduler.GetDynamicState().Invalidate();
+    vk_draw_states_forget(&scheduler.DrawStates());
 }
 
 void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,

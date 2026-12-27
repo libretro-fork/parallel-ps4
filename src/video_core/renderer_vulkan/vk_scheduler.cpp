@@ -64,6 +64,9 @@ void Scheduler::ReleaseOp(PendingOp* op) {
 Scheduler::Scheduler(const Instance& instance)
     : instance{instance}, work_semaphore{instance}, command_pool{instance, &work_semaphore} {
     retro_eventcount_init(&priority_pending_ops_ec);
+    vk_draw_states_init(&draw_states, instance.IsDepthBoundsSupported(),
+                        instance.IsDynamicColorWriteMaskSupported(),
+                        instance.IsAttachmentFeedbackLoopLayoutSupported());
     // Made here, not in play: the pool, and room for the sessions of a submission
     (void)Pool();
     session_capacity = 64;
@@ -240,8 +243,8 @@ void Scheduler::BeginSession() {
     session.primary = static_cast<VkCommandBuffer>(command_pool.Commit());
     BeginOneTime(session.primary);
 
-    // Invalidate dynamic state so it gets applied to the new command buffer.
-    dynamic_state.Invalidate();
+    // Nothing is set in the new command buffer
+    vk_draw_states_forget(&draw_states);
 }
 
 void Scheduler::EndSession() {
@@ -350,181 +353,6 @@ void Scheduler::PriorityPendingOpsThread() {
 
         op->Run();
         ReleaseOp(op);
-    }
-}
-
-namespace {
-
-void CmdSetStencilOps(VkCommandBuffer cmdbuf, VkStencilFaceFlags faces, const StencilOps& ops) {
-    vkCmdSetStencilOp(cmdbuf, faces, ops.fail_op, ops.pass_op, ops.depth_fail_op, ops.compare_op);
-}
-
-} // Anonymous namespace
-
-void DynamicState::Commit(const Instance& instance, VkCommandBuffer cmdbuf) {
-    if (dirty_state.viewports) {
-        dirty_state.viewports = false;
-        vkCmdSetViewportWithCount(cmdbuf, num_viewports, viewports);
-    }
-    if (dirty_state.scissors) {
-        dirty_state.scissors = false;
-        vkCmdSetScissorWithCount(cmdbuf, num_scissors, scissors);
-    }
-    if (dirty_state.depth_test_enabled) {
-        dirty_state.depth_test_enabled = false;
-        vkCmdSetDepthTestEnable(cmdbuf, depth_test_enabled ? VK_TRUE : VK_FALSE);
-    }
-    if (dirty_state.depth_write_enabled) {
-        dirty_state.depth_write_enabled = false;
-        // Note that this must be set in a command buffer even if depth test is disabled.
-        vkCmdSetDepthWriteEnable(cmdbuf, depth_write_enabled ? VK_TRUE : VK_FALSE);
-    }
-    if (depth_test_enabled && dirty_state.depth_compare_op) {
-        dirty_state.depth_compare_op = false;
-        vkCmdSetDepthCompareOp(cmdbuf, depth_compare_op);
-    }
-    if (dirty_state.depth_bounds_test_enabled) {
-        dirty_state.depth_bounds_test_enabled = false;
-        if (instance.IsDepthBoundsSupported()) {
-            vkCmdSetDepthBoundsTestEnable(cmdbuf, depth_bounds_test_enabled ? VK_TRUE : VK_FALSE);
-        }
-    }
-    if (depth_bounds_test_enabled && dirty_state.depth_bounds) {
-        dirty_state.depth_bounds = false;
-        if (instance.IsDepthBoundsSupported()) {
-            vkCmdSetDepthBounds(cmdbuf, depth_bounds_min, depth_bounds_max);
-        }
-    }
-    if (dirty_state.depth_bias_enabled) {
-        dirty_state.depth_bias_enabled = false;
-        vkCmdSetDepthBiasEnable(cmdbuf, depth_bias_enabled ? VK_TRUE : VK_FALSE);
-    }
-    if (depth_bias_enabled && dirty_state.depth_bias) {
-        dirty_state.depth_bias = false;
-        vkCmdSetDepthBias(cmdbuf, depth_bias_constant, depth_bias_clamp, depth_bias_slope);
-    }
-    if (dirty_state.stencil_test_enabled) {
-        dirty_state.stencil_test_enabled = false;
-        vkCmdSetStencilTestEnable(cmdbuf, stencil_test_enabled ? VK_TRUE : VK_FALSE);
-    }
-    if (stencil_test_enabled) {
-        if (dirty_state.stencil_front_ops && dirty_state.stencil_back_ops &&
-            stencil_front_ops == stencil_back_ops) {
-            dirty_state.stencil_front_ops = false;
-            dirty_state.stencil_back_ops = false;
-            CmdSetStencilOps(cmdbuf, VK_STENCIL_FACE_FRONT_AND_BACK, stencil_front_ops);
-        } else {
-            if (dirty_state.stencil_front_ops) {
-                dirty_state.stencil_front_ops = false;
-                CmdSetStencilOps(cmdbuf, VK_STENCIL_FACE_FRONT_BIT, stencil_front_ops);
-            }
-            if (dirty_state.stencil_back_ops) {
-                dirty_state.stencil_back_ops = false;
-                CmdSetStencilOps(cmdbuf, VK_STENCIL_FACE_BACK_BIT, stencil_back_ops);
-            }
-        }
-        if (dirty_state.stencil_front_reference && dirty_state.stencil_back_reference &&
-            stencil_front_reference == stencil_back_reference) {
-            dirty_state.stencil_front_reference = false;
-            dirty_state.stencil_back_reference = false;
-            vkCmdSetStencilReference(cmdbuf, VK_STENCIL_FACE_FRONT_AND_BACK,
-                                     stencil_front_reference);
-        } else {
-            if (dirty_state.stencil_front_reference) {
-                dirty_state.stencil_front_reference = false;
-                vkCmdSetStencilReference(cmdbuf, VK_STENCIL_FACE_FRONT_BIT,
-                                         stencil_front_reference);
-            }
-            if (dirty_state.stencil_back_reference) {
-                dirty_state.stencil_back_reference = false;
-                vkCmdSetStencilReference(cmdbuf, VK_STENCIL_FACE_BACK_BIT, stencil_back_reference);
-            }
-        }
-        if (dirty_state.stencil_front_write_mask && dirty_state.stencil_back_write_mask &&
-            stencil_front_write_mask == stencil_back_write_mask) {
-            dirty_state.stencil_front_write_mask = false;
-            dirty_state.stencil_back_write_mask = false;
-            vkCmdSetStencilWriteMask(cmdbuf, VK_STENCIL_FACE_FRONT_AND_BACK,
-                                     stencil_front_write_mask);
-        } else {
-            if (dirty_state.stencil_front_write_mask) {
-                dirty_state.stencil_front_write_mask = false;
-                vkCmdSetStencilWriteMask(cmdbuf, VK_STENCIL_FACE_FRONT_BIT,
-                                         stencil_front_write_mask);
-            }
-            if (dirty_state.stencil_back_write_mask) {
-                dirty_state.stencil_back_write_mask = false;
-                vkCmdSetStencilWriteMask(cmdbuf, VK_STENCIL_FACE_BACK_BIT, stencil_back_write_mask);
-            }
-        }
-        if (dirty_state.stencil_front_compare_mask && dirty_state.stencil_back_compare_mask &&
-            stencil_front_compare_mask == stencil_back_compare_mask) {
-            dirty_state.stencil_front_compare_mask = false;
-            dirty_state.stencil_back_compare_mask = false;
-            vkCmdSetStencilCompareMask(cmdbuf, VK_STENCIL_FACE_FRONT_AND_BACK,
-                                       stencil_front_compare_mask);
-        } else {
-            if (dirty_state.stencil_front_compare_mask) {
-                dirty_state.stencil_front_compare_mask = false;
-                vkCmdSetStencilCompareMask(cmdbuf, VK_STENCIL_FACE_FRONT_BIT,
-                                           stencil_front_compare_mask);
-            }
-            if (dirty_state.stencil_back_compare_mask) {
-                dirty_state.stencil_back_compare_mask = false;
-                vkCmdSetStencilCompareMask(cmdbuf, VK_STENCIL_FACE_BACK_BIT,
-                                           stencil_back_compare_mask);
-            }
-        }
-    }
-    if (dirty_state.primitive_restart_enable) {
-        dirty_state.primitive_restart_enable = false;
-        vkCmdSetPrimitiveRestartEnable(cmdbuf, primitive_restart_enable ? VK_TRUE : VK_FALSE);
-    }
-    if (dirty_state.rasterizer_discard_enable) {
-        dirty_state.rasterizer_discard_enable = false;
-        vkCmdSetRasterizerDiscardEnable(cmdbuf, rasterizer_discard_enable ? VK_TRUE : VK_FALSE);
-    }
-    if (dirty_state.cull_mode) {
-        dirty_state.cull_mode = false;
-        vkCmdSetCullMode(cmdbuf, cull_mode);
-    }
-    if (dirty_state.front_face) {
-        dirty_state.front_face = false;
-        vkCmdSetFrontFace(cmdbuf, front_face);
-    }
-    if (dirty_state.blend_constants) {
-        dirty_state.blend_constants = false;
-        vkCmdSetBlendConstants(cmdbuf, blend_constants);
-    }
-    if (dirty_state.color_write_masks) {
-        dirty_state.color_write_masks = false;
-        if (instance.IsDynamicColorWriteMaskSupported()) {
-            vkCmdSetColorWriteMaskEXT(cmdbuf, 0, AmdGpu::NUM_COLOR_BUFFERS, color_write_masks);
-        }
-    }
-    if (dirty_state.line_width) {
-        dirty_state.line_width = false;
-        vkCmdSetLineWidth(cmdbuf, line_width);
-    }
-    if (dirty_state.sample_locations && sample_locs_grid) {
-        dirty_state.sample_locations = false;
-        VkSampleLocationEXT locations[32];
-        const u32 count = u32(sample_locs_grid) * sample_locs_grid * sample_locs_samples;
-        for (u32 i = 0; i < count; ++i) {
-            locations[i] = {sample_locs[i * 2] / 16.0f, sample_locs[i * 2 + 1] / 16.0f};
-        }
-        VkSampleLocationsInfoEXT sample_locations{};
-        sample_locations.sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT;
-        sample_locations.sampleLocationsPerPixel =
-            static_cast<VkSampleCountFlagBits>(sample_locs_samples);
-        sample_locations.sampleLocationGridSize = {sample_locs_grid, sample_locs_grid};
-        sample_locations.sampleLocationsCount = count;
-        sample_locations.pSampleLocations = locations;
-        vkCmdSetSampleLocationsEXT(cmdbuf, &sample_locations);
-    }
-    if (dirty_state.feedback_loop_aspects && instance.IsAttachmentFeedbackLoopLayoutSupported()) {
-        dirty_state.feedback_loop_aspects = false;
-        vkCmdSetAttachmentFeedbackLoopEnableEXT(cmdbuf, feedback_loop_aspects);
     }
 }
 

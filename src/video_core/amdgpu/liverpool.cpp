@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <math.h>
 #include <retro_atomic.h>
 #include "common/assert.h"
 #include "common/enum_names.h"
@@ -18,6 +19,7 @@
 #include "core/libraries/videoout/videoout_gpu_c.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "video_core/amdgpu/depth_stencil.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -2617,8 +2619,6 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     draw->depth_clear_value = regs.depth_clear;
     draw->stencil_clear_value = regs.stencil_clear;
     memcpy(&key.depth_control, &regs.depth_control, sizeof(u32));
-    memcpy(&key.stencil_control, &regs.stencil_control, sizeof(u32));
-    AmdGpu::StencilRefMask front = regs.stencil_ref_front;
     if (regs.depth_render_control.depth_clear_enable) {
         if (regs.depth_control.depth_enable && regs.depth_control.depth_write_enable) {
             draw->depth_clears |= D3D12_DRAW_CLEAR_DEPTH;
@@ -2627,17 +2627,31 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     }
     if (regs.depth_render_control.stencil_clear_enable) {
         draw->depth_clears |= D3D12_DRAW_CLEAR_STENCIL;
-        front.stencil_write_mask = 0;
     }
-    const AmdGpu::StencilControl& sc = regs.stencil_control;
-    const bool writes_op_value = sc.stencil_fail_front == AmdGpu::StencilFunc::ReplaceOp ||
-                                 sc.stencil_zpass_front == AmdGpu::StencilFunc::ReplaceOp ||
-                                 sc.stencil_zfail_front == AmdGpu::StencilFunc::ReplaceOp;
-    draw->stencil_ref = writes_op_value ? front.stencil_op_val : front.stencil_test_val;
+    if (!regs.depth_control.stencil_enable || !stencil) {
+        return;
+    }
+    u32 words[4];
+    static_assert(sizeof(regs.stencil_control) == sizeof(u32) &&
+                  sizeof(regs.stencil_ref_front) == sizeof(u32));
+    memcpy(&words[0], &regs.depth_control, sizeof(u32));
+    memcpy(&words[1], &regs.stencil_control, sizeof(u32));
+    memcpy(&words[2], &regs.stencil_ref_front, sizeof(u32));
+    memcpy(&words[3], &regs.stencil_ref_back, sizeof(u32));
+    amdgpu_stencil_face_t faces[2];
+    amdgpu_stencil_faces(words[0], words[1], words[2], words[3],
+                         regs.depth_render_control.stencil_clear_enable, depth, faces);
+    // One value and one pair of masks for both faces: those of the one that is drawn
+    const amdgpu_stencil_face_t& face =
+        faces[regs.polygon_control.cull_front && !regs.polygon_control.cull_back &&
+              Vulkan::LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)];
+    for (u32 i = 0; i < 2; ++i) {
+        key.stencil_control |= (faces[i].fail | faces[i].pass << 4 | faces[i].depth_fail << 8)
+                               << (12 * i);
+    }
+    draw->stencil_ref = face.reference;
     // What is in the pipeline is not in the reference, which is set beside it
-    front.stencil_test_val = 0;
-    front.stencil_op_val = 0;
-    memcpy(&key.stencil_ref_mask_front, &front, sizeof(u32));
+    key.stencil_ref_mask_front = face.compare_mask << 8 | face.write_mask << 16;
 }
 
 static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_offset,
@@ -2753,12 +2767,24 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
     key.depth_clip_enable = regs.clipper_control.ZclipEnable();
     memcpy(&key.polygon_control, &regs.polygon_control, sizeof(u32));
     if (regs.polygon_control.NeedsBias()) {
-        const bool of_front = regs.polygon_control.enable_polygon_offset_front;
-        key.depth_bias = static_cast<s32>(of_front ? regs.poly_offset.front_offset
-                                                   : regs.poly_offset.back_offset);
-        key.depth_bias_clamp = regs.poly_offset.depth_bias;
-        key.depth_bias_slope =
-            (of_front ? regs.poly_offset.front_scale : regs.poly_offset.back_scale) / 16.f;
+        u32 control = key.polygon_control;
+        if (!Vulkan::LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)) {
+            control &= ~3u; // it has no face to be culled
+        }
+        const u32 host_bits = key.depth_format == DXGI_FORMAT_D16_UNORM ? 16
+                              : key.depth_format == DXGI_FORMAT_D24_UNORM_S8_UINT
+                                  ? 24
+                                  : AMDGPU_DEPTH_IS_FLOAT;
+        amdgpu_depth_bias_t bias;
+        if (amdgpu_depth_bias(control, regs.poly_offset_db_fmt_cntl, &regs.poly_offset.depth_bias,
+                              host_bits, &bias)) {
+            const float most = 1073741824.f; // (of what a whole number holds)
+            key.depth_bias = static_cast<s32>(lrintf(bias.constant > most    ? most
+                                                     : bias.constant < -most ? -most
+                                                                             : bias.constant));
+            key.depth_bias_clamp = bias.clamp;
+            key.depth_bias_slope = bias.slope;
+        }
     }
     memcpy(draw->blend_constants, regs.blend_constants, sizeof(draw->blend_constants));
 
