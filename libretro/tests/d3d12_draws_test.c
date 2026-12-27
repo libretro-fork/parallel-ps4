@@ -435,6 +435,26 @@ static void build_writing_program(int halves) {
                  F32(0x3f800000u))));
 }
 
+/* A volume of 16 by 16 by 4 written all over, a sixteenth red: as a game clears one */
+static void build_volume_writing_program(void) {
+    dxil_ir_value_t at;
+    program_begin(DXIL_SHADER_COMPUTE);
+    program.group_size[0] = program.group_size[1] = 16;
+    program.group_size[2] = 4;
+    memset(written_images, 0, sizeof(written_images));
+    written_images[0].kind = DXIL_RESOURCE_KIND_TEXTURE_3D;
+    written_images[0].component = DXIL_SIGNATURE_FLOAT32;
+    written_images[0].written = 1;
+    program.images = written_images;
+    program.image_count = 1;
+    at = INST(add(DXIL_IR_OP_CompositeConstructU32x3, DXIL_IR_TYPE_U32X3, 3, thread_id(0),
+                  thread_id(1), thread_id(2)));
+    add(DXIL_IR_OP_ImageWrite, DXIL_IR_TYPE_VOID, 5, U32(0), at, U32(0),
+        value_of(DXIL_IR_TYPE_VOID, 0),
+        INST(add(DXIL_IR_OP_CompositeConstructF32x4, DXIL_IR_TYPE_F32X4, 4, F32(0x3d800000u),
+                 F32(0), F32(0), F32(0x3f800000u))));
+}
+
 /* A pass that counts in the game's pixels, over a frame that may be drawn smaller: at each red and
  * green are its place, blue the width of an image, alpha one. With @reads, red and green are those
  * of the image read at that place. A pixel shader, or a compute shader that writes image 0. */
@@ -2684,6 +2704,7 @@ static void draw_tiled(void) {
 static const d3d12_shader_t* layered_shader;
 static const d3d12_shader_t* whole_layered_shader;
 static const d3d12_shader_t* volume_shader;
+static const d3d12_shader_t* volume_writing_shader;
 static int expects_volume;                    /* expect_layers reads a volume */
 static const d3d12_shader_t* layering_shader; /* a vertex shader that says which layer */
 static uint64_t layered_to;
@@ -3269,6 +3290,34 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
                   "a slice drawn again");
         expect_layers(vertex, &image, layers_at, reds, readback, "a slice drawn again");
         check(draws.parts_copied == copied + 4u, "which copies that one");
+        /* A shader writes the volume all over, as a game clears it; then a quarter of a slice is
+         * drawn: the rest of the slice is what the shader wrote, not what was drawn before */
+        {
+            d3d12_dispatch_t dispatch;
+            d3d12_draw_t draw;
+            memset(&dispatch, 0, sizeof(dispatch));
+            dispatch.shader_hash = (uint64_t)(size_t)volume_writing_shader;
+            dispatch.stage.shader = volume_writing_shader;
+            dispatch.stage.images = &image;
+            dispatch.stage.image_count = 1;
+            dispatch.groups[0] = dispatch.groups[1] = dispatch.groups[2] = 1;
+            check(d3d12_draws_dispatch(&draws, &dispatch) == D3D12_DRAWN, "a volume written");
+            put_quarter(6580, 0, 0.75f);
+            describe(&draw, vertex[0], pixel, desc->address + 4096u);
+            draw.vertex_offset = 6580;
+            draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+            draw.key.target_formats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            draw.key.target_number_formats[0] = LIVERPOOL_NUMBER_FLOAT;
+            draw.viewports[0].y = draw.viewports[0].width = (float)LAYERED_SIDE;
+            draw.viewports[0].height = -(float)LAYERED_SIDE;
+            draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = LAYERED_SIDE;
+            draw_it(&draw, "a quarter of a slice drawn after");
+            for (i = 0; i < 4; i++) {
+                reds[i] = 0.0625f;
+            }
+            expect_layers(vertex, &image, layers_at, reds, readback,
+                          "a slice drawn on has what a shader wrote of the volume");
+        }
         expects_volume = 0;
     }
     draw_split(vertex, pixel, readback);
@@ -5141,6 +5190,8 @@ int main(void) {
     whole_layered_shader = translate();
     build_volume_program();
     volume_shader = translate();
+    build_volume_writing_program();
+    volume_writing_shader = translate();
     build_vertex_program(3, 0);
     layering_shader = translate();
     build_adding_program();

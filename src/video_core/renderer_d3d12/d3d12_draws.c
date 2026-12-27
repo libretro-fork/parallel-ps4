@@ -1002,6 +1002,33 @@ static int d3d12_draws_copy_over(d3d12_draws_t* draws, d3d12_image_t* from, uint
     }
 }
 
+/* Slice @slice of the volume @from copied into layer @to_layer of @to, of its size and one sample
+ * a pixel. Returns 0 where the device does not copy texels of one to the other as they are. */
+static int d3d12_draws_copy_slice(d3d12_draws_t* draws, d3d12_image_t* from, uint32_t slice,
+                                  d3d12_image_t* to, uint32_t to_layer) {
+    D3D12_TEXTURE_COPY_LOCATION source;
+    D3D12_TEXTURE_COPY_LOCATION at;
+    D3D12_BOX box;
+    if (!d3d12_draws_is_family(&from->desc, &to->desc) || (to->desc.usage & D3D12_IMAGE_DEPTH)) {
+        return 0;
+    }
+    memset(&source, 0, sizeof(source));
+    source.pResource = from->resource;
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    at = source;
+    at.pResource = to->resource;
+    at.SubresourceIndex = to_layer;
+    memset(&box, 0, sizeof(box));
+    box.right = to->desc.width;
+    box.bottom = to->desc.height;
+    box.front = slice;
+    box.back = slice + 1u;
+    d3d12_image_transition(from, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &source, &box);
+    return 1;
+}
+
 /* Layers that are copied through the scratch buffer can be more than a batch has room for: a draw
  * that is tried again goes on from there */
 static uint32_t d3d12_draws_resumed(const d3d12_draws_t* draws,
@@ -1084,7 +1111,9 @@ static int d3d12_draws_target_from_texture(d3d12_draws_t* draws, d3d12_drawn_tar
     d3d12_texture_t* const texture = d3d12_draws_texture_there(draws, target, &part, &number);
     *needs_submit = 0;
     if (!texture || number <= target->last_draw || number == draws->draw_count ||
-        texture->is_dirty || !texture->image.resource || texture->image.desc.dimensions != 2 ||
+        texture->is_dirty || !texture->image.resource ||
+        (texture->image.desc.dimensions != 2 &&
+         (texture->image.desc.dimensions != 3 || d3d12_layers_parts(&texture->desc) == 0)) ||
         target->image.desc.sample_count > 1 || bits == 0 ||
         liverpool_d3d12_texel_bits((DXGI_FORMAT)texture->image.desc.format) != bits) {
         return 0;
@@ -1098,6 +1127,20 @@ static int d3d12_draws_target_from_texture(d3d12_draws_t* draws, d3d12_drawn_tar
             target->image.desc.height ||
         layer + target->layers > texture->image.desc.depth_or_layers) {
         return 0;
+    }
+    if (texture->image.desc.dimensions == 3) {
+        /* A volume that shaders wrote (Unreal Engine clears those it lights translucent things
+         * from in a dispatch, then draws into their slices): its slices are the layers */
+        for (part = 0; part < target->layers; part++) {
+            if (!d3d12_draws_copy_slice(draws, &texture->image, layer + part, &target->image,
+                                        part)) {
+                return 0;
+            }
+        }
+        texture->used_batch = draws->textures.batch;
+        texture->used_frame = draws->frame;
+        target->last_draw = number;
+        return 1;
     }
     for (part = d3d12_draws_resumed(draws, target); part < target->layers; part++) {
         if (!d3d12_draws_copy_over(draws, &texture->image,
