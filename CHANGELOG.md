@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a compute shader that fills the memory of a depth buffer's stencil clears the stencil, as it does with Vulkan. Unreal Engine 4 does that three times a frame. The stencil kept what earlier draws had written, so a shadow or decal made for one object could be laid over everything in its box. Tested on a device in the test rig, not with a game.
+- Vulkan and Direct3D 12: compute shaders that clear, fill or copy a target as memory are recognized by one piece of C89 (`amdgpu/known_dispatch.c`), with a test. A shader's buffers are looked up once for that in place of up to four times. Not run with a game. These were wrong:
+  - a shader that fills what the console keeps beside a target (CMASK, HTILE) and writes something else as well was not run, and what else it writes was lost. Only the first of several it fills was taken as cleared;
+  - filling that with a value which says that tiles are not cleared was taken for a clear too, by a shader or by the GPU's own fill, and the target was cleared at the next draw. It is now left as it is;
+  - Vulkan: a shader dispatched with the number of groups in memory was judged by the numbers of the dispatch before it;
+  - Vulkan: a copy whose first buffer is the one written looked for valid content in the target copied to, not in the one copied from. The copy could be of old data, or not be recognized;
+  - Vulkan: a copy that reads one format and writes another was done as a plain copy. Such a shader is run;
+  - Vulkan: a copy the renderer has no way to do as one was left out. The shader is run then;
+  - Vulkan: a clear with a colour in one format of an image in another gave the wrong colour. An sRGB image is given the right one, for others the shader is run.
+- Vulkan: what was copied into a multisampled depth buffer counts as written by the GPU. It could be replaced by what the game's memory has.
+- Vulkan: a fill by the GPU's own command of memory the GPU wrote before is seen by the images there.
 - Vulkan: what an image has to be in for a draw is decided once, from all that the draw has it for, when all its textures are found (`texture_cache/image_uses.c`, C89, with a test). It was changed for each use by itself, one after the other. None of it was run with a game. These were wrong:
   - a draw that samples the depth buffer it is tested against (soft particles, decals, fog) had the texture described in one layout while the buffer was in another, and both changes were asked for at once, in no order. Each such draw also ended the render pass. While nothing writes the depth they all go on in one pass now, with the draws between them that do not sample it;
   - a draw that samples depth or stencil it also writes had no layout for that. It has the general one now, and waits for the draw before it;

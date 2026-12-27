@@ -584,12 +584,12 @@ for san in address,undefined thread; do
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
-            src/video_core/amdgpu/viewports.c src/video_core/amdgpu/draw_match.c \
+            src/video_core/amdgpu/viewports.c src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/data_format.c src/video_core/amdgpu/draw_match.c \
             src/video_core/amdgpu/depth_pick.c src/video_core/amdgpu/occlusion_book.c src/video_core/buffer_cache/hot_windows.c \
             src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \
             $L/encodings/encoding_xxh3.c $L/features/features_cpu.c \
-            -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread
+            -o "$OUT/$name" -lvkd3d-utils -lvkd3d -lpthread -lm
         ASAN_OPTIONS=detect_leaks=0 "$OUT/$name" 2>/dev/null
         # A draw with a translated shader, end to end. This vkd3d takes no DXIL, so here it
         # is built, gets as far as the pipeline and says so; the wine rig below draws it.
@@ -1614,6 +1614,13 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wno-long-long -fsanitize=addr
     -Isrc -I$L/include libretro/tests/vertex_ranges_test.c src/video_core/amdgpu/vertex_ranges.c \
     -o "$OUT/vertex_ranges_test"
 "$OUT/vertex_ranges_test"
+# Compute shaders that clear, fill or copy targets as memory
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/spirv-headers/include \
+    -Isrc -I$L/include libretro/tests/known_dispatch_test.c \
+    src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/data_format.c \
+    -lm -o "$OUT/known_dispatch_test"
+"$OUT/known_dispatch_test"
 # The GPU's texture detail statistics, which a game streams its textures by
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/lod_stats_test.c src/video_core/amdgpu/lod_stats.c -o "$OUT/lod_stats_test"

@@ -577,16 +577,14 @@ static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t 
 }
 
 static int host_describe_dispatch(d3d12_dispatch_t* dispatch) {
-    (void)dispatch;
+    /* One that fills what describes a target's tiles, and cannot be run */
+    static const uint32_t one[3] = {1, 1, 1};
+    amdgpu_known_init(&dispatch->known, one, one, 0);
+    dispatch->known.buffer_count = 1;
+    dispatch->known.buffers[0].address = DRAWN_META;
+    dispatch->known.buffers[0].size = 256;
+    dispatch->known.buffers[0].is_written = 1;
     return D3D12_DRAW_SHADER_REFUSED;
-}
-
-static uint32_t host_describe_fill(uint64_t* addresses, uint32_t room,
-                                   int (*is_meta)(void* ctx, uint64_t address), void* ctx) {
-    check(room >= 1 && is_meta(ctx, DRAWN_META) && !is_meta(ctx, DRAWN_META + 1),
-          "where a target's tiles are described is known");
-    addresses[0] = DRAWN_META;
-    return 1;
 }
 
 static void host_read_memory(void* to, uint64_t address, uint64_t size) {
@@ -767,7 +765,6 @@ static void run_upscaler(void) {
     drawing.draws_start = host_draws_start;
     drawing.draws_stop = host_draws_stop;
     drawing.describe_draw = host_describe_draw;
-    drawing.describe_fill = host_describe_fill;
     drawing.describe_dispatch = host_describe_dispatch;
     drawing.read_memory = host_read_memory;
     drawing.waits_for_shaders = host_waits_for_shaders;
@@ -1019,7 +1016,6 @@ static void run_drawing(void) {
     drawing.draws_start = host_draws_start;
     drawing.draws_stop = host_draws_stop;
     drawing.describe_draw = host_describe_draw;
-    drawing.describe_fill = host_describe_fill;
     drawing.describe_dispatch = host_describe_dispatch;
     drawing.read_memory = host_read_memory;
     drawing.waits_for_shaders = host_waits_for_shaders;

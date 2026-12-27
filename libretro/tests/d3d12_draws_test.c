@@ -1015,7 +1015,7 @@ static void draw_sampled(d3d12_shader_t* const* vertex, const d3d12_shader_t* pi
     draw.targets[0].clear_colour[1] = 0.75f;
     draw.vertex_offset = 7100;
     draw_it(&draw, "a target with metadata");
-    check(d3d12_draws_written(&draws, 0x777000), "its metadata written");
+    check(d3d12_draws_written(&draws, 0x777000, 1), "its metadata written");
     image.address = to + 0x30000u;
     image.format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     image.number_format = LIVERPOOL_NUMBER_FLOAT;
@@ -1343,6 +1343,34 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
         draw_it(&draw, "stencil to colour");
         expect_pairs(to, readback, with_stencil, "stencil to colour, beside the depth");
     }
+    /* The stencil's memory filled by a shader: all of it with one byte, or it is not done here */
+    check(!d3d12_draws_fill_stencil(&draws, depth_at + 0x8000u, TARGET_SIZE * TARGET_SIZE,
+                                    0x33333300u) &&
+              !d3d12_draws_fill_stencil(&draws, depth_at + 0x8000u, TARGET_SIZE * TARGET_SIZE - 4u,
+                                        0x33333333u) &&
+              !d3d12_draws_fill_stencil(&draws, depth_at + 0x8004u, TARGET_SIZE * TARGET_SIZE,
+                                        0x33333333u),
+          "what does not fill a stencil");
+    check(d3d12_draws_fill_stencil(&draws, depth_at + 0x8000u, TARGET_SIZE * TARGET_SIZE,
+                                   0x33333333u),
+          "what does");
+    for (i = 0; i < 2; i++) {
+        /* That depth's, and not the other's */
+        float filled[4][2];
+        unsigned k;
+        memcpy(filled, with_stencil, sizeof(filled));
+        for (k = 0; k < 4u && i == 0; k++) {
+            filled[k][1] = 0.2f;
+        }
+        describe_pass(&draw, D3D12_DRAW_PASS_DEPTH_TO_COLOUR);
+        draw.depth.address = depth_at + (i ? 0x10000u : 0u);
+        draw.targets[0].address = at + 0x70000u + i * 0x10000u;
+        draw.key.target_write_masks[0] = 2;
+        draw.pass_sample = 3;
+        draw.pass_stencil = 1;
+        draw_it(&draw, "a filled stencil to colour");
+        expect_pairs(draw.targets[0].address, readback, filled, "a stencil filled as memory");
+    }
 
     /* The sample asked for: the edge half a pixel on has the first of that pixel's left of it
      * and the fourth right */
@@ -1381,7 +1409,7 @@ static void draw_multisampled(d3d12_shader_t* const* vertex, const d3d12_shader_
     draw.targets[0].meta_address = 0x778000;
     draw.vertex_offset = 7210;
     draw_it(&draw, "a target with metadata");
-    check(d3d12_draws_written(&draws, 0x778000), "its metadata written");
+    check(d3d12_draws_written(&draws, 0x778000, 1), "its metadata written");
     for (i = 0; i < 2; i++) {
         const uint64_t to = at + 0x90000u + i * 0x10000u;
         describe_pass(&draw, D3D12_DRAW_PASS_CLEAR);
@@ -4769,7 +4797,7 @@ static void draw_motion(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
             vertex_memory[8205 + i].position[1] += 0.25f; /* and two up */
         }
         /* The game clears its depth as it does: by what describes its tiles */
-        d3d12_draws_written(&draws, depth + 1u);
+        d3d12_draws_written(&draws, depth + 1u, 1);
         for (i = 0; i < 3; i++) {
             draw_moving(shaders, pixel, i, "a draw whose motion is made");
         }

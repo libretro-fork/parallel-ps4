@@ -105,7 +105,8 @@ public:
                     u32 dst_layer = 0);
     void CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice);
 
-    void CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst);
+    /// False when there is no way to: nothing was done
+    bool CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst);
 
     void CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                           const view_shape_range_t& sub_range);

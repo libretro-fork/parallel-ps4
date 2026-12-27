@@ -55,12 +55,12 @@ bool surface_metas_is_cleared(const surface_metas_t* metas, uint64_t address, ui
            (meta->cleared_layers[layer / 32u] >> (layer % 32u) & 1u) != 0;
 }
 
-bool surface_metas_clear(surface_metas_t* metas, uint64_t address) {
+bool surface_metas_fill(surface_metas_t* metas, uint64_t address, bool is_clear) {
     surface_meta_t* const meta = metas_at(metas, address);
     if (!meta) {
         return false;
     }
-    memset(meta->cleared_layers, 0xFF, sizeof(meta->cleared_layers));
+    memset(meta->cleared_layers, is_clear ? 0xFF : 0, sizeof(meta->cleared_layers));
     return true;
 }
 

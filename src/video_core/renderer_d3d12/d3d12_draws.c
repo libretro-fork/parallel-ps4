@@ -5465,12 +5465,58 @@ int d3d12_draws_is_meta(const d3d12_draws_t* draws, uint64_t address) {
     return 0;
 }
 
-int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address) {
+static int d3d12_draws_fill_stencil_it(d3d12_draws_t* draws, uint64_t address, uint64_t bytes,
+                                       uint32_t word) {
+    const uint32_t value = word & 0xffu;
+    int found = 0;
+    uint32_t i;
+    if (address == 0 || word != value * 0x01010101u) {
+        return 0;
+    }
+    for (i = 0; i < draws->target_count; i++) {
+        d3d12_drawn_target_t* const target = &draws->targets[i];
+        /* (one that holds nothing yet gets a stencil of nought with its depth) */
+        if (target->stencil_address != address || target->is_new ||
+            !d3d12_draws_has_stencil(target) || bytes < (uint64_t)target->width * target->height) {
+            continue;
+        }
+        if (!found) {
+            if (!d3d12_draws_begin(draws)) {
+                return 0;
+            }
+            draws->draw_count++;
+        }
+        found = 1;
+        d3d12_image_transition(&target->image, draws->list, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        ID3D12GraphicsCommandList_ClearDepthStencilView(
+            draws->list, d3d12_descriptor_pool_handle(&draws->depth_views, target->view),
+            D3D12_CLEAR_FLAG_STENCIL, 0.0f, (UINT8)value, 0, NULL);
+        target->last_mark = 0;
+        target->used_frame = draws->frame;
+        if (!target->has_twin) {
+            /* Newer than what was copied of it (beside another in its memory, newer than that
+             * one's depth it is not) */
+            target->filled_draw = draws->draw_count;
+        }
+    }
+    return found;
+}
+
+int d3d12_draws_fill_stencil(d3d12_draws_t* draws, uint64_t address, uint64_t bytes,
+                             uint32_t word) {
+    int found;
+    draws->is_busy = 1;
+    found = d3d12_draws_fill_stencil_it(draws, address, bytes, word);
+    draws->is_busy = 0;
+    return found;
+}
+
+int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address, int is_clear) {
     int found = 0;
     uint32_t i;
     for (i = 0; address != 0 && i < draws->target_count; i++) {
         if (draws->targets[i].meta_address == address) {
-            draws->targets[i].cleared = 1;
+            draws->targets[i].cleared = is_clear;
             found = 1;
         }
     }

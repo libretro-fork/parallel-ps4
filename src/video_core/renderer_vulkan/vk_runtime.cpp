@@ -592,15 +592,15 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
     dst->MarkClean();
 }
 
-void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
+bool Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
     if (src->HostSize() != dst->HostSize()) {
-        BlitScaled(src, dst);
-        return;
+        return BlitScaled(src, dst);
     }
     if (src->info.num_samples == 1 && dst->info.num_samples == 1) {
         CopyWhole(src, dst);
-    } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
-               dst->info.props.is_depth) {
+        return true;
+    }
+    if (src->info.num_samples == 1 && dst->info.num_samples > 1 && dst->info.props.is_depth) {
         // Perform a rendering pass to transfer the channels of source as samples in dest.
         bool needs_flush =
             Transit(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -629,9 +629,12 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         state.depth_stencil_attachment.depth_clear = true;
         DrawHelper(state, HelperPipeline(vk_helpers_to_depth_name(format, dst->info.num_samples)),
                    from);
-    } else {
-        LOG_WARNING(Render_Vulkan, "Unimplemented depth overlap copy");
+        dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
+        dst->MarkClean();
+        return true;
     }
+    LOG_WARNING(Render_Vulkan, "Unimplemented depth overlap copy");
+    return false;
 }
 
 void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,

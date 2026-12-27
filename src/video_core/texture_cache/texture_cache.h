@@ -298,9 +298,9 @@ public:
         return surface_metas_is_cleared(&surface_metas, address, slice);
     }
 
-    /// Clears all slices of the specified metadata surface.
-    bool ClearMeta(VAddr address) {
-        return surface_metas_clear(&surface_metas, address);
+    /// All of the specified metadata surface was filled, which clears all slices or none.
+    bool FillMeta(VAddr address, bool is_clear) {
+        return surface_metas_fill(&surface_metas, address, is_clear);
     }
 
     /// Updates the state of a slice of the specified metadata surface.

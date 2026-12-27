@@ -2859,6 +2859,24 @@ static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
     const Shader::Info& info = *front.StageInfo(0);
     const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
     const AmdGpu::ComputeProgram& program = d3d12_front.gpu->GetCsRegs();
+    // (first: a fill of what is beside a target is done also when the shader cannot be run)
+    const u32 threads[3] = {program.num_thread_x.full, program.num_thread_y.full,
+                            program.num_thread_z.full};
+    dispatch->groups[0] = program.dim_x;
+    dispatch->groups[1] = program.dim_y;
+    dispatch->groups[2] = program.dim_z;
+    amdgpu_known_init(&dispatch->known, dispatch->groups, threads, info.has_bitwise_xor);
+    for (const Shader::BufferResource& desc : info.Buffers()) {
+        u32 words[4]{};
+        if (!desc.IsSpecial()) {
+            const AmdGpu::Buffer sharp = desc.GetSharp(info);
+            memcpy(words, &sharp, sizeof(words));
+        }
+        amdgpu_known_add_buffer(&dispatch->known, &desc, words);
+    }
+    for (const Shader::ImageResource& desc : info.Images()) {
+        amdgpu_known_add_image(&dispatch->known, desc.is_written);
+    }
     d3d12_draw_stage_t& stage = dispatch->stage;
     stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(0));
     if (!stage.shader || !D3D12StageResources(regs, info, d3d12_front.buffers[0], &stage) ||
@@ -2867,42 +2885,7 @@ static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
     }
     D3D12AddScale(d3d12_front.buffers[0], &stage);
     dispatch->shader_hash = front.ComputeStageHash();
-    dispatch->groups[0] = program.dim_x;
-    dispatch->groups[1] = program.dim_y;
-    dispatch->groups[2] = program.dim_z;
     return D3D12_DRAWN;
-}
-
-/// What a dispatch clears of what the console keeps of its targets' tiles, as the Vulkan
-/// renderer tells it (Rasterizer::IsComputeMetaClear)
-static uint32_t D3D12DescribeFill(uint64_t* addresses, uint32_t room,
-                                  int (*is_meta)(void* ctx, uint64_t address), void* ctx) {
-    Vulkan::PipelineCache& front = *d3d12_front.cache;
-    while (!front.RefreshComputeStage()) {
-        if (!front.StagePending()) {
-            return 0;
-        }
-        front.WaitForStages();
-    }
-    const Shader::Info& info = *front.StageInfo(0);
-    if (info.has_bitwise_xor) {
-        return 0;
-    }
-    u32 count = 0;
-    for (const Shader::BufferResource& desc : info.Buffers()) {
-        if (desc.IsSpecial()) {
-            continue;
-        }
-        const VAddr address = desc.GetSharp(info).base_address;
-        if (!desc.is_written) {
-            if (is_meta(ctx, address)) {
-                return 0;
-            }
-        } else if (count < room) {
-            addresses[count++] = address;
-        }
-    }
-    return count;
 }
 
 /// An occlusion result in the game's memory is progress a thread of it may wait for (gnm_gpu_busy)
@@ -2911,17 +2894,16 @@ static void D3D12QueryAnswered(void) {
 }
 
 static const gpu_d3d12_host_t d3d12_host = {
-    D3D12TakeGameSize,     D3D12DefaultSize,      D3D12SetGameSize,         D3D12AcquireFrameSlot,
-    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot, D3D12PushFrame,           D3D12FramesNotShared,
-    D3D12FramesWanted,     D3D12FrontendAdapter,  D3D12GameSizePending,     D3D12FrameImages,
-    D3D12ShareImages,      D3D12FramesShared,     D3D12AcquireImage,        D3D12PushImage,
-    D3D12DrawsStart,       D3D12DrawsStop,        D3D12DescribeDraw,        D3D12DescribeDispatch,
-    D3D12DescribeFill,     D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host,
-    D3D12MemoryChanges,    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,
-    D3D12RunWithDraws,     D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,
-    D3D12RenderWidth,      D3D12UpscalerPicture,  D3D12UpscalerReady,       D3D12FramesRestart,
-    D3D12RetryGameSize,    D3D12PositionsFor,     D3D12QueryAnswered,
-    D3D12LandMemory,       D3D12ResultsAreAll,
+    D3D12TakeGameSize,     D3D12DefaultSize,         D3D12SetGameSize,     D3D12AcquireFrameSlot,
+    D3D12PublishFrameSlot, D3D12ReleaseFrameSlot,    D3D12PushFrame,       D3D12FramesNotShared,
+    D3D12FramesWanted,     D3D12FrontendAdapter,     D3D12GameSizePending, D3D12FrameImages,
+    D3D12ShareImages,      D3D12FramesShared,        D3D12AcquireImage,    D3D12PushImage,
+    D3D12DrawsStart,       D3D12DrawsStop,           D3D12DescribeDraw,    D3D12DescribeDispatch,
+    D3D12ReadMemory,       D3D12WaitsForShaders,     &d3d12_textures_host, D3D12MemoryChanges,
+    D3D12MemoryIsMapped,   D3D12MemoryTouchesMapped, D3D12Readbacks,       D3D12RunWithDraws,
+    D3D12KeepsPipelines,   D3D12PipelinesReady,      D3D12Trouble,         D3D12RenderWidth,
+    D3D12UpscalerPicture,  D3D12UpscalerReady,       D3D12FramesRestart,   D3D12RetryGameSize,
+    D3D12PositionsFor,     D3D12QueryAnswered,       D3D12LandMemory,      D3D12ResultsAreAll,
 };
 
 // The Direct3D 12 renderer, when the Renderer option asks for it and there is a device for

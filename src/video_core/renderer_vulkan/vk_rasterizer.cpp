@@ -15,6 +15,7 @@
 #include "shader_recompiler/backend/spirv/spv_positions.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/sample_locs.h"
@@ -880,11 +881,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     PrepareRenderState(pipeline);
-    if (!BindResources(pipeline)) {
-        instance.Note("draw left out: reason (3 resources not bound)", 3);
-        OcclusionMissed();
-        return;
-    }
+    BindResources(pipeline);
     const Vulkan::RenderState state = BeginRendering(pipeline);
     if (depth_counting) [[unlikely]] {
         CountDepthDraw();
@@ -977,11 +974,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     }
 
     PrepareRenderState(pipeline);
-    if (!BindResources(pipeline)) {
-        instance.Note("draw left out: reason (3 resources not bound)", 3);
-        OcclusionMissed();
-        return;
-    }
+    BindResources(pipeline);
     const Vulkan::RenderState state = BeginRendering(pipeline);
     if (depth_counting) [[unlikely]] {
         CountDepthDraw();
@@ -1080,13 +1073,11 @@ void Rasterizer::DispatchDirect() {
     }
 
     const Shader::Info& cs = pipeline->GetStage(Shader::SwStage::Compute);
-    if (ExecuteShaderHLE(cs, Regs(), cs_program, *this)) {
+    if (ExecuteShaderHLE(cs, Regs(), cs_program, *this) || RunKnown(cs, false)) {
         return;
     }
 
-    if (!BindResources(pipeline)) {
-        return;
-    }
+    BindResources(pipeline);
 
     if (needs_barrier) {
         runtime.FlushBarriers();
@@ -1128,9 +1119,11 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
         return;
     }
 
-    if (!BindResources(pipeline)) {
+    if (RunKnown(pipeline->GetStage(Shader::SwStage::Compute), true)) {
         return;
     }
+
+    BindResources(pipeline);
 
     u64 base = 0;
     const VideoCore::Buffer* buffer = buffer_cache.ObtainBuffer(address + offset, size, &base);
@@ -1229,12 +1222,7 @@ void Rasterizer::OnFence() {
     texture_cache.ProcessDownloadImages();
 }
 
-bool Rasterizer::BindResources(const Pipeline* pipeline) {
-    if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
-        IsComputeImageClear(pipeline) || IsComputeStencilClear(pipeline)) {
-        return false;
-    }
-
+void Rasterizer::BindResources(const Pipeline* pipeline) {
     set_write_index = 0;
     set_writes.clear();
     buffer_infos.clear();
@@ -1273,8 +1261,6 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         needs_barrier |= runtime.IsAnythingWritten();
         runtime.MarkAllUsed();
     }
-
-    return true;
 }
 
 void Rasterizer::PushScale(const Pipeline* pipeline) {
@@ -1565,140 +1551,130 @@ void Rasterizer::ResetBindings(bool is_compute) {
     needs_barrier = false;
 }
 
-bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
-    if (!pipeline->IsCompute()) {
-        return false;
+bool Rasterizer::RunKnown(const Shader::Info& info, bool is_indirect) {
+    const AmdGpu::ComputeProgram& program = CsRegs();
+    const u32 groups[3] = {program.dim_x, program.dim_y, program.dim_z};
+    const u32 threads[3] = {program.num_thread_x.full, program.num_thread_y.full,
+                            program.num_thread_z.full};
+    amdgpu_known_dispatch_t known;
+    amdgpu_known_init(&known, groups, threads, info.has_bitwise_xor);
+    known.has_groups = !is_indirect;
+    for (const Shader::BufferResource& desc : info.Buffers()) {
+        u32 words[4]{};
+        if (!desc.IsSpecial()) {
+            const AmdGpu::Buffer sharp = desc.GetSharp(info);
+            memcpy(words, &sharp, sizeof(words));
+        }
+        amdgpu_known_add_buffer(&known, &desc, words);
+    }
+    for (const Shader::ImageResource& desc : info.Images()) {
+        amdgpu_known_add_image(&known, desc.is_written);
+    }
+    u32 from;
+    u32 to;
+    if (amdgpu_known_copy(&known, &from, &to) &&
+        CopyKnown(known.buffers[from], known.buffers[to])) {
+        return true;
     }
 
-    // Most of the time when a metadata is updated with a shader it gets cleared. It means
-    // we can skip the whole dispatch and update the tracked state instead. Also, it is not
+    // What the word it fills with is, when it is told how many as well
+    u32 fill[2]{};
+    const bool has_fill = amdgpu_known_fill(&known, &from, &to) != 0 &&
+                          ReadKnown(known.buffers[from].address, fill, sizeof(fill));
+
+    // Most of the time when a metadata is updated with a shader it gets cleared. It is not
     // intended to be consumed and in such rare cases (e.g. HTile introspection, CRAA) we
     // will need its full emulation anyways.
-    const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-
-    // Assume if a shader reads metadata, it is a copy shader.
-    for (const Shader::BufferResource& desc : info.Buffers()) {
-        const VAddr address = desc.GetSharp(info).base_address;
-        if (!desc.IsSpecial() && !desc.is_written && texture_cache.IsMeta(address)) {
-            return false;
-        }
+    u32 metas[AMDGPU_KNOWN_BUFFERS];
+    int is_all = 0;
+    const u32 num_metas = amdgpu_known_metas(
+        &known,
+        [](void* ctx, u64 address) -> int {
+            return static_cast<VideoCore::TextureCache*>(ctx)->IsMeta(address);
+        },
+        &texture_cache, metas, &is_all);
+    for (u32 i = 0; i < num_metas; ++i) {
+        const amdgpu_known_buffer_t& buffer = known.buffers[metas[i]];
+        const bool is_clear =
+            !has_fill || u64(fill[1]) * 4 != buffer.size || amdgpu_known_is_clear(fill[0]);
+        texture_cache.FillMeta(buffer.address, is_clear);
     }
-
-    // Metadata surfaces are tiled and thus need address calculation to be written properly.
-    // If a shader wants to encode HTILE, for example, from a depth image it will have to compute
-    // proper tile address from dispatch invocation id. This address calculation contains an xor
-    // operation so use it as a heuristic for metadata writes that are probably not clears.
-    if (!info.has_bitwise_xor) {
-        // Assume if a shader writes metadata without address calculation, it is a clear shader.
-        for (const Shader::BufferResource& desc : info.Buffers()) {
-            const VAddr address = desc.GetSharp(info).base_address;
-            if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
-                // Assume all slices were updates
-                LOG_TRACE(Render_Vulkan, "Metadata update skipped");
-                return true;
-            }
-        }
+    if (num_metas != 0 && is_all) {
+        return true;
     }
-    return false;
+    if (amdgpu_known_clear(&known, &from, &to) &&
+        ClearKnown(known.buffers[from], known.buffers[to])) {
+        return true;
+    }
+    return has_fill && FillKnownStencil(known.buffers[1], fill, amdgpu_known_threads(&known));
 }
 
-bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
-    if (!pipeline->IsCompute()) {
-        return false;
+bool Rasterizer::ReadKnown(VAddr address, void* out, u32 size) {
+    if (buffer_cache.IsRegionGpuModified(address, size)) {
+        return false; // only the GPU knows what is there
     }
-
-    // Ensure shader only has 2 bound buffers
-    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
-    const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffer_count < 2 || info.buffer_count > 3 ||
-        info.image_count != 0) {
-        return false;
-    }
-
-    // Those 2 buffers must both be formatted. One must be source and another destination.
-    const Shader::BufferResource& desc0 = info.Buffers()[0];
-    const Shader::BufferResource& desc1 = info.Buffers()[1];
-    if (!desc0.is_formatted || !desc1.is_formatted || desc0.is_written == desc1.is_written) {
-        return false;
-    }
-    if (info.buffer_count == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
-        return false;
-    }
-
-    // Buffers must have the same size and each thread of the dispatch must copy 1 dword of data
-    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
-    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
-    if (buf0.GetSize() != buf1.GetSize() || cs_pgm.dim_x != (buf0.GetSize() / 256)) {
-        return false;
-    }
-
-    // Find images the buffer alias
-    const VideoCore::ImageId image0_id =
-        texture_cache.FindImageFromRange(buf0.base_address, buf0.GetSize());
-    if (!image0_id) {
-        return false;
-    }
-    const VideoCore::ImageId image1_id =
-        texture_cache.FindImageFromRange(buf1.base_address, buf1.GetSize(), false);
-    if (!image1_id) {
-        return false;
-    }
-
-    // Image copy must be valid
-    VideoCore::Image& image0 = texture_cache.GetImage(image0_id);
-    VideoCore::Image& image1 = texture_cache.GetImage(image1_id);
-    if (image0.info.guest_size != image1.info.guest_size ||
-        image0.info.pitch != image1.info.pitch || image0.info.guest_size != buf0.GetSize() ||
-        image0.info.num_bits != image1.info.num_bits) {
-        return false;
-    }
-
-    // Perform image copy
-    VideoCore::Image& src_image = desc0.is_written ? image1 : image0;
-    VideoCore::Image& dst_image = desc0.is_written ? image0 : image1;
-    runtime.CopyColorAndDepth(&src_image, &dst_image);
+    memory->CopySparseMemory(address, static_cast<u8*>(out), size);
     return true;
 }
 
-bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
-    if (!pipeline->IsCompute()) {
+bool Rasterizer::CopyKnown(const amdgpu_known_buffer_t& from, const amdgpu_known_buffer_t& to) {
+    // What is copied has to be there in the image. What was in the other does not matter.
+    const VideoCore::ImageId src_id = texture_cache.FindImageFromRange(from.address, from.size);
+    if (!src_id) {
         return false;
     }
+    const VideoCore::ImageId dst_id = texture_cache.FindImageFromRange(to.address, to.size, false);
+    if (!dst_id || dst_id == src_id) {
+        return false;
+    }
+    VideoCore::Image& src = texture_cache.GetImage(src_id);
+    VideoCore::Image& dst = texture_cache.GetImage(dst_id);
+    if (src.info.guest_size != dst.info.guest_size || src.info.pitch != dst.info.pitch ||
+        src.info.guest_size != from.size || src.info.num_bits != dst.info.num_bits) {
+        return false;
+    }
+    return runtime.CopyColorAndDepth(&src, &dst);
+}
 
-    // The fill: the word and how many of them, and the buffer they are stored into
-    // (stencil_fill.h)
-    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
-    const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (info.image_count != 0 || info.has_bitwise_xor) {
+bool Rasterizer::ClearKnown(const amdgpu_known_buffer_t& value, const amdgpu_known_buffer_t& to) {
+    const VideoCore::ImageId image_id =
+        texture_cache.FindImageFromRange(to.address, to.size, false);
+    if (!image_id) {
         return false;
     }
-    // Two buffers of the game's: the one read, then the one written. The shader's own
-    // (the copy of its user data, which a count read from a register brings in) are not
-    // the game's and do not count
-    const Shader::BufferResource* descs[2]{};
-    u32 num_descs = 0;
-    for (const Shader::BufferResource& desc : info.Buffers()) {
-        if (desc.IsSpecial()) {
-            continue;
-        }
-        if (num_descs == 2) {
+    VideoCore::Image& image = texture_cache.GetImage(image_id);
+    if (image.info.guest_size != to.size || image.info.num_bits != u32(to.texel_bytes) * 8 ||
+        image.info.props.is_depth || image.info.props.is_block) {
+        return false;
+    }
+    u32 words[4];
+    if (!ReadKnown(value.address, words, sizeof(words))) {
+        return false;
+    }
+    if ((words[0] | words[1] | words[2] | words[3]) != 0) {
+        // (nought is nought in any format)
+        const VkFormat format = image.info.pixel_format;
+        const bool is_srgb = to.number_format == IR_NUMBER_UNORM &&
+                             liverpool_vk_surface_format(to.data_format, GCN_NUMBER_SRGB) == format;
+        if ((!is_srgb && liverpool_vk_surface_format(to.data_format, to.number_format) != format) ||
+            !amdgpu_known_colour(&to, is_srgb, words)) {
             return false;
         }
-        descs[num_descs++] = &desc;
     }
-    if (num_descs != 2 || descs[0]->is_written || !descs[1]->is_written) {
-        return false;
-    }
-    const AmdGpu::Buffer buf0 = descs[0]->GetSharp(info);
-    const AmdGpu::Buffer buf1 = descs[1]->GetSharp(info);
-    if (buf0.GetSize() != 16 || buf1.base_address == 0) {
-        return false;
-    }
+    view_shape_range_t range{};
+    range.extent = image.info.resources;
+    VkClearValue clear_value;
+    static_assert(sizeof(words) == sizeof(clear_value.color));
+    memcpy(&clear_value.color, words, sizeof(words));
+    runtime.ClearImage(&image, range, clear_value);
+    return true;
+}
 
+bool Rasterizer::FillKnownStencil(const amdgpu_known_buffer_t& to, const u32 fill[2], u64 threads) {
     // The memory is the stencil plane of a depth image
     VideoCore::ImageId plane_id{};
     texture_cache.ForEachImageWithAddress(
-        buf1.base_address, [&](VideoCore::ImageId image_id, VideoCore::Image& image) {
+        to.address, [&](VideoCore::ImageId image_id, VideoCore::Image& image) {
             if (image.depth_id) {
                 plane_id = image_id;
             }
@@ -1706,103 +1682,23 @@ bool Rasterizer::IsComputeStencilClear(const Pipeline* pipeline) {
     if (!plane_id) {
         return false;
     }
-    VideoCore::Image& plane = texture_cache.GetImage(plane_id);
-    const VideoCore::ImageId depth_id = texture_cache.GetAssociatedDepth(plane);
+    const VideoCore::ImageId depth_id =
+        texture_cache.GetAssociatedDepth(texture_cache.GetImage(plane_id));
     if (!depth_id) {
         return false;
     }
     VideoCore::Image& depth = texture_cache.GetImage(depth_id);
     if (!depth.backing || (depth.aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) == 0 ||
-        depth.info.stencil_addr != buf1.base_address) {
+        depth.info.stencil_addr != to.address) {
         return false;
     }
-
-    u32 words[2]{};
-    memory->CopySparseMemory(buf0.base_address, reinterpret_cast<u8*>(words), sizeof(words));
-    // A count of threads left at nothing in an axis the shader does not use is one
-    const u64 threads = u64(cs_pgm.dim_x) * Common::Max<u32>(cs_pgm.dim_y, 1) *
-                        Common::Max<u32>(cs_pgm.dim_z, 1) *
-                        Common::Max<u32>(cs_pgm.num_thread_x.full, 1) *
-                        Common::Max<u32>(cs_pgm.num_thread_y.full, 1) *
-                        Common::Max<u32>(cs_pgm.num_thread_z.full, 1);
-    const int byte = stencil_fill_byte(words[0], words[1], threads, buf1.GetSize(),
-                                       depth.info.stencil_size);
+    const int byte = stencil_fill_byte(fill[0], fill[1], threads, to.size, depth.info.stencil_size);
     if (byte < 0) {
         return false;
     }
-
     VideoCore::SubresourceRange range{};
     range.extent = depth.info.resources;
     runtime.ClearStencil(&depth, range, static_cast<u32>(byte));
-    return true;
-}
-
-bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
-    if (!pipeline->IsCompute()) {
-        return false;
-    }
-
-    // Ensure shader only has 2 bound buffers
-    const AmdGpu::ComputeProgram& cs_pgm = CsRegs();
-    const Shader::Info& info = pipeline->GetStage(Shader::SwStage::Compute);
-    if (cs_pgm.num_thread_x.full != 64 || info.buffer_count < 2 || info.buffer_count > 3 ||
-        info.image_count != 0) {
-        return false;
-    }
-
-    // From those 2 buffers, first must hold the clear vector and second the image being cleared
-    const Shader::BufferResource& desc0 = info.Buffers()[0];
-    const Shader::BufferResource& desc1 = info.Buffers()[1];
-    if (desc0.is_formatted || !desc1.is_formatted || desc0.is_written || !desc1.is_written) {
-        return false;
-    }
-    if (info.buffer_count == 3 && info.buffers[2].buffer_kind != GCN_BUFFER_USER_DATA) {
-        return false;
-    }
-
-    // First buffer must have size of vec4 and second the size of a single layer
-    const AmdGpu::Buffer buf0 = desc0.GetSharp(info);
-    const AmdGpu::Buffer buf1 = desc1.GetSharp(info);
-    const u32 buf1_bpp = AmdGpu::NumBitsPerBlock(buf1.GetDataFmt());
-    if (buf0.GetSize() != 16 || (cs_pgm.dim_x * 128ULL * (buf1_bpp / 8)) != buf1.GetSize()) {
-        return false;
-    }
-
-    // Find image the buffer alias
-    const VideoCore::ImageId image1_id =
-        texture_cache.FindImageFromRange(buf1.base_address, buf1.GetSize(), false);
-    if (!image1_id) {
-        return false;
-    }
-
-    // Image clear must be valid
-    VideoCore::Image& image1 = texture_cache.GetImage(image1_id);
-    if (image1.info.guest_size != buf1.GetSize() || image1.info.num_bits != buf1_bpp ||
-        image1.info.props.is_depth) {
-        return false;
-    }
-
-    // Perform image clear
-    if (buffer_cache.IsRegionGpuModified(buf0.base_address, buf0.GetSize())) {
-        // Only the GPU knows what to
-        return false;
-    }
-    float values[4];
-    memory->CopySparseMemory(buf0.base_address, reinterpret_cast<u8*>(values), sizeof(values));
-    VkClearValue clear;
-    clear.color.float32[0] = values[0];
-    clear.color.float32[1] = values[1];
-    clear.color.float32[2] = values[2];
-    clear.color.float32[3] = values[3];
-    const view_shape_range_t range = {
-        .base =
-            {
-                .level = 0,
-                .layer = 0,
-            },
-        .extent = image1.info.resources,
-    };
-    runtime.ClearImage(&image1, range, clear);
     return true;
 }
 
@@ -2805,7 +2701,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
     ASSERT_MSG(address % 4 == 0 && num_bytes % 4 == 0,
                "FillBuffer address and size must be a multiple of 4 bytes");
     if (!is_gds) {
-        texture_cache.ClearMeta(address);
+        texture_cache.FillMeta(address, amdgpu_known_is_clear(value));
         if (!buffer_cache.IsRegionGpuModified(address, num_bytes)) {
             u32* const buffer = reinterpret_cast<u32*>(address);
             for (u32 i = 0; i < num_bytes / sizeof(u32); ++i) {
@@ -2813,6 +2709,9 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
             }
             return;
         }
+    }
+    if (!is_gds) {
+        texture_cache.InvalidateMemoryFromGPU(address, num_bytes);
     }
     u64 offset = address;
     const VideoCore::Buffer* buffer =

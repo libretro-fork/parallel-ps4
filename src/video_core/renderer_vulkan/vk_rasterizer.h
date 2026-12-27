@@ -18,6 +18,7 @@
 #include "video_core/amdgpu/draw_match.h"
 #include "video_core/amdgpu/draw_ring.h"
 #include "video_core/amdgpu/index_range.h"
+#include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_labels.h"
 #include "video_core/amdgpu/pending_writes.h"
@@ -351,7 +352,7 @@ private:
     /// memo is not this stage's or no longer holds
     bool BindTexturesFromMemo(const TextureSetMemo& memo, const Shader::Info& stage,
                               const AmdGpu::Image* sharps, u32 num_resources);
-    bool BindResources(const Pipeline* pipeline);
+    void BindResources(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset);
@@ -360,10 +361,14 @@ private:
     void ResetBindings(bool is_compute);
     void DumpCapturedTextures();
 
-    bool IsComputeMetaClear(const Pipeline* pipeline);
-    bool IsComputeImageCopy(const Pipeline* pipeline);
-    bool IsComputeImageClear(const Pipeline* pipeline);
-    bool IsComputeStencilClear(const Pipeline* pipeline);
+    /// Does what the compute shader @info does to an image, when that is known by what it is given
+    /// (known_dispatch.h). False: it is to be run, also if some of it was done.
+    bool RunKnown(const Shader::Info& info, bool is_indirect);
+    /// The game's memory, unless the GPU wrote there since: then false
+    bool ReadKnown(VAddr address, void* out, u32 size);
+    bool CopyKnown(const amdgpu_known_buffer_t& from, const amdgpu_known_buffer_t& to);
+    bool ClearKnown(const amdgpu_known_buffer_t& value, const amdgpu_known_buffer_t& to);
+    bool FillKnownStencil(const amdgpu_known_buffer_t& to, const u32 fill[2], u64 threads);
 
 private:
     friend class VideoCore::BufferCache;

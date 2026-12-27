@@ -203,12 +203,57 @@ static int d3d12_presenter_is_meta(void* ctx, uint64_t address) {
     return d3d12_draws_is_meta((const d3d12_draws_t*)ctx, address);
 }
 
+/* What a dispatch does to targets by filling their memory. Returns whether that is all it does. */
+static int d3d12_presenter_known(d3d12_presenter_t* presenter,
+                                 const amdgpu_known_dispatch_t* known) {
+    uint32_t metas[AMDGPU_KNOWN_BUFFERS];
+    uint32_t fill[2] = {0, 0}; /* the word, and how many */
+    uint32_t from;
+    uint32_t to;
+    uint32_t count;
+    uint32_t i;
+    int is_all = 0;
+    const int has_fill = amdgpu_known_fill(known, &from, &to);
+    if (has_fill) {
+        presenter->host->read_memory(fill, known->buffers[from].address, sizeof(fill));
+    }
+    count =
+        d3d12_draws_has_meta(presenter->draws)
+            ? amdgpu_known_metas(known, d3d12_presenter_is_meta, presenter->draws, metas, &is_all)
+            : 0;
+    for (i = 0; i < count; i++) {
+        const amdgpu_known_buffer_t* const buffer = &known->buffers[metas[i]];
+        d3d12_draws_written(presenter->draws, buffer->address,
+                            !has_fill || (uint64_t)fill[1] * 4u != buffer->size ||
+                                amdgpu_known_is_clear(fill[0]));
+    }
+    if (count != 0 && is_all) {
+        return 1; /* what describes the tiles is not looked at */
+    }
+    if (has_fill) {
+        const uint64_t threads = amdgpu_known_threads(known);
+        uint64_t bytes = known->buffers[to].size;
+        bytes = (uint64_t)fill[1] * 4u < bytes ? (uint64_t)fill[1] * 4u : bytes;
+        bytes = threads * 4u < bytes ? threads * 4u : bytes;
+        if (d3d12_draws_fill_stencil(presenter->draws, known->buffers[to].address, bytes,
+                                     fill[0])) {
+            presenter->drew = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* The dispatch of the registers; its groups are at @groups_address, if that is not 0 */
 static void d3d12_presenter_dispatch(d3d12_presenter_t* presenter, uint64_t groups_address) {
     d3d12_dispatch_t* const dispatch = &presenter->dispatch;
     int result;
     memset(dispatch, 0, sizeof(*dispatch));
     result = presenter->host->describe_dispatch(dispatch);
+    dispatch->known.has_groups = groups_address == 0;
+    if (d3d12_presenter_known(presenter, &dispatch->known)) {
+        return;
+    }
     if (result != D3D12_DRAWN) {
         d3d12_draws_dispatch_left_out(presenter->draws, result);
         return;
@@ -218,29 +263,11 @@ static void d3d12_presenter_dispatch(d3d12_presenter_t* presenter, uint64_t grou
     presenter->drew = 1;
 }
 
-/* A dispatch, or, by what it does, a clear of a target: some fill what the console keeps of a
- * target's tiles */
 static void gpu_d3d12_rasterizer_dispatch_direct(gpu_rasterizer_t* r) {
     d3d12_presenter_t* const presenter = d3d12_presenter_of_rasterizer(r);
-    uint64_t addresses[8];
-    uint32_t count;
-    uint32_t i;
-    int cleared = 0;
-    if (!presenter->draws) {
-        return;
+    if (presenter->draws) {
+        d3d12_presenter_dispatch(presenter, 0);
     }
-    /* Looked at for that only when there is a target it could clear */
-    count = d3d12_draws_has_meta(presenter->draws)
-                ? presenter->host->describe_fill(addresses, 8, d3d12_presenter_is_meta,
-                                                 presenter->draws)
-                : 0;
-    for (i = 0; i < count; i++) {
-        cleared |= d3d12_draws_written(presenter->draws, addresses[i]);
-    }
-    if (cleared) {
-        return; /* the target is cleared: what describes its tiles is not looked at */
-    }
-    d3d12_presenter_dispatch(presenter, 0);
 }
 
 static void gpu_d3d12_rasterizer_dispatch_indirect(gpu_rasterizer_t* r, uint64_t address,
@@ -294,7 +321,7 @@ static void gpu_d3d12_rasterizer_fill_buffer(gpu_rasterizer_t* r, uint64_t addre
         return;
     }
     if (presenter->draws) {
-        d3d12_draws_written(presenter->draws, address);
+        d3d12_draws_written(presenter->draws, address, amdgpu_known_is_clear(value));
         d3d12_draws_fill(presenter->draws, address, num_bytes, value);
         presenter->drew = 1;
     }

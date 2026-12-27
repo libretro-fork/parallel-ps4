@@ -192,9 +192,9 @@ static void beside_targets(void) {
         }
         case 2:
             if (pick(8) == 0) {
-                CHECK(surface_metas_clear(&metas, address) == (owners[at] != 0));
+                CHECK(surface_metas_fill(&metas, address, is_clear) == (owners[at] != 0));
                 if (owners[at]) {
-                    memset(cleared[at], 1, SURFACE_METAS_LAYERS);
+                    memset(cleared[at], is_clear ? 1 : 0, SURFACE_METAS_LAYERS);
                 }
             }
             break;

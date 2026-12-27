@@ -53,8 +53,9 @@ void surface_metas_remove(surface_metas_t* metas, uint64_t address, uint64_t own
 const surface_meta_t* surface_metas_find(const surface_metas_t* metas, uint64_t address);
 
 bool surface_metas_is_cleared(const surface_metas_t* metas, uint64_t address, uint32_t layer);
-/* All layers were cleared. Returns false when there is none. */
-bool surface_metas_clear(surface_metas_t* metas, uint64_t address);
+/* All of it was filled: all layers are cleared by that, or none is. Returns false when there is
+ * none. */
+bool surface_metas_fill(surface_metas_t* metas, uint64_t address, bool is_clear);
 /* One was cleared, or drawn into */
 void surface_metas_touch(surface_metas_t* metas, uint64_t address, uint32_t layer, bool is_clear);
 

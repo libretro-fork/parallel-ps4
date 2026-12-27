@@ -320,10 +320,6 @@ typedef struct gpu_d3d12_host {
                          uint16_t instance_sgpr_offset);
     /* The dispatch of the registers, the same, into @dispatch */
     int (*describe_dispatch)(struct d3d12_dispatch* dispatch);
-    /* The addresses of the buffers the dispatch of the registers writes, up to @room, when it
-     * does no more than fill them and reads none @is_meta(@ctx) knows; else none */
-    uint32_t (*describe_fill)(uint64_t* addresses, uint32_t room,
-                              int (*is_meta)(void* ctx, uint64_t address), void* ctx);
     /* @size bytes of the game's memory from @address; what is not there as nought */
     void (*read_memory)(void* to, uint64_t address, uint64_t size);
     /* Whether a draw waits for what it needs compiled, instead of being left out */

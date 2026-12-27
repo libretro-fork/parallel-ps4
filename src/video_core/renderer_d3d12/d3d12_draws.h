@@ -23,6 +23,7 @@
 #define SHADPS4_VIDEO_CORE_RENDERER_D3D12_DRAWS_H
 
 #include "common/target_frames.h"
+#include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/viewports.h"
 #include "video_core/renderer_d3d12/d3d12_buffers.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
@@ -205,6 +206,9 @@ typedef struct d3d12_dispatch {
     uint32_t groups[3];
     /* Where the three are, when they are not known until the GPU gets there; 0: in groups */
     uint64_t groups_address;
+    /* What it is by what it is given: there also when the dispatch cannot be made. As a dispatch
+     * whose groups are known. */
+    amdgpu_known_dispatch_t known;
 } d3d12_dispatch_t;
 
 /* What became of a draw. Those from D3D12_DRAW_SPECIAL on are the caller's to find, from the
@@ -497,8 +501,13 @@ int d3d12_draws_copy(d3d12_draws_t* draws, uint64_t to, uint64_t from, uint32_t 
 void d3d12_draws_left_out(d3d12_draws_t* draws, int result);
 
 /* The GPU wrote the memory at @address by itself, or a shader did: where that is what the
- * console knows of a target's tiles, the target is cleared by it. Returns whether it is. */
-int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address);
+ * console knows of a target's tiles, the target is cleared by it, or with @is_clear 0 no longer is.
+ * Returns whether it is there. */
+int d3d12_draws_written(d3d12_draws_t* draws, uint64_t address, int is_clear);
+/* A shader is to fill memory from @address on with @word, @bytes of it. Where that is a depth
+ * target's stencil, all of it, it is done to the target: returns whether it was, and the shader is
+ * then not to be run. */
+int d3d12_draws_fill_stencil(d3d12_draws_t* draws, uint64_t address, uint64_t bytes, uint32_t word);
 /* Whether any target has its tiles described somewhere */
 int d3d12_draws_has_meta(const d3d12_draws_t* draws);
 /* Whether a target's tiles are described at @address */
