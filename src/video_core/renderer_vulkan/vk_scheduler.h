@@ -127,6 +127,9 @@ struct DynamicState {
         bool feedback_loop_enabled : 1;
         bool sample_locations : 1;
         bool vertex_inputs : 1;
+        bool pipeline : 1;
+        bool vertex_buffers : 1;
+        bool index_buffer : 1;
     } dirty_state{};
 
     VkViewport viewports[AmdGpu::NUM_VIEWPORTS]{};
@@ -184,6 +187,16 @@ struct DynamicState {
     VertexInput vertex_inputs[MaxVertexInputs]{};
     u32 num_vertex_inputs{};
 
+    /// What else the command buffer was last given for draws
+    VkPipeline pipeline{};
+    VkBuffer vertex_buffers[MaxVertexInputs]{};
+    VkDeviceSize vertex_offsets[MaxVertexInputs]{};
+    u32 num_vertex_buffers{};
+    VkBuffer index_buffer{};
+    VkDeviceSize index_offset{};
+    VkDeviceSize index_size{};
+    VkIndexType index_type{};
+
     /// Commits the dynamic state to the provided command buffer.
     void Commit(const Instance& instance, VkCommandBuffer cmdbuf);
 
@@ -210,6 +223,40 @@ struct DynamicState {
         }
         num_vertex_inputs = count;
         dirty_state.vertex_inputs = false;
+        return changed;
+    }
+
+    /// Whether these are other than the command buffer has, which it is taken to have after: the
+    /// caller binds them
+    bool PipelineChanged(VkPipeline wanted) {
+        const bool changed = dirty_state.pipeline || pipeline != wanted;
+        pipeline = wanted;
+        dirty_state.pipeline = false;
+        return changed;
+    }
+    bool VertexBuffersChanged(const VkBuffer* buffers, const VkDeviceSize* offsets, u32 count) {
+        // (fewer than it has are as good)
+        if (!dirty_state.vertex_buffers && count <= num_vertex_buffers &&
+            memcmp(vertex_buffers, buffers, count * sizeof(*buffers)) == 0 &&
+            memcmp(vertex_offsets, offsets, count * sizeof(*offsets)) == 0) {
+            return false;
+        }
+        memcpy(vertex_buffers, buffers, count * sizeof(*buffers));
+        memcpy(vertex_offsets, offsets, count * sizeof(*offsets));
+        num_vertex_buffers =
+            dirty_state.vertex_buffers ? count : Common::Max(num_vertex_buffers, count);
+        dirty_state.vertex_buffers = false;
+        return true;
+    }
+    bool IndexBufferChanged(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size,
+                            VkIndexType type) {
+        const bool changed = dirty_state.index_buffer || index_buffer != buffer ||
+                             index_offset != offset || index_size != size || index_type != type;
+        index_buffer = buffer;
+        index_offset = offset;
+        index_size = size;
+        index_type = type;
+        dirty_state.index_buffer = false;
         return changed;
     }
 

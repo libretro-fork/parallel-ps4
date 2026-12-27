@@ -11,6 +11,8 @@
 #include "video_core/amdgpu/regs_vertex.h"
 
 struct amdgpu_viewport_regs; // video_core/amdgpu/viewports.h
+struct amdgpu_viewport;
+struct amdgpu_area;
 
 namespace AmdGpu {
 
@@ -195,6 +197,12 @@ union Regs {
     /// What the viewports are worked out from (amdgpu_viewports), of the registers; what is
     /// the device's or the targets' is left at no limit and no scale, for the caller to set
     void DescribeViewports(amdgpu_viewport_regs* out) const;
+
+    /// What a draw that clears depth or stencil clears of a target of that size
+    /// (amdgpu_clear_area): what the first of its viewports lets through, or all of them when its
+    /// shader picks one
+    int ClearedArea(const amdgpu_viewport* viewports, u32 count, u32 width, u32 height,
+                    amdgpu_area* area) const;
 };
 
 #undef DO_CONCAT2

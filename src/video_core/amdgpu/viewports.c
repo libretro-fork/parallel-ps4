@@ -135,11 +135,82 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
             vp_right = (int16_t)(clamped_right < own_right ? clamped_right : own_right);
             vp_bottom = (int16_t)(clamped_bottom < own_bottom ? clamped_bottom : own_bottom);
         }
-        viewport->scissor_x = vp_left;
-        viewport->scissor_y = vp_top;
-        viewport->scissor_width = (uint32_t)(viewports_clamp(vp_right) - viewports_clamp(vp_left));
-        viewport->scissor_height = (uint32_t)(viewports_clamp(vp_bottom) - viewports_clamp(vp_top));
+        /* (one that ends before it begins lets nothing through) */
+        viewport->scissor_x = viewports_clamp(vp_left);
+        viewport->scissor_y = viewports_clamp(vp_top);
+        viewport->scissor_width =
+            vp_right > viewport->scissor_x ? (uint32_t)(vp_right - viewport->scissor_x) : 0u;
+        viewport->scissor_height =
+            vp_bottom > viewport->scissor_y ? (uint32_t)(vp_bottom - viewport->scissor_y) : 0u;
     }
     amdgpu_viewports_scale(out, count, regs->scale_num, regs->scale_den);
     return count;
+}
+
+/* The pixels from one edge of a viewport to the other, with any part of one */
+static void clear_edges(float from, float size, int32_t most, int32_t* first, int32_t* end) {
+    const float low = size < 0.f ? from + size : from;
+    const float high = size < 0.f ? from : from + size;
+    /* (written so that what is not a number is all of it) */
+    *first = low > 0.f ? (low < (float)most ? (int32_t)low : most) : 0;
+    *end = high < (float)most ? (high > 0.f ? (int32_t)high : 0) : most;
+    if (*end < most && (float)*end < high) {
+        ++*end;
+    }
+}
+
+int amdgpu_clear_area(const amdgpu_viewport_t* viewports, unsigned count, uint32_t width,
+                      uint32_t height, amdgpu_area_t* area) {
+    const int32_t most_x = (int32_t)width;
+    const int32_t most_y = (int32_t)height;
+    int has_any = 0;
+    unsigned i;
+    memset(area, 0, sizeof(*area));
+    if (count == 0) {
+        /* Nothing says where */
+        area->right = most_x;
+        area->bottom = most_y;
+        return AMDGPU_CLEAR_WHOLE;
+    }
+    for (i = 0; i < count; i++) {
+        const amdgpu_viewport_t* const viewport = &viewports[i];
+        const int64_t scissor_right = (int64_t)viewport->scissor_x + viewport->scissor_width;
+        const int64_t scissor_bottom = (int64_t)viewport->scissor_y + viewport->scissor_height;
+        amdgpu_area_t one;
+        clear_edges(viewport->x, viewport->width, most_x, &one.left, &one.right);
+        clear_edges(viewport->y, viewport->height, most_y, &one.top, &one.bottom);
+        one.left = one.left > viewport->scissor_x ? one.left : viewport->scissor_x;
+        one.top = one.top > viewport->scissor_y ? one.top : viewport->scissor_y;
+        one.right = one.right < scissor_right ? one.right : (int32_t)scissor_right;
+        one.bottom = one.bottom < scissor_bottom ? one.bottom : (int32_t)scissor_bottom;
+        if (one.left >= one.right || one.top >= one.bottom) {
+            continue;
+        }
+        if (!has_any) {
+            *area = one;
+        } else {
+            area->left = one.left < area->left ? one.left : area->left;
+            area->top = one.top < area->top ? one.top : area->top;
+            area->right = one.right > area->right ? one.right : area->right;
+            area->bottom = one.bottom > area->bottom ? one.bottom : area->bottom;
+        }
+        has_any = 1;
+    }
+    if (!has_any) {
+        return AMDGPU_CLEAR_NOTHING;
+    }
+    /* Tiles are of 8 by 8, and up to 64 of them are kept together */
+    return area->left == 0 && area->top == 0 && area->right + 64 > most_x &&
+                   area->bottom + 64 > most_y
+               ? AMDGPU_CLEAR_WHOLE
+               : AMDGPU_CLEAR_PART;
+}
+
+void amdgpu_area_scale(amdgpu_area_t* area, uint32_t scale_num, uint32_t scale_den) {
+    const int64_t num = scale_num;
+    const int64_t den = scale_den;
+    area->left = (int32_t)(area->left * num / den);
+    area->top = (int32_t)(area->top * num / den);
+    area->right = (int32_t)((area->right * num + den - 1) / den);
+    area->bottom = (int32_t)((area->bottom * num + den - 1) / den);
 }

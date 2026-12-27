@@ -49,6 +49,63 @@ static void usual(amdgpu_viewport_regs_t* regs) {
     bounds[5] = 0.f;
 }
 
+/* What a draw that clears depth clears */
+static void clears(void) {
+    amdgpu_viewport_t two[2];
+    amdgpu_area_t area;
+    memset(two, 0, sizeof(two));
+    two[0].width = 1920.f;
+    two[0].y = 1080.f;
+    two[0].height = -1080.f;
+    two[0].scissor_width = 16383;
+    two[0].scissor_height = 16383;
+    check(amdgpu_clear_area(two, 1, 1920, 1080, &area) == AMDGPU_CLEAR_WHOLE, "all of it");
+    check(amdgpu_clear_area(two, 1, 1920, 1088, &area) == AMDGPU_CLEAR_WHOLE,
+          "all but what it is rounded up by");
+    check(amdgpu_clear_area(two, 1, 1920, 1144, &area) == AMDGPU_CLEAR_PART && area.left == 0 &&
+              area.top == 0 && area.right == 1920 && area.bottom == 1080,
+          "one of two below each other");
+    check(amdgpu_clear_area(two, 0, 4096, 4096, &area) == AMDGPU_CLEAR_WHOLE && area.right == 4096,
+          "no viewport says where");
+    /* One shadow map of four, by its viewport or by its scissor */
+    two[0].x = 1024.f;
+    two[0].y = 0.f;
+    two[0].width = 1024.f;
+    two[0].height = 1024.f;
+    check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_PART && area.left == 1024 &&
+              area.top == 0 && area.right == 2048 && area.bottom == 1024,
+          "by the viewport");
+    two[0].x = 0.f;
+    two[0].width = 2048.f;
+    two[0].height = 2048.f;
+    two[0].scissor_x = 1024;
+    two[0].scissor_y = 1024;
+    two[0].scissor_width = 1024;
+    two[0].scissor_height = 1024;
+    check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_PART && area.left == 1024 &&
+              area.top == 1024 && area.right == 2048 && area.bottom == 2048,
+          "by the scissor");
+    amdgpu_area_scale(&area, 2, 3);
+    check(area.left == 682 && area.top == 682 && area.right == 1366 && area.bottom == 1366,
+          "scaled, rounded outward");
+    two[1] = two[0];
+    two[1].scissor_x = 0;
+    two[1].scissor_y = 0;
+    check(amdgpu_clear_area(two, 2, 2048, 2048, &area) == AMDGPU_CLEAR_WHOLE, "with two of them");
+    two[0].scissor_width = 0;
+    check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_NOTHING, "nothing");
+    two[0].scissor_width = 0xffffffffu;
+    two[0].x = 10.25f;
+    two[0].width = 1500.5f;
+    two[0].scissor_x = 0;
+    check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_PART && area.left == 10 &&
+              area.right == 1511,
+          "each pixel with any of it");
+    two[0].x = -100.f;
+    two[0].width = 100.f;
+    check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_NOTHING, "beside it");
+}
+
 int main(void) {
     amdgpu_viewport_regs_t regs;
     amdgpu_viewport_t out[AMDGPU_VIEWPORTS_MAX];
@@ -115,15 +172,14 @@ int main(void) {
     check(out[0].scissor_x == 107 && out[0].scissor_y == 27, "top left: the innermost");
     check(out[0].scissor_width == 807 - 107 && out[0].scissor_height == 1077 - 27,
           "bottom right: the innermost");
-    /* An edge left of nought stays where it is; the size is of what is on the
-     * picture */
+    /* An edge left of nought is at nought, and the other one stays where it is */
     usual(&regs);
     regs.screen_scissor[0] = -50;
     regs.window_scissor[0] = 0;
     regs.generic_scissor[0] = 0;
     regs.window_offset_x = -20;
     amdgpu_viewports(&regs, out);
-    check(out[0].scissor_x == -20 && out[0].scissor_width == 1900, "an edge left of nought");
+    check(out[0].scissor_x == 0 && out[0].scissor_width == 1900, "an edge left of nought");
 
     /* A viewport's own scissor, when they are on: 15 bits an edge, the top's 16th
      * bit another setting's */
@@ -174,6 +230,18 @@ int main(void) {
     bounds[0] = 0.f;
     bounds[3 * AMDGPU_VIEWPORT_FLOATS] = 0.f;
     check(amdgpu_viewports(&regs, out) == 0, "no viewport has an x scale");
+
+    /* Scissors that let nothing through, and one that begins before the target */
+    usual(&regs);
+    bounds[0] = 960.f;
+    regs.generic_scissor[0] = 800;
+    regs.generic_scissor[2] = 400;
+    regs.window_offset_y = -100;
+    count = amdgpu_viewports(&regs, out);
+    check(count == 1 && out[0].scissor_width == 0 && out[0].scissor_y == 0 &&
+              out[0].scissor_height == 980,
+          "a scissor turned round, and one from above the target");
+    clears();
 
     if (failures) {
         return 1;

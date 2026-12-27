@@ -1609,6 +1609,11 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wno-long-long -fsanitize=addr
     -Isrc libretro/tests/viewports_test.c src/video_core/amdgpu/viewports.c \
     -o "$OUT/viewports_test"
 "$OUT/viewports_test"
+# The stretches of memory a draw's vertex attributes are in
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wno-long-long -fsanitize=address,undefined \
+    -Isrc -I$L/include libretro/tests/vertex_ranges_test.c src/video_core/amdgpu/vertex_ranges.c \
+    -o "$OUT/vertex_ranges_test"
+"$OUT/vertex_ranges_test"
 # The GPU's texture detail statistics, which a game streams its textures by
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/lod_stats_test.c src/video_core/amdgpu/lod_stats.c -o "$OUT/lod_stats_test"

@@ -156,7 +156,10 @@ typedef struct d3d12_draw {
     uint32_t step_rate_1;
     d3d12_draw_target_t targets[D3D12_PIPELINE_TARGETS];
     d3d12_draw_target_t depth;
-    uint32_t depth_clears; /* D3D12_DRAW_CLEAR_*: the whole target, before the draw */
+    uint32_t depth_clears; /* D3D12_DRAW_CLEAR_*: before the draw */
+    /* Of @clear_area alone (amdgpu_clear_area), or else of the whole target */
+    uint32_t clears_part;
+    amdgpu_area_t clear_area;
     float depth_clear_value;
     uint32_t stencil_clear_value;
     amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];

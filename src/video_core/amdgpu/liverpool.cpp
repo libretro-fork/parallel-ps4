@@ -2832,6 +2832,19 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         // One window's scale is what the shader has: as the Vulkan renderer's
         draw->viewport_count = 1;
     }
+    if (draw->depth_clears != 0) {
+        switch (regs.ClearedArea(draw->viewports, draw->viewport_count, draw->depth.width,
+                                 draw->depth.height, &draw->clear_area)) {
+        case AMDGPU_CLEAR_NOTHING:
+            draw->depth_clears = 0;
+            break;
+        case AMDGPU_CLEAR_PART:
+            draw->clears_part = 1;
+            break;
+        default:
+            break;
+        }
+    }
     return D3D12_DRAWN;
 }
 

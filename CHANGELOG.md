@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan and Direct3D 12: a draw that clears depth or stencil cleared all of the target, also when its viewport and scissor cover a part of it. A game that keeps several shadow maps in one target and clears them one at a time lost all of them but the last. What the viewport and the scissor let through is cleared now (`amdgpu_clear_area`), with a test, and one of a Direct3D 12 device. Neither was run with a game.
+- Vulkan and Direct3D 12: a scissor that ends before it begins let everything through in place of nothing. One that begins left of or above the target lost as much at its other end.
+- Vulkan: a compute shader with more memory for its groups together than the GPU has for one is given it filled by the GPU, when it is more than 64 KB. The CPU filled it, and with more than 128 MB the core stopped.
+- Vulkan: a draw that restarts its primitives by another index than -1 no longer stops the core. It is drawn without, and the log says so.
+- Vulkan: what a compute shader that clears an image clears it to is not taken from the game's memory when the GPU wrote it, and is read there without a fault.
+- Vulkan: a buffer of the game's in memory that is not mapped is bound as none. It was bound with no size, which Vulkan does not take.
+- Vulkan: the pipeline, vertex buffers and index buffer of a draw are not bound again when the draw before it had the same.
+- Vulkan: which stretches of memory the vertex attributes are in is C89 (`amdgpu/vertex_ranges.c`), with a test.
 - Vulkan: what is done when images overlap in the game's memory is C89 (`texture_cache/image_find.c`), as is what the console keeps beside its targets (`texture_cache/surface_metas.c`), with a test. None of it was run with a game. These were wrong:
   - a small target that is one level or layer of a larger texture was copied into it also when the CPU had written newer data there since, which was overwritten. When the GPU has nothing of its own in it the copy is left out now;
   - when such a target was bound by the draw that samples the larger texture, what the GPU had drawn into it was lost;

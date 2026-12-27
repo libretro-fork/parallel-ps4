@@ -1088,6 +1088,31 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     reds[3] = -1.0f;
     expect(COLOUR_ADDRESS + 0x50000u, readback, reds, 0.75f, "one draw behind another");
 
+    /* All of the depth cleared to the near end, then a quarter to the far one: what is drawn over
+     * half of it is seen in that quarter alone */
+    vertex_constants[1] = 0.75f;
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x58000u);
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = (1u << 1) | (1u << 4);
+    draw.depth.address = DEPTH_ADDRESS + 0x9800000u;
+    draw.depth.width = TARGET_SIZE;
+    draw.depth.height = TARGET_SIZE;
+    draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+    draw.depth_clear_value = 0.0f;
+    draw.vertex_offset = 4100;
+    draw_it(&draw, "depth cleared to nought");
+    draw.depth_clear_value = 1.0f;
+    draw.clears_part = 1;
+    draw.clear_area.right = TARGET_SIZE / 4;
+    draw.clear_area.bottom = TARGET_SIZE;
+    draw_it(&draw, "the left of it cleared to one");
+    vertex_constants[1] = 0.5f;
+    reds[0] = 0.25f;
+    reds[1] = -1.0f;
+    expect(COLOUR_ADDRESS + 0x58000u, readback, reds, 0.75f, "depth cleared in a part of it");
+    reds[0] = 0.5f;
+
     draw_sampled(vertex, pixel, sampling, readback);
 
     /* More constants than the upload buffer holds, each draw's its own: the last is seen */
@@ -1160,7 +1185,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     d3d12_image_destroy(&shown);
 
     /* Frames go by: what is not drawn into any more is let go */
-    check(draws.target_count == 20, "a target for each address drawn into");
+    check(draws.target_count == 22, "a target for each address drawn into");
     for (i = 0; i < 700; i++) {
         d3d12_draws_frame(&draws);
     }

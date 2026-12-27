@@ -51,6 +51,13 @@ void Regs::SetDefaults() {
     reg_array[ContextRegWordOffset + 0x0317] = 0x00000010u;
 }
 
+int Regs::ClearedArea(const amdgpu_viewport* viewports, u32 count, u32 width, u32 height,
+                      amdgpu_area* area) const {
+    // The registers of those not in use hold what they last held
+    const u32 used = vs_output_control.use_vtx_viewport_idx ? count : Common::Min(count, 1u);
+    return amdgpu_clear_area(viewports, used, width, height, area);
+}
+
 void Regs::DescribeViewports(amdgpu_viewport_regs* out) const {
     const bool enable_offset = !window_scissor.window_offset_disable;
     const ViewportControl& vp_ctl = viewport_control;

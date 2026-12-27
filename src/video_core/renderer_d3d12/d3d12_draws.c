@@ -3528,7 +3528,8 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     const uint32_t samples = key->sample_count ? key->sample_count : 1u;
     const int has_depth = key->depth_format != DXGI_FORMAT_UNKNOWN && draw->depth.address != 0;
     D3D12_CPU_DESCRIPTOR_HANDLE* const depth_view = &views[D3D12_PIPELINE_TARGETS];
-    uint32_t depth_clears = draw->depth_clears;
+    const uint32_t depth_clears = draw->depth_clears;
+    int clears_all = 0; /* by what is beside the depth */
     int depth_is_read = 0;
     uint32_t i;
     memset(views, 0, sizeof(views));
@@ -3567,7 +3568,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     }
     if (has_depth) {
         d3d12_drawn_target_t* const target = &draws->targets[numbers[D3D12_PIPELINE_TARGETS]];
-        if (draw->depth_clears & D3D12_DRAW_CLEAR_DEPTH) {
+        if ((draw->depth_clears & D3D12_DRAW_CLEAR_DEPTH) && !draw->clears_part) {
             /* What there was is not wanted */
             if (target->is_new) {
                 d3d12_draws_target_nought(draws, target);
@@ -3639,7 +3640,7 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
     }
     if (has_depth && draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared) {
         draws->targets[numbers[D3D12_PIPELINE_TARGETS]].cleared = 0;
-        depth_clears |= D3D12_DRAW_CLEAR_DEPTH;
+        clears_all = 1;
     }
     if (!draws->bound_any || draws->bound_target_count != key->target_count ||
         draws->bound_depth != has_depth || memcmp(draws->bound_views, views, sizeof(views)) != 0) {
@@ -3651,6 +3652,10 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         draws->bound_depth = has_depth;
         draws->bound_any = 1;
     }
+    if (has_depth && clears_all) {
+        ID3D12GraphicsCommandList_ClearDepthStencilView(
+            draws->list, *depth_view, D3D12_CLEAR_FLAG_DEPTH, draw->depth_clear_value, 0, 0, NULL);
+    }
     if (has_depth && depth_clears != 0) {
         const int stencil = (depth_clears & D3D12_DRAW_CLEAR_STENCIL) &&
                             liverpool_d3d12_stencil_view_format((DXGI_FORMAT)key->depth_format) !=
@@ -3658,10 +3663,21 @@ static int d3d12_draws_bind_targets(d3d12_draws_t* draws, const d3d12_draw_t* dr
         const unsigned flags =
             ((depth_clears & D3D12_DRAW_CLEAR_DEPTH) ? D3D12_CLEAR_FLAG_DEPTH : 0u) |
             (stencil ? D3D12_CLEAR_FLAG_STENCIL : 0u);
+        amdgpu_area_t area = draw->clear_area;
+        D3D12_RECT rect;
+        if (draw->clears_part &&
+            d3d12_draws_is_smaller(&draws->targets[numbers[D3D12_PIPELINE_TARGETS]])) {
+            amdgpu_area_scale(&area, draws->render_width, draws->frame_width);
+        }
+        rect.left = area.left;
+        rect.top = area.top;
+        rect.right = area.right;
+        rect.bottom = area.bottom;
         if (flags != 0) {
             ID3D12GraphicsCommandList_ClearDepthStencilView(
                 draws->list, *depth_view, (D3D12_CLEAR_FLAGS)flags, draw->depth_clear_value,
-                (UINT8)draw->stencil_clear_value, 0, NULL);
+                (UINT8)draw->stencil_clear_value, draw->clears_part ? 1u : 0u,
+                draw->clears_part ? &rect : NULL);
         }
     }
     return 1;

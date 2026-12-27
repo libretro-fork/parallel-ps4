@@ -82,6 +82,29 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
 void amdgpu_viewports_scale(amdgpu_viewport_t* viewports, unsigned count, uint32_t scale_num,
                             uint32_t scale_den);
 
+/* A rectangle of a target's, up to @right and @bottom */
+typedef struct amdgpu_area {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+} amdgpu_area_t;
+
+#define AMDGPU_CLEAR_NOTHING 0
+#define AMDGPU_CLEAR_PART 1
+#define AMDGPU_CLEAR_WHOLE 2
+
+/* What a draw that clears depth or stencil (DB_RENDER_CONTROL) clears of a target of @width by
+ * @height: what it covers, as other draws do. A game has several shadow maps in one target, say,
+ * and clears them one at a time. That is taken for what the @count viewports and their scissors let
+ * through, those the draw can draw into: *@area, set for AMDGPU_CLEAR_PART. A target is as good as
+ * whole up to where the console rounds its size up. */
+int amdgpu_clear_area(const amdgpu_viewport_t* viewports, unsigned count, uint32_t width,
+                      uint32_t height, amdgpu_area_t* area);
+
+/* The area of a target that is @scale_num / @scale_den of the game's size, rounded outward */
+void amdgpu_area_scale(amdgpu_area_t* area, uint32_t scale_num, uint32_t scale_den);
+
 #ifdef __cplusplus
 }
 #endif

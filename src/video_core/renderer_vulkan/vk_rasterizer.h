@@ -21,6 +21,7 @@
 #include "video_core/amdgpu/occlusion_book.h"
 #include "video_core/amdgpu/pending_labels.h"
 #include "video_core/amdgpu/pending_writes.h"
+#include "video_core/amdgpu/viewports.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/const_ring.h"
 #include "video_core/gpu_backend.h"
@@ -396,6 +397,20 @@ private:
     /// What a pipeline that KnowsScale is told: which images bound for it are made smaller
     spirv_scale_push_t scale_push{};
     void PushScale(const Pipeline* pipeline);
+
+    /// What of the depth target the draw being put together clears, when that is not all of it
+    /// (amdgpu_clear_area): done in its pass, before it is drawn. No aspect for nothing.
+    struct DepthAreaClear {
+        VkImageAspectFlags aspects;
+        VkClearDepthStencilValue value;
+        amdgpu_area_t area;
+    };
+    DepthAreaClear depth_area_clear{};
+    void ClearDepthArea(const RenderState& state);
+
+    /// The viewports of the registers into @out (room for AMDGPU_VIEWPORTS_MAX), for targets at
+    /// that scale; returns how many
+    u32 DescribeViewports(amdgpu_viewport_t* out, u32 scale_num, u32 scale_den) const;
 
     bool attachment_feedback_loop{};
     const AmdGpu::Regs* regs_view{};
