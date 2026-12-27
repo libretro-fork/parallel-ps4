@@ -2166,6 +2166,12 @@ static void d3d12_draws_layers_take(d3d12_draws_t* draws, const d3d12_texture_t*
         !d3d12_draws_is_part(draws, target, &texture->desc, part, is_stencil)) {
         return;
     }
+    if (texture->desc.image.dimensions == 3 &&
+        (is_stencil || !d3d12_draws_is_alike(target, &texture->desc) ||
+         (target->layers > 1u &&
+          target->layer_bytes != d3d12_layers_slice_bytes(&texture->desc)))) {
+        return; /* a slice is copied as it is, and the target's layers are as far apart */
+    }
     if (layers->targets[part] != D3D12_LAYERS_NO_TARGET) {
         layers->has_twins = 1;
         if (d3d12_draws_content(&draws->targets[layers->targets[part]]) >=
@@ -2328,8 +2334,10 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             is_whole = target->width == box.right && target->height == box.bottom;
             d3d12_image_transition(source, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
             d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
-            ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &from,
-                                                        is_whole ? NULL : &box);
+            /* (a volume's slice is how deep in its level it goes) */
+            ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0,
+                                                        to->desc.dimensions == 3 ? layer : 0u,
+                                                        &from, is_whole ? NULL : &box);
             draws->parts_copied++;
         }
     }
@@ -2375,7 +2383,7 @@ static int d3d12_draws_layers(d3d12_draws_t* draws, const d3d12_draw_image_t* im
         mip_count = image->mip_count;
     }
     first_layer = 0;
-    if (!is_written) {
+    if (!is_written && texture->desc.image.dimensions != 3) { /* (a volume is read whole) */
         first_layer = image->first_layer < layer_count ? image->first_layer : layer_count - 1u;
         layer_count -= first_layer;
         if (image->layer_count != 0 && image->layer_count < layer_count) {

@@ -16,13 +16,28 @@ void d3d12_layers_destroy(d3d12_layers_table_t* table) {
     table->layers = NULL;
 }
 
+uint32_t d3d12_layers_slice_bytes(const d3d12_texture_desc_t* desc) {
+    const uint32_t depth = desc->image.depth_or_layers;
+    const uint32_t texels = desc->levels[0].pitch * desc->levels[0].height;
+    /* As many bytes as its rows of texels are: no slices woven into each other */
+    return desc->image.dimensions == 3 && depth != 0 && desc->bytes % depth == 0 &&
+                   desc->bytes / depth == (uint64_t)texels * desc->texel_bits / 8u
+               ? desc->bytes / depth
+               : 0;
+}
+
 uint32_t d3d12_layers_parts(const d3d12_texture_desc_t* desc) {
     const uint32_t parts = (uint32_t)desc->image.mip_count * desc->image.depth_or_layers;
-    if (desc->image.dimensions != 2 || desc->image.sample_count > 1 || desc->is_block ||
-        parts < 2u || parts > D3D12_LAYERS_PARTS) {
+    if (desc->image.sample_count > 1 || desc->is_block || parts < 2u ||
+        parts > D3D12_LAYERS_PARTS) {
         return 0;
     }
-    return parts;
+    if (desc->image.dimensions == 3) {
+        /* A volume of one level: its slices, where they lie one after the other. A game draws
+         * into them as into layers and reads the volume (Unreal Engine's color grading table). */
+        return desc->image.mip_count == 1 && d3d12_layers_slice_bytes(desc) != 0 ? parts : 0;
+    }
+    return desc->image.dimensions == 2 ? parts : 0;
 }
 
 uint32_t d3d12_layers_part(const d3d12_texture_desc_t* desc, uint64_t address, uint32_t width,
@@ -40,13 +55,14 @@ uint32_t d3d12_layers_part(const d3d12_texture_desc_t* desc, uint64_t address, u
         const d3d12_texture_level_t* const level = &desc->levels[mip];
         const uint32_t across = desc->image.width >> mip;
         const uint32_t down = desc->image.height >> mip;
+        const uint32_t apart =
+            desc->image.dimensions == 3 ? d3d12_layers_slice_bytes(desc) : level->layer_bytes;
         uint32_t layer;
-        if (level->layer_bytes == 0 || at < level->offset ||
-            at - level->offset >= (uint64_t)level->layer_bytes * layers ||
-            (at - level->offset) % level->layer_bytes != 0) {
+        if (apart == 0 || at < level->offset || at - level->offset >= (uint64_t)apart * layers ||
+            (at - level->offset) % apart != 0) {
             continue;
         }
-        layer = (uint32_t)((at - level->offset) / level->layer_bytes) + numbered;
+        layer = (uint32_t)((at - level->offset) / apart) + numbered;
         /* As wide as it is, or with the padding its rows have in memory */
         if (layer < layers && (width == (across ? across : 1u) || width == level->pitch) &&
             (height == (down ? down : 1u) || height == level->height)) {

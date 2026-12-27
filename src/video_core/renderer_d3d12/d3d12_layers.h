@@ -47,6 +47,10 @@ void d3d12_layers_destroy(d3d12_layers_table_t* table);
 
 /* The texture's levels times its layers; 0 for one that is not followed: a volume, compressed,
  * of too many, or with only one */
+/* The bytes from a slice of a volume to the next where they lie one after the other; 0 where
+ * they do not, or it is no volume */
+uint32_t d3d12_layers_slice_bytes(const d3d12_texture_desc_t* desc);
+
 uint32_t d3d12_layers_parts(const d3d12_texture_desc_t* desc);
 
 /* The part of the texture a target at @address of @width by @height is, or D3D12_LAYERS_PARTS.

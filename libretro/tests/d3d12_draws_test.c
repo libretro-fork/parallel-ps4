@@ -352,6 +352,31 @@ static void build_layered_program(int is_whole) {
     }
 }
 
+/* The same of a volume of four slices: the layer's number is how deep it is looked at */
+static void build_volume_program(void) {
+    const dxil_ir_value_t half = F32(0x3f000000u);
+    dxil_ir_value_t deep;
+    dxil_ir_value_t place;
+    dxil_ir_value_t texel;
+    unsigned i;
+    program_begin(DXIL_SHADER_PIXEL);
+    sampled_image.kind = DXIL_RESOURCE_KIND_TEXTURE_3D;
+    sampled_image.component = DXIL_SIGNATURE_FLOAT32;
+    program.images = &sampled_image;
+    program.image_count = 1;
+    deep =
+        INST(add(DXIL_IR_OP_FPAdd32, DXIL_IR_TYPE_F32, 2, get(DXIL_IR_ATTRIBUTE_PARAM0, 0), half));
+    deep = INST(add(DXIL_IR_OP_FPMul32, DXIL_IR_TYPE_F32, 2, deep, F32(0x3e800000u)));
+    place = INST(add(DXIL_IR_OP_CompositeConstructF32x3, DXIL_IR_TYPE_F32X3, 3, half,
+                     F32(0x3ef0a3d7u), deep));
+    texel = INST(add(DXIL_IR_OP_ImageSampleExplicitLod, DXIL_IR_TYPE_F32X4, 4, U32(0), place,
+                     F32(0), value_of(DXIL_IR_TYPE_VOID, 0)));
+    for (i = 0; i < 4; i++) {
+        set(DXIL_IR_ATTRIBUTE_RENDER_TARGET0,
+            INST(add(DXIL_IR_OP_CompositeExtractF32x4, DXIL_IR_TYPE_F32, 2, texel, U32(i))), i);
+    }
+}
+
 static dxil_ir_value_t thread_id(unsigned way) {
     return INST(add(DXIL_IR_OP_GetAttributeU32, DXIL_IR_TYPE_U32, 2,
                     ATTRIBUTE(DXIL_IR_ATTRIBUTE_GLOBAL_INVOCATION_ID), U32(way)));
@@ -2658,6 +2683,8 @@ static void draw_tiled(void) {
 
 static const d3d12_shader_t* layered_shader;
 static const d3d12_shader_t* whole_layered_shader;
+static const d3d12_shader_t* volume_shader;
+static int expects_volume;                    /* expect_layers reads a volume */
 static const d3d12_shader_t* layering_shader; /* a vertex shader that says which layer */
 static uint64_t layered_to;
 
@@ -2683,8 +2710,9 @@ static void expect_layers(d3d12_shader_t* const* vertex, d3d12_draw_image_t* ima
             vertex_memory[6500 + i * 4u + corner].colour[1] = at[i][1];
         }
         describe(&draw, vertex[0],
-                 image->number_format == LIVERPOOL_NUMBER_UINT ? whole_layered_shader
-                                                               : layered_shader,
+                 expects_volume                                  ? volume_shader
+                 : image->number_format == LIVERPOOL_NUMBER_UINT ? whole_layered_shader
+                                                                 : layered_shader,
                  layered_to);
         draw.vertex_offset = 6500 + i * 4u;
         draw.stages[D3D12_PIPELINE_STAGE_PIXEL].images = image;
@@ -3210,6 +3238,39 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
     image.number_format = LIVERPOOL_NUMBER_FLOAT;
     image.layer_count = 4;
     expect_layers(vertex, &image, layers_at, reds, readback, "layers of depth");
+    /* A volume of four slices: three drawn into as layers, the third the game's own */
+    {
+        uint8_t* const slices = texture_memory + (LAYERED_PAGE + 28u) * PAGE;
+        memset(slices, 0, 4u * PAGE);
+        desc = texture_plain(8, slices, DXGI_FORMAT_R32G32B32A32_FLOAT, 128, LAYERED_SIDE,
+                             LAYERED_SIDE);
+        desc->image.dimensions = 3;
+        desc->image.depth_or_layers = 4;
+        desc->bytes = 4u * 4096u;
+        for (i = 0; i < LAYERED_SIDE * LAYERED_SIDE; i++) {
+            const float texel = 0.875f;
+            texture_write(slices + 2u * 4096u + i * 16u, &texel, 4);
+        }
+        for (i = 0; i < 4; i++) {
+            reds[i] = i == 2 ? 0.875f : 0.125f * (float)(i + 1u);
+            if (i != 2) {
+                draw_part(vertex, pixel, desc->address + i * 4096u, LAYERED_SIDE, reds[i],
+                          "a slice drawn");
+            }
+        }
+        texture_name(&image, 8);
+        image.number_format = LIVERPOOL_NUMBER_FLOAT;
+        copied = draws.parts_copied;
+        expects_volume = 1;
+        expect_layers(vertex, &image, layers_at, reds, readback, "a volume's slices drawn");
+        check(draws.parts_copied == copied + 3u, "each copied into the volume once");
+        reds[3] = 0.375f;
+        draw_part(vertex, pixel, desc->address + 3u * 4096u, LAYERED_SIDE, reds[3],
+                  "a slice drawn again");
+        expect_layers(vertex, &image, layers_at, reds, readback, "a slice drawn again");
+        check(draws.parts_copied == copied + 4u, "which copies that one");
+        expects_volume = 0;
+    }
     draw_split(vertex, pixel, readback);
 }
 
@@ -5078,6 +5139,8 @@ int main(void) {
     layered_shader = translate();
     build_layered_program(1);
     whole_layered_shader = translate();
+    build_volume_program();
+    volume_shader = translate();
     build_vertex_program(3, 0);
     layering_shader = translate();
     build_adding_program();
