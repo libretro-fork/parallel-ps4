@@ -160,6 +160,12 @@ static void meet(void) {
     check(is.hw.gs.extra_parameters == (1u << 6 | 1u << 3), "a geometry shader's for the pixels");
     is = of(GCN_HARDWARE_VERTEX, GCN_STAGE_DOMAIN);
     check(is.sw.tes.extra_parameters == (1u << 6 | 1u << 3), "a domain shader's for the pixels");
+    check(is.hw.vs.extra_parameters == 0, "which are not said twice");
+    is = of(GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX);
+    check(is.hw.vs.extra_parameters == (1u << 6 | 1u << 3), "a vertex shader's for the pixels");
+    host.has_stages_meet = 0;
+    is = of(GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX);
+    check(is.hw.vs.extra_parameters == 0, "and none where the stages need not meet");
 }
 
 static uint32_t seed = 12345;
@@ -225,8 +231,8 @@ static void many(void) {
             runtimes[pairs[i][1]] = is;
         }
     }
-    check(sum == 0xb93dcd7au, "many as they were");
-    if (sum != 0xb93dcd7au) {
+    check(sum == 0x1e19bc1fu, "many as they were");
+    if (sum != 0x1e19bc1fu) {
         fprintf(stderr, "stage_registers_test: the sum is 0x%08x\n", (unsigned)sum);
     }
 }

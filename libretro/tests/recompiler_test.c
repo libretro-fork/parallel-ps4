@@ -429,6 +429,33 @@ static void check_vertices(gcn_pools_t* pools, const shader_profile_t* host) {
         free(words[1]);
     }
     CHECK(others > 30u);
+    {
+        /* What the pixel shader reads and this one does not write, it writes nought for where
+         * the stages have to meet: of parameters 0, 1 and 5, all but the one it has */
+        static const uint32_t writing[] = {0xBEEB03FFu, 0x00000010u,
+                                           0x7E080D00u,              /* v_cvt_f32_u32 v4, v0 */
+                                           0xF80008CFu, 0x04040404u, /* exp pos0 done */
+                                           0xF800021Fu, 0x04040404u, /* exp param1 */
+                                           0xBF810000u};
+        gcn_runtime_info_t runtime;
+        gcn_runtime_info_t met;
+        dxil_ir_program_t flat;
+        gcn_program_t program;
+        gcn_info_t info;
+
+        gcn_runtime_begin(&runtime, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX);
+        runtime.props.num_user_data = 1;
+        runtime.props.num_input_vgprs = 1;
+        runtime.hw.vs.extra_parameters = 1u | 2u | 32u;
+        start(&info, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX, writing);
+        TRANSLATE(&program, pools, writing, &info, &runtime, host);
+        gcn_flatten_program(&flat, &program, &runtime);
+        CHECK(flat.extra_parameters == (1u | 32u));
+        met = runtime;
+        gcn_runtime_meet(&met, info.loads, info.stores, 0);
+        CHECK(met.hw.vs.extra_parameters == (1u | 32u) && !gcn_runtime_is_equal(&met, &runtime));
+        gcn_info_free(&info);
+    }
 }
 
 /* Of a pixel shader's inputs, those that are only mixed are the host's to mix where it does that

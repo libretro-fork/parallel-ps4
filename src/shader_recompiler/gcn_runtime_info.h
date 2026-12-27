@@ -96,6 +96,11 @@ typedef struct gcn_hw_vertex_info {
      * viewports (ShaderFrontDevice::viewport_y_up) */
     uint8_t turn_y;
     uint32_t user_clip_plane_mask;
+    /* The parameters the pixel shader reads that a vertex shader which is the last stage before it
+     * may not write: it writes nought there, for a renderer whose stages have to meet
+     * (Direct3D 12 makes no pipeline of two that do not). Of those the shader does not store:
+     * gcn_runtime_meet. A domain shader's are gcn_tess_eval_info_t's. */
+    uint32_t extra_parameters;
 } gcn_hw_vertex_info_t;
 
 typedef struct gcn_geometry_info {

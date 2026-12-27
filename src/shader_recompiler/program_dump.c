@@ -257,6 +257,12 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
     case GCN_HARDWARE_VERTEX: {
         const gcn_hw_vertex_info_t* const vs = &runtime->hw.vs;
 
+        if (info->sw_stage == GCN_STAGE_VERTEX) {
+            gcn_runtime_info_t meeting = *runtime;
+
+            gcn_runtime_meet(&meeting, info->loads, info->stores, info->uses_patches);
+            flat->extra_parameters = meeting.hw.vs.extra_parameters;
+        }
         flat->position_changes =
             flat_position(vs->emulate_depth_negative_one_to_one, vs->clip_disable, vs->turn_y);
         if (vs->store_positions && info->sw_stage == GCN_STAGE_VERTEX) {

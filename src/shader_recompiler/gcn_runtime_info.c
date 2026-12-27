@@ -57,6 +57,11 @@ void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const u
         }
     }
 
+    for (i = 0; i < 32 && runtime->hw_stage == GCN_HARDWARE_VERTEX; i++) {
+        if (stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
+            runtime->hw.vs.extra_parameters &= ~((uint32_t)1 << i);
+        }
+    }
     for (i = 0; i < 32 && runtime->hw_stage == GCN_HARDWARE_GEOMETRY; i++) {
         if (!loads[IR_ATTRIBUTE_PARAMETER_0 + i]) {
             runtime->hw.gs.absent_parameters &= ~((uint32_t)1 << i);

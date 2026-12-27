@@ -260,6 +260,11 @@ void amdgpu_stage_runtime(const uint32_t* regs, uint32_t hw_stage, uint32_t sw_s
     case GCN_HARDWARE_VERTEX:
         stage_hw_vertex(regs, host, &out->hw.vs);
         out->hw.vs.store_positions = draw->stores_positions && sw_stage == GCN_STAGE_VERTEX;
+        /* (the pixel shader is bound before it) */
+        out->hw.vs.extra_parameters =
+            host->has_stages_meet && sw_stage == GCN_STAGE_VERTEX && draw->infos[GCN_STAGE_PIXEL]
+                ? stage_pixel_parameters(regs, draw->infos[GCN_STAGE_PIXEL]->loads)
+                : 0;
         break;
     case GCN_HARDWARE_PIXEL:
         stage_pixel(regs, host, draw, &out->hw.fs);
