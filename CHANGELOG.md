@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a run after one that lost its device says where the device is lost. Code Vein hung the GPU (`0x887a0006`, device hung) about 45 seconds into a run, and the log could only name the draw being made when that was noticed, not the one the GPU was at. Windows can keep, for each list of commands given to the GPU, how far the GPU got with it: the renderer asks for that and has each draw and dispatch say which shaders it is, and when the device is lost the log has the command it stopped at and the draw before it. That costs something of every command, so only the run after a loss does it: a file in the log directory says there was one, and the next run takes it away.
 - The program a shader stage runs (whether the stage is enabled, where its code is, how long the code says it is and its hash) is read from the registers by C89 (`amdgpu_stage_program`), as is the header the console's compiler leaves in the code. Nothing a game sees changes.
 - Which shader stages a draw has, and the order they are bound in, is said by C89 (`amdgpu_stage_plan`) from the registers, for both renderers. Nothing a game sees changes.
 - Direct3D 12: a vertex shader writes nought for what the pixel shader reads of it and it does not write. Direct3D 12 makes no pipeline of two shaders that do not fit, so such a draw was left out; the console draws it. Geometry and tessellation shaders did this already. None is known in a game: of the Code Vein frame at hand every pair fits.

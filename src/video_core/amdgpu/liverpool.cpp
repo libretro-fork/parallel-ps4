@@ -29,6 +29,9 @@
 #include "shader_recompiler/backend/dxil/dxil_flatten.h"
 #include "video_core/renderer_d3d12/d3d12_describe.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
+#include <file/file_path.h>
+#include <streams/file_stream.h>
+#include "common/path_util.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -1820,8 +1823,25 @@ static void D3D12FramesNotShared(const char* why) {
     }
 }
 
+// A run after one that lost its device has the device keep where its lists were
+// (d3d12_device_record_loss): that costs something of every command, so no other run does. The
+// file says a device was lost; the run that finds it takes it away.
+static bool d3d12_records_loss = false;
+
+static void D3D12LossFile(char* path, size_t size) {
+    fill_pathname_join_special(path, Common::FS::GetUserPathUTF8(Common::FS::PathType::LogDir),
+                               "d3d12_device_lost", size);
+}
+
 static void D3D12Trouble(const char* text) {
     LOG_ERROR(Render, "Direct3D 12: %s", text);
+    if (!d3d12_records_loss && strncmp(text, "The device is lost", 18) == 0) {
+        char path[PATH_MAX_LENGTH];
+        D3D12LossFile(path, sizeof(path));
+        if (filestream_write_file(path, "1", 1)) {
+            LOG_INFO(Render, "Direct3D 12: the next run records where the device is lost");
+        }
+    }
 }
 
 static int D3D12FramesWanted(void) {
@@ -2412,7 +2432,16 @@ static const gpu_d3d12_host_t d3d12_host = {
 // it; its rasterizer bound where the Vulkan one binds itself
 static gpu_presenter* CreateD3D12Renderer(AmdGpu::Liverpool* gpu) {
     char why[128]{};
+    char lost[PATH_MAX_LENGTH];
     d3d12_front.gpu = gpu;
+    D3D12LossFile(lost, sizeof(lost));
+    if (path_is_valid(lost)) {
+        (void)filestream_delete(lost);
+        d3d12_records_loss = true;
+        d3d12_device_record_loss(1);
+        LOG_INFO(Render, "Direct3D 12: the last run lost its device, this one records where one "
+                         "is lost");
+    }
     gpu_presenter* const made = gpu_d3d12_presenter_create(&d3d12_host, why, sizeof(why));
     if (!made) {
         LOG_ERROR(Render, "No Direct3D 12 renderer, Vulkan is used: %s", why);

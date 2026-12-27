@@ -1,9 +1,13 @@
 /* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "video_core/renderer_d3d12/d3d12_device.h"
+
+/* d3d12_device_record_loss: set before the renderer is made, on the thread that makes it */
+static int d3d12_device_records;
 
 /* @text and @code in hexadecimal, as much as fits */
 static void d3d12_device_why(char* why, size_t why_size, const char* text, long code) {
@@ -128,6 +132,26 @@ static void d3d12_device_identity(IDXGIAdapter1* adapter, const DXGI_ADAPTER_DES
     memcpy(identity + 8, &driver.QuadPart, 8);
 }
 
+typedef HRESULT(WINAPI* d3d12_debug_interface_fn)(REFIID iid, void** out);
+
+/* Asked for before the device is made: it is the device's from its start */
+static int d3d12_device_begin_record(HMODULE d3d12_module) {
+    const d3d12_debug_interface_fn interface_of =
+        (d3d12_debug_interface_fn)(void*)GetProcAddress(d3d12_module, "D3D12GetDebugInterface");
+    ID3D12DeviceRemovedExtendedDataSettings* settings = NULL;
+    if (!interface_of ||
+        FAILED(interface_of(&IID_ID3D12DeviceRemovedExtendedDataSettings, (void**)&settings)) ||
+        !settings) {
+        return 0;
+    }
+    ID3D12DeviceRemovedExtendedDataSettings_SetAutoBreadcrumbsEnablement(
+        settings, D3D12_DRED_ENABLEMENT_FORCED_ON);
+    ID3D12DeviceRemovedExtendedDataSettings_SetPageFaultEnablement(settings,
+                                                                   D3D12_DRED_ENABLEMENT_FORCED_ON);
+    ID3D12DeviceRemovedExtendedDataSettings_Release(settings);
+    return 1;
+}
+
 /* The device on the adapter asked for. The two libraries are loaded here, not linked: the
  * core loads on a system without them, and says so when this renderer is asked for. */
 static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid, char* why,
@@ -157,6 +181,7 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
         d3d12_device_why(why, why_size, "no list of adapters", (long)hr);
         return 0;
     }
+    device->records_loss = d3d12_device_records && d3d12_device_begin_record(device->d3d12_module);
     hr = E_FAIL;
     for (i = 0; IDXGIFactory1_EnumAdapters1(factory, i, &adapter) == S_OK; i++) {
         DXGI_ADAPTER_DESC1 desc;
@@ -339,6 +364,116 @@ uint64_t d3d12_device_completed(d3d12_device_t* device) {
 
 HRESULT d3d12_device_lost_reason(const d3d12_device_t* device) {
     return ID3D12Device_GetDeviceRemovedReason(device->device);
+}
+
+void d3d12_device_record_loss(int records) {
+    d3d12_device_records = records;
+}
+
+void d3d12_device_note(const d3d12_device_t* device, ID3D12GraphicsCommandList* list,
+                       int is_compute, uint64_t first, uint64_t second) {
+    static const char digits[] = "0123456789abcdef";
+    /* "d " or "c ", sixteen digits, a space, sixteen digits and the end: in the wide characters
+     * the record keeps (metadata 0) */
+    WCHAR text[2 + 16 + 1 + 16 + 1];
+    unsigned i;
+    if (!device->records_loss) {
+        return;
+    }
+    text[0] = is_compute ? L'c' : L'd';
+    text[1] = L' ';
+    for (i = 0; i < 16; i++) {
+        text[2 + i] = (WCHAR)digits[first >> (60u - i * 4u) & 15u];
+        text[19 + i] = (WCHAR)digits[second >> (60u - i * 4u) & 15u];
+    }
+    text[18] = L' ';
+    text[35] = 0;
+    ID3D12GraphicsCommandList_SetMarker(list, 0, text, (UINT)sizeof(text));
+}
+
+/* The names of the commands a list is likeliest to have stopped at; the rest by their numbers
+ * (D3D12_AUTO_BREADCRUMB_OP) */
+static const char* d3d12_device_command(unsigned command) {
+    static const char* const names[16] = {"marker",       "event begun",
+                                          "event ended",  "draw",
+                                          "indexed draw", "indirect",
+                                          "dispatch",     "buffer copy",
+                                          "texture copy", "resource copy",
+                                          "tiles copy",   "resolve",
+                                          "target clear", "clear of an image written",
+                                          "depth clear",  "barrier"};
+    return command < 16u ? names[command] : "command";
+}
+
+int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size) {
+#ifdef _WIN32
+    ID3D12DeviceRemovedExtendedData1* record = NULL;
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 lists;
+    D3D12_DRED_PAGE_FAULT_OUTPUT fault;
+    const D3D12_AUTO_BREADCRUMB_NODE1* node;
+    size_t at = 0;
+    unsigned told = 0;
+    if (size < 64u) {
+        return 0;
+    }
+    text[0] = 0;
+    if (!device->records_loss || !device->device ||
+        FAILED(ID3D12Device_QueryInterface(device->device, &IID_ID3D12DeviceRemovedExtendedData1,
+                                           (void**)&record)) ||
+        !record) {
+        return 0;
+    }
+    memset(&lists, 0, sizeof(lists));
+    if (SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetAutoBreadcrumbsOutput1(record, &lists))) {
+        for (node = lists.pHeadAutoBreadcrumbNode; node && told < 3u && at + 200u < size;
+             node = node->pNext) {
+            const UINT done = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
+            const WCHAR* noted = NULL;
+            UINT i;
+            /* Begun and not ended: the command after the last one done is where it was */
+            if (done == 0 || done >= node->BreadcrumbCount || !node->pCommandHistory) {
+                continue;
+            }
+            for (i = 0; i < node->BreadcrumbContextsCount && node->pBreadcrumbContexts; i++) {
+                if (node->pBreadcrumbContexts[i].BreadcrumbIndex <= done) {
+                    noted = node->pBreadcrumbContexts[i].pContextString;
+                }
+            }
+            at += (size_t)sprintf(text + at, "%sa list at command %lu of %lu, a %s (%u)",
+                                  told ? "; " : "", (unsigned long)done + 1ul,
+                                  (unsigned long)node->BreadcrumbCount,
+                                  d3d12_device_command((unsigned)node->pCommandHistory[done]),
+                                  (unsigned)node->pCommandHistory[done]);
+            if (noted) {
+                at += (size_t)sprintf(text + at, ", after \"");
+                for (i = 0; noted[i] != 0 && i < 40u; i++) {
+                    text[at++] = (char)noted[i];
+                }
+                text[at++] = '"';
+                text[at] = 0;
+            }
+            told++;
+        }
+    }
+    memset(&fault, 0, sizeof(fault));
+    if (at + 64u < size &&
+        SUCCEEDED(ID3D12DeviceRemovedExtendedData1_GetPageFaultAllocationOutput(record, &fault)) &&
+        fault.PageFaultVA != 0) {
+        at += (size_t)sprintf(text + at, "%sthe GPU's address 0x%lx%08lx could not be reached",
+                              at ? "; " : "", (unsigned long)(fault.PageFaultVA >> 32),
+                              (unsigned long)(fault.PageFaultVA & 0xffffffffu));
+    }
+    ID3D12DeviceRemovedExtendedData1_Release(record);
+    if (at == 0) {
+        sprintf(text, "no list was begun and not ended, and no address was out of reach");
+    }
+    return 1;
+#else
+    (void)device;
+    (void)text;
+    (void)size;
+    return 0;
+#endif
 }
 
 int d3d12_device_writes(const d3d12_device_t* device, uint32_t format) {

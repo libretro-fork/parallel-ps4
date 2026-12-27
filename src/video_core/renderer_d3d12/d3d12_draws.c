@@ -564,6 +564,15 @@ int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size) {
     return 1;
 }
 
+int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
+    if (draws->lost_where[0] == 0 || size < sizeof(draws->lost_where)) {
+        return 0;
+    }
+    memcpy(text, draws->lost_where, sizeof(draws->lost_where));
+    draws->lost_where[0] = 0;
+    return 1;
+}
+
 /* A list was refused, and what it was to copy is not there: all of it is read again */
 static void d3d12_draws_list_refused(d3d12_draws_t* draws) {
     draws->refused_seen = draws->commands.refused_lists;
@@ -588,6 +597,10 @@ static void d3d12_draws_check(d3d12_draws_t* draws, const d3d12_pipeline_key_t* 
             draws->trouble[0] = 0;
             d3d12_draws_say(draws, "The device is lost", d3d12_device_lost_reason(&draws->device),
                             first, second);
+            if (!d3d12_device_lost_where(&draws->device, draws->lost_where,
+                                         sizeof(draws->lost_where))) {
+                draws->lost_where[0] = 0;
+            }
         }
         return;
     }
@@ -4224,6 +4237,9 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
     is_counted = d3d12_counting_begin(&draws->counting, draws->list, &counted_slot);
+    d3d12_device_note(&draws->device, draws->list, 0,
+                      draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
+                      draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
     if (vertices->arguments) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list,
                                                   vertices->indexed ? draws->indexed_signature
@@ -5334,6 +5350,7 @@ static int d3d12_draws_record_dispatch(d3d12_draws_t* draws, const d3d12_dispatc
         return D3D12_DRAW_TOO_LARGE;
     }
     d3d12_draws_ready(draws);
+    d3d12_device_note(&draws->device, draws->list, 1, dispatch->shader_hash, 0);
     if (from_gpu) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list, draws->dispatch_signature, 1,
                                                   place.resource, place.offset, NULL, 0);

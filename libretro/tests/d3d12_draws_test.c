@@ -3286,8 +3286,11 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
         expect_layers(vertex, &image, layers_at, reds, readback, "a volume's slices drawn");
         check(draws.parts_copied == copied + 3u, "each copied into the volume once");
         reds[3] = 0.375f;
+        /* (as a device that records where it is lost has it: the draw says what it is) */
+        draws.device.records_loss = 1;
         draw_part(vertex, pixel, desc->address + 3u * 4096u, LAYERED_SIDE, reds[3],
                   "a slice drawn again");
+        draws.device.records_loss = 0;
         expect_layers(vertex, &image, layers_at, reds, readback, "a slice drawn again");
         check(draws.parts_copied == copied + 4u, "which copies that one");
         /* A shader writes the volume all over, as a game clears it; then a quarter of a slice is
@@ -5261,6 +5264,13 @@ int main(void) {
         check(strncmp(said, "Direct3D 12 draws: drawn ", 25) == 0 &&
                   strstr(said, "; dispatches: made ") != NULL,
               "what became of the draws is said");
+        /* A device that records where it is lost has each draw say what it is: drawn as ever.
+         * And one that is not lost, or does not record, has nothing to say of where. */
+        check(!d3d12_device_lost_where(&draws.device, said, sizeof(said)),
+              "nothing of where a device was lost that does not record it");
+        draws.device.records_loss = 1;
+        (void)d3d12_device_lost_where(&draws.device, said, sizeof(said));
+        draws.device.records_loss = 0;
     }
     d3d12_draws_destroy(&draws);
     if (!failures) {

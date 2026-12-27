@@ -66,7 +66,27 @@ typedef struct d3d12_device {
      * after it is gone, as its address can be had */
     uint64_t resource_count;
     int is_lost; /* found so by d3d12_device_completed: nothing is made or drawn any more */
+    /* The device keeps what its lists were at (d3d12_device_record_loss): each draw and dispatch
+     * is to say what it is before it (d3d12_device_note) */
+    int records_loss;
 } d3d12_device_t;
+
+/* Devices made from now on keep, for each list given to the GPU, the commands of it and how far
+ * the GPU got with them, so that a device that is lost can say where it was
+ * (d3d12_device_lost_where). It costs something of every command recorded, so it is asked for
+ * only for a run after one that lost its device. Nothing where the system has no such record. */
+void d3d12_device_record_loss(int records);
+
+/* What is drawn or dispatched next on @list, for that record: its shaders' hashes. Nothing
+ * unless the device records. */
+void d3d12_device_note(const d3d12_device_t* device, ID3D12GraphicsCommandList* list,
+                       int is_compute, uint64_t first, uint64_t second);
+
+/* Where a lost device's lists were, as text: of each the GPU had begun and not ended, how many
+ * commands it had done of how many, which command that was and what was noted last before it.
+ * And the address the GPU could not read or write, where that is why. 0 where nothing is known:
+ * the device does not record, or is not lost. */
+int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size);
 
 /* Makes the device on the adapter numbered @adapter_luid (eight bytes; NULL: the system's
  * first that will do). The frontend's adapter is the one to give: images are shared with its

@@ -409,6 +409,8 @@ typedef struct d3d12_draws {
     int told_lost;
     uint32_t trouble_count;
     char trouble[192]; /* to be said (d3d12_draws_trouble); empty: nothing */
+    /* Where a lost device's lists were (d3d12_device_lost_where), said after it; empty: nothing */
+    char lost_where[448];
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
     uint32_t dispatch_results[D3D12_DRAW_RESULTS];
@@ -465,6 +467,9 @@ int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
 /* What went wrong on the device since the last asked and is to be said, into @text: a draw it
  * refused, or that it is lost, and where. Returns 0 for nothing. */
 int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size);
+/* Where the lists of a device that was lost were, once, for one that records it: 0 for nothing.
+ * @size: 448 at least. */
+int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size);
 
 /* A dispatch, the same */
 int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch);

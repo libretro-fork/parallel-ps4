@@ -432,8 +432,11 @@ static void gpu_d3d12_rasterizer_unmap_memory(gpu_rasterizer_t* r, uint64_t addr
 
 /* What went wrong on the device, if anything did, is told */
 static void d3d12_presenter_tell(d3d12_presenter_t* presenter) {
-    char text[192];
+    char text[448];
     if (d3d12_draws_trouble(presenter->draws, text, sizeof(text)) && presenter->host->trouble) {
+        presenter->host->trouble(text);
+    }
+    if (d3d12_draws_lost_where(presenter->draws, text, sizeof(text)) && presenter->host->trouble) {
         presenter->host->trouble(text);
     }
 }
