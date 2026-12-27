@@ -144,7 +144,8 @@ union Regs {
         LsHsConfig ls_hs_config;
         u32 vgt_gs_vert_itemsize[4];
         TessellationConfig tess_config;
-        INSERT_PADDING_WORDS(2);
+        u32 db_alpha_to_mask;
+        INSERT_PADDING_WORDS(1);
         u32 poly_offset_db_fmt_cntl;
         PolygonOffset poly_offset;
         GsInstances vgt_gs_instance_cnt;

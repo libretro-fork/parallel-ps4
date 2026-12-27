@@ -1627,6 +1627,13 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -Isrc -I$L/include libretro/tests/depth_stencil_test.c src/video_core/amdgpu/depth_stencil.c \
     -lm -o "$OUT/depth_stencil_test"
 "$OUT/depth_stencil_test"
+# A target's blend on a host, against the console's in numbers
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -Isrc -I$L/include libretro/tests/blend_test.c \
+    src/video_core/amdgpu/blend.c src/video_core/renderer_vulkan/liverpool_vk.c \
+    -lm -o "$OUT/blend_test"
+"$OUT/blend_test"
 # What is set for draws one after another: that the command buffer has it, and nothing twice
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined \

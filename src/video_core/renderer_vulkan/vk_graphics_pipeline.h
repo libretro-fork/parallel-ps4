@@ -35,9 +35,10 @@ struct GraphicsPipelineKey {
     u32 patch_control_points;
     u32 num_color_attachments;
     Shader::PsColorBuffer color_buffers[AmdGpu::NUM_COLOR_BUFFERS];
-    AmdGpu::BlendControl blend_controls[AmdGpu::NUM_COLOR_BUFFERS];
+    u32 blends[AmdGpu::NUM_COLOR_BUFFERS]; // amdgpu_blend_of; 0 for none
+    /// Nought where they are set for each draw (ShaderFrontDevice::write_masks_dynamic): a
+    /// pipeline is not made again for another
     VkColorComponentFlags write_masks[AmdGpu::NUM_COLOR_BUFFERS];
-    AmdGpu::ColorBufferMask cb_shader_mask;
     AmdGpu::ColorControl::LogicOp logic_op;
     u8 num_samples;
     u8 depth_samples;
@@ -48,6 +49,7 @@ struct GraphicsPipelineKey {
         AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;
         u32 depth_clamp_enable : 1;
         u32 sample_locations : 1; // the game's own sample positions, set before each draw
+        u32 alpha_to_coverage : 1;
     };
     struct {
         AmdGpu::PrimitiveType prim_type : 5;

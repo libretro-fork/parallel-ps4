@@ -327,13 +327,12 @@ static void test_desc(void) {
               !desc.DepthStencilState.StencilEnable,
           "the depth test");
 
-    /* The shader lets no alpha out for target 0 */
-    key.targets_alpha_masked_out = 1;
+    /* Which samples are drawn by the alpha */
+    check(!desc.BlendState.AlphaToCoverageEnable, "not by the alpha");
+    key.alpha_to_coverage = 1;
     d3d12_pipeline_desc_build(&key, shaders, stand_in_root, 0, elements, &desc, &info);
-    check(desc.BlendState.RenderTarget[0].SrcBlend == D3D12_BLEND_ONE &&
-              desc.BlendState.RenderTarget[0].DestBlend == D3D12_BLEND_ZERO,
-          "a target the shader lets no alpha out for");
-    key.targets_alpha_masked_out = 0;
+    check(desc.BlendState.AlphaToCoverageEnable, "the samples drawn by the alpha");
+    key.alpha_to_coverage = 0;
 
     /* A logic operation: one for all targets, in the first one's place, and no blend */
     key.logic_op = LIVERPOOL_LOGIC_XOR;

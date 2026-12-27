@@ -58,15 +58,15 @@ typedef struct d3d12_pipeline_vertex_input {
 
 typedef struct d3d12_pipeline_key {
     uint64_t stage_hashes[D3D12_PIPELINE_STAGES]; /* 0: no such stage */
-    /* The targets: each one's BlendControl, DXGI format, number format (the emulated
+    /* The targets: each one's blend (amdgpu_blend_of), DXGI format, number format (the emulated
      * GPU's) and write bits */
     uint32_t blend_controls[D3D12_PIPELINE_TARGETS];
     uint16_t target_formats[D3D12_PIPELINE_TARGETS];
     uint8_t target_number_formats[D3D12_PIPELINE_TARGETS];
     uint8_t target_write_masks[D3D12_PIPELINE_TARGETS];
     uint8_t target_count;
-    uint8_t targets_alpha_masked_out; /* a bit a target: liverpool_d3d12_blend_target */
-    uint8_t targets_self_scale;       /* the same */
+    uint8_t alpha_to_coverage;
+    uint8_t reserved;
     uint8_t logic_op;                 /* ColorControl's; LIVERPOOL_LOGIC_COPY for none */
     uint16_t depth_format;            /* DXGI_FORMAT, DXGI_FORMAT_UNKNOWN for none */
     uint8_t depth_present;            /* the target has depth, and stencil */

@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "video_core/amdgpu/blend.h"
 #include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 
@@ -174,21 +175,16 @@ VkBlendOp liverpool_vk_blend_op(uint32_t blend_func) {
     }
 }
 
-void liverpool_vk_plain_blend(VkBlendOp* op, VkBlendFactor* source, VkBlendFactor* target,
-                              uint32_t number_format) {
-    if ((number_format != LIVERPOOL_NUMBER_UNORM && number_format != LIVERPOOL_NUMBER_SRGB) ||
-        (*op != VK_BLEND_OP_MIN && *op != VK_BLEND_OP_MAX) ||
-        (*source != VK_BLEND_FACTOR_ZERO && *source != VK_BLEND_FACTOR_ONE) ||
-        (*target != VK_BLEND_FACTOR_ZERO && *target != VK_BLEND_FACTOR_ONE) ||
-        (*source != VK_BLEND_FACTOR_ZERO && *target != VK_BLEND_FACTOR_ZERO)) {
-        return;
-    }
-    if (*op == VK_BLEND_OP_MIN) {
-        /* The least of anything and nothing is nothing */
-        *source = VK_BLEND_FACTOR_ZERO;
-        *target = VK_BLEND_FACTOR_ZERO;
-    }
-    *op = VK_BLEND_OP_ADD;
+void liverpool_vk_blend(uint32_t blend, VkColorComponentFlags write_mask,
+                        VkPipelineColorBlendAttachmentState* out) {
+    out->blendEnable = AMDGPU_BLEND_IS_ON(blend) ? VK_TRUE : VK_FALSE;
+    out->srcColorBlendFactor = liverpool_vk_blend_factor(AMDGPU_BLEND_SOURCE(blend));
+    out->dstColorBlendFactor = liverpool_vk_blend_factor(AMDGPU_BLEND_TARGET(blend));
+    out->colorBlendOp = liverpool_vk_blend_op(AMDGPU_BLEND_FUNC(blend));
+    out->srcAlphaBlendFactor = liverpool_vk_blend_factor(AMDGPU_BLEND_ALPHA_SOURCE(blend));
+    out->dstAlphaBlendFactor = liverpool_vk_blend_factor(AMDGPU_BLEND_ALPHA_TARGET(blend));
+    out->alphaBlendOp = liverpool_vk_blend_op(AMDGPU_BLEND_ALPHA_FUNC(blend));
+    out->colorWriteMask = write_mask;
 }
 
 VkLogicOp liverpool_vk_logic_op(uint32_t logic_op) {

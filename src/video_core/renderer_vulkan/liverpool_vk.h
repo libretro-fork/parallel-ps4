@@ -26,10 +26,9 @@ VkFrontFace liverpool_vk_front_face(uint32_t front_face);
 VkBlendFactor liverpool_vk_blend_factor(uint32_t blend_factor);
 int liverpool_vk_is_dual_source(uint32_t blend_factor);
 VkBlendOp liverpool_vk_blend_op(uint32_t blend_func);
-/* The least or most of a target that holds nought to one and nothing, or itself, as a sum: which
- * takes its factors, as the console's does */
-void liverpool_vk_plain_blend(VkBlendOp* op, VkBlendFactor* source, VkBlendFactor* target,
-                              uint32_t number_format);
+/* Of what amdgpu_blend_of made of the register */
+void liverpool_vk_blend(uint32_t blend, VkColorComponentFlags write_mask,
+                        VkPipelineColorBlendAttachmentState* out);
 VkLogicOp liverpool_vk_logic_op(uint32_t logic_op);
 VkSamplerAddressMode liverpool_vk_address_mode(uint32_t clamp_mode);
 VkFilter liverpool_vk_filter(uint32_t filter);

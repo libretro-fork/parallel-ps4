@@ -16,7 +16,7 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 35u; // 35: small floats, weights at samples
 static constexpr u32 ShaderMetaVersion = 18u;   // 18: which shaders count in pixels
-static constexpr u32 PipelineKeyVersion = 3u;
+static constexpr u32 PipelineKeyVersion = 4u;   // 4: blends that come to the same are
 } // namespace Serialization
 
 namespace Vulkan {

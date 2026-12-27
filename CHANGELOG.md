@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Fewer pipelines made while playing. Not measured in a game:
+  - Vulkan: which components of its targets a draw writes is set for the draw on GPUs that can. The pipeline was made again for each that was other;
+  - Vulkan and Direct3D 12: blends that come to the same are the same pipeline: the same said in two ways, one that is no blend, parts that are not looked at. Which components the shader gives its targets no longer makes another one.
+- Vulkan and Direct3D 12: a target's blend is worked out by one piece of C89 for both (`amdgpu/blend.c`), with a test that compares every factor and operation with the console's in numbers. These were wrong:
+  - a target whose shader gives it no alpha was blended with nought for it in the alpha's own part, and with the "saturate" factor; the console takes one;
+  - the least or most of nought to one and nothing was only done right when the factor was one.
+- Vulkan and Direct3D 12: with more than one sample, the samples drawn can be told by the alpha (alpha to coverage), which games use for leaves and fences. It was not done.
+- Vulkan and Direct3D 12: what is kept of pipelines from before this version is not used, and is made again once.
 - Direct3D 12: the test of the depth that is there against two bounds, which games use to light or shadow only what is at some distance (Unreal Engine 4 does for the parts of a shadow of the sun). It was not done, and what was drawn so was laid over everything. The GPU of the test rig has no such test: that such a pipeline is made and draws was seen there, what it leaves out was not.
 - Vulkan and Direct3D 12: a draw with that test and with the depth test off had no depth buffer, and nothing was left out.
 - Vulkan: a render pass that begins with a clear goes on for the draws that follow. It ended after its first draw, and another was begun that loaded what had just been stored.

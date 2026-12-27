@@ -59,17 +59,6 @@ static void MakePatchShaders(spv_module_t& spv, spirv_patch_shader hull_kind,
     }
 }
 
-/// Whether a blend factor reads the source alpha
-static bool ReadsSrcAlpha(VkBlendFactor factor) {
-    return factor == VK_BLEND_FACTOR_SRC_ALPHA || factor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-}
-
-/// Whether a min or max blend has a factor other than one, which the GPU has and Vulkan does not
-static bool IsScaledMinMax(VkBlendOp op, VkBlendFactor src, VkBlendFactor dst) {
-    return (op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX) &&
-           (src != VK_BLEND_FACTOR_ONE || dst != VK_BLEND_FACTOR_ONE);
-}
-
 GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& scheduler,
                                    DescriptorHeap& desc_heap, const Shader::Profile& profile,
                                    const GraphicsPipelineKey& key_, VkPipelineCache pipeline_cache,
@@ -218,6 +207,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisampling.pNext = nullptr;
     multisampling.pSampleMask = nullptr;
+    multisampling.alphaToCoverageEnable = key.alpha_to_coverage;
     if (key.sample_locations) {
         multisampling.pNext = &sample_locations;
         dynamic_states.push_back(VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT);
@@ -335,88 +325,12 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
     VkPipelineColorBlendAttachmentState attachments[AmdGpu::NUM_COLOR_BUFFERS];
     for (u32 i = 0; i < key.num_color_attachments; i++) {
-        const AmdGpu::BlendControl& control = key.blend_controls[i];
-
-        const VkBlendFactor src_color =
-            static_cast<VkBlendFactor>(LiverpoolToVK::BlendFactor(control.color_src_factor));
-        const VkBlendFactor dst_color =
-            static_cast<VkBlendFactor>(LiverpoolToVK::BlendFactor(control.color_dst_factor));
-        const VkBlendOp color_blend =
-            static_cast<VkBlendOp>(LiverpoolToVK::BlendOp(control.color_func));
-
-        const VkBlendFactor src_alpha =
-            control.separate_alpha_blend
-                ? static_cast<VkBlendFactor>(LiverpoolToVK::BlendFactor(control.alpha_src_factor))
-                : src_color;
-        const VkBlendFactor dst_alpha =
-            control.separate_alpha_blend
-                ? static_cast<VkBlendFactor>(LiverpoolToVK::BlendFactor(control.alpha_dst_factor))
-                : dst_color;
-        const VkBlendOp alpha_blend =
-            control.separate_alpha_blend
-                ? static_cast<VkBlendOp>(LiverpoolToVK::BlendOp(control.alpha_func))
-                : color_blend;
-
-        VkPipelineColorBlendAttachmentState& attachment = attachments[i];
-        attachment = VkPipelineColorBlendAttachmentState{
-            .blendEnable = control.enable,
-            .srcColorBlendFactor = src_color,
-            .dstColorBlendFactor = dst_color,
-            .colorBlendOp = color_blend,
-            .srcAlphaBlendFactor = src_alpha,
-            .dstAlphaBlendFactor = dst_alpha,
-            .alphaBlendOp = alpha_blend,
-            .colorWriteMask =
-                instance.IsDynamicColorWriteMaskSupported()
-                    ? VkColorComponentFlags{VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT}
-                    : key.write_masks[i],
-        };
-
-        // The shader squares its color output for this attachment (see PsColorBuffer), so the
-        // factors must not scale the operands again.
-        if (key.color_buffers[i].blend_self_scale) {
-            LOG_WARNING(
-                Render_Vulkan,
-                "Emulating scaled min/max blend with squared shader output on attachment %u", i);
-            attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        }
-
-        // On GCN GPU there is an additional mask which allows to control color components exported
-        // from a pixel shader. A situation possible, when the game may mask out the alpha channel,
-        // while it is still need to be used in blending ops. For such cases, HW will default alpha
-        // to 1 and perform the blending, while shader normally outputs 0 in the last component.
-        // Unfortunatelly, Vulkan doesn't provide any control on blend inputs, so below we detecting
-        // such cases and override alpha value in order to emulate HW behaviour.
-        const bool has_alpha_masked_out =
-            (key.cb_shader_mask.GetMask(i) & AmdGpu::ColorBufferMask::ComponentA) == 0;
-        if (has_alpha_masked_out && ReadsSrcAlpha(src_color)) {
-            attachment.srcColorBlendFactor = src_color == VK_BLEND_FACTOR_SRC_ALPHA
-                                                 ? VK_BLEND_FACTOR_ONE
-                                                 : VK_BLEND_FACTOR_ZERO; // 1-A
-        }
-        if (has_alpha_masked_out && ReadsSrcAlpha(dst_color)) {
-            attachment.dstColorBlendFactor = dst_color == VK_BLEND_FACTOR_SRC_ALPHA
-                                                 ? VK_BLEND_FACTOR_ONE
-                                                 : VK_BLEND_FACTOR_ZERO; // 1-A
-        }
-
-        const u32 num_format = static_cast<u32>(key.color_buffers[i].num_format);
-        liverpool_vk_plain_blend(&attachment.colorBlendOp, &attachment.srcColorBlendFactor,
-                                 &attachment.dstColorBlendFactor, num_format);
-        liverpool_vk_plain_blend(&attachment.alphaBlendOp, &attachment.srcAlphaBlendFactor,
-                                 &attachment.dstAlphaBlendFactor, num_format);
-
-        if (control.enable &&
-            (IsScaledMinMax(attachment.colorBlendOp, attachment.srcColorBlendFactor,
-                            attachment.dstColorBlendFactor) ||
-             IsScaledMinMax(attachment.alphaBlendOp, attachment.srcAlphaBlendFactor,
-                            attachment.dstAlphaBlendFactor))) {
-            LOG_WARNING(
-                Render_Vulkan,
-                "Unimplemented use of min/max blend op with blend factor not equal to one.");
-        }
+        const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        // (set for each draw where the device can)
+        liverpool_vk_blend(key.blends[i],
+                           instance.IsDynamicColorWriteMaskSupported() ? all : key.write_masks[i],
+                           &attachments[i]);
     }
 
     const VkPipelineColorBlendStateCreateInfo color_blending = {

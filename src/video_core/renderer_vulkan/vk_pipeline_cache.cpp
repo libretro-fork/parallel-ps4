@@ -24,6 +24,7 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/amdgpu/blend.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/sample_locs.h"
 #include "video_core/cache_storage.h"
@@ -490,6 +491,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     front.mixed_depth_samples = instance->IsMixedDepthSamplesSupported();
     front.depth_clip_control = instance->IsDepthClipControlSupported();
     front.vertex_input_dynamic = instance->IsVertexInputDynamicState();
+    front.write_masks_dynamic = instance->IsDynamicColorWriteMaskSupported();
     front.sample_location_grids[0] = 0;
     front.sample_location_grids[1] = instance->SampleLocationGrid(2);
     front.sample_location_grids[2] = instance->SampleLocationGrid(4);
@@ -973,7 +975,6 @@ bool PipelineCache::RefreshGraphicsKey() {
     key.logic_op = regs.color_control.rop3;
     key.depth_samples = db_enabled ? regs.depth_buffer.NumSamples() : 1;
     key.num_samples = key.depth_samples;
-    key.cb_shader_mask = regs.color_shader_mask;
 
     const bool skip_cb_binding =
         regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
@@ -1024,11 +1025,32 @@ bool PipelineCache::RefreshGraphicsKey() {
 
         // Fill color blending information
         if (regs.blend_control[cb].enable && !col_buf.info.blend_bypass) {
-            key.blend_controls[cb] = regs.blend_control[cb];
+            u32 control;
+            static_assert(sizeof(control) == sizeof(regs.blend_control[cb]));
+            memcpy(&control, &regs.blend_control[cb], sizeof(control));
+            // (what the shader does not give the target is taken for one)
+            const bool has_alpha =
+                (regs.color_shader_mask.GetMask(cb) & AmdGpu::ColorBufferMask::ComponentA) != 0;
+            int is_exact = 1;
+            key.blends[cb] =
+                amdgpu_blend_of(control, has_alpha, key.color_buffers[cb].blend_self_scale,
+                                static_cast<u32>(key.color_buffers[cb].num_format), &is_exact);
+            if (!is_exact) [[unlikely]] {
+                static retro_atomic_int_t said{0};
+                if (retro_atomic_load_relaxed_int(&said) < 4 &&
+                    retro_atomic_fetch_add_int(&said, 1) < 4) {
+                    LOG_WARNING(Render,
+                                "Target %d takes the least or most of what is scaled, which is "
+                                "done without that: 0x%x",
+                                cb, control);
+                }
+            }
         }
 
         // Apply swizzle to target mask
-        key.write_masks[cb] = key.color_buffers[cb].swizzle.ApplyMask(target_mask);
+        if (!front.write_masks_dynamic) {
+            key.write_masks[cb] = key.color_buffers[cb].swizzle.ApplyMask(target_mask);
+        }
 
         // Fill color samples
         const u8 prev_color_samples = color_samples;
@@ -1060,6 +1082,9 @@ bool PipelineCache::RefreshGraphicsKey() {
             key.num_samples = key.depth_samples;
         }
     }
+
+    key.alpha_to_coverage = key.num_samples > 1 && (regs.db_alpha_to_mask & 1) != 0 &&
+                            !regs.depth_shader_control.alpha_to_mask_disable;
 
     // A pass whose samples the game has moved (a checkerboard does, from row to row and frame
     // to frame) gets them where the game put them, on a device that can

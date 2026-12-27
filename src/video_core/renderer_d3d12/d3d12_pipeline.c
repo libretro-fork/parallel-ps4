@@ -238,11 +238,10 @@ int d3d12_pipeline_desc_build(const d3d12_pipeline_key_t* key,
         for (i = 0; i < D3D12_PIPELINE_TARGETS; i++) {
             int wants_alpha_constant = 0;
             if (i < target_count) {
-                liverpool_d3d12_blend_target(
-                    key->blend_controls[i], key->target_number_formats[i],
-                    key->target_write_masks[i], (key->targets_alpha_masked_out >> i) & 1,
-                    (key->targets_self_scale >> i) & 1, has_alpha_factor,
-                    &desc->BlendState.RenderTarget[i], &wants_alpha_constant);
+                liverpool_d3d12_blend_target(key->blend_controls[i], key->target_number_formats[i],
+                                             key->target_write_masks[i], 0, 0, has_alpha_factor,
+                                             &desc->BlendState.RenderTarget[i],
+                                             &wants_alpha_constant);
             } else {
                 /* Not there: the one state for no blend, nothing written */
                 liverpool_d3d12_blend_target(0, LIVERPOOL_NUMBER_UNORM, 0, 0, 0, has_alpha_factor,
@@ -253,6 +252,7 @@ int d3d12_pipeline_desc_build(const d3d12_pipeline_key_t* key,
             }
         }
     }
+    desc->BlendState.AlphaToCoverageEnable = key->alpha_to_coverage;
     desc->SampleMask = 0xffffffffu;
 
     liverpool_d3d12_rasterizer(key->polygon_control, key->primitive_type, key->depth_clip_enable,

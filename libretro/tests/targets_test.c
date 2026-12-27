@@ -238,36 +238,6 @@ static void test_shapes(void) {
           "read as stencil");
 }
 
-static void test_blends(void) {
-    static const VkBlendOp ops[3] = {VK_BLEND_OP_ADD, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
-    static const VkBlendFactor factors[3] = {VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
-                                             VK_BLEND_FACTOR_SRC_ALPHA};
-    uint32_t i;
-    for (i = 0; i < 81u; i++) {
-        static const uint8_t numbers[3] = {LIVERPOOL_NUMBER_UNORM, LIVERPOOL_NUMBER_SRGB,
-                                           LIVERPOOL_NUMBER_FLOAT};
-        const uint32_t at_op = i % 3u;
-        const uint32_t at_source = i / 3u % 3u;
-        const uint32_t at_target = i / 9u % 3u;
-        const uint32_t at_number = i / 27u;
-        /* Of nought to one, and at least one of the two taken nought times */
-        const int is_plain = at_op != 0 && at_number != 2u && at_source != 2u && at_target != 2u &&
-                             (at_source == 0 || at_target == 0);
-        VkBlendOp op = ops[at_op];
-        VkBlendFactor source = factors[at_source];
-        VkBlendFactor target = factors[at_target];
-        liverpool_vk_plain_blend(&op, &source, &target, numbers[at_number]);
-        check(op == (is_plain ? VK_BLEND_OP_ADD : ops[at_op]), "a blend's operation");
-        if (is_plain && at_op == 1u) {
-            check(source == VK_BLEND_FACTOR_ZERO && target == VK_BLEND_FACTOR_ZERO,
-                  "the least of something and nothing");
-        } else {
-            check(source == factors[at_source] && target == factors[at_target],
-                  "a blend's factors");
-        }
-    }
-}
-
 static void test_values(void) {
     uint32_t i;
     sum = 2166136261u;
@@ -311,7 +281,6 @@ int main(void) {
     test_clear();
     test_orders();
     test_shapes();
-    test_blends();
     test_values();
     if (!failures) {
         printf("targets_test: ok\n");

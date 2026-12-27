@@ -3009,7 +3009,12 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
     static_assert(sizeof(draw.blend_constants) == sizeof(regs.blend_constants) &&
                   sizeof(draw.write_masks) == sizeof(key.write_masks));
     memcpy(draw.blend_constants, regs.blend_constants, sizeof(draw.blend_constants));
-    memcpy(draw.write_masks, key.write_masks, sizeof(draw.write_masks));
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const bool is_written = cb < key.num_color_attachments && (key.mrt_mask & (1u << cb)) != 0;
+        draw.write_masks[cb] =
+            is_written ? key.color_buffers[cb].swizzle.ApplyMask(regs.color_target_mask.GetMask(cb))
+                       : 0;
+    }
     draw.line_width = regs.line_control.Width();
     draw.loop_aspects = attachment_feedback_loop;
     draw.sample_grid = 0;

@@ -60,6 +60,8 @@ struct ShaderFrontDevice {
     bool stages_meet;
     /// The vertex input's formats are set with the draw, not made part of the pipeline
     bool vertex_input_dynamic;
+    /// So are the components of the targets that are written
+    bool write_masks_dynamic;
     /// By the base 2 logarithm of the sample count (2, 4, 8): the side of the pixel block a
     /// pass can be given its own sample positions over, 0 for none
     u32 sample_location_grids[4];

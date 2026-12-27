@@ -2583,6 +2583,7 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     const bool colour_off = regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
     key.logic_op = static_cast<u8>(from.logic_op);
     key.sample_count = from.num_samples;
+    key.alpha_to_coverage = from.alpha_to_coverage;
     for (u32 cb = 0; cb < from.num_color_attachments && !colour_off; ++cb) {
         const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
         if (!col_buf || !regs.color_target_mask.GetMask(cb) || !(from.mrt_mask & (1u << cb))) {
@@ -2593,14 +2594,7 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
         }
         key.target_count = static_cast<u8>(cb + 1);
         key.target_write_masks[cb] = static_cast<u8>(from.write_masks[cb]);
-        static_assert(sizeof(from.blend_controls[cb]) == sizeof(key.blend_controls[cb]));
-        memcpy(&key.blend_controls[cb], &from.blend_controls[cb], sizeof(u32));
-        if (!(from.cb_shader_mask.GetMask(cb) & AmdGpu::ColorBufferMask::ComponentA)) {
-            key.targets_alpha_masked_out |= static_cast<u8>(1u << cb);
-        }
-        if (from.color_buffers[cb].blend_self_scale) {
-            key.targets_self_scale |= static_cast<u8>(1u << cb);
-        }
+        key.blend_controls[cb] = from.blends[cb];
     }
 
     const AmdGpu::DepthBuffer& db = regs.depth_buffer;
