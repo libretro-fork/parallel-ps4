@@ -290,58 +290,6 @@ struct Image {
         const u32 banks = amdgpu_macro_mode(tile_mode, bpp, NumSamples())->alt_banks;
         return (((banks - 1) << 4) & base_address) >> 4;
     }
-
-    ImageType GetBaseType() const noexcept {
-        const ImageType base_type = GetType();
-        if (base_type == ImageType::Color1DArray) {
-            return ImageType::Color1D;
-        }
-        if (base_type == ImageType::Color2DArray || base_type == ImageType::Color2DMsaa ||
-            base_type == ImageType::Color2DMsaaArray || base_type == ImageType::Cube) {
-            return ImageType::Color2D;
-        }
-        return base_type;
-    }
-
-    ImageType GetViewType(const bool is_array) const noexcept {
-        const ImageType base_type = GetType();
-        if (base_type == ImageType::Color1DArray && !is_array) {
-            return ImageType::Color1D;
-        }
-        if (base_type == ImageType::Color2DArray && !is_array) {
-            return ImageType::Color2D;
-        }
-        if (base_type == ImageType::Color2DMsaaArray && !is_array) {
-            return ImageType::Color2DMsaa;
-        }
-        return base_type;
-    }
-
-    [[nodiscard]] u32 NumViewLevels(const bool is_array) const noexcept {
-        switch (GetViewType(is_array)) {
-        case ImageType::Color2DMsaa:
-        case ImageType::Color2DMsaaArray:
-            return 1;
-        default:
-            // Constrain to actual number of available levels.
-            const u32 max_level = Common::Min<u32>(last_level + 1, NumLevels());
-            return max_level > base_level ? max_level - base_level : 1;
-        }
-    }
-
-    [[nodiscard]] u32 NumViewLayers(const bool is_array) const noexcept {
-        switch (GetViewType(is_array)) {
-        case ImageType::Color1D:
-        case ImageType::Color2D:
-        case ImageType::Color2DMsaa:
-        case ImageType::Color3D:
-            return 1;
-        default:
-            // Constrain to actual number of available layers.
-            const u32 max_array = Common::Min<u32>(last_array + 1, NumLayers());
-            return max_array > base_array ? max_array - base_array : 1;
-        }
-    }
 };
 static_assert(sizeof(Image) == 32); // 256bits
 

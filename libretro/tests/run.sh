@@ -768,6 +768,22 @@ for san in address,undefined thread; do
             -Isrc -I$L/include libretro/tests/liverpool_to_d3d12_test.c \
             src/video_core/renderer_d3d12/liverpool_to_d3d12.c -o "$OUT/$name"
         "$OUT/$name"
+        # A draw as that renderer takes it, from the registers and descriptors: no device
+        name=d3d12_describe_test-$(echo $san | tr , -)
+        build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement \
+            -Wno-long-long -Wno-c99-extensions -fno-omit-frame-pointer -fsanitize=$san \
+            -isystem /usr/include/vkd3d -isystem externals/vulkan-headers/include \
+            -isystem externals/spirv-headers/include \
+            -Isrc -isystem $L/include libretro/tests/d3d12_describe_test.c \
+            src/video_core/renderer_d3d12/d3d12_describe.c \
+            src/video_core/renderer_d3d12/liverpool_to_d3d12.c \
+            $(printf 'src/video_core/amdgpu/%s ' viewports.c targets.c data_format.c tiling.c \
+                image_layout.c depth_stencil.c graphics_key.c blend.c sample_locs.c \
+                known_dispatch.c) \
+            src/video_core/texture_cache/image_shape.c \
+            src/video_core/texture_cache/host_compatibility.c \
+            src/video_core/renderer_vulkan/liverpool_vk.c -lm -o "$OUT/$name"
+        "$OUT/$name"
         # Compute shaders with every operation that is more than one of DXIL's, and memory
         # their threads share: translated here for the validator below, and run by the
         # wine rig, where what they give is checked

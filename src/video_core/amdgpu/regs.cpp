@@ -52,53 +52,6 @@ void Regs::SetDefaults() {
     reg_array[ContextRegWordOffset + 0x0317] = 0x00000010u;
 }
 
-int Regs::ClearedArea(const amdgpu_viewport* viewports, u32 count, u32 width, u32 height,
-                      amdgpu_area* area) const {
-    // The registers of those not in use hold what they last held
-    const u32 used = vs_output_control.use_vtx_viewport_idx ? count : Common::Min(count, 1u);
-    return amdgpu_clear_area(viewports, used, width, height, area);
-}
-
-void Regs::DescribeViewports(amdgpu_viewport_regs* out) const {
-    const bool enable_offset = !window_scissor.window_offset_disable;
-    const ViewportControl& vp_ctl = viewport_control;
-    amdgpu_viewport_regs_t& in = *out;
-    memset(&in, 0, sizeof(in));
-    in.screen_scissor[0] = screen_scissor.top_left_x;
-    in.screen_scissor[1] = screen_scissor.top_left_y;
-    in.screen_scissor[2] = screen_scissor.bottom_right_x;
-    in.screen_scissor[3] = screen_scissor.bottom_right_y;
-    in.window_scissor[0] = s16(window_scissor.top_left_x);
-    in.window_scissor[1] = s16(window_scissor.top_left_y);
-    in.window_scissor[2] = s16(window_scissor.bottom_right_x);
-    in.window_scissor[3] = s16(window_scissor.bottom_right_y);
-    in.generic_scissor[0] = s16(generic_scissor.top_left_x);
-    in.generic_scissor[1] = s16(generic_scissor.top_left_y);
-    in.generic_scissor[2] = s16(generic_scissor.bottom_right_x);
-    in.generic_scissor[3] = s16(generic_scissor.bottom_right_y);
-    in.window_offset_x = enable_offset ? s16(window_offset.window_x_offset) : s16(0);
-    in.window_offset_y = enable_offset ? s16(window_offset.window_y_offset) : s16(0);
-    in.own_offset_x = s16(window_offset.window_x_offset);
-    in.own_offset_y = s16(window_offset.window_y_offset);
-    if (polygon_control.enable_window_offset) {
-        in.vertex_offset_x = in.own_offset_x;
-        in.vertex_offset_y = in.own_offset_y;
-    }
-    in.viewport_control = static_cast<u8>((vp_ctl.xscale_enable ? AMDGPU_VIEWPORT_XSCALE : 0u) |
-                                          (vp_ctl.xoffset_enable ? AMDGPU_VIEWPORT_XOFFSET : 0u) |
-                                          (vp_ctl.yscale_enable ? AMDGPU_VIEWPORT_YSCALE : 0u) |
-                                          (vp_ctl.yoffset_enable ? AMDGPU_VIEWPORT_YOFFSET : 0u) |
-                                          (vp_ctl.zscale_enable ? AMDGPU_VIEWPORT_ZSCALE : 0u) |
-                                          (vp_ctl.zoffset_enable ? AMDGPU_VIEWPORT_ZOFFSET : 0u));
-    in.viewport_scissors_on = mode_control.vport_scissor_enable;
-    in.clip_disabled = IsClipDisabled();
-    in.clip_minus_w_to_w = clipper_control.clip_space == ClipSpace::MinusWToW;
-    in.scale_num = 1;
-    in.scale_den = 1;
-    in.viewports = &viewports[0].xscale;
-    in.viewport_scissors = viewport_scissors;
-}
-
 #define GFX6_3D_REG_INDEX(field_name) (offsetof(AmdGpu::Regs, field_name) / sizeof(u32))
 
 static_assert(GFX6_3D_REG_INDEX(ps_program) == 0x2C08);
@@ -224,6 +177,35 @@ static_assert(GFX6_3D_REG_INDEX(polygon_control) == AMDGPU_REG_POLYGON_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(db_alpha_to_mask) == AMDGPU_REG_ALPHA_TO_MASK);
 static_assert(GFX6_3D_REG_INDEX(aa_sample_locs) == AMDGPU_REG_AA_SAMPLE_LOCS);
 static_assert(GFX6_3D_REG_INDEX(color_buffers) == AMDGPU_REG_COLOR_BUFFERS);
+static_assert(GFX6_3D_REG_INDEX(depth_render_control) == AMDGPU_REG_DEPTH_RENDER_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(depth_view) == AMDGPU_REG_DEPTH_VIEW);
+static_assert(GFX6_3D_REG_INDEX(depth_htile_data_base) == AMDGPU_REG_DEPTH_HTILE);
+static_assert(GFX6_3D_REG_INDEX(depth_bounds_min) == AMDGPU_REG_DEPTH_BOUNDS);
+static_assert(GFX6_3D_REG_INDEX(stencil_clear) == AMDGPU_REG_STENCIL_CLEAR);
+static_assert(GFX6_3D_REG_INDEX(depth_clear) == AMDGPU_REG_DEPTH_CLEAR);
+static_assert(GFX6_3D_REG_INDEX(screen_scissor) == AMDGPU_REG_SCREEN_SCISSOR);
+static_assert(GFX6_3D_REG_INDEX(ta_bc_base) == AMDGPU_REG_BORDER_COLORS);
+static_assert(GFX6_3D_REG_INDEX(window_offset) == AMDGPU_REG_WINDOW_OFFSET);
+static_assert(GFX6_3D_REG_INDEX(window_scissor) == AMDGPU_REG_WINDOW_SCISSOR);
+static_assert(GFX6_3D_REG_INDEX(generic_scissor) == AMDGPU_REG_GENERIC_SCISSOR);
+static_assert(GFX6_3D_REG_INDEX(viewport_scissors) == AMDGPU_REG_VIEWPORT_SCISSORS);
+static_assert(GFX6_3D_REG_INDEX(index_offset) == AMDGPU_REG_INDEX_OFFSET);
+static_assert(GFX6_3D_REG_INDEX(blend_constants) == AMDGPU_REG_BLEND_CONSTANTS);
+static_assert(GFX6_3D_REG_INDEX(stencil_control) == AMDGPU_REG_STENCIL_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(stencil_ref_front) == AMDGPU_REG_STENCIL_REF_FRONT);
+static_assert(GFX6_3D_REG_INDEX(stencil_ref_back) == AMDGPU_REG_STENCIL_REF_BACK);
+static_assert(GFX6_3D_REG_INDEX(clip_user_data) == AMDGPU_REG_CLIP_PLANES);
+static_assert(GFX6_3D_REG_INDEX(index_base_address) == AMDGPU_REG_INDEX_BASE);
+static_assert(GFX6_3D_REG_INDEX(depth_control) == AMDGPU_REG_DEPTH_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(mode_control) == AMDGPU_REG_MODE_CONTROL);
+static_assert(GFX6_3D_REG_INDEX(max_index_size) == AMDGPU_REG_INDEX_MOST);
+static_assert(GFX6_3D_REG_INDEX(index_buffer_type) == AMDGPU_REG_INDEX_TYPE);
+static_assert(GFX6_3D_REG_INDEX(enable_primitive_restart) == AMDGPU_REG_PRIMITIVE_RESTART);
+static_assert(GFX6_3D_REG_INDEX(poly_offset_db_fmt_cntl) == AMDGPU_REG_POLYGON_OFFSET_FORMAT);
+static_assert(GFX6_3D_REG_INDEX(poly_offset) == AMDGPU_REG_POLYGON_OFFSETS);
+static_assert(GFX6_3D_REG_INDEX(num_indices) == AMDGPU_REG_INDEX_COUNT);
+static_assert(GFX6_3D_REG_INDEX(num_instances) == AMDGPU_REG_INSTANCE_COUNT);
+static_assert(offsetof(ComputeProgram, dim_x) / sizeof(u32) == AMDGPU_COMPUTE_GROUPS_X);
 static_assert(GFX6_3D_REG_INDEX(barycentric_control) - 2 == AMDGPU_REG_NUM_INTERP);
 static_assert(GFX6_3D_REG_INDEX(stage_enable) - 7 == AMDGPU_REG_GS_MAX_VERT_OUT);
 static_assert(offsetof(ShaderProgram, settings) / sizeof(u32) == AMDGPU_PROGRAM_RESOURCES_1);

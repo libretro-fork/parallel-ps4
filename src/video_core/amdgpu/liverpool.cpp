@@ -19,7 +19,6 @@
 #include "core/libraries/videoout/videoout_gpu_c.h"
 #include "core/memory.h"
 #include "core/platform.h"
-#include "video_core/amdgpu/depth_stencil.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -28,11 +27,10 @@
 #ifdef _WIN32
 #include "libretro/libretro_bridge.h"
 #include "shader_recompiler/backend/dxil/dxil_flatten.h"
+#include "video_core/renderer_d3d12/d3d12_describe.h"
 #include "video_core/renderer_d3d12/d3d12_draws.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
-#include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
-#include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/texture_cache.h"
 #endif
 
@@ -1875,24 +1873,13 @@ static void D3D12RetryGameSize(void) {
 // the Vulkan renderer's (PipelineCache), made without a Vulkan device and with modules that
 // are DXIL; the rest is the registers'
 
-/// The stages a draw can have
-static constexpr u32 D3D12FrontStages = 5;
-/// The buffers a stage can have (dxil_emit.h)
-static constexpr u32 D3D12StageBuffers = 64;
-static constexpr u32 D3D12StageImages = DXIL_EMIT_IMAGES_MAX;
-static constexpr u32 D3D12StageSamplers = DXIL_EMIT_SAMPLERS_MAX;
-
 static struct D3D12Front {
     gpu_presenter* presenter; ///< of this renderer, until its GPU is gone
     AmdGpu::Liverpool* gpu{};
     std::unique_ptr<Vulkan::PipelineCache> cache;
     bool leaves_out{}; ///< a draw whose shader is being translated is left out, not waited for
     bool takes_stencil{}; ///< the device takes the stencil's value from a pixel shader
-    d3d12_draw_buffer_t buffers[D3D12FrontStages][D3D12StageBuffers];
-    d3d12_draw_image_t images[D3D12FrontStages][D3D12StageImages];
-    d3d12_draw_sampler_t samplers[D3D12FrontStages][D3D12StageSamplers];
-    d3d12_vertex_attribute_t attributes[D3D12_PIPELINE_VERTEX_INPUTS];
-    float window[4]; ///< x's scale and offset, and y's (DXIL_IR_POSITION_WINDOW)
+    d3d12_describe_room_t room;
     /// Modules the front let go of: a pipeline may be in the making of one, so they stay until
     /// none is made any more
     std::vector<d3d12_shader_t*> let_go;
@@ -2050,92 +2037,46 @@ static void D3D12ReadMemory(void* to, uint64_t address, uint64_t size) {
     Core::Memory::Instance()->CopySparseMemory(address, static_cast<u8*>(to), size);
 }
 
-/// How @info has its image in the game's memory, for the untiler; its format is the caller's
-static void D3D12LayTexture(const VideoCore::ImageInfo& info, u32 levels,
-                            d3d12_texture_desc_t* desc) {
-    desc->address = info.guest_address;
-    desc->bytes = info.guest_size;
-    desc->texel_bits = info.num_bits;
-    desc->is_tiled = info.props.is_tiled;
-    desc->is_macro_tiled = info.props.is_tiled && amdgpu_tile_mode(info.tile_mode)->is_macro;
-    desc->is_block = info.props.is_block;
-    desc->bank_swizzle = info.bank_swizzle;
-    desc->micro_tiled_levels = info.micro_tiled_mips;
-    if (info.props.is_tiled) {
-        image_layout_tiling(info.tile_mode, info.num_bits, info.num_samples, 0, desc->tiling);
-    }
-    for (u32 mip = 0; mip < levels; ++mip) {
-        const VideoCore::MipInfo& from = info.mips_layout[mip];
-        const u32 dim = info.props.is_block ? 4 : 1;
-        desc->levels[mip].pitch = std::max<u32>((from.pitch + dim - 1) / dim, 1);
-        desc->levels[mip].height = std::max<u32>((from.height + dim - 1) / dim, 1);
-        desc->levels[mip].offset = from.offset;
-        desc->levels[mip].layer_bytes =
-            info.props.is_volume ? 0 : from.size / std::max<u32>(info.resources.layers, 1);
-    }
-    desc->image.dimensions = info.props.is_volume ? 3 : 2;
-    desc->image.sample_count = 1;
-    desc->image.mip_count = static_cast<u8>(levels);
-    desc->image.width = info.size.width;
-    desc->image.height = info.size.height;
-    desc->image.depth_or_layers =
-        static_cast<u16>(info.props.is_volume ? info.size.depth : info.resources.layers);
+static u64 D3D12ClampMemory(u64 address, u64 size) {
+    return Core::Memory::Instance()->ClampRangeSize(address, size);
 }
 
-/// Only the slices from @first on: what is drawn into begins there (D3D12DescribeColour). False
-/// where slices do not lie one after the other.
-static bool D3D12LaySlicesFrom(u32 first, d3d12_texture_desc_t* desc) {
-    const u32 bytes = desc->levels[0].layer_bytes;
-    if (first == 0) {
-        return true;
+static u64 D3D12MemoryThere(u64 address, u64 size) {
+    const Core::MemoryManager* const memory = Core::Memory::Instance();
+    u64 there = 0;
+    while (there < size) {
+        u64 backing = 0;
+        const u64 run = memory->BackingRun(address + there, size - there, &backing);
+        if (backing == ~u64{0} || run == 0) {
+            break;
+        }
+        there += run;
     }
-    if (first >= desc->image.depth_or_layers || bytes == 0) {
-        return false;
-    }
-    desc->address += u64(first) * bytes;
-    desc->bytes -= first * bytes;
-    desc->image.depth_or_layers -= static_cast<u16>(first);
-    desc->first_layer = first;
-    return true;
+    return there;
+}
+
+/// What d3d12_describe.h describes a draw from
+static d3d12_describe_from_t D3D12DescribeFrom() {
+    static const d3d12_describe_memory_t memory = {D3D12ClampMemory, D3D12MemoryThere,
+                                                   D3D12ReadMemory};
+    const AmdGpu::Liverpool& gpu = *d3d12_front.gpu;
+    static_assert(sizeof(gpu.last_cb_extent[0]) == sizeof(u32));
+    return {
+        .regs = gpu.regs.reg_array,
+        .color_extents = &gpu.last_cb_extent[0].raw,
+        .depth_extent = gpu.last_db_extent.raw,
+        // The detail of the size shown
+        .more_bias = Libretro::UpscalerLodBias(),
+        .is_pro = Libraries::Kernel::sceKernelIsNeoMode(),
+        .memory = &memory,
+    };
 }
 
 /// How the game's memory has the draw's depth, or its colour target @slot (from 1), from the first
 /// slice that is drawn into
 static int D3D12DescribeTargetMemory(uint32_t slot, d3d12_texture_desc_t* desc) {
-    if (slot == D3D12_DRAW_SLOT_DEPTH) {
-        // The depth; its stencil is in memory of its own, and is not read
-        const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
-        const AmdGpu::DepthBuffer& db = regs.depth_buffer;
-        const u32 first = regs.depth_view.slice_start & 0xffu;
-        const u32 slices = std::max<u32>(regs.depth_view.NumSlices(), first + 1);
-        if (!db.DepthValid() || db.NumSamples() != 1) {
-            return 0;
-        }
-        const VideoCore::ImageInfo info{db, slices, 0, d3d12_front.gpu->last_db_extent, false};
-        if (info.guest_size == 0 ||
-            (slices > 1 && amdgpu_tile_mode(info.tile_mode)->thickness > 1)) {
-            return 0;
-        }
-        D3D12LayTexture(info, 1, desc);
-        desc->image.format = info.num_bits == 16 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R32_FLOAT;
-        return D3D12LaySlicesFrom(first, desc);
-    }
-    const AmdGpu::ColorBuffer& col_buf = d3d12_front.gpu->regs.color_buffers[slot - 1];
-    liverpool_d3d12_format_t format;
-    if (!col_buf || col_buf.NumSamples() != 1 ||
-        !liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
-                                        static_cast<u32>(col_buf.GetNumberFmt()), &format)) {
-        return 0;
-    }
-    const VideoCore::ImageInfo info{col_buf, d3d12_front.gpu->last_cb_extent[slot - 1]};
-    if (info.guest_size == 0 || info.resources.layers == 0 ||
-        (info.resources.layers > 1 && amdgpu_tile_mode(info.tile_mode)->thickness > 1)) {
-        return 0;
-    }
-    D3D12LayTexture(info, 1, desc);
-    desc->image.format = static_cast<u16>(format.format);
-    desc->is_turned = format.is_turned;
-    return D3D12LaySlicesFrom(col_buf.BaseSlice(), desc);
+    const d3d12_describe_from_t from = D3D12DescribeFrom();
+    return d3d12_describe_target_memory(&from, slot, desc);
 }
 
 /// And of the picture it shows from @address
@@ -2158,44 +2099,16 @@ static int D3D12DescribeShownMemory(const void* group, uint64_t address,
     if (shown.attrib.width == 0 || shown.attrib.height == 0) {
         return 0;
     }
-    const VideoCore::ImageInfo info{shown, address};
-    D3D12LayTexture(info, 1, desc);
-    desc->image.format =
-        is_ten_bit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    d3d12_describe_shown(address, shown.attrib.width, shown.attrib.height, is_ten_bit,
+                         shown.attrib.tiling_mode == VIDEO_OUT_TILING_MODE_TILE,
+                         Libraries::Kernel::sceKernelIsNeoMode(), desc);
     return 1;
 }
 
-/// The image a texture's descriptor describes, laid out as the Vulkan renderer has it
-/// (VideoCore::ImageInfo)
 static int D3D12DescribeTexture(const uint64_t words[4], d3d12_texture_desc_t* desc) {
-    AmdGpu::Image image;
-    static_assert(sizeof(image) == 4 * sizeof(words[0]));
-    memcpy(&image, words, sizeof(image));
-    liverpool_d3d12_format_t format;
-    // More than one sample is only ever drawn into, and a linear general image has no pitch
-    // the layout knows of
-    if (!image.Valid() || image.NumSamples() != 1 ||
-        image.GetTileMode() == AMDGPU_TILE_DISPLAY_LINEAR_GENERAL ||
-        !liverpool_d3d12_surface_format(static_cast<u32>(image.GetDataFmt()),
-                                        static_cast<u32>(image.GetNumberFmt()), &format)) {
-        return 0;
-    }
-    const VideoCore::ImageInfo info{image, Shader::ImageResource{}};
-    if (info.resources.levels > D3D12_TEXTURES_LEVELS || info.guest_size == 0) {
-        return 0;
-    }
-    // No more levels than halve it to one texel
-    u32 largest = std::max({info.size.width, info.size.height, info.size.depth});
-    u32 levels = 1;
-    while (largest >>= 1) {
-        ++levels;
-    }
-    D3D12LayTexture(info, std::min<u32>(levels, info.resources.levels), desc);
-    // A line of texels is read as a picture one high, as the shaders have it
-    // (program_dump.c: flat_image)
-    desc->image.format = static_cast<u16>(format.format);
-    desc->is_turned = format.is_turned;
-    return 1;
+    u32 sharp[8];
+    memcpy(sharp, words, sizeof(sharp));
+    return d3d12_describe_texture(sharp, Libraries::Kernel::sceKernelIsNeoMode(), desc);
 }
 
 /// The game's memory where it lies: in the backing, where it is one run there, which the game
@@ -2325,57 +2238,6 @@ static const d3d12_textures_host_t d3d12_textures_host = {
     D3D12IsWatchable,     D3D12DescribeTargetMemory, D3D12DescribeShownMemory,
 };
 
-/// The buffers of a stage, by the program's own numbers for them. False if it has too many.
-static bool D3D12StageResources(const AmdGpu::Regs& regs, const Shader::Info& info,
-                                d3d12_draw_buffer_t* buffers, d3d12_draw_stage_t* stage) {
-    Core::MemoryManager* const memory = Core::Memory::Instance();
-    if (info.buffer_count > D3D12StageBuffers) {
-        return false;
-    }
-    u32 count = 0;
-    for (const Shader::BufferResource& desc : info.Buffers()) {
-        d3d12_draw_buffer_t& out = buffers[count++];
-        out = {};
-        if (desc.buffer_kind == GCN_BUFFER_USER_DATA) {
-            out.data = info.FlatBuf();
-            out.bytes = static_cast<u32>(info.FlatSize() * sizeof(u32));
-            out.is_host = 1;
-        } else if (desc.buffer_kind == GCN_BUFFER_CLIP_PLANES) {
-            if (regs.clipper_control.user_clip_plane_enable != 0) {
-                out.data = regs.clip_user_data;
-                out.bytes = sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES;
-                out.is_host = 1;
-            }
-        } else if (desc.buffer_kind == GCN_BUFFER_GLOBAL_SHARE) {
-            out.bytes = 64_KB;
-            out.is_gds = 1;
-        } else if (desc.buffer_kind == GCN_BUFFER_DRAW_START) {
-            out.bytes = 2 * sizeof(u32);
-            out.is_draw_start = 1;
-        } else if (!desc.IsSpecial()) {
-            const AmdGpu::Buffer vsharp = desc.GetSharp(info);
-            if (vsharp.base_address != 0 && vsharp.GetSize() != 0) {
-                out.data = reinterpret_cast<const void*>(vsharp.base_address);
-                out.bytes =
-                    static_cast<u32>(memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
-            }
-        }
-    }
-    stage->buffers = buffers;
-    stage->buffer_count = count;
-    return true;
-}
-
-/// How much smaller the frame is drawn, behind all the others: read by a shader that counts in
-/// pixels, when it is (gcn_flatten_program's scale_buffer)
-static void D3D12AddScale(d3d12_draw_buffer_t* buffers, d3d12_draw_stage_t* stage) {
-    if (stage->buffer_count < D3D12StageBuffers) {
-        d3d12_draw_buffer_t& out = buffers[stage->buffer_count++];
-        out = {};
-        out.is_scale = 1;
-    }
-}
-
 /// How wide the next frame is drawn (gpu_d3d12_host_t). What is asked for is taken a frame late:
 /// by then the shaders that count in its pixels are ones that know, which do at the game's own
 /// size too.
@@ -2394,273 +2256,28 @@ static void D3D12PositionsFor(uint64_t depth_address) {
     d3d12_front.cache->StorePositionsFor(depth_address);
 }
 
-/// The textures and samplers of a stage, by the program's own numbers for them. False if it has
-/// too many.
-static bool D3D12StageTextures(const AmdGpu::Regs& regs, const Shader::Info& info,
-                               d3d12_draw_image_t* images, d3d12_draw_sampler_t* samplers,
-                               d3d12_draw_stage_t* stage) {
-    if (info.image_count > D3D12StageImages || info.sampler_count > D3D12StageSamplers) {
-        return false;
-    }
-    u32 count = 0;
-    for (const Shader::ImageResource& desc : info.Images()) {
-        d3d12_draw_image_t& out = images[count++];
-        out = {};
-        const AmdGpu::Image tsharp = desc.GetSharp(info);
-        liverpool_d3d12_format_t format;
-        if (tsharp.Address() == 0 ||
-            !liverpool_d3d12_surface_format(static_cast<u32>(tsharp.GetDataFmt()),
-                                            static_cast<u32>(tsharp.GetNumberFmt()), &format)) {
-            continue;
-        }
-        const AmdGpu::CompMapping select = tsharp.DstSelect();
-        static_assert(sizeof(tsharp) == sizeof(out.words));
-        memcpy(out.words, &tsharp, sizeof(out.words));
-        out.first_mip = static_cast<u8>(tsharp.base_level);
-        out.mip_count = static_cast<u8>(tsharp.NumViewLevels(desc.is_array));
-        out.first_layer = static_cast<u16>(tsharp.base_array);
-        out.layer_count = static_cast<u16>(tsharp.NumViewLayers(desc.is_array));
-        out.address = tsharp.Address();
-        if (desc.is_written && desc.level_binding == GCN_LEVEL_CONSTANT) {
-            out.first_mip = static_cast<u8>(out.first_mip + desc.constant_level);
-        }
-        out.is_plain = tsharp.NumLevels() == 1 && tsharp.NumLayers() == 1 &&
-                       tsharp.GetBaseType() != AmdGpu::ImageType::Color3D;
-        out.width = static_cast<u32>(tsharp.width) + 1;
-        out.height = static_cast<u32>(tsharp.height) + 1;
-        out.format = static_cast<u16>(format.format);
-        out.number_format = static_cast<u8>(tsharp.GetNumberFmt());
-        out.swizzle[0] = static_cast<u8>(select.r);
-        out.swizzle[1] = static_cast<u8>(select.g);
-        out.swizzle[2] = static_cast<u8>(select.b);
-        out.swizzle[3] = static_cast<u8>(select.a);
-    }
-    stage->images = images;
-    stage->image_count = count;
-    count = 0;
-    const float more_bias = info.sampler_count != 0 ? Libretro::UpscalerLodBias() : 0.f;
-    for (const Shader::SamplerResource& desc : info.Samplers()) {
-        d3d12_draw_sampler_t& out = samplers[count++];
-        out = {};
-        // The detail of the size shown, where the level is the hardware's to pick
-        out.more_bias = desc.level_kind == GCN_LEVEL_AUTOMATIC ? more_bias : 0.f;
-        const AmdGpu::Sampler ssharp = desc.GetSharp(info);
-        static_assert(sizeof(ssharp) == sizeof(out.words));
-        memcpy(out.words, &ssharp, sizeof(out.words));
-        if (ssharp.border_color_type == AmdGpu::BorderColor::Custom) {
-            const VAddr table = regs.ta_bc_base.Address<VAddr>();
-            if (table != 0) {
-                D3D12ReadMemory(out.border,
-                                table + u64(ssharp.border_color_ptr.Value()) * sizeof(out.border),
-                                sizeof(out.border));
-            }
-        }
-    }
-    stage->samplers = samplers;
-    stage->sampler_count = count;
-    return true;
-}
-
-/// Where colour target @cb is and what it is, into the draw's target and its key. Returns false
-/// for a format there is none of.
-static bool D3D12DescribeColour(const AmdGpu::Regs& regs, u32 cb, d3d12_draw_t* draw) {
-    const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-    liverpool_d3d12_format_t format;
-    if (!liverpool_d3d12_surface_format(static_cast<u32>(col_buf.GetDataFmt()),
-                                        static_cast<u32>(col_buf.GetNumberFmt()), &format)) {
-        return false;
-    }
-    draw->key.target_formats[cb] = static_cast<u16>(format.format);
-    draw->key.target_number_formats[cb] = static_cast<u8>(col_buf.GetNumberFmt());
-    d3d12_draw_target_t& target = draw->targets[cb];
-    const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_cb_extent[cb];
-    // Each slice of an array is a target of its own
-    target.address = col_buf.Address() + u64(col_buf.BaseSlice()) * col_buf.GetColorSliceSize();
-    // As many as the view has, for a shader that says which it draws into
-    target.layer_bytes = col_buf.GetColorSliceSize();
-    target.layers = !col_buf.info.linear_general && col_buf.NumSlices() > col_buf.BaseSlice()
-                        ? col_buf.NumSlices() - col_buf.BaseSlice()
-                        : 1;
-    target.is_of_several = !col_buf.info.linear_general && col_buf.NumSlices() > 1;
-    target.meta_address = col_buf.info.fast_clear ? col_buf.CmaskAddress() : 0;
-    target.width = hint.Valid() ? hint.width : col_buf.Pitch();
-    target.height = hint.Valid() ? hint.height : col_buf.Height();
-    target.memory_slot = cb + 1;
-    const VkClearValue clear = Vulkan::LiverpoolToVK::ColorBufferClearValue(col_buf);
-    memcpy(target.clear_colour, clear.color.float32, sizeof(target.clear_colour));
-    return true;
-}
-
-/// Where the depth target is, that is read (or, @is_written, the one that is written, where a
-/// game has the two apart)
-static void D3D12DescribeDepth(const AmdGpu::Regs& regs, bool is_written,
-                               d3d12_draw_target_t* target) {
-    const AmdGpu::DepthBuffer& db = regs.depth_buffer;
-    const VAddr depth = is_written ? db.DepthWriteAddress() : db.DepthAddress();
-    const VAddr stencil = is_written ? db.StencilWriteAddress() : db.StencilAddress();
-    const AmdGpu::CbDbExtent hint = d3d12_front.gpu->last_db_extent;
-    target->address = db.DepthValid() ? depth : stencil;
-    // A slice of a depth array too: its own number in the address's low bits, which are nought
-    const u32 first = regs.depth_view.slice_start & 0xffu;
-    target->address |= first;
-    target->layer_bytes = 1;
-    target->is_of_several = regs.depth_view.NumSlices() > 1;
-    target->layers = regs.depth_view.NumSlices() > first
-                         ? std::min<u32>(regs.depth_view.NumSlices() - first, 0x100u - first)
-                         : 1;
-    target->memory_slot = is_written ? 0 : D3D12_DRAW_SLOT_DEPTH;
-    target->stencil_address = db.StencilValid() ? stencil : 0;
-    target->meta_address =
-        db.z_info.tile_surface_enable ? regs.depth_htile_data_base.GetAddress() : 0;
-    target->width = hint.Valid() ? hint.width : db.Pitch();
-    target->height = hint.Valid() ? hint.height : db.Height();
-}
-
-/// The console's own passes over its targets, asked for as draws that draw nothing of the
-/// game's (Rasterizer::ClassifyDraw and FilterDraw): the draw is described as one of
-/// D3D12_DRAW_PASS_*. Returns D3D12_DRAWN, or why there is nothing to do for it.
-static int D3D12DescribePass(const AmdGpu::Regs& regs, d3d12_draw_t* draw) {
-    using Mode = AmdGpu::ColorControl::OperationMode;
-    const Mode mode = regs.color_control.mode;
-    const AmdGpu::DepthRenderControl& db_control = regs.depth_render_control;
-    const AmdGpu::DepthBuffer& db = regs.depth_buffer;
-    const AmdGpu::ColorBuffer& first = regs.color_buffers[0];
-    draw->pass = D3D12_DRAW_PASS_NONE;
-    if (mode == Mode::EliminateFastClear || mode == Mode::FmaskDecompress) {
-        if (!first || !D3D12DescribeColour(regs, 0, draw)) {
-            return D3D12_DRAW_NOTHING;
-        }
-        draw->pass = D3D12_DRAW_PASS_CLEAR;
-        draw->key.sample_count = static_cast<u8>(first.NumSamples());
-        return D3D12_DRAWN;
-    }
-    if (mode == Mode::Resolve) {
-        if (!first || !regs.color_buffers[1] || !D3D12DescribeColour(regs, 0, draw) ||
-            !D3D12DescribeColour(regs, 1, draw)) {
-            return D3D12_DRAW_NOTHING;
-        }
-        draw->pass = D3D12_DRAW_PASS_RESOLVE;
-        return D3D12_DRAWN;
-    }
-    if (regs.primitive_type == AmdGpu::PrimitiveType::None) {
-        return D3D12_DRAW_SPECIAL;
-    }
-    if ((db_control.depth_copy || db_control.stencil_copy) && first && db.NumSamples() > 1) {
-        // Depth is the colour's red and stencil its green, and the target's mask says which of
-        // the two the game is after
-        const u32 mask = regs.color_target_mask.GetMask(0);
-        const bool want_depth = db_control.depth_copy && (mask & 1);
-        const bool want_stencil = db_control.stencil_copy && (mask & 2);
-        if (!(want_depth ? db.DepthValid() : want_stencil && db.StencilValid()) ||
-            !D3D12DescribeColour(regs, 0, draw)) {
-            return D3D12_DRAW_NOTHING;
-        }
-        D3D12DescribeDepth(regs, false, &draw->depth);
-        draw->key.target_write_masks[0] = static_cast<u8>(first.Swizzle().ApplyMask(mask));
-        draw->pass_sample = db_control.copy_sample;
-        draw->pass_stencil = !want_depth;
-        draw->pass = D3D12_DRAW_PASS_DEPTH_TO_COLOUR;
-        return D3D12_DRAWN;
-    }
-    const AmdGpu::DepthRenderOverride& forced = regs.depth_render_override;
-    if (mode == Mode::Disable &&
-        ((forced.force_z_dirty && forced.force_z_valid && db.DepthValid() && db.DepthWriteValid() &&
-          db.DepthAddress() != db.DepthWriteAddress()) ||
-         (forced.force_stencil_dirty && forced.force_stencil_valid && db.StencilValid() &&
-          db.StencilWriteValid() && db.StencilAddress() != db.StencilWriteAddress()))) {
-        D3D12DescribeDepth(regs, false, &draw->depth);
-        D3D12DescribeDepth(regs, true, &draw->depth_to);
-        draw->depth_clear_value = regs.depth_clear;
-        draw->pass = D3D12_DRAW_PASS_DEPTH_COPY;
-    }
-    return D3D12_DRAWN;
-}
-
-/// The colour and depth targets, and what of the pipeline's key they are
-static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::GraphicsPipelineKey& from,
-                                 d3d12_draw_t* draw) {
-    d3d12_pipeline_key_t& key = draw->key;
-    const bool colour_off = regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
-    key.logic_op = static_cast<u8>(from.logic_op);
-    key.sample_count = from.num_samples;
-    key.alpha_to_coverage = from.alpha_to_coverage;
-    for (u32 cb = 0; cb < from.num_color_attachments && !colour_off; ++cb) {
-        const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-        if (!col_buf || !regs.color_target_mask.GetMask(cb) || !(from.mrt_mask & (1u << cb))) {
-            continue;
-        }
-        if (!D3D12DescribeColour(regs, cb, draw)) {
-            continue;
-        }
-        key.target_count = static_cast<u8>(cb + 1);
-        key.target_write_masks[cb] = static_cast<u8>(from.write_masks[cb]);
-        key.blend_controls[cb] = from.blends[cb];
-    }
-
-    const AmdGpu::DepthBuffer& db = regs.depth_buffer;
-    const bool depth = db.DepthValid();
-    const bool stencil = db.StencilValid();
-    if (!((regs.depth_control.depth_enable || regs.depth_control.depth_bounds_enable) && depth) &&
-        !(regs.depth_control.stencil_enable && stencil)) {
-        return;
-    }
-    D3D12DescribeDepth(regs, false, &draw->depth);
-    key.depth_format = static_cast<u16>(
-        liverpool_d3d12_depth_format(depth ? static_cast<u32>(db.z_info.format) : 0,
-                                     stencil ? static_cast<u32>(db.stencil_info.format) : 0));
-    key.depth_present = depth;
-    key.stencil_present = stencil;
-    draw->depth_bounds[0] = regs.depth_bounds_min;
-    draw->depth_bounds[1] = regs.depth_bounds_max;
-    draw->depth_clear_value = regs.depth_clear;
-    draw->stencil_clear_value = regs.stencil_clear;
-    memcpy(&key.depth_control, &regs.depth_control, sizeof(u32));
-    if (regs.depth_render_control.depth_clear_enable) {
-        if (regs.depth_control.depth_enable && regs.depth_control.depth_write_enable) {
-            draw->depth_clears |= D3D12_DRAW_CLEAR_DEPTH;
-        }
-        key.depth_control &= ~4u; // not written by the draw that clears it
-    }
-    if (regs.depth_render_control.stencil_clear_enable) {
-        draw->depth_clears |= D3D12_DRAW_CLEAR_STENCIL;
-    }
-    if (!regs.depth_control.stencil_enable || !stencil) {
-        return;
-    }
-    u32 words[4];
-    static_assert(sizeof(regs.stencil_control) == sizeof(u32) &&
-                  sizeof(regs.stencil_ref_front) == sizeof(u32));
-    memcpy(&words[0], &regs.depth_control, sizeof(u32));
-    memcpy(&words[1], &regs.stencil_control, sizeof(u32));
-    memcpy(&words[2], &regs.stencil_ref_front, sizeof(u32));
-    memcpy(&words[3], &regs.stencil_ref_back, sizeof(u32));
-    amdgpu_stencil_face_t faces[2];
-    amdgpu_stencil_faces(words[0], words[1], words[2], words[3],
-                         regs.depth_render_control.stencil_clear_enable, depth, faces);
-    // One value and one pair of masks for both faces: those of the one that is drawn
-    const amdgpu_stencil_face_t& face =
-        faces[regs.polygon_control.cull_front && !regs.polygon_control.cull_back &&
-              Vulkan::LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)];
-    for (u32 i = 0; i < 2; ++i) {
-        key.stencil_control |= (faces[i].fail | faces[i].pass << 4 | faces[i].depth_fail << 8)
-                               << (12 * i);
-    }
-    draw->stencil_ref = face.reference;
-    // What is in the pipeline is not in the reference, which is set beside it
-    key.stencil_ref_mask_front = face.compare_mask << 8 | face.write_mask << 16;
-}
+/// The stages a draw can have, in the order of the room's places
+static constexpr struct {
+    Shader::SwStage from;
+    u32 to;
+} d3d12_stages[D3D12_DESCRIBE_STAGES] = {
+    {Shader::SwStage::Vertex, D3D12_PIPELINE_STAGE_VERTEX},
+    {Shader::SwStage::TessellationControl, D3D12_PIPELINE_STAGE_HULL},
+    {Shader::SwStage::TessellationEval, D3D12_PIPELINE_STAGE_DOMAIN},
+    {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
+    {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
 
 static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_offset,
                              int is_indirect, uint16_t vertex_sgpr_offset,
                              uint16_t instance_sgpr_offset) {
     Vulkan::PipelineCache& front = *d3d12_front.cache;
-    const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
-    Core::MemoryManager* const memory = Core::Memory::Instance();
-    if (const int result = D3D12DescribePass(regs, draw);
+    d3d12_describe_room_t& room = d3d12_front.room;
+    const d3d12_describe_from_t from = D3D12DescribeFrom();
+    if (const int result = d3d12_describe_pass(&from, draw);
         result != D3D12_DRAWN || draw->pass != D3D12_DRAW_PASS_NONE) {
         return result;
     }
-    if (regs.clipper_control.dx_rasterization_kill) {
+    if (d3d12_front.gpu->regs.clipper_control.dx_rasterization_kill) {
         return D3D12_DRAW_NOTHING;
     }
     const Vulkan::DrawIndirectParams params = {vertex_sgpr_offset, instance_sgpr_offset,
@@ -2682,190 +2299,60 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         front.WaitForStages();
     }
 
-    static constexpr struct {
-        Shader::SwStage from;
-        u32 to;
-    } stages[D3D12FrontStages] = {{Shader::SwStage::Vertex, D3D12_PIPELINE_STAGE_VERTEX},
-                                  {Shader::SwStage::TessellationControl, D3D12_PIPELINE_STAGE_HULL},
-                                  {Shader::SwStage::TessellationEval, D3D12_PIPELINE_STAGE_DOMAIN},
-                                  {Shader::SwStage::Geometry, D3D12_PIPELINE_STAGE_GEOMETRY},
-                                  {Shader::SwStage::Fragment, D3D12_PIPELINE_STAGE_PIXEL}};
     draw->stores_positions = positions;
-    d3d12_pipeline_key_t& key = draw->key;
-    for (u32 i = 0; i < D3D12FrontStages; ++i) {
-        const u32 from = static_cast<u32>(stages[i].from);
-        const Shader::Info* const info = front.StageInfo(from);
+    // The last stage before the rasterizer, which has the position
+    u32 last = 0;
+    for (u32 i = 0; i < D3D12_DESCRIBE_STAGES; ++i) {
+        const u32 stage_from = static_cast<u32>(d3d12_stages[i].from);
+        const Shader::Info* const info = front.StageInfo(stage_from);
         if (!info) {
             continue;
         }
-        d3d12_draw_stage_t& stage = draw->stages[stages[i].to];
-        stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(from));
-        if (!stage.shader) {
+        d3d12_draw_stage_t& stage = draw->stages[d3d12_stages[i].to];
+        stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(stage_from));
+        if (!stage.shader || !d3d12_describe_stage(&from, &room, i, info, info->FlatBuf(),
+                                                   static_cast<u32>(info->FlatSize()), &stage)) {
             return D3D12_DRAW_SHADER_REFUSED;
         }
-        if (!D3D12StageResources(regs, *info, d3d12_front.buffers[i], &stage) ||
-            !D3D12StageTextures(regs, *info, d3d12_front.images[i], d3d12_front.samplers[i],
-                                &stage)) {
-            return D3D12_DRAW_SHADER_REFUSED;
-        }
-        key.stage_hashes[stages[i].to] = front.StageHash(from);
+        draw->key.stage_hashes[d3d12_stages[i].to] = front.StageHash(stage_from);
+        last = d3d12_stages[i].from == Shader::SwStage::Fragment ||
+                       d3d12_stages[i].from == Shader::SwStage::TessellationControl
+                   ? last
+                   : i;
     }
     const Shader::Info* const vs_info = front.StageInfo(static_cast<u32>(Shader::SwStage::Vertex));
     if (!vs_info) {
         return D3D12_DRAW_NOTHING;
     }
-    // The last stage before the rasterizer, which has the position
-    const bool has_geometry = front.StageInfo(static_cast<u32>(Shader::SwStage::Geometry));
-    const bool has_domain = front.StageInfo(static_cast<u32>(Shader::SwStage::TessellationEval));
-    const u32 last = has_geometry ? 3 : has_domain ? 2 : 0;
     const Shader::RuntimeInfo& last_runtime =
-        front.StageRuntimeInfo(static_cast<u32>(stages[last].from));
+        front.StageRuntimeInfo(static_cast<u32>(d3d12_stages[last].from));
+    const bool has_geometry = d3d12_stages[last].from == Shader::SwStage::Geometry;
     const bool clip_disable =
         has_geometry ? last_runtime.hw.gs.clip_disable : last_runtime.hw.vs.clip_disable;
     draw->turns_y = has_geometry ? last_runtime.hw.gs.turn_y : last_runtime.hw.vs.turn_y;
-    if (clip_disable) {
-        // Pixels to the clip space of the whole window, which is then the viewport
-        // (amdgpu_viewports): the Vulkan renderer's push constants, in a buffer
-        d3d12_draw_stage_t& stage = draw->stages[stages[last].to];
-        if (stage.buffer_count == D3D12StageBuffers) {
-            return D3D12_DRAW_SHADER_REFUSED;
-        }
-        static constexpr float half_window = 8192.f;
-        const AmdGpu::ViewportControl& control = regs.viewport_control;
-        const auto& viewport = regs.viewports[0];
-        float* const window = d3d12_front.window;
-        window[0] = (control.xscale_enable ? viewport.xscale : 1.f) / half_window;
-        window[1] = (control.xoffset_enable ? viewport.xoffset : 0.f) / half_window - 1.f;
-        window[2] = (control.yscale_enable ? viewport.yscale : 1.f) / half_window;
-        window[3] = (control.yoffset_enable ? viewport.yoffset : 0.f) / half_window - 1.f;
-        d3d12_front.buffers[last][stage.buffer_count++] = {window, sizeof(d3d12_front.window), 1};
+    if (clip_disable &&
+        !d3d12_describe_window(&from, &room, last, &draw->stages[d3d12_stages[last].to])) {
+        return D3D12_DRAW_SHADER_REFUSED;
     }
-    for (u32 i = 0; i < D3D12FrontStages; ++i) {
-        if (draw->stages[stages[i].to].shader) {
-            D3D12AddScale(d3d12_front.buffers[i], &draw->stages[stages[i].to]);
+    for (u32 i = 0; i < D3D12_DESCRIBE_STAGES; ++i) {
+        if (draw->stages[d3d12_stages[i].to].shader) {
+            d3d12_describe_scale(&room, i, &draw->stages[d3d12_stages[i].to]);
         }
     }
-    if (positions) {
-        // Behind that (gcn_flatten_program's position_run)
-        d3d12_draw_stage_t& stage = draw->stages[D3D12_PIPELINE_STAGE_VERTEX];
-        if (stage.buffer_count == D3D12StageBuffers) {
-            return D3D12_DRAW_SHADER_REFUSED;
-        }
-        d3d12_draw_buffer_t& out = d3d12_front.buffers[0][stage.buffer_count++];
-        out = {};
-        out.is_positions = 1;
+    if (positions &&
+        !d3d12_describe_positions(&room, 0, &draw->stages[D3D12_PIPELINE_STAGE_VERTEX])) {
+        return D3D12_DRAW_SHADER_REFUSED;
     }
-
-    D3D12DescribeTargets(regs, front.GraphicsKey(), draw);
-    key.primitive_type = static_cast<u8>(regs.primitive_type);
-    key.patch_control_points =
-        has_domain ? static_cast<u8>(regs.ls_hs_config.hs_input_control_points) : 0;
-    key.depth_clip_enable = regs.clipper_control.ZclipEnable();
-    memcpy(&key.polygon_control, &regs.polygon_control, sizeof(u32));
-    if (regs.polygon_control.NeedsBias()) {
-        u32 control = key.polygon_control;
-        if (!Vulkan::LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)) {
-            control &= ~3u; // it has no face to be culled
-        }
-        const u32 host_bits = key.depth_format == DXGI_FORMAT_D16_UNORM ? 16
-                              : key.depth_format == DXGI_FORMAT_D24_UNORM_S8_UINT
-                                  ? 24
-                                  : AMDGPU_DEPTH_IS_FLOAT;
-        amdgpu_depth_bias_t bias;
-        if (amdgpu_depth_bias(control, regs.poly_offset_db_fmt_cntl, &regs.poly_offset.depth_bias,
-                              host_bits, &bias)) {
-            const float most = 1073741824.f; // (of what a whole number holds)
-            key.depth_bias = static_cast<s32>(lrintf(bias.constant > most    ? most
-                                                     : bias.constant < -most ? -most
-                                                                             : bias.constant));
-            key.depth_bias_clamp = bias.clamp;
-            key.depth_bias_slope = bias.slope;
-        }
+    d3d12_describe_targets(&from, &front.GraphicsKey(), draw);
+    d3d12_describe_rest(
+        &from, front.StageInfo(static_cast<u32>(Shader::SwStage::TessellationEval)) != nullptr,
+        clip_disable, draw);
+    if (!d3d12_describe_vertices(&from, &room, vs_info, vs_info->UserData(), front.FetchShader(),
+                                 is_indirect, draw)) {
+        return D3D12_DRAW_SHADER_REFUSED;
     }
-    memcpy(draw->blend_constants, regs.blend_constants, sizeof(draw->blend_constants));
-
-    // Vertices: the fetch shader's attributes, and where the draw starts in them
-    draw->vertex_offset = is_indirect ? 0 : regs.index_offset;
-    if (const Shader::Gcn::FetchShaderData* const fetch = front.FetchShader();
-        fetch && !fetch->Empty()) {
-        if (fetch->num_attributes > D3D12_PIPELINE_VERTEX_INPUTS) {
-            return D3D12_DRAW_SHADER_REFUSED;
-        }
-        for (const Shader::Gcn::VertexAttribute& attrib : fetch->Attributes()) {
-            const AmdGpu::Buffer buffer = attrib.GetSharp(*vs_info);
-            d3d12_vertex_attribute_t& out = d3d12_front.attributes[draw->attribute_count++];
-            out = {};
-            out.address = buffer.base_address;
-            out.size = buffer.base_address != 0 && buffer.GetSize() != 0
-                           ? static_cast<u32>(
-                                 memory->ClampRangeSize(buffer.base_address, buffer.GetSize()))
-                           : 0;
-            out.stride = buffer.GetStride();
-            out.data_format = static_cast<u8>(buffer.GetDataFmt());
-            out.number_format = static_cast<u8>(buffer.GetNumberFmt());
-            out.step = static_cast<u8>(attrib.GetStepRate());
-        }
-        draw->attributes = d3d12_front.attributes;
-        // An indirect draw has its own, among its arguments
-        if (!is_indirect && draw->vertex_offset == 0 && fetch->vertex_offset_sgpr != -1) {
-            draw->vertex_offset = vs_info->UserData()[fetch->vertex_offset_sgpr];
-        }
-        if (!is_indirect && fetch->instance_offset_sgpr != -1) {
-            draw->first_instance = vs_info->UserData()[fetch->instance_offset_sgpr];
-        }
-    }
-    draw->step_rate_0 = regs.vgt_instance_step_rate_0;
-    draw->step_rate_1 = regs.vgt_instance_step_rate_1;
-    draw->vertex_count = is_indirect ? 0 : regs.num_indices;
-    draw->instance_count = is_indirect ? 0 : regs.num_instances.NumInstances();
     if (is_indexed) {
-        const bool is_16bit = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
-        const u32 index_size = is_16bit ? 2 : 4;
-        const VAddr base = regs.index_base_address.Address<VAddr>();
-        const VAddr address = base + u64(index_offset) * index_size;
-        // All of them, for a draw that says elsewhere which it takes
-        const u32 index_count =
-            is_indirect ? regs.max_index_size : Common::Min(regs.num_indices, regs.max_index_size);
-        const u64 wanted = u64(index_count) * index_size;
-        // As far as there is memory: the indices are read where they are
-        u64 there = 0;
-        while (there < wanted) {
-            u64 backing = 0;
-            const u64 run = memory->BackingRun(address + there, wanted - there, &backing);
-            if (backing == ~u64{0} || run == 0) {
-                break;
-            }
-            there += run;
-        }
-        draw->indices = reinterpret_cast<const void*>(address);
-        draw->index_size = index_size;
-        draw->vertex_count = static_cast<u32>(there / index_size);
-        if ((regs.enable_primitive_restart & 1) != 0) {
-            key.strip_cut = is_16bit ? D3D12_PIPELINE_STRIP_CUT_16 : D3D12_PIPELINE_STRIP_CUT_32;
-        }
-    }
-
-    amdgpu_viewport_regs_t viewports;
-    regs.DescribeViewports(&viewports);
-    viewports.max_viewport_width = D3D12_VIEWPORT_BOUNDS_MAX;
-    viewports.max_viewport_height = D3D12_VIEWPORT_BOUNDS_MAX;
-    draw->viewport_count = amdgpu_viewports(&viewports, draw->viewports);
-    if (clip_disable && draw->viewport_count > 1) {
-        // One window's scale is what the shader has: as the Vulkan renderer's
-        draw->viewport_count = 1;
-    }
-    if (draw->depth_clears != 0) {
-        switch (regs.ClearedArea(draw->viewports, draw->viewport_count, draw->depth.width,
-                                 draw->depth.height, &draw->clear_area)) {
-        case AMDGPU_CLEAR_NOTHING:
-            draw->depth_clears = 0;
-            break;
-        case AMDGPU_CLEAR_PART:
-            draw->clears_part = 1;
-            break;
-        default:
-            break;
-        }
+        d3d12_describe_indices(&from, index_offset, is_indirect, draw);
     }
     return D3D12_DRAWN;
 }
@@ -2879,33 +2366,17 @@ static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
         front.WaitForStages();
     }
     const Shader::Info& info = *front.StageInfo(0);
-    const AmdGpu::Regs& regs = d3d12_front.gpu->regs;
-    const AmdGpu::ComputeProgram& program = d3d12_front.gpu->GetCsRegs();
+    const d3d12_describe_from_t from = D3D12DescribeFrom();
     // (first: a fill of what is beside a target is done also when the shader cannot be run)
-    const u32 threads[3] = {program.num_thread_x.full, program.num_thread_y.full,
-                            program.num_thread_z.full};
-    dispatch->groups[0] = program.dim_x;
-    dispatch->groups[1] = program.dim_y;
-    dispatch->groups[2] = program.dim_z;
-    amdgpu_known_init(&dispatch->known, dispatch->groups, threads, info.has_bitwise_xor);
-    for (const Shader::BufferResource& desc : info.Buffers()) {
-        u32 words[4]{};
-        if (!desc.IsSpecial()) {
-            const AmdGpu::Buffer sharp = desc.GetSharp(info);
-            memcpy(words, &sharp, sizeof(words));
-        }
-        amdgpu_known_add_buffer(&dispatch->known, &desc, words);
-    }
-    for (const Shader::ImageResource& desc : info.Images()) {
-        amdgpu_known_add_image(&dispatch->known, desc.is_written);
-    }
+    d3d12_describe_groups(reinterpret_cast<const u32*>(&d3d12_front.gpu->GetCsRegs()), &info,
+                          info.FlatBuf(), dispatch);
     d3d12_draw_stage_t& stage = dispatch->stage;
     stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(0));
-    if (!stage.shader || !D3D12StageResources(regs, info, d3d12_front.buffers[0], &stage) ||
-        !D3D12StageTextures(regs, info, d3d12_front.images[0], d3d12_front.samplers[0], &stage)) {
+    if (!stage.shader || !d3d12_describe_stage(&from, &d3d12_front.room, 0, &info, info.FlatBuf(),
+                                               static_cast<u32>(info.FlatSize()), &stage)) {
         return D3D12_DRAW_SHADER_REFUSED;
     }
-    D3D12AddScale(d3d12_front.buffers[0], &stage);
+    d3d12_describe_scale(&d3d12_front.room, 0, &stage);
     dispatch->shader_hash = front.ComputeStageHash();
     return D3D12_DRAWN;
 }

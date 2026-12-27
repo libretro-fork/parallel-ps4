@@ -225,18 +225,8 @@ struct ColorBuffer {
         return 1 << attrib.num_fragments_log2;
     }
 
-    u32 BaseSlice() const {
-        return info.linear_general ? 0 : view.slice_start;
-    }
-
     u32 NumSlices() const {
         return view.slice_max + 1;
-    }
-
-    u32 GetColorSliceSize() const {
-        const u32 num_bytes_per_element = NumBitsPerBlock(DataFormat(info.format)) / 8u;
-        const u32 slice_size = num_bytes_per_element * (slice.tile_max + 1) * 64u * NumSamples();
-        return slice_size;
     }
 
     u32 GetTileMode() const {

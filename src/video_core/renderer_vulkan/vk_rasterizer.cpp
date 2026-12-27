@@ -2478,8 +2478,9 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             // What the draw covers: with less than all of it, by itself in the pass
             amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];
             const u32 num_viewports = DescribeViewports(viewports, 1, 1);
-            const int cleared = regs.ClearedArea(viewports, num_viewports, image.info.size.width,
-                                                 image.info.size.height, &depth_area_clear.area);
+            const int cleared =
+                amdgpu_cleared_area(regs.reg_array, viewports, num_viewports, image.info.size.width,
+                                    image.info.size.height, &depth_area_clear.area);
             if (cleared == AMDGPU_CLEAR_PART) {
                 depth_area_clear.aspects = (is_depth_clear ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                            (is_stencil_clear ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
@@ -2882,7 +2883,7 @@ u32 Rasterizer::DescribeViewports(amdgpu_viewport_t* out, u32 scale_num, u32 sca
     // What the registers say, worked out where the Direct3D 12 renderer's are too
     // (amdgpu/viewports.h)
     amdgpu_viewport_regs_t in;
-    Regs().DescribeViewports(&in);
+    amdgpu_viewports_of(Regs().reg_array, &in);
     in.depth_range_unrestricted = instance.IsDepthRangeUnrestrictedSupported();
     in.max_viewport_width = instance.GetMaxViewportWidth();
     in.max_viewport_height = instance.GetMaxViewportHeight();

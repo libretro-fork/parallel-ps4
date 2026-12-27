@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: how a draw or dispatch, its targets and its textures are described from the registers and descriptors is C89 (`renderer_d3d12/d3d12_describe.c`), with a test. It was C++ that only the build for Windows had. It was compared with that over hundreds of thousands of random draws. Not run with a game.
+- Vulkan and Direct3D 12: so is what the viewports and scissors are worked out from.
 - Vulkan on Linux: the order of a target's components reached the pixel shader's compiler shifted by one, so that colors could go to the wrong component. Builds for Windows were not affected. Not run with a game.
 - Vulkan and Direct3D 12: what the registers say of a draw's shaders and of its pipeline is worked out by C89 (`amdgpu/stage_registers.c`, `amdgpu/graphics_key.c`), with tests. It was compared with the C++ before it over millions of random registers. Shaders and pipelines kept from before this version stay good.
 - Vulkan and Direct3D 12: of the variants of a shader, the one its last draw had is looked at first.

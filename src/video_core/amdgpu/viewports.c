@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/viewports.h"
 
 static int16_t viewports_max16(int16_t a, int16_t b) {
@@ -231,4 +233,48 @@ void amdgpu_area_scale(amdgpu_area_t* area, uint32_t scale_num, uint32_t scale_d
     area->top = (int32_t)(area->top * num / den);
     area->right = (int32_t)((area->right * num + den - 1) / den);
     area->bottom = (int32_t)((area->bottom * num + den - 1) / den);
+}
+
+/* An edge has 15 bits there, and its sixteenth is another setting's */
+static void viewports_scissor(const uint32_t words[2], int16_t scissor[4]) {
+    unsigned i;
+    for (i = 0; i < 4; i++) {
+        scissor[i] = (int16_t)(words[i / 2] >> (i % 2 * 16) & 0x7FFFu);
+    }
+}
+
+void amdgpu_viewports_of(const uint32_t* regs, amdgpu_viewport_regs_t* out) {
+    const uint32_t offset = regs[AMDGPU_REG_WINDOW_OFFSET];
+    const uint32_t clipper = regs[AMDGPU_REG_CLIPPER_CONTROL];
+    memset(out, 0, sizeof(*out));
+    memcpy(out->screen_scissor, &regs[AMDGPU_REG_SCREEN_SCISSOR], sizeof(out->screen_scissor));
+    viewports_scissor(&regs[AMDGPU_REG_WINDOW_SCISSOR], out->window_scissor);
+    viewports_scissor(&regs[AMDGPU_REG_GENERIC_SCISSOR], out->generic_scissor);
+    out->own_offset_x = (int16_t)(uint16_t)offset;
+    out->own_offset_y = (int16_t)(uint16_t)(offset >> 16);
+    if (!(regs[AMDGPU_REG_WINDOW_SCISSOR] >> 31)) {
+        out->window_offset_x = out->own_offset_x;
+        out->window_offset_y = out->own_offset_y;
+    }
+    if (regs[AMDGPU_REG_POLYGON_CONTROL] >> 16 & 1u) {
+        out->vertex_offset_x = out->own_offset_x;
+        out->vertex_offset_y = out->own_offset_y;
+    }
+    out->viewport_control = (uint8_t)(regs[AMDGPU_REG_VIEWPORT_CONTROL] & 63u);
+    out->viewport_scissors_on = (uint8_t)(regs[AMDGPU_REG_MODE_CONTROL] >> 1 & 1u);
+    out->clip_disabled = (clipper >> 16 & 1u) != 0 ||
+                         regs[AMDGPU_REG_PRIMITIVE_TYPE] == (uint32_t)LIVERPOOL_PRIMITIVE_RECT_LIST;
+    out->clip_minus_w_to_w = !(clipper >> 19 & 1u);
+    out->scale_num = 1;
+    out->scale_den = 1;
+    out->viewports = (const float*)(const void*)&regs[AMDGPU_REG_VIEWPORTS];
+    out->viewport_scissors = &regs[AMDGPU_REG_VIEWPORT_SCISSORS];
+}
+
+int amdgpu_cleared_area(const uint32_t* regs, const amdgpu_viewport_t* viewports, unsigned count,
+                        uint32_t width, uint32_t height, amdgpu_area_t* area) {
+    /* The registers of those not in use hold what they last held */
+    const int says_viewport = (regs[AMDGPU_REG_VS_OUTPUT_CONTROL] >> 19 & 1u) != 0;
+    return amdgpu_clear_area(viewports, says_viewport || count == 0 ? count : 1u, width, height,
+                             area);
 }

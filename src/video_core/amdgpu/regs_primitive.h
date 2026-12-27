@@ -35,13 +35,6 @@ struct ClipperControl {
     u32 : 1;
     u32 zclip_near_disable : 1;
     u32 zclip_far_disable : 1;
-
-    bool ZclipEnable() const {
-        if (zclip_near_disable != zclip_far_disable) {
-            return false;
-        }
-        return !zclip_near_disable;
-    }
 };
 
 enum class PolygonMode : u32 {

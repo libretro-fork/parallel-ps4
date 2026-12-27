@@ -80,6 +80,10 @@ typedef struct amdgpu_viewport {
     uint32_t scissor_height;
 } amdgpu_viewport_t;
 
+/* All of @out from the file of registers @regs but what is the device's or the targets', which is
+ * left at no limit and no scale. It points into the registers. */
+void amdgpu_viewports_of(const uint32_t* regs, amdgpu_viewport_regs_t* out);
+
 /* The viewports the registers enable (those with an x scale), in order, into @out (room for
  * AMDGPU_VIEWPORTS_MAX). Returns how many; none is a draw with nothing to draw into. */
 unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t* out);
@@ -107,6 +111,10 @@ typedef struct amdgpu_area {
  * whole up to where the console rounds its size up. */
 int amdgpu_clear_area(const amdgpu_viewport_t* viewports, unsigned count, uint32_t width,
                       uint32_t height, amdgpu_area_t* area);
+
+/* The same of a draw's @count viewports, of which a shader that says no viewport has the first */
+int amdgpu_cleared_area(const uint32_t* regs, const amdgpu_viewport_t* viewports, unsigned count,
+                        uint32_t width, uint32_t height, amdgpu_area_t* area);
 
 /* The area of a target that is @scale_num / @scale_den of the game's size, rounded outward */
 void amdgpu_area_scale(amdgpu_area_t* area, uint32_t scale_num, uint32_t scale_den);
