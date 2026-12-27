@@ -237,6 +237,86 @@ static void stage_domain(const uint32_t* regs, const amdgpu_stage_host_t* host,
     }
 }
 
+const uint8_t* amdgpu_shader_binary_find(const uint32_t* code) {
+    static const uint8_t says[7] = {0x4f, 0x72, 0x62, 0x53, 0x68, 0x64, 0x72}; /* OrbShdr */
+    uint32_t i;
+    if (code[0] == 0xBEEB03FFu) { /* s_mov_b32 vcc_hi, the words of code to come */
+        const uint8_t* const after = (const uint8_t*)(code + ((size_t)code[1] + 1u) * 2u);
+        if (memcmp(after, says, sizeof(says)) == 0) {
+            return after;
+        }
+    }
+    for (i = 0; i < 0x4000u; i++) {
+        if (memcmp(code + i, says, sizeof(says)) == 0) {
+            return (const uint8_t*)(code + i);
+        }
+    }
+    return NULL;
+}
+
+uint32_t amdgpu_shader_binary_length(const uint8_t* binary) {
+    uint32_t word;
+    memcpy(&word, binary + 8, sizeof(word));
+    return word >> 8;
+}
+
+uint64_t amdgpu_shader_binary_hash(const uint8_t* binary) {
+    uint64_t hash;
+    memcpy(&hash, binary + 16, sizeof(hash));
+    return hash;
+}
+
+uint32_t amdgpu_shader_binary_crc(const uint8_t* binary) {
+    uint32_t crc;
+    memcpy(&crc, binary + 24, sizeof(crc));
+    return crc;
+}
+
+int amdgpu_stage_program(const uint32_t* regs, uint32_t hw_stage, amdgpu_stage_program_t* program) {
+    const uint32_t enabled = regs[AMDGPU_REG_STAGE_ENABLE];
+    const uint32_t* words;
+    uint64_t address;
+    int is_enabled;
+    memset(program, 0, sizeof(*program));
+    switch (hw_stage) {
+    case GCN_HARDWARE_PIXEL:
+    case GCN_HARDWARE_VERTEX:
+        is_enabled = 1;
+        break;
+    case GCN_HARDWARE_GEOMETRY:
+        is_enabled = BIT(enabled, 5);
+        break;
+    case GCN_HARDWARE_EXPORT:
+        is_enabled = BITS(enabled, 3, 2) != 0;
+        break;
+    case GCN_HARDWARE_HULL:
+        is_enabled = BIT(enabled, 2);
+        break;
+    case GCN_HARDWARE_LOCAL:
+        is_enabled = BITS(enabled, 0, 2) != 0;
+        break;
+    default:
+        return 0;
+    }
+    if (!is_enabled) {
+        return 0;
+    }
+    words = regs + stage_program(hw_stage);
+    /* Forty bits, in units of 256 bytes */
+    address = ((uint64_t)words[0] | (uint64_t)(words[1] & 0xFFu) << 32) << 8;
+    if (address == 0) {
+        return 0;
+    }
+    program->code = (const uint32_t*)(size_t)address;
+    program->user_data = words + AMDGPU_PROGRAM_USER_DATA;
+    program->binary = amdgpu_shader_binary_find(program->code);
+    if (program->binary) {
+        program->word_count = amdgpu_shader_binary_length(program->binary) / 4u;
+        program->hash = amdgpu_shader_binary_hash(program->binary);
+    }
+    return 1;
+}
+
 static void stage_plan_add(amdgpu_stage_plan_t* plan, uint32_t hw_stage, uint32_t sw_stage) {
     plan->hw_stages[plan->stage_count] = (uint8_t)hw_stage;
     plan->sw_stages[plan->stage_count] = (uint8_t)sw_stage;

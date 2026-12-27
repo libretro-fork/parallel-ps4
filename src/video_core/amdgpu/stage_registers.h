@@ -65,6 +65,30 @@ typedef struct amdgpu_stage_plan {
 int amdgpu_stage_plan(const uint32_t* regs, int has_geometry, int has_tessellation,
                       amdgpu_stage_plan_t* plan);
 
+/* What the game's compiler leaves in a shader's code, after the code: seven bytes that say so
+ * ("OrbShdr"), and then among other things how long the code is, a hash of it and a checksum. */
+#define AMDGPU_SHADER_BINARY_BYTES 32u
+
+/* Where that is in the code at @code: after it where the code begins by saying how long it is,
+ * else the first place it is found in. NULL where it is not within 0x4000 words. */
+const uint8_t* amdgpu_shader_binary_find(const uint32_t* code);
+uint32_t amdgpu_shader_binary_length(const uint8_t* binary); /* of the code, in bytes */
+uint64_t amdgpu_shader_binary_hash(const uint8_t* binary);
+uint32_t amdgpu_shader_binary_crc(const uint8_t* binary);
+
+/* The program a stage runs, by its registers */
+typedef struct amdgpu_stage_program {
+    const uint32_t* code;
+    const uint32_t* user_data; /* sixteen words: what the game puts in its first registers */
+    const uint8_t* binary;     /* amdgpu_shader_binary_find's: NULL where the code has none */
+    uint32_t word_count;       /* of the code, by what it says of itself */
+    uint64_t hash;
+} amdgpu_stage_program_t;
+
+/* 0 where the stage (GCN_HARDWARE_*, not compute) is not enabled or has no program: @program is
+ * nought then. A program without what says how long it is has no words. */
+int amdgpu_stage_program(const uint32_t* regs, uint32_t hw_stage, amdgpu_stage_program_t* program);
+
 /* The same of a compute shader. @program: its registers, from the first of a compute program's */
 void amdgpu_compute_runtime(const uint32_t* program, int knows_scale, gcn_runtime_info_t* out);
 

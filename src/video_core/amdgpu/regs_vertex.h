@@ -100,24 +100,6 @@ union ShaderStageEnable {
         u32 vs_en : 2;
         u32 dynamic_hs : 1;
     };
-
-    bool IsStageEnabled(u32 stage) const {
-        switch (stage) {
-        case 0:
-        case 1:
-            return true;
-        case 2:
-            return gs_en;
-        case 3:
-            return es_en;
-        case 4:
-            return hs_en;
-        case 5:
-            return ls_en;
-        default:
-            UNREACHABLE();
-        }
-    }
 };
 
 union GsInstances {

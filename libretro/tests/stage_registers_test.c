@@ -226,6 +226,68 @@ static void plans(void) {
           "none of stages not known");
 }
 
+/* The program a stage runs: where its code is, how long it says it is, and what it is given */
+static void programs(void) {
+    static uint32_t space[0x4100 + 64];
+    static uint32_t bare[0x4100];
+    /* (a program's address is in units of 256 bytes) */
+    uint32_t* const code = (uint32_t*)(((size_t)space + 255u) & ~(size_t)255u);
+    static const uint8_t says[8] = {0x4f, 0x72, 0x62, 0x53, 0x68, 0x64, 0x72, 7};
+    static const uint16_t at[6] = {AMDGPU_REG_PS_PROGRAM, AMDGPU_REG_VS_PROGRAM,
+                                   AMDGPU_REG_GS_PROGRAM, AMDGPU_REG_ES_PROGRAM,
+                                   AMDGPU_REG_HS_PROGRAM, AMDGPU_REG_LS_PROGRAM};
+    static const uint32_t enables[6] = {0, 0, 1u << 5, 1u << 4, 1u << 2, 1u << 1};
+    const uint64_t hash = 0x1122334455667788ull;
+    amdgpu_stage_program_t program;
+    uint8_t* binary;
+    unsigned stage;
+    /* Code that says how many words follow, and the header after them */
+    code[0] = 0xBEEB03FFu;
+    code[1] = 5;
+    binary = (uint8_t*)(code + 12);
+    memcpy(binary, says, 8);
+    code[14] = 48u << 8 | 0x5au;
+    memcpy(binary + 16, &hash, 8);
+    code[18] = 0xCAFEF00Du;
+    check(amdgpu_shader_binary_find(code) == binary && amdgpu_shader_binary_length(binary) == 48 &&
+              amdgpu_shader_binary_hash(binary) == hash &&
+              amdgpu_shader_binary_crc(binary) == 0xCAFEF00Du,
+          "the header after the code");
+    /* Found where it is, without that; and not past where it is looked for */
+    memset(bare, 0, sizeof(bare));
+    memcpy(bare + 0x3fff, says, 8);
+    check(amdgpu_shader_binary_find(bare) == (const uint8_t*)(bare + 0x3fff),
+          "the header found in the code");
+    memset(bare + 0x3fff, 0, 8);
+    memcpy(bare + 0x4000, says, 8);
+    check(amdgpu_shader_binary_find(bare) == NULL, "none past where it is looked for");
+    if ((uint64_t)(size_t)code >> 48 != 0) {
+        printf("stage_registers_test: programs not tried, the test is too high in memory\n");
+        return;
+    }
+    for (stage = 0; stage < 6; stage++) {
+        begin();
+        regs[at[stage]] = (uint32_t)((uint64_t)(size_t)code >> 8);
+        regs[at[stage] + 1] = (uint32_t)((uint64_t)(size_t)code >> 40) | 0xFFFFFF00u;
+        regs[at[stage] + AMDGPU_PROGRAM_USER_DATA] = 77;
+        if (enables[stage] != 0) {
+            regs[AMDGPU_REG_STAGE_ENABLE] =
+                ~enables[stage] & (stage == 3 ? ~(1u << 3) : ~0u) & (stage == 5 ? ~1u : ~0u);
+            check(!amdgpu_stage_program(regs, stage, &program) && program.code == NULL,
+                  "no program of a stage not enabled");
+        }
+        regs[AMDGPU_REG_STAGE_ENABLE] = enables[stage];
+        check(amdgpu_stage_program(regs, stage, &program) && program.code == code &&
+                  program.binary == binary && program.word_count == 12 && program.hash == hash &&
+                  program.user_data[0] == 77,
+              "the program of a stage");
+        regs[at[stage]] = 0;
+        regs[at[stage] + 1] = 0xFFFFFF00u;
+        check(!amdgpu_stage_program(regs, stage, &program), "none where there is no code");
+    }
+    check(!amdgpu_stage_program(regs, GCN_HARDWARE_COMPUTE, &program), "none of compute");
+}
+
 static uint32_t seed = 12345;
 static uint32_t any(void) {
     seed ^= seed << 13;
@@ -305,6 +367,7 @@ int main(void) {
     compute();
     meet();
     plans();
+    programs();
     many();
     free(regs);
     if (!failures) {

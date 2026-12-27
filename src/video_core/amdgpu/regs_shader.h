@@ -9,6 +9,7 @@
 #include "common/assert.h"
 #include "common/types.h"
 #include "shader_recompiler/params.h"
+#include "video_core/amdgpu/stage_registers.h"
 
 namespace AmdGpu {
 
@@ -217,27 +218,18 @@ struct ComputeProgram {
     }
 };
 
-static constexpr const BinaryInfo& SearchBinaryInfo(const u32* code) {
-    constexpr u32 token_mov_vcchi = 0xBEEB03FF;
-    if (code[0] == token_mov_vcchi) {
-        const BinaryInfo* info = reinterpret_cast<const BinaryInfo*>(code + (code[1] + 1) * 2);
-        if (info->Valid()) {
-            return *info;
-        }
-    }
-    constexpr u32 signature_size = sizeof(BinaryInfo::signature_ref) / sizeof(u8);
-    constexpr u32 search_limit = 0x4000;
-    const u32* end = code + search_limit;
-    for (const u32* it = code; it < end; ++it) {
-        if (const BinaryInfo* info = reinterpret_cast<const BinaryInfo*>(it); info->Valid()) {
-            return *info;
-        }
+static_assert(sizeof(BinaryInfo) == AMDGPU_SHADER_BINARY_BYTES);
+static_assert(offsetof(BinaryInfo, shader_hash) == 16 && offsetof(BinaryInfo, crc32) == 24);
+
+static inline const BinaryInfo& SearchBinaryInfo(const u32* code) {
+    if (const u8* const binary = amdgpu_shader_binary_find(code)) {
+        return *reinterpret_cast<const BinaryInfo*>(binary);
     }
     UNREACHABLE_MSG("Shader binary info not found.");
 }
 
 template <typename ShaderRegs>
-static constexpr Shader::ShaderParams GetParams(const ShaderRegs& sh) {
+static inline Shader::ShaderParams GetParams(const ShaderRegs& sh) {
     const u32* code = sh.template Address<u32*>();
     const BinaryInfo& bininfo = SearchBinaryInfo(code);
     return {

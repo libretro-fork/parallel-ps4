@@ -172,24 +172,6 @@ union Regs {
     };
     u32 reg_array[NumRegs];
 
-    const ShaderProgram* ProgramForStage(u32 index) const {
-        switch (index) {
-        case 0:
-            return &ps_program;
-        case 1:
-            return &vs_program;
-        case 2:
-            return &gs_program;
-        case 3:
-            return &es_program;
-        case 4:
-            return &hs_program;
-        case 5:
-            return &ls_program;
-        }
-        return nullptr;
-    }
-
     bool IsClipDisabled() const {
         return clipper_control.clip_disable || primitive_type == PrimitiveType::RectList;
     }

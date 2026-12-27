@@ -1516,20 +1516,17 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
 bool PipelineCache::StagesWriteMemory() {
     const AmdGpu::Regs& regs = liverpool->regs;
     for (u32 stage = 0; stage <= static_cast<u32>(Shader::HwStage::Local); ++stage) {
-        if (!regs.stage_enable.IsStageEnabled(stage)) {
+        amdgpu_stage_program_t code;
+        if (!amdgpu_stage_program(regs.reg_array, stage, &code)) {
             continue;
         }
-        const AmdGpu::ShaderProgram* pgm = regs.ProgramForStage(stage);
-        if (!pgm || !pgm->Address<u32*>()) {
-            continue;
-        }
-        const Shader::ShaderParams params = AmdGpu::GetParams(*pgm);
-        Program* const program = FindProgram(params.hash);
+        ASSERT_MSG(code.binary, "Shader binary info not found.");
+        Program* const program = FindProgram(code.hash);
         bool writes;
         if (program && program->writes_memory >= 0) {
             writes = program->writes_memory != 0;
         } else {
-            writes = gcn_code_writes_memory(params.code.data(), params.code.size());
+            writes = gcn_code_writes_memory(code.code, code.word_count);
             if (program) {
                 program->writes_memory = writes ? 1 : 0;
             }
@@ -1552,22 +1549,21 @@ bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) {
 bool PipelineCache::BindStage(gcn_bindings_t& binding, HwStage stage_in, SwStage stage_out) {
     const AmdGpu::Regs& regs = liverpool->regs;
     GraphicsPipelineKey& key = graphics_key;
-    const u32 stage_in_idx = static_cast<u32>(stage_in);
     const u32 stage_out_idx = static_cast<u32>(stage_out);
-    if (!regs.stage_enable.IsStageEnabled(stage_in_idx)) {
+    amdgpu_stage_program_t program;
+    if (!amdgpu_stage_program(regs.reg_array, stage_in, &program)) {
         key.stage_hashes[stage_out_idx] = 0;
         infos[stage_out_idx] = nullptr;
         return false;
     }
-
-    const AmdGpu::ShaderProgram* pgm = regs.ProgramForStage(stage_in_idx);
-    if (!pgm || !pgm->Address<u32*>()) {
-        key.stage_hashes[stage_out_idx] = 0;
-        infos[stage_out_idx] = nullptr;
-        return false;
-    }
-
-    const Shader::ShaderParams params = AmdGpu::GetParams(*pgm);
+    ASSERT_MSG(program.binary, "Shader binary info not found.");
+    const Shader::ShaderParams params{
+        .user_data =
+            std::span<const u32, Shader::ShaderParams::NumShaderUserData>{
+                program.user_data, Shader::ShaderParams::NumShaderUserData},
+        .code = std::span{program.code, program.word_count},
+        .hash = program.hash,
+    };
     const Result result = GetProgram(stage_in, stage_out, params, binding);
     infos[stage_out_idx] = result.info;
     modules[stage_out_idx] = result.module;
