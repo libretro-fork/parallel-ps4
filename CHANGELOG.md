@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Fewer shaders compiled while playing. Not measured in a game:
+  - a vertex shader was compiled again for each pixel shader it was drawn with that has another number of textures or buffers. With Direct3D 12 its code does not depend on that at all, and it is compiled once. With Vulkan its textures and buffers are numbered from one of a few fixed places, so that nearly all pixel shaders get the same one. Shaders of tessellation and geometry are as before with Vulkan;
+  - Vulkan and Direct3D 12: a pixel shader was compiled again when a target it does not write was another, or when one it writes had another format, though its code was the same. What its code depends on is told by one function (`gcn_runtime_reach`), and a test compiles shaders for many made-up targets with and without it and compares the code.
+- Vulkan and Direct3D 12: of a pixel shader with two colors for one target, the second was declared with the type that the registers of the second target say. It has the first target's.
+- Vulkan and Direct3D 12: what is kept of shaders from before this version is not used, and is made again once.
 - Fewer pipelines made while playing. Not measured in a game:
   - Vulkan: which components of its targets a draw writes is set for the draw on GPUs that can. The pipeline was made again for each that was other;
   - Vulkan and Direct3D 12: blends that come to the same are the same pipeline: the same said in two ways, one that is no blend, parts that are not looked at. Which components the shader gives its targets no longer makes another one.

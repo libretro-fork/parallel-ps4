@@ -91,10 +91,18 @@ static void describe_pixels(spirv_shader_t* shader, const gcn_info_t* info,
     shader->reads_clip_distances = fs->clip_distance_emulation;
     shader->is_tested_before = fs->depth_before_shader;
     shader->may_be_tested_before = fs->early_z;
-    shader->has_dual_source = fs->dual_source_blending;
+    /* Without a second color it is a shader as any other, whatever it is blended with */
+    shader->has_dual_source =
+        fs->dual_source_blending && info->stores[IR_ATTRIBUTE_RENDER_TARGET_0 + 1];
     for (i = 0; i < SPIRV_TARGETS; i++) {
         shader->target_formats[i] = (uint8_t)fs->color_buffers[i].number_format;
         shader->squared_targets |= (uint8_t)(fs->color_buffers[i].blend_self_scale << i);
+    }
+    if (shader->has_dual_source) {
+        /* The second color is one of the first target's too, whatever the registers of a second
+         * target say, and is not what is blended */
+        shader->target_formats[1] = shader->target_formats[0];
+        shader->squared_targets &= (uint8_t)~2u;
     }
 }
 

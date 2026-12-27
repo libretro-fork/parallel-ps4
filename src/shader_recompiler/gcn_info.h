@@ -241,6 +241,16 @@ typedef struct gcn_bindings {
     uint32_t buffer;
 } gcn_bindings_t;
 
+/* The bindings of a pipeline's next stage begin here: behind the last one's, but for a vertex
+ * shader with no stage but the pixel shader beside it. Its begin at one of a few places, so that
+ * its code is not another for each pixel shader it is drawn with, by how much those have.
+ * @buffer_count: its own. There is room for GCN_BUFFERS_MAX of both, and where that would
+ * be too little they are put close. */
+#define GCN_BINDINGS_STEP 64u
+#define GCN_BINDINGS_BUFFER_STEP 16u
+void gcn_bindings_begin_stage(gcn_bindings_t* bindings, uint32_t hw_stage, uint32_t sw_stage,
+                              uint32_t buffer_count);
+
 /* Goes past the stage's */
 static INLINE void gcn_info_add_bindings(const gcn_info_t* info, const uint32_t* flat,
                                          gcn_bindings_t* bindings) {

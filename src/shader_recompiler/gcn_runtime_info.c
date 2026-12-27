@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
+#include "shader_recompiler/gcn_sharp.h"
+#include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/passes/stages.h"
 
 const char* gcn_stage_name(uint32_t hw_stage) {
@@ -61,6 +63,45 @@ void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const u
         }
         if (stores[IR_ATTRIBUTE_PARAMETER_0 + i]) {
             runtime->hw.gs.extra_parameters &= ~((uint32_t)1 << i);
+        }
+    }
+}
+
+/* Whether a host may have to round what goes there (gcn_color_target_t's rounds_up) */
+static int gcn_is_rounded(const gcn_target_info_t* target) {
+    return (target->number_format == IR_NUMBER_UNORM || target->number_format == IR_NUMBER_SNORM ||
+            target->number_format == GCN_NUMBER_SRGB) &&
+           (target->data_format == IR_FORMAT_8 || target->data_format == IR_FORMAT_8_8 ||
+            target->data_format == IR_FORMAT_8_8_8_8);
+}
+
+void gcn_runtime_reach(gcn_runtime_info_t* runtime, uint32_t written) {
+    gcn_pixel_info_t* const fs = &runtime->hw.fs;
+    uint32_t i;
+
+    if (runtime->hw_stage != GCN_HARDWARE_PIXEL) {
+        return;
+    }
+    if (!(written & 2u)) {
+        fs->dual_source_blending = 0; /* it has no second color */
+    }
+    if (fs->dual_source_blending) {
+        written &= ~2u; /* it goes to the first target, as that one's do */
+    }
+    for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
+        gcn_target_info_t* const target = &fs->color_buffers[i];
+
+        if (!(written >> i & 1u) || target->export_format == 0) {
+            memset(target, 0, sizeof(*target)); /* nothing is written */
+        } else if (gcn_is_rounded(target)) {
+            target->data_format = IR_FORMAT_8_8_8_8;
+            target->number_format = IR_NUMBER_UNORM;
+        } else {
+            target->data_format = 0;
+            if (target->number_format != IR_NUMBER_UINT &&
+                target->number_format != IR_NUMBER_SINT) {
+                target->number_format = IR_NUMBER_FLOAT;
+            }
         }
     }
 }

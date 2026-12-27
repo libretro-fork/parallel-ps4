@@ -222,6 +222,11 @@ void gcn_runtime_add_tess(gcn_runtime_info_t* runtime, const gcn_tess_constants_
 void gcn_runtime_meet(gcn_runtime_info_t* runtime, const uint8_t* loads, const uint8_t* stores,
                       uint32_t patches);
 
+/* Leaves of a pixel shader's targets what its code is made for: of those it writes (@written,
+ * gcn_info_t's mrt_mask), and of their formats what is done to a color on its way there. So that
+ * one drawn into other targets, or beside others, has the same code where it can. */
+void gcn_runtime_reach(gcn_runtime_info_t* runtime, uint32_t written);
+
 /* The parameters in so many bytes of a vertex or control point */
 uint32_t gcn_parameters_in(uint32_t bytes);
 

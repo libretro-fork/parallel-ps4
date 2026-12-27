@@ -436,7 +436,8 @@ template void GraphicsPipeline::GetVertexInputs(
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     Common::SmallVector<VkDescriptorSetLayoutBinding, 32> bindings;
-    u32 binding{};
+    gcn_bindings_t start{};
+    u32 num_descriptors = 0;
 
     // While preloading the sharps are out of reach, and every buffer is a storage buffer either
     // way (see the comment in the compute pipeline's creation)
@@ -446,6 +447,9 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             continue;
         }
         const VkShaderStageFlags stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
+        gcn_bindings_begin_stage(&start, stage->hw_stage, stage->sw_stage, stage->buffer_count);
+        const u32 first = start.unified;
+        u32 binding = first;
         for (size_t i = 0; i < stage->buffer_count; ++i) {
             bindings.push_back(VkDescriptorSetLayoutBinding{
                 .binding = binding++,
@@ -473,8 +477,11 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
                 .stageFlags = stage_bit,
             });
         }
+        start.unified = binding;
+        start.buffer += stage->buffer_count;
+        num_descriptors += binding - first;
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    uses_push_descriptors = num_descriptors < instance.MaxPushDescriptors();
     CreateDescSetLayout(bindings.data(), static_cast<u32>(bindings.size()), "graphics");
 }
 

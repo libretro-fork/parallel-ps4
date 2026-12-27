@@ -44,6 +44,12 @@ inline const RuntimeInfo& WithItsOwn(const Info& info, const RuntimeInfo& runtim
         gcn_runtime_meet(&storage, info.loads, info.stores, info.uses_patches);
         return storage;
     }
+    if (runtime_info.hw_stage == HwStage::Fragment) {
+        storage = runtime_info;
+        storage.props.knows_scale = runtime_info.props.knows_scale && !forgets_scale;
+        gcn_runtime_reach(&storage, info.mrt_mask);
+        return storage;
+    }
     if (info.sw_stage != SwStage::TessellationControl &&
         info.sw_stage != SwStage::TessellationEval) {
         if (!forgets_scale) [[likely]] {

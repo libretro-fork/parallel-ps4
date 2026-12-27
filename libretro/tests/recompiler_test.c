@@ -291,6 +291,126 @@ static void check_snapshot(gcn_pools_t* pools, const shader_profile_t* host) {
     gcn_info_free(&info);
 }
 
+/* The code is the same for what gcn_runtime_reach leaves as for all that the registers say, over
+ * many targets; and draws into others get the same often enough */
+static void check_targets(gcn_pools_t* pools, shader_profile_t* host) {
+    /* To targets 0 and 2, or to one and what it is blended by */
+    static const uint32_t codes[2][12] = {
+        {0xBEEB03FFu, 0x00000010u, 0xBEFC0300u, 0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+         0xF800002Fu, 0x03020302u, 0xF800180Fu, 0x02030203u, 0xBF810000u},
+        {0xBEEB03FFu, 0x00000010u, 0xBEFC0300u, 0xC8080000u, 0xC8090001u, 0xC80C0100u, 0xC80D0101u,
+         0xF800001Fu, 0x03020302u, 0xF800180Fu, 0x02030203u, 0xBF810000u}};
+    static const uint8_t numbers[6] = {IR_NUMBER_UNORM, IR_NUMBER_SNORM, IR_NUMBER_UINT,
+                                       IR_NUMBER_SINT,  IR_NUMBER_FLOAT, GCN_NUMBER_SRGB};
+    static const uint8_t formats[6] = {IR_FORMAT_8,          IR_FORMAT_8_8_8_8,
+                                       IR_FORMAT_10_11_11,   IR_FORMAT_32_32_32_32,
+                                       IR_FORMAT_2_10_10_10, IR_FORMAT_32};
+    static const uint8_t exports[4] = {0, 1, 2, 9}; /* nothing, one, two, all */
+    uint32_t seed = 11;
+    uint32_t others = 0;
+    uint32_t round;
+
+    for (round = 0; round < 120u; round++) {
+        gcn_runtime_info_t runtime[2];
+        uint32_t* words[2];
+        size_t counts[2];
+        uint32_t types[2];
+        uint32_t flat_counts[2];
+        gcn_info_t info;
+        uint32_t i;
+        uint32_t k;
+        const uint32_t which = round & 1u;
+
+        host->needs_unorm_fixup = (round & 2u) != 0;
+        for (k = 0; k < 2u; k++) {
+            gcn_program_t program;
+            dxil_ir_program_t flat;
+
+            start(&info, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL, codes[which]);
+            if (k == 0) {
+                gcn_runtime_begin(&runtime[0], GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL);
+                runtime[0].props.num_user_data = 1;
+                runtime[0].hw.fs.enabled_registers = runtime[0].hw.fs.addressed_registers = 2;
+                runtime[0].hw.fs.num_inputs = 1;
+                runtime[0].hw.fs.dual_source_blending = (round & 4u) != 0;
+                for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
+                    gcn_target_info_t* const target = &runtime[0].hw.fs.color_buffers[i];
+
+                    seed = seed * 1664525u + 1013904223u;
+                    target->number_format = numbers[(seed >> 8) % 6u];
+                    target->data_format = formats[(seed >> 12) % 6u];
+                    target->export_format = exports[(seed >> 16) & 3u];
+                    target->blend_self_scale = seed >> 24 & 1u;
+                    target->number_conversion =
+                        (seed >> 25 & 3u) == 0 ? IR_CONVERT_UINT32_TO_UNORM : IR_CONVERT_NONE;
+                    target->selectors[0] = target->selectors[3] = 4 + ((seed >> 20) & 3u);
+                    target->selectors[1] = 5;
+                    target->selectors[2] = 6;
+                }
+                runtime[1] = runtime[0];
+            } else {
+                gcn_runtime_reach(&runtime[1], which ? 3u : 5u);
+                others += memcmp(&runtime[0], &runtime[1], sizeof(runtime[0])) != 0;
+            }
+            TRANSLATE(&program, pools, codes[which], &info, &runtime[k], host);
+            CHECK(info.mrt_mask == (which ? 3u : 5u));
+            words[k] = emit(pools, &program, &runtime[k], host, "targets", &counts[k]);
+            gcn_flatten_program(&flat, &program, &runtime[k]);
+            types[k] = 0;
+            for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
+                if (info.stores[IR_ATTRIBUTE_RENDER_TARGET_0 + i]) {
+                    types[k] |= flat.target_types & 3u << i * 2u;
+                }
+            }
+            flat_counts[k] = flat.inst_count;
+            gcn_info_free(&info);
+        }
+        CHECK(counts[0] == counts[1] && memcmp(words[0], words[1], counts[0] * 4u) == 0);
+        CHECK(types[0] == types[1] && flat_counts[0] == flat_counts[1]);
+        /* And again it is what it was */
+        runtime[0] = runtime[1];
+        gcn_runtime_reach(&runtime[0], which ? 3u : 5u);
+        CHECK(gcn_runtime_is_equal(&runtime[0], &runtime[1]));
+        /* A target it does not write is nothing to it */
+        runtime[0].hw.fs.color_buffers[5].export_format = 9;
+        CHECK(!gcn_runtime_is_equal(&runtime[0], &runtime[1]));
+        gcn_runtime_reach(&runtime[0], which ? 3u : 5u);
+        CHECK(gcn_runtime_is_equal(&runtime[0], &runtime[1]));
+        free(words[0]);
+        free(words[1]);
+    }
+    host->needs_unorm_fixup = false;
+    CHECK(others > 100u);
+}
+
+/* Where the bindings of a pipeline's stages begin */
+static void check_begins(void) {
+    uint32_t count;
+
+    for (count = 0; count <= GCN_BUFFERS_MAX - 4u; count++) {
+        const uint32_t buffer = count <= 16u ? 16u : (count <= 32u ? 32u : 48u);
+        gcn_bindings_t bindings;
+
+        bindings.unified = count * 2u;
+        bindings.buffer = count;
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_PIXEL, GCN_STAGE_PIXEL, 4);
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_COMPUTE, GCN_STAGE_COMPUTE, 4);
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_VERTEX, GCN_STAGE_DOMAIN, 4);
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_EXPORT, GCN_STAGE_VERTEX, 4);
+        CHECK(bindings.unified == count * 2u && bindings.buffer == count);
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX, 4);
+        CHECK(bindings.unified == (count <= 32u ? 64u : 128u));
+        CHECK(bindings.buffer == (count <= 48u ? buffer : count));
+        CHECK(bindings.buffer + 4u <= GCN_BUFFERS_MAX);
+        /* All that there is room for has it */
+        bindings.buffer = count;
+        gcn_bindings_begin_stage(&bindings, GCN_HARDWARE_VERTEX, GCN_STAGE_VERTEX,
+                                 GCN_BUFFERS_MAX - count);
+        CHECK(bindings.buffer == count || bindings.buffer == buffer);
+        CHECK(bindings.buffer + GCN_BUFFERS_MAX - count <= GCN_BUFFERS_MAX);
+    }
+}
+
 /* A pixel shader's draw is looked up by what the registers said. A translation that changes that
  * files the shader where no draw finds it, and it is compiled again: with clip distances emulated
  * it was. */
@@ -514,6 +634,8 @@ int main(int argc, char** argv) {
     gcn_pools_init(&pools, read_game);
     check_runtime();
     check_reads();
+    check_begins();
+    check_targets(&pools, &host);
     for (round = 0; round < 3; round++) {
         check_table(&pools, &host);
         check_snapshot(&pools, &host);

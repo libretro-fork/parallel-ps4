@@ -1253,6 +1253,7 @@ void Rasterizer::BindResources(const Pipeline* pipeline) {
         set_writes.resize(set_writes.size() + stage->buffer_count + stage->image_count +
                               stage->sampler_count,
                           VkWriteDescriptorSet{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET});
+        gcn_bindings_begin_stage(&binding, stage->hw_stage, stage->sw_stage, stage->buffer_count);
         BindBuffers(*stage, binding, push_data);
         BindTextures(*stage, binding);
         uses_dma |= stage->uses_dma;

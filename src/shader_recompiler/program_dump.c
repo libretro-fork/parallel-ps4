@@ -251,7 +251,9 @@ void gcn_flatten_program(dxil_ir_program_t* flat, const gcn_program_t* program,
     case GCN_HARDWARE_PIXEL:
         /* Whole numbers go to a target of them as they are (SPIR-V: the output's type) */
         for (i = 0; i < GCN_RUNTIME_TARGETS; i++) {
-            const uint32_t number_format = runtime->hw.fs.color_buffers[i].number_format;
+            /* A second color goes to the first target */
+            const uint32_t target = i == 1 && runtime->hw.fs.dual_source_blending ? 0 : i;
+            const uint32_t number_format = runtime->hw.fs.color_buffers[target].number_format;
 
             if (number_format == IR_NUMBER_UINT || number_format == IR_NUMBER_SINT) {
                 flat->target_types |= flat_component(number_format) << i * 2u;

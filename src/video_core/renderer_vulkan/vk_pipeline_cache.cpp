@@ -1354,6 +1354,12 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         program->pending = true;
         ptr_table_insert(&program_cache, params.hash, program);
     }
+    if (front.module_from_program) {
+        binding = {}; // each of its stages has its own
+    } else {
+        gcn_bindings_begin_stage(&binding, hw_stage, sw_stage,
+                                 program->pending ? 0 : program->info.buffer_count);
+    }
     if (program->writes_memory < 0) {
         // Read from the code, so known before it is translated
         program->writes_memory = gcn_code_writes_memory(params.code.data(), params.code.size());

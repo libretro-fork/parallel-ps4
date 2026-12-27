@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "common/c_bridge.h"
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "shader_recompiler/ir/passes/resources.h"
 #include "shader_recompiler/ir/passes/stages.h"
 
@@ -153,4 +154,23 @@ const gcn_fetch_t* gcn_info_find_fetch(const gcn_info_t* info, const uint32_t* u
         c_assert_fail(__FILE__, __LINE__, "gcn_info_find_fetch", wrong);
     }
     return storage;
+}
+
+/* @value up to a whole number of @step (a power of two), and at least one */
+static uint32_t steps_of(uint32_t value, uint32_t step) {
+    return value ? (value + step - 1u) & ~(step - 1u) : step;
+}
+
+void gcn_bindings_begin_stage(gcn_bindings_t* bindings, uint32_t hw_stage, uint32_t sw_stage,
+                              uint32_t buffer_count) {
+    uint32_t buffer;
+
+    if (hw_stage != GCN_HARDWARE_VERTEX || sw_stage != GCN_STAGE_VERTEX) {
+        return;
+    }
+    bindings->unified = steps_of(bindings->unified, GCN_BINDINGS_STEP);
+    buffer = steps_of(bindings->buffer, GCN_BINDINGS_BUFFER_STEP);
+    if (buffer + buffer_count <= GCN_BUFFERS_MAX) {
+        bindings->buffer = buffer;
+    }
 }
