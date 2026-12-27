@@ -38,7 +38,8 @@ public:
 
     void Touch(ObjectType& obj, TickType tick) {
         Node& node = FromObject(obj);
-        if (node.tick >= tick) {
+        // (one that was taken off the list stays off it)
+        if (node.tick >= tick || !node.linked) {
             return;
         }
         node.tick = tick;

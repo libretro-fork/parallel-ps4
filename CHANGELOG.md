@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: what is done when images overlap in the game's memory is C89 (`texture_cache/image_find.c`), as is what the console keeps beside its targets (`texture_cache/surface_metas.c`), with a test. None of it was run with a game. These were wrong:
+  - a small target that is one level or layer of a larger texture was copied into it also when the CPU had written newer data there since, which was overwritten. When the GPU has nothing of its own in it the copy is left out now;
+  - when such a target was bound by the draw that samples the larger texture, what the GPU had drawn into it was lost;
+  - the larger texture was marked as up to date after such a copy, also when the CPU had written another part of it that was not uploaded yet;
+  - an image made again with other levels or layers while the same draw has it as its target: the draw could go on into the old one, and what it drew was lost. When it was the depth buffer the core stopped;
+  - a depth buffer or texture made again as the other was given what the old one had also when the GPU had never drawn it, in place of what is in the game's memory;
+  - of a target with several layers all were cleared when the first had a fast clear pending. Only those that have are now, and which have is kept for 256 layers. It was for 32, and the 33rd was taken for the first;
+  - an image that had been dropped could be put back on the list of those in use when it was looked at once more, which could crash later.
 - Vulkan: whether the CPU has written an image's memory is C89 (`texture_cache/image_watch.c`), with a test that has one thread write while another uploads. Not run with a game. A write could be missed, and the texture then kept what it had until it was dropped from the cache:
   - when a thread of the game's wrote to a texture while it was being uploaded, the texture was marked as up to date afterwards all the same;
   - the two threads changed the same word of flags without knowing of each other, so that either's change could be lost;

@@ -871,22 +871,18 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
 }
 
 bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_addr, u32 size) {
-    TextureCache::MetaDataInfo meta_info{};
-    if (texture_cache.GetMetaInfo(device_addr, &meta_info)) {
-        const TextureCache::MetaDataInfo* meta = &meta_info;
-        if (meta->type == TextureCache::MetaType::HTile) {
+    if (const surface_meta_t* meta = texture_cache.GetMetaInfo(device_addr)) {
+        if (meta->meta_kind == SURFACE_META_HTILE) {
             static constexpr u32 ZmaskUncompressed = 0xf;
             runtime.FillBuffer(arena, arena->Offset(device_addr), size, ZmaskUncompressed);
             return true;
-        } else if (meta->type == TextureCache::MetaType::CMask) {
+        } else if (meta->meta_kind == SURFACE_META_CMASK) {
             // An unsupported sample count expands to 0, as it always has
-            const u32 expanded_value = CmaskColorExpandedValue(meta->num_samples);
+            const u32 expanded_value = CmaskColorExpandedValue(meta->sample_count);
             runtime.FillBuffer(arena, arena->Offset(device_addr), size, expanded_value);
             return true;
         } else {
-            LOG_WARNING(Render_Vulkan, "Unhandled metadata type %s",
-                        enum_name(&enum_names_VideoCore_TextureCache_MetaType,
-                                  static_cast<s64>(meta->type)));
+            LOG_WARNING(Render_Vulkan, "An FMask is read, at 0x%" PRIx64, device_addr);
         }
     }
     const ImageId image_id = texture_cache.FindImageFromRange(device_addr, size);

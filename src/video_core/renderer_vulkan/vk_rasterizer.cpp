@@ -812,18 +812,45 @@ void Rasterizer::EliminateFastClear() {
     VideoCore::TextureCache::ImageDesc desc(col_buf, CbExtent()[0]);
     const VideoCore::ImageId image_id = texture_cache.FindImage(desc);
     const VideoCore::ImageView& image_view = texture_cache.FindRenderTarget(image_id, desc);
-    if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), col_buf.view.slice_start)) {
-        return;
-    }
-    for (u32 slice = col_buf.view.slice_start; slice <= col_buf.view.slice_max; ++slice) {
-        texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
-    }
+    // The layers of it that were cleared, and no other: those have a picture
     VideoCore::Image& image = texture_cache.GetImage(image_id);
     const VkClearValue clear_value = LiverpoolToVK::ColorBufferClearValue(col_buf);
-
+    const u32 first_slice = col_buf.view.slice_start;
+    const u32 end_slice = col_buf.view.slice_max + 1;
+    view_shape_range_t range = desc.view_info.range;
+    const u32 first_layer = range.base.layer;
+    if (image.info.props.is_volume) {
+        // Vulkan clears all slices of a volume or none
+        for (u32 slice = first_slice; slice < end_slice; ++slice) {
+            if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice)) {
+                return;
+            }
+        }
+        if (end_slice - first_slice < Common::Max(image.info.size.depth >> range.base.level, 1u)) {
+            return;
+        }
+    }
     HostMarkerBegin("EliminateFastClear:MRT=0x%" PRIx64 ":M=0x%" PRIxPTR, col_buf.Address(),
                     col_buf.CmaskAddress());
-    runtime.ClearImage(&image, desc.view_info.range, clear_value);
+    for (u32 slice = first_slice; slice < end_slice;) {
+        u32 end = slice;
+        while (end < end_slice && texture_cache.IsMetaCleared(col_buf.CmaskAddress(), end)) {
+            texture_cache.TouchMeta(col_buf.CmaskAddress(), end, false);
+            ++end;
+        }
+        if (end == slice) {
+            ++slice;
+            continue;
+        }
+        range.base.layer = static_cast<u16>(first_layer + (slice - first_slice));
+        range.extent.layers = static_cast<u16>(end - slice);
+        if (image.info.props.is_volume) {
+            range.base.layer = 0;
+            range.extent.layers = 1;
+        }
+        runtime.ClearImage(&image, range, clear_value);
+        slice = end;
+    }
     ScopeMarkerEnd();
 }
 
@@ -2209,8 +2236,14 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
         } else {
             if (VideoCore::Image& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
-                old_image.binding = {};
+                // (it keeps the mark: a target or another texture of this draw can have it too)
                 image_id = texture_cache.FindImage(desc);
+                VideoCore::Image& new_image = texture_cache.GetImage(image_id);
+                if (new_image.binding.is_bound) {
+                    new_image.binding.force_general |=
+                        desc.type == VideoCore::TextureCache::BindingType::Storage;
+                }
+                new_image.binding.is_bound = 1u;
                 memo_store = false;
             }
 
@@ -2408,6 +2441,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         if (image->binding.needs_rebind) {
             image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
             image = &texture_cache.GetImage(image_id);
+            image->binding.is_target = 1u;
         }
         texture_cache.UpdateImage(image_id);
         runtime.SetBackingSamples(image, key.color_samples[cb]);
@@ -2477,6 +2511,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     if (VideoCore::ImageId image_id = db_desc.image_id; image_id) {
         VideoCore::TextureCache::ImageDesc& desc = db_desc.desc;
         const VAddr htile_address = regs.depth_htile_data_base.GetAddress();
+        if (texture_cache.GetImage(image_id).binding.needs_rebind) {
+            db_desc.image_id = image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
+            texture_cache.GetImage(image_id).binding.is_target = 1u;
+        }
         const VideoCore::ImageView& image_view = texture_cache.FindDepthTarget(image_id, desc);
         VideoCore::Image& image = texture_cache.GetImage(image_id);
         // What the samples' positions are from here on goes with the buffer's layout changes
@@ -2497,7 +2535,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             texture_cache.IsMetaCleared(htile_address, slice);
         const bool is_stencil_clear = regs.depth_render_control.stencil_clear_enable;
         texture_cache.TouchMeta(htile_address, slice, false);
-        ASSERT(desc.view_info.range.extent.levels == 1 && !image.binding.needs_rebind);
+        ASSERT(desc.view_info.range.extent.levels == 1);
 
         const bool has_stencil = image.info.props.has_stencil;
         // Stencil writes can be enabled while depth writes are off.

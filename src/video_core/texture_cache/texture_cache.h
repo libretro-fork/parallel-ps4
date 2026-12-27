@@ -21,6 +21,7 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/info_memo.h"
 #include "video_core/texture_cache/sampler.h"
+#include "video_core/texture_cache/surface_metas.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -204,17 +205,19 @@ public:
         RefreshImage(image);
     }
 
-    /// The image an overlap resolves to, and the mip and slice of it the requested image is
-    /// (-1 when it is the whole image)
-    struct OverlapResult {
-        ImageId image_id;
-        int view_mip;
-        int view_slice;
-    };
+    /// What is done about @kept_id, in the same memory as what is asked for (image_find.h).
+    /// @found_id stands for that so far, if anything, and @asked is its shape then. Returns what
+    /// does after this, none for nothing, and moves @found_at to where in it what is asked for is.
+    [[nodiscard]] ImageId ResolveOverlap(const ImageInfo& asked, BindingType binding,
+                                         ImageId kept_id, ImageId found_id,
+                                         view_shape_base_t& found_at);
 
-    /// Resolves overlap between existing cache image and pending merged image
-    [[nodiscard]] OverlapResult ResolveOverlap(const ImageInfo& info, BindingType binding,
-                                               ImageId cache_img_id, ImageId merged_image_id);
+    /// An image of what @info says, registered and watched, with nothing in it yet
+    [[nodiscard]] ImageId NewImage(const ImageInfo& info);
+
+    /// Drops an image another one has taken the place of. A draw that has it bound looks for what
+    /// it asked for again.
+    void ReplaceImage(ImageId image_id);
 
     /// Makes an image again as what is asked for, where one of the two is depth, with what it had
     [[nodiscard]] ImageId RemakeDepth(const ImageInfo& requested_info, ImageId cache_img_id);
@@ -273,73 +276,36 @@ public:
         return {};
     }
 
-    enum class MetaType {
-        CMask,
-        FMask,
-        HTile,
-    };
-
-    struct MetaDataInfo {
-        MetaType type;
-        ImageId owner_id{};
-        u64 owner_uid{};
-        u32 num_samples = 1;
-        s32 clear_mask = -1;
-    };
-
-    /// Whether the specified address belongs to a live image's metadata; *@out gets it then.
-    bool GetMetaInfo(VAddr address, MetaDataInfo* out) const {
-        const MetaDataInfo* found = FindMeta(address);
-        if (!found) {
-            return false;
+    /// What a live target has beside it at the address; null when there is none
+    const surface_meta_t* GetMetaInfo(VAddr address) const {
+        const surface_meta_t* const meta = surface_metas_find(&surface_metas, address);
+        if (!meta || !slot_images.IsAllocated(ImageId{meta->owner_image})) {
+            return nullptr;
         }
-        const MetaDataInfo& meta = *found;
-        if (!meta.owner_id || !slot_images.IsAllocated(meta.owner_id)) {
-            return false;
-        }
-        const Image& owner = slot_images[meta.owner_id];
-        if (owner.image_uid != meta.owner_uid || False(owner.flags & ImageFlagBits::Registered)) {
-            return false;
-        }
-        *out = meta;
-        return true;
+        const Image& owner = slot_images[ImageId{meta->owner_image}];
+        return owner.image_uid == meta->owner_uid && True(owner.flags & ImageFlagBits::Registered)
+                   ? meta
+                   : nullptr;
     }
 
     /// Whether the specified address is a metadata surface.
     bool IsMeta(VAddr address) const {
-        return FindMeta(address) != nullptr;
+        return surface_metas_find(&surface_metas, address) != nullptr;
     }
 
     /// Returns true if a slice of the specified metadata surface has been cleared.
     bool IsMetaCleared(VAddr address, u32 slice) const {
-        if (const MetaDataInfo* meta = FindMeta(address)) {
-            return slice < 32 && (meta->clear_mask & (1u << slice)) != 0;
-        }
-        return false;
+        return surface_metas_is_cleared(&surface_metas, address, slice);
     }
 
     /// Clears all slices of the specified metadata surface.
     bool ClearMeta(VAddr address) {
-        if (MetaDataInfo* meta = FindMeta(address)) {
-            meta->clear_mask = u32(-1);
-            return true;
-        }
-        return false;
+        return surface_metas_clear(&surface_metas, address);
     }
 
     /// Updates the state of a slice of the specified metadata surface.
-    bool TouchMeta(VAddr address, u32 slice, bool is_clear) {
-        if (MetaDataInfo* meta = FindMeta(address)) {
-            if (slice >= 32) {
-                // There is no bit for it: it never counts as cleared
-            } else if (is_clear) {
-                meta->clear_mask |= 1u << slice;
-            } else {
-                meta->clear_mask &= ~(1u << slice);
-            }
-            return true;
-        }
-        return false;
+    void TouchMeta(VAddr address, u32 slice, bool is_clear) {
+        surface_metas_touch(&surface_metas, address, slice, is_clear);
     }
 
     /// Runs the garbage collector.
@@ -451,8 +417,9 @@ private:
     /// Track CPU reads and writes for image
     void TrackImage(ImageId image_id);
 
-    void RegisterMeta(VAddr address, MetaDataInfo info);
-    void UnregisterMeta(VAddr address, u64 owner_uid);
+    /// The target has its @kind beside it at @address, and no longer at @kept_address
+    void PutMeta(Image& image, u64& kept_address, VAddr address, ImageId image_id,
+                 surface_meta_kind_t kind, bool is_cleared);
 
     /// Removes the image and any views/surface metas that reference it.
     void DeleteImage(ImageId image_id);
@@ -538,11 +505,7 @@ private:
     static constexpr u32 SMALL_RESULT_FRAMES = 60;
     // download_images changes one at a time here
     Common::Combiner download_images_combiner;
-    u64_map_t surface_metas{}; // VAddr -> MetaDataInfo
-
-    MetaDataInfo* FindMeta(VAddr address) const {
-        return static_cast<MetaDataInfo*>(u64_map_find(&surface_metas, address));
-    }
+    surface_metas_t surface_metas{};
 };
 
 } // namespace VideoCore

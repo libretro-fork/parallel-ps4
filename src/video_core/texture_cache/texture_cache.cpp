@@ -21,7 +21,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
-#include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/image_find.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace VideoCore {
@@ -80,10 +80,10 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
 
     // Made once at the most the GPU can hold, so no frame ever grows them; the other two
     // double only past what a frame normally holds.
-    static_assert(__is_trivially_copyable(MetaDataInfo));
     u64_map_init(&samplers, sizeof(SamplerId), Common::Min(max_samplers, MAX_SAMPLERS));
     u64_map_init(&download_images, 0, 256);
-    u64_map_init(&surface_metas, sizeof(MetaDataInfo), 4096);
+    const bool has_metas = surface_metas_init(&surface_metas);
+    ASSERT_MSG(has_metas, "Out of memory for what is beside the targets");
     image_budget_of_count(&sampler_budget, Common::Min(max_samplers, MAX_SAMPLERS));
     image_budget_of_count(&image_budget, MAX_IMAGES);
     image_budget_of_count(&view_budget, MAX_IMAGE_VIEWS);
@@ -96,7 +96,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
 TextureCache::~TextureCache() {
     u64_map_free(&samplers);
     u64_map_free(&download_images);
-    u64_map_free(&surface_metas);
+    surface_metas_free(&surface_metas);
     image_places_free(&image_places);
     for (mpsc_stack_node_t* node = mpsc_stack_drain(&unmapped); node;) {
         mpsc_stack_node_t* const next = node->next;
@@ -337,29 +337,49 @@ bool TextureCache::IsUnmapped(VAddr address, u64 size) const {
     return false;
 }
 
+ImageId TextureCache::NewImage(const ImageInfo& info) {
+    const ImageId image_id = slot_images.Insert(instance, runtime, slot_image_views, info);
+    RegisterImage(image_id);
+    // Its memory is watched before it is read
+    TrackImage(image_id);
+    return image_id;
+}
+
+void TextureCache::ReplaceImage(ImageId image_id) {
+    // The draw being put together can have it bound: it then looks for what it asked for again
+    Image& image = slot_images[image_id];
+    if (image.binding.is_bound || image.binding.is_target) {
+        image.binding.needs_rebind = 1u;
+    }
+    FreeImage(image_id);
+}
+
 ImageId TextureCache::RemakeDepth(const ImageInfo& requested_info, ImageId cache_image_id) {
     Image& cache_image = slot_images[cache_image_id];
     ImageInfo new_info;
     image_shape_of_both(&cache_image.info, &requested_info, &new_info);
-    const ImageId new_image_id = slot_images.Insert(instance, runtime, slot_image_views, new_info);
-    RegisterImage(new_image_id);
+    const ImageId new_image_id = NewImage(new_info);
 
     // Inherit image usage
     Image& new_image = slot_images[new_image_id];
     new_image.usage = cache_image.usage;
-    if (new_info.num_samples == 1 &&
-        (new_info.resources.layers > cache_image.info.resources.layers ||
-         new_info.resources.levels > cache_image.info.resources.levels)) {
-        TrackImage(new_image_id);
-        RefreshImage(new_image);
-    }
-    new_image.MarkClean();
     // When creating a depth buffer through overlap resolution don't clear it on first use.
     new_image.info.meta_info.htile_clear_mask = 0;
-    runtime.CopyColorAndDepth(&cache_image, &new_image);
+    const bool is_drawn = True(cache_image.flags & ImageFlagBits::GpuModified);
+    if (!is_drawn || (new_info.num_samples == 1 &&
+                      (new_info.resources.layers > cache_image.info.resources.layers ||
+                       new_info.resources.levels > cache_image.info.resources.levels))) {
+        // All there is of it, or what the old one has not, is in the game's memory
+        RefreshImage(new_image);
+    }
+    if (is_drawn || new_info.num_samples > 1) {
+        new_image.MarkClean();
+    }
+    if (is_drawn) {
+        runtime.CopyColorAndDepth(&cache_image, &new_image);
+    }
 
-    // Free the cache image.
-    FreeImage(cache_image_id);
+    ReplaceImage(cache_image_id);
     return new_image_id;
 }
 
@@ -374,158 +394,97 @@ static void SayImage(const char* which, const ImageInfo& info) {
               +info.props.is_block, +info.props.is_pow2, info.alt_tile);
 }
 
-TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& image_info,
-                                                         BindingType binding,
-                                                         ImageId cache_image_id,
-                                                         ImageId merged_image_id) {
-    static constexpr u32 NUM_FRAMES_BEFORE_REMOVAL = 32;
-    static constexpr u32 IDLE_FRAMES_BEFORE_REUSE = 2;
+ImageId TextureCache::ResolveOverlap(const ImageInfo& asked, BindingType binding, ImageId kept_id,
+                                     ImageId found_id, view_shape_base_t& found_at) {
+    Image& kept_image = slot_images[kept_id];
+    const image_find_kept_t kept = {
+        .shape = &kept_image.info,
+        .idle_frames = draw_frame - kept_image.frame_accessed_last,
+        .is_drawn = True(kept_image.flags & ImageFlagBits::GpuModified),
+        .is_written = image_watch_is_written(&kept_image.watch),
+        .is_under_newer = True(kept_image.flags & ImageFlagBits::GpuDirty),
+    };
+    image_find_result_t result;
+    image_find_overlap(&kept, &asked, static_cast<image_shape_use_t>(binding), bool(found_id),
+                       &result);
 
-    // Frames, counted at the flips: the scheduler's ticks are its submissions, of which a frame
-    // has as many as it has readbacks and early submits, so 32 of them could be a frame or two
-    // and an image the game uses every other frame was freed with what the GPU drew into it
-    Image& cache_image = slot_images[cache_image_id];
-    const u32 frames_idle = draw_frame - cache_image.frame_accessed_last;
-    bool safe_to_delete = frames_idle > NUM_FRAMES_BEFORE_REMOVAL;
-
-    // Equal address
-    if (image_info.guest_address == cache_image.info.guest_address) {
-        // The CPU wrote an image the GPU drew, in the image's own range. It must also be out of
-        // use: one the game used in the last frames is a live target, and a CPU write into it is
-        // not a new texture. Read from the game's memory, which holds none of what the GPU drew
-        // there, it came out as blocks of other data for a frame (Dead or Alive Xtreme 3, with read
-        // backs off too).
-        const bool is_drawn = True(cache_image.flags & ImageFlagBits::GpuModified);
-        const bool is_rewritten = is_drawn && image_watch_is_written(&cache_image.watch) &&
-                                  frames_idle > IDLE_FRAMES_BEFORE_REUSE;
-        switch (image_shape_overlap(&cache_image.info, &image_info,
-                                    static_cast<image_shape_use_t>(binding), is_drawn,
-                                    is_rewritten)) {
-        case IMAGE_SHAPE_IT:
-            return {cache_image_id, -1, -1};
-        case IMAGE_SHAPE_DEPTH_AGAIN:
-            return {RemakeDepth(image_info, cache_image_id), -1, -1};
-        case IMAGE_SHAPE_LARGER:
-            return {ExpandImage(image_info, cache_image_id), -1, -1};
-        case IMAGE_SHAPE_VIEW: {
-            const ImageId result_id = merged_image_id ? merged_image_id : cache_image_id;
-            const bool is_compatible = host_formats_compatible(
-                slot_images[result_id].info.pixel_format, image_info.pixel_format);
-            return {is_compatible ? result_id : ImageId{}, -1, -1};
+    if (result.overlap == IMAGE_SHAPE_REUSED) {
+        // Said for the first few, so a log shows whether a game takes this way
+        static retro_atomic_int_t said{0};
+        if (retro_atomic_fetch_add_int(&said, 1) < 16) {
+            LOG_WARNING(Render_Vulkan,
+                        "Texture pool slot reused at 0x%" PRIxPTR ": %ux%u -> %ux%u%s",
+                        asked.guest_address, kept_image.info.size.width,
+                        kept_image.info.size.height, asked.size.width, asked.size.height,
+                        result.is_rewritten ? " (GPU image rewritten)" : "");
         }
-        case IMAGE_SHAPE_REUSED: {
-            // Said for the first few, so a log shows whether a game takes this way
-            static retro_atomic_int_t said{0};
-            if (retro_atomic_fetch_add_int(&said, 1) < 16) {
-                LOG_WARNING(Render_Vulkan,
-                            "Texture pool slot reused at 0x%" PRIxPTR ": %ux%u -> %ux%u%s",
-                            image_info.guest_address, cache_image.info.size.width,
-                            cache_image.info.size.height, image_info.size.width,
-                            image_info.size.height, is_rewritten ? " (GPU image rewritten)" : "");
-            }
-            // (a stale descriptor may still bind what the GPU drew: kept)
-            safe_to_delete = safe_to_delete && !is_rewritten;
-            break;
-        }
-        case IMAGE_SHAPE_ODD: {
-            // It stopped the core here before
-            static retro_atomic_int_t said_odd{0};
-            if (retro_atomic_fetch_add_int(&said_odd, 1) < 4) {
-                LOG_ERROR(Render_Vulkan,
-                          "A larger image at the address of another taken as a new one: 0x%" PRIxPTR
-                          ", asked for as %u, the old one last used %u frames ago",
-                          image_info.guest_address, static_cast<u32>(binding), frames_idle);
-                SayImage("old", cache_image.info);
-                SayImage("new", image_info);
-            }
-            break;
-        }
-        case IMAGE_SHAPE_OTHER:
-            break;
-        }
-        if (safe_to_delete) {
-            FreeImage(cache_image_id);
-        }
-        return {merged_image_id, -1, -1};
-    }
-
-    // Right overlap, the image requested is a possible subresource of the image from cache.
-    if (image_info.guest_address > cache_image.info.guest_address) {
-        if (const s32 mip = image_shape_level_of(&image_info, &cache_image.info); mip >= 0) {
-            if (const s32 slice = image_shape_layer_of(&image_info, &cache_image.info, mip);
-                slice >= 0) {
-                return {cache_image_id, mip, slice};
-            }
-        }
-
-        // Image isn't a subresource but a chance overlap.
-        if (safe_to_delete) {
-            FreeImage(cache_image_id);
-        }
-
-        return {{}, -1, -1};
-    } else {
-        // Left overlap, the image from cache is a possible subresource of the image requested
-        if (const s32 mip = image_shape_level_of(&cache_image.info, &image_info); mip >= 0) {
-            if (const s32 slice = image_shape_layer_of(&cache_image.info, &image_info, mip);
-                slice >= 0) {
-                // We have a larger image created and a separate one, representing a subres of it
-                // bound as render target. In this case we need to rebind render target.
-                if (cache_image.binding.is_target) {
-                    cache_image.binding.needs_rebind = 1u;
-                    if (merged_image_id) {
-                        GetImage(merged_image_id).binding.is_target = 1u;
-                    }
-
-                    FreeImage(cache_image_id);
-                    return {merged_image_id, -1, -1};
-                }
-
-                // If we don't have an allocated image, we create one here
-                // Otherwise it's later created from guest memory and the GPU data is lost
-                // And reads/writes go to different images.
-                if (!merged_image_id) {
-                    merged_image_id =
-                        slot_images.Insert(instance, runtime, slot_image_views, image_info);
-                    RegisterImage(merged_image_id);
-                    TrackImage(merged_image_id);
-                    RefreshImage(slot_images[merged_image_id]);
-                }
-                Image& merged_image = slot_images[merged_image_id];
-                runtime.CopyMip(&cache_image, &merged_image, mip, slice);
-                FreeImage(cache_image_id);
-            }
+    } else if (result.overlap == IMAGE_SHAPE_ODD) {
+        // It stopped the core here before
+        static retro_atomic_int_t said_odd{0};
+        if (retro_atomic_fetch_add_int(&said_odd, 1) < 4) {
+            LOG_ERROR(Render_Vulkan,
+                      "A larger image at the address of another taken as a new one: 0x%" PRIxPTR
+                      ", asked for as %u, the old one last used %u frames ago",
+                      asked.guest_address, static_cast<u32>(binding), kept.idle_frames);
+            SayImage("old", kept_image.info);
+            SayImage("new", asked);
         }
     }
 
-    return {merged_image_id, -1, -1};
+    switch (result.step) {
+    case IMAGE_FIND_LEAVE:
+        break;
+    case IMAGE_FIND_DROP:
+        FreeImage(kept_id);
+        break;
+    case IMAGE_FIND_TAKE:
+        // What was found so far is there in it, and what is asked for is where it was in that
+        found_at.level += result.level;
+        found_at.layer += result.layer;
+        return kept_id;
+    case IMAGE_FIND_REMAKE:
+        return RemakeDepth(asked, kept_id);
+    case IMAGE_FIND_ENLARGE:
+        return ExpandImage(asked, kept_id);
+    case IMAGE_FIND_COPY_IN:
+    case IMAGE_FIND_ABSORB:
+        if (!found_id) {
+            // Made here, or it would be made of the game's memory later, without what the GPU has
+            found_id = NewImage(asked);
+            RefreshImage(slot_images[found_id]);
+        }
+        if (result.step == IMAGE_FIND_COPY_IN) {
+            // What the CPU wrote of it comes first: it counts as up to date after the copy
+            TrackImage(found_id);
+            RefreshImage(slot_images[found_id]);
+            runtime.CopyMip(&kept_image, &slot_images[found_id], result.level, result.layer);
+        }
+        if (kept_image.binding.is_target) {
+            // The draw has it as a target: it draws into this one in its place
+            slot_images[found_id].binding.is_target = 1u;
+        }
+        ReplaceImage(kept_id);
+        return found_id;
+    }
+    return found_id;
 }
 
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
-    const ImageId new_image_id = slot_images.Insert(instance, runtime, slot_image_views, info);
-    RegisterImage(new_image_id);
-
+    const ImageId new_image_id = NewImage(info);
     Image& src_image = slot_images[image_id];
     Image& new_image = slot_images[new_image_id];
-
+    RefreshImage(new_image);
     // Only carry over the old contents when they hold GPU-written data that guest memory lacks.
     // A CPU-dirty source is stale (e.g. a streamed texture rewritten in a reused pool slot);
     // copying it would overwrite the fresh upload with old data.
-    const bool src_has_gpu_data = src_image.HasGpuValidData();
-
-    TrackImage(new_image_id);
-    RefreshImage(new_image);
-
-    if (src_image.binding.is_bound || src_image.binding.is_target) {
-        src_image.binding.needs_rebind = 1u;
+    const bool has_newest = src_image.HasGpuValidData();
+    if (has_newest || info.num_samples > 1) {
+        new_image.MarkClean();
     }
-
-    new_image.MarkClean();
-    if (src_has_gpu_data) {
+    if (has_newest) {
         runtime.CopyImage(&src_image, &new_image);
     }
-    FreeImage(image_id);
-
+    ReplaceImage(image_id);
     return new_image_id;
 }
 
@@ -554,9 +513,6 @@ ImageId TextureCache::ScaleImage(ImageId image_id, u32 scale_num, u32 scale_den)
     RegisterImage(new_id);
     Image& old_image = slot_images[image_id];
     Image& new_image = slot_images[new_id];
-    if (old_image.binding.is_bound || old_image.binding.is_target) {
-        old_image.binding.needs_rebind = 1u;
-    }
     new_image.usage = old_image.usage;
     new_image.drawn_frames = old_image.drawn_frames;
     new_image.tick_accessed_last = old_image.tick_accessed_last;
@@ -567,7 +523,7 @@ ImageId TextureCache::ScaleImage(ImageId image_id, u32 scale_num, u32 scale_den)
     // Not to be uploaded over what it was given
     new_image.flags |= ImageFlagBits::GpuModified;
     new_image.MarkClean();
-    FreeImage(image_id);
+    ReplaceImage(image_id);
     return new_id;
 }
 
@@ -650,29 +606,20 @@ ImageId TextureCache::FindImageAsItIs(const ImageInfo& info, view_shape_base_t& 
     if (!image_id) {
         for (const ImageId cache_id : image_ids) {
             const ImageInfo& merged_info = image_id ? slot_images[image_id].info : info;
-            const OverlapResult overlap = ResolveOverlap(merged_info, type, cache_id, image_id);
-            if (overlap.image_id) {
-                image_id = overlap.image_id;
-                // What was found so far is there in it, and what is asked for is where it was in
-                // that: another overlap does not change it
-                found_at.level += overlap.view_mip > 0 ? overlap.view_mip : 0;
-                found_at.layer += overlap.view_slice > 0 ? overlap.view_slice : 0;
-            }
+            image_id = ResolveOverlap(merged_info, type, cache_id, image_id, found_at);
         }
     }
 
     if (image_id) {
         Image& image_resolved = slot_images[image_id];
-        if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
-            // Cannot reuse this image as we need the exact requested format.
+        if (!image_find_will_do(&image_resolved.info, &info, static_cast<image_shape_use_t>(type),
+                                exact_fmt)) {
+            if (!exact_fmt || info.pixel_format == image_resolved.info.pixel_format) {
+                // The image was clearly picked up wrong
+                LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
+                ReplaceImage(image_id);
+            }
             image_id = {};
-        } else if (image_resolved.info.resources < info.resources &&
-                   !image_shape_is_volume_of_layers(&image_resolved.info, &info,
-                                                    static_cast<image_shape_use_t>(type))) {
-            // The image was clearly picked up wrong.
-            FreeImage(image_id);
-            image_id = {};
-            LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
         }
     }
     // Create and register a new image
@@ -782,31 +729,18 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageViewInfo& view
     return image.FindView(view_info);
 }
 
-void TextureCache::RegisterMeta(VAddr address, MetaDataInfo info) {
-    bool inserted = false;
-    MetaDataInfo* slot =
-        static_cast<MetaDataInfo*>(u64_map_insert(&surface_metas, address, &inserted));
-    if (inserted) {
-        *slot = info;
+void TextureCache::PutMeta(Image& image, u64& kept_address, VAddr address, ImageId image_id,
+                           surface_meta_kind_t kind, bool is_cleared) {
+    if (kept_address != address) {
+        surface_metas_remove(&surface_metas, kept_address, image.image_uid);
+        kept_address = address;
+    }
+    if (address == 0) {
         return;
     }
-
-    MetaDataInfo& registered = *slot;
-    if (registered.type != info.type || registered.owner_uid != info.owner_uid) {
-        registered = info;
-        return;
-    }
-
-    // Preserve the current clear state when the same render target is rebound.
-    registered.owner_id = info.owner_id;
-    registered.num_samples = info.num_samples;
-}
-
-void TextureCache::UnregisterMeta(VAddr address, u64 owner_uid) {
-    const MetaDataInfo* meta = FindMeta(address);
-    if (meta && meta->owner_uid == owner_uid) {
-        u64_map_erase(&surface_metas, address);
-    }
+    const bool has_place = surface_metas_put(&surface_metas, address, kind, image_id.index,
+                                             image.image_uid, image.info.num_samples, is_cleared);
+    ASSERT_MSG(has_place, "Out of memory for what is beside the targets");
 }
 
 bool TextureCache::DrawnLastFrame(VAddr address) {
@@ -846,34 +780,11 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     image.usage.render_target = 1u;
     UpdateImage(image_id);
 
-    // Register meta data for this color buffer
-    const VAddr cmask_addr = desc.info.meta_info.cmask_addr;
-    if (image.info.meta_info.cmask_addr != cmask_addr) {
-        UnregisterMeta(image.info.meta_info.cmask_addr, image.image_uid);
-        image.info.meta_info.cmask_addr = cmask_addr;
-    }
-    if (cmask_addr) {
-        RegisterMeta(cmask_addr, MetaDataInfo{
-                                     .type = MetaType::CMask,
-                                     .owner_id = image_id,
-                                     .owner_uid = image.image_uid,
-                                     .num_samples = image.info.num_samples,
-                                 });
-    }
-
-    const VAddr fmask_addr = desc.info.meta_info.fmask_addr;
-    if (image.info.meta_info.fmask_addr != fmask_addr) {
-        UnregisterMeta(image.info.meta_info.fmask_addr, image.image_uid);
-        image.info.meta_info.fmask_addr = fmask_addr;
-    }
-    if (fmask_addr) {
-        RegisterMeta(fmask_addr, MetaDataInfo{
-                                     .type = MetaType::FMask,
-                                     .owner_id = image_id,
-                                     .owner_uid = image.image_uid,
-                                     .num_samples = image.info.num_samples,
-                                 });
-    }
+    // What the console has beside it
+    PutMeta(image, image.info.meta_info.cmask_addr, desc.info.meta_info.cmask_addr, image_id,
+            SURFACE_META_CMASK, true);
+    PutMeta(image, image.info.meta_info.fmask_addr, desc.info.meta_info.fmask_addr, image_id,
+            SURFACE_META_FMASK, true);
 
     return image.FindView(desc.view_info, false);
 }
@@ -885,21 +796,8 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     image.usage.depth_target = 1u;
     UpdateImage(image_id);
 
-    // Register meta data for this depth buffer
-    const VAddr htile_addr = desc.info.meta_info.htile_addr;
-    if (image.info.meta_info.htile_addr != htile_addr) {
-        UnregisterMeta(image.info.meta_info.htile_addr, image.image_uid);
-        image.info.meta_info.htile_addr = htile_addr;
-    }
-    if (htile_addr) {
-        RegisterMeta(htile_addr, MetaDataInfo{
-                                     .type = MetaType::HTile,
-                                     .owner_id = image_id,
-                                     .owner_uid = image.image_uid,
-                                     .num_samples = image.info.num_samples,
-                                     .clear_mask = image.info.meta_info.htile_clear_mask,
-                                 });
-    }
+    PutMeta(image, image.info.meta_info.htile_addr, desc.info.meta_info.htile_addr, image_id,
+            SURFACE_META_HTILE, image.info.meta_info.htile_clear_mask != 0);
 
     AssociateStencil(image_id, desc.info);
 
@@ -1426,15 +1324,9 @@ void TextureCache::DeleteImage(ImageId image_id) {
 
     // Remove any registered meta areas.
     const image_shape_meta_t& meta_info = image.info.meta_info;
-    if (meta_info.cmask_addr) {
-        UnregisterMeta(meta_info.cmask_addr, image.image_uid);
-    }
-    if (meta_info.fmask_addr) {
-        UnregisterMeta(meta_info.fmask_addr, image.image_uid);
-    }
-    if (meta_info.htile_addr) {
-        UnregisterMeta(meta_info.htile_addr, image.image_uid);
-    }
+    surface_metas_remove(&surface_metas, meta_info.cmask_addr, image.image_uid);
+    surface_metas_remove(&surface_metas, meta_info.fmask_addr, image.image_uid);
+    surface_metas_remove(&surface_metas, meta_info.htile_addr, image.image_uid);
 
     download_images_combiner.Run([&] { u64_map_erase(&download_images, image_id.index); });
 

@@ -1658,6 +1658,17 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     src/video_core/renderer_vulkan/liverpool_vk.c -isystem externals/spirv-headers/include -lm \
     -o "$OUT/image_shape_test"
 "$OUT/image_shape_test"
+# What is done about the images in the memory of one that is asked for, and what is beside targets
+build $CC -std=c89 -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
+    -Isrc -I$L/include libretro/tests/image_find_test.c \
+    src/video_core/texture_cache/image_find.c src/video_core/texture_cache/surface_metas.c \
+    src/video_core/texture_cache/image_shape.c src/video_core/texture_cache/host_compatibility.c \
+    src/video_core/amdgpu/tiling.c src/video_core/amdgpu/image_layout.c src/common/u64_map.c \
+    src/video_core/amdgpu/data_format.c src/video_core/amdgpu/targets.c \
+    src/video_core/renderer_vulkan/liverpool_vk.c -isystem externals/spirv-headers/include -lm \
+    -o "$OUT/image_find_test"
+"$OUT/image_find_test"
 # What target registers and texture descriptors describe, fast clears, and Vulkan's values
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -Wno-c99-extensions -fsanitize=address,undefined -isystem externals/vulkan-headers/include \
