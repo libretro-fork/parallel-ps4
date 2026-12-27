@@ -94,7 +94,7 @@ VkImageView Runtime::TransientView(VkImage image, VkFormat format, VkImageAspect
     return view;
 }
 
-void Runtime::DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageView from) {
+void Runtime::DrawHelper(const vk_pass_t& state, VkPipeline pipeline, VkImageView from) {
     scheduler.BeginRendering(state);
     vk_helpers_draw(&helpers, scheduler.CommandBuffer(), pipeline, from, state.width, state.height);
     scheduler.EndRendering();
@@ -102,14 +102,14 @@ void Runtime::DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageV
 }
 
 /// One layer of @view, for a triangle over all of it
-static RenderState StateOfColour(u32 width, u32 height, VkImageView view) {
-    RenderState state{};
+static vk_pass_t StateOfColour(u32 width, u32 height, VkImageView view) {
+    vk_pass_t state{};
     state.width = width;
     state.height = height;
-    state.num_layers = 1;
-    state.num_color_attachments = 1;
-    state.color_attachments[0].image_view = view;
-    state.color_attachments[0].image_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    state.layer_count = 1;
+    state.colour_count = 1;
+    state.colours[0].view = view;
+    state.colours[0].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     return state;
 }
 
@@ -617,16 +617,15 @@ bool Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         const VkImageView from =
             TransientView(src->GetImage(), src->info.pixel_format, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_USAGE_SAMPLED_BIT, 0);
-        RenderState state{};
+        vk_pass_t state{};
         state.width = dst->HostSize().width;
         state.height = dst->HostSize().height;
-        state.num_layers = 1;
-        state.depth_stencil_attachment.image_view =
-            TransientView(dst->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
-                          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0);
-        state.depth_stencil_attachment.image_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        state.depth_stencil_attachment.has_depth = true;
-        state.depth_stencil_attachment.depth_clear = true;
+        state.layer_count = 1;
+        state.depth.view = TransientView(dst->GetImage(), format, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0);
+        state.depth.layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        state.depth.has_depth = true;
+        state.depth.clears = true;
         DrawHelper(state, HelperPipeline(vk_helpers_to_depth_name(format, dst->info.num_samples)),
                    from);
         dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
@@ -968,8 +967,8 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
         const VkImageView to =
             TransientView(new_backing->image, info.pixel_format, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
-        RenderState state = StateOfColour(image->HostSize().width, image->HostSize().height, to);
-        state.color_attachments[0].is_clear = true;
+        vk_pass_t state = StateOfColour(image->HostSize().width, image->HostSize().height, to);
+        state.colours[0].clears = true;
         DrawHelper(state,
                    HelperPipeline(vk_helpers_samples_name(
                        info.pixel_format, new_backing->num_samples, backing->num_samples > 1)),

@@ -179,6 +179,8 @@ static void vertex_inputs(void) {
 static void commit(void) {
     static d3d12_draw_state_t state;
     static const float factor[4] = {0.1f, 0.2f, 0.3f, 0.4f};
+    static const float bounds[2] = {0.25f, 0.5f};
+    static const float other_bounds[2] = {0.25f, 0.75f};
     d3d12_device_t device;
     d3d12_commands_t commands;
     ID3D12GraphicsCommandList* list;
@@ -213,6 +215,7 @@ static void commit(void) {
     d3d12_draw_state_viewports(&state, &in, 1);
     d3d12_draw_state_blend_factor(&state, factor);
     d3d12_draw_state_stencil_ref(&state, 0x80);
+    d3d12_draw_state_depth_bounds(&state, bounds);
     d3d12_draw_state_topology(&state, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     check(d3d12_draw_state_commit(&state, list) == D3D12_DRAW_STATE_ALL,
           "a new command list is given all of it");
@@ -221,6 +224,12 @@ static void commit(void) {
     d3d12_draw_state_stencil_ref(&state, 0x80);
     d3d12_draw_state_topology(&state, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     check(d3d12_draw_state_commit(&state, list) == 0, "a draw like the last gives it nothing");
+    d3d12_draw_state_depth_bounds(&state, other_bounds);
+    d3d12_draw_state_depth_bounds(&state, NULL);
+    check(d3d12_draw_state_commit(&state, list) == 0, "nor bounds that are not looked at");
+    d3d12_draw_state_depth_bounds(&state, other_bounds);
+    check(d3d12_draw_state_commit(&state, list) == D3D12_DRAW_STATE_DEPTH_BOUNDS,
+          "but when they are");
     d3d12_draw_state_stencil_ref(&state, 0x81);
     d3d12_draw_state_topology(&state, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     check(d3d12_draw_state_commit(&state, list) ==

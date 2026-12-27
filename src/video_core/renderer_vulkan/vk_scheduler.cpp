@@ -90,65 +90,24 @@ Scheduler::~Scheduler() {
     free(submit_buffers);
 }
 
-void Scheduler::BeginRendering(const RenderState& new_state) {
-    if (is_rendering && render_state == new_state) {
+void Scheduler::BeginRendering(const vk_pass_t& pass) {
+    if (is_rendering && vk_pass_same(&open_pass, &pass)) {
         return;
     }
     EndRendering();
     is_rendering = true;
-    render_state = new_state;
 
-    VkRenderingAttachmentInfo color_attachments[RenderState::MaxColorAttachments];
-    for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
-        const RenderAttachment& cb = render_state.color_attachments[i];
-        VkRenderingAttachmentInfo& attachment = color_attachments[i];
-        attachment = {};
-        attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        attachment.imageView = cb.image_view;
-        attachment.imageLayout = cb.image_layout;
-        attachment.loadOp = cb.is_clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        memcpy(attachment.clearValue.color.uint32, cb.clear_value, sizeof(cb.clear_value));
-    }
-
-    const RenderAttachment& db = render_state.depth_stencil_attachment;
-    VkRenderingAttachmentInfo depth_attachment{};
-    depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depth_attachment.imageView = db.image_view;
-    depth_attachment.imageLayout = db.image_layout;
-    // What is only read is not stored: that is a write, which those who read it too wait for
-    const bool is_all_read = db.image_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    VkRenderingAttachmentInfo stencil_attachment = depth_attachment;
-    depth_attachment.storeOp =
-        is_all_read || db.image_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
-            ? VK_ATTACHMENT_STORE_OP_NONE
-            : VK_ATTACHMENT_STORE_OP_STORE;
-    stencil_attachment.storeOp =
-        is_all_read || db.image_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL
-            ? VK_ATTACHMENT_STORE_OP_NONE
-            : VK_ATTACHMENT_STORE_OP_STORE;
-    depth_attachment.loadOp =
-        db.depth_clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    memcpy(&depth_attachment.clearValue.depthStencil.depth, &db.clear_value[0], sizeof(float));
-    stencil_attachment.loadOp =
-        db.stencil_clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    stencil_attachment.clearValue.depthStencil.stencil = db.clear_value[1];
-
-    VkRenderingInfo rendering_info{};
-    rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    rendering_info.renderArea.extent = {render_state.width, render_state.height};
-    rendering_info.layerCount = render_state.num_layers;
-    rendering_info.colorAttachmentCount = render_state.num_color_attachments;
-    rendering_info.pColorAttachments = color_attachments;
-    rendering_info.pDepthAttachment = db.has_depth ? &depth_attachment : nullptr;
-    rendering_info.pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr;
-
+    static_assert(__has_unique_object_representations(vk_pass_t));
+    vk_pass_info_t info;
+    vk_pass_describe(&pass, &info);
     instance.Mark(CommandBuffer(), "render pass: w, h, colours|depth<<8|stencil<<9, layers",
-                  render_state.width, render_state.height,
-                  u64(render_state.num_color_attachments) | u64(db.has_depth) << 8 |
-                      u64(db.has_stencil) << 9,
-                  render_state.num_layers);
-    vkCmdBeginRendering(sessions[num_sessions - 1].primary, &rendering_info);
+                  pass.width, pass.height,
+                  u64(pass.colour_count) | u64(pass.depth.has_depth) << 8 |
+                      u64(pass.depth.has_stencil) << 9,
+                  pass.layer_count);
+    vkCmdBeginRendering(sessions[num_sessions - 1].primary, &info.info);
+    open_pass = pass;
+    vk_pass_begun(&open_pass);
 }
 
 void Scheduler::EndRendering() {

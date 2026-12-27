@@ -42,6 +42,12 @@ typedef struct amdgpu_viewport_regs {
     /* The window offset, already nought where the window scissor disables it */
     int16_t window_offset_x;
     int16_t window_offset_y;
+    /* What the vertices are moved by, and what a viewport's own scissor is where that does not
+     * disable it */
+    int16_t vertex_offset_x;
+    int16_t vertex_offset_y;
+    int16_t own_offset_x;
+    int16_t own_offset_y;
     uint8_t viewport_control;         /* AMDGPU_VIEWPORT_* */
     uint8_t viewport_scissors_on;     /* ModeControl's vport_scissor_enable */
     uint8_t clip_disabled;            /* Regs::IsClipDisabled */

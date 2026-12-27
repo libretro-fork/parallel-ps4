@@ -727,7 +727,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     BuildTargetKey(pipeline);
     target_memo_hit = false;
     if (target_memo.valid && target_memo.generation == texture_cache.ImageGeneration() &&
-        scheduler.IsRendering() && scheduler.GetRenderState() == target_memo.state &&
+        scheduler.IsRendering() && vk_pass_same(&scheduler.GetPass(), &target_memo.state) &&
         memcmp(&target_memo.key, &target_key, sizeof(target_key)) == 0 &&
         TargetMemoImagesCurrent()) {
         const u64 tick = scheduler.CurrentTick();
@@ -777,7 +777,9 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         cb_descs[cb].image_id = {};
     }
 
-    if ((regs.depth_control.depth_enable && regs.depth_buffer.DepthValid()) ||
+    // (its bounds are tested by themselves too: a game may do that with the depth test off)
+    if (((regs.depth_control.depth_enable || regs.depth_control.depth_bounds_enable) &&
+         regs.depth_buffer.DepthValid()) ||
         (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid())) {
         const VAddr htile_address = regs.depth_htile_data_base.GetAddress();
         const AmdGpu::CbDbExtent& hint = DbExtent();
@@ -883,7 +885,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
 
     PrepareRenderState(pipeline);
     BindResources(pipeline);
-    const Vulkan::RenderState state = BeginRendering(pipeline);
+    const vk_pass_t state = BeginRendering(pipeline);
     if (depth_counting) [[unlikely]] {
         CountDepthDraw();
     }
@@ -976,7 +978,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
     PrepareRenderState(pipeline);
     BindResources(pipeline);
-    const Vulkan::RenderState state = BeginRendering(pipeline);
+    const vk_pass_t state = BeginRendering(pipeline);
     if (depth_counting) [[unlikely]] {
         CountDepthDraw();
     }
@@ -2309,7 +2311,7 @@ void Rasterizer::SettleTextures() {
     }
 }
 
-bool Rasterizer::BeginRenderingFromMemo(RenderState& state) {
+bool Rasterizer::BeginRenderingFromMemo(vk_pass_t& state) {
     for (u32 i = 0; i <= AmdGpu::NUM_COLOR_BUFFERS; ++i) {
         const bool is_depth = i == AmdGpu::NUM_COLOR_BUFFERS;
         const VideoCore::ImageId image_id = is_depth ? target_memo.db_id : target_memo.cb_ids[i];
@@ -2336,7 +2338,7 @@ bool Rasterizer::BeginRenderingFromMemo(RenderState& state) {
             return false;
         }
     }
-    if (!scheduler.IsRendering() || !(scheduler.GetRenderState() == target_memo.state)) {
+    if (!scheduler.IsRendering() || !(vk_pass_same(&scheduler.GetPass(), &target_memo.state))) {
         return false;
     }
     attachment_feedback_loop = 0;
@@ -2357,10 +2359,10 @@ void Rasterizer::ReadyTarget(VideoCore::Image& image, const image_uses_t& uses,
                                      uses.meets_target ? nullptr : &range);
 }
 
-RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     if (target_memo_hit) {
         target_memo_hit = false;
-        RenderState memo_state;
+        vk_pass_t memo_state;
         if (BeginRenderingFromMemo(memo_state)) {
             return memo_state;
         }
@@ -2372,19 +2374,19 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     depth_area_clear.aspects = 0;
     const AmdGpu::Regs& regs = Regs();
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
-    RenderState state;
+    vk_pass_t state;
     state.width = instance.GetMaxFramebufferWidth();
     state.height = instance.GetMaxFramebufferHeight();
-    state.num_layers = 0xffff;
-    state.num_color_attachments = Common::BitWidth(key.mrt_mask);
+    state.layer_count = 0xffff;
+    state.colour_count = Common::BitWidth(key.mrt_mask);
     // For target_memo: each target's metadata and slice
     VAddr metas[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
     u16 slices[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
-    for (u32 cb = 0u; cb < state.num_color_attachments; ++cb) {
+    for (u32 cb = 0u; cb < state.colour_count; ++cb) {
         VideoCore::ImageId& image_id = cb_descs[cb].image_id;
         VideoCore::TextureCache::ImageDesc& desc = cb_descs[cb].desc;
         if (!image_id) {
-            state.color_attachments[cb] = {};
+            state.colours[cb] = {};
             continue;
         }
         VideoCore::Image* image = &texture_cache.GetImage(image_id);
@@ -2418,28 +2420,31 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             target_scale_num = image->scale_num;
             target_scale_den = image->scale_den;
         }
-        state.num_layers = Common::Min<u32>(state.num_layers, image_view.info.range.extent.layers);
+        state.layer_count =
+            Common::Min<u32>(state.layer_count, image_view.info.range.extent.layers);
 
         const VkClearValue clear_value =
             is_clear ? LiverpoolToVK::ColorBufferClearValue(col_buf) : VkClearValue{};
-        Vulkan::RenderAttachment& attachment = state.color_attachments[cb];
-        attachment.image_view = image_view.Handle();
-        attachment.image_layout = static_cast<VkImageLayout>(image->backing->states.whole.layout);
+        // (all of its bytes are said: passes are compared by them)
+        vk_pass_target_t& attachment = state.colours[cb];
+        attachment = {};
+        attachment.view = image_view.Handle();
+        attachment.layout = static_cast<VkImageLayout>(image->backing->states.whole.layout);
         memcpy(attachment.clear_value, clear_value.color.uint32, sizeof(attachment.clear_value));
-        attachment.is_clear = is_clear;
+        attachment.clears = is_clear;
 
         image->usage.render_target = 1u;
         instance.Note("colour target: index, image at, format|samples<<16|layout<<32, w|h<<16", cb,
                       image->info.guest_address,
                       u64(image->info.pixel_format) | u64(image->backing->num_samples) << 16 |
-                          u64(attachment.image_layout) << 32,
+                          u64(attachment.layout) << 32,
                       u64(image->HostSize().width) | u64(image->HostSize().height) << 16);
         instance.Note("colour target 2: index, attributes|image number<<32, cmask at, fmask at", cb,
                       u64(col_buf.attrib.raw) | u64(image_id.index) << 32, col_buf.CmaskAddress(),
                       col_buf.FmaskAddress());
     }
-    for (u32 cb = state.num_color_attachments; cb < RenderState::MaxColorAttachments; ++cb) {
-        state.color_attachments[cb] = {};
+    for (u32 cb = state.colour_count; cb < VK_PASS_COLOURS; ++cb) {
+        state.colours[cb] = {};
     }
 
     if (VideoCore::ImageId image_id = db_desc.image_id; image_id) {
@@ -2498,13 +2503,13 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             target_scale_num = image.scale_num;
             target_scale_den = image.scale_den;
         }
-        state.num_layers = Common::Min<u32>(state.num_layers, image_view.info.range.extent.layers);
+        state.layer_count =
+            Common::Min<u32>(state.layer_count, image_view.info.range.extent.layers);
 
-        Vulkan::RenderAttachment& attachment = state.depth_stencil_attachment;
-        attachment.image_view = image_view.Handle();
-        attachment.image_layout = static_cast<VkImageLayout>(image.backing->states.whole.layout);
-        memset(attachment.clear_value, 0, sizeof(attachment.clear_value));
-        attachment.is_clear = 0;
+        vk_pass_target_t& attachment = state.depth;
+        attachment = {};
+        attachment.view = image_view.Handle();
+        attachment.layout = static_cast<VkImageLayout>(image.backing->states.whole.layout);
         instance.Note("depth target 2: z info|stencil info<<32, depth read at, stencil read at, "
                       "image number|htile at<<32",
                       u64(Raw(regs.depth_buffer.z_info)) | u64(Raw(regs.depth_buffer.stencil_info))
@@ -2521,7 +2526,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
                       "depth|stencil<<1|has depth<<2|has stencil<<3",
                       image.info.guest_address,
                       u64(image.info.pixel_format) | u64(image.backing->num_samples) << 16 |
-                          u64(attachment.image_layout) << 32,
+                          u64(attachment.layout) << 32,
                       u64(image.HostSize().width) | u64(image.HostSize().height) << 16,
                       u64(regs.depth_buffer.DepthValid()) |
                           u64(regs.depth_buffer.StencilValid()) << 1 | u64(image_has_depth) << 2 |
@@ -2530,12 +2535,12 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             attachment.clear_value[0] =
                 is_depth_clear ? Common::BitCast<u32>(regs.depth_clear) : 0u;
             attachment.has_depth = true;
-            attachment.depth_clear = is_depth_clear;
+            attachment.clears = is_depth_clear;
         }
         if (regs.depth_buffer.StencilValid() && image_has_stencil) {
             attachment.clear_value[1] = is_stencil_clear ? regs.stencil_clear : 0u;
             attachment.has_stencil = true;
-            attachment.stencil_clear = is_stencil_clear;
+            attachment.clears_stencil = is_stencil_clear;
         }
         depth_area_clear.aspects &= (attachment.has_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                     (attachment.has_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
@@ -2547,24 +2552,22 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             bound_depth_height = image.info.size.height;
         }
     } else {
-        state.depth_stencil_attachment = {};
+        state.depth = {};
         if (depth_counting) [[unlikely]] {
             bound_depth_address = 0;
         }
     }
 
-    if (state.num_layers == 0xffff) {
-        state.num_layers = 1;
+    if (state.layer_count == 0xffff) {
+        state.layer_count = 1;
     }
 
-    // Remembered for the next draw, unless the pass begins with a clear (the next draw's does
-    // not) or a target is also sampled
-    bool rememberable = attachment_feedback_loop == 0 && depth_area_clear.aspects == 0 &&
-                        !state.depth_stencil_attachment.depth_clear &&
-                        !state.depth_stencil_attachment.stencil_clear;
-    for (u32 cb = 0u; cb < state.num_color_attachments; ++cb) {
-        rememberable &= !state.color_attachments[cb].is_clear;
-    }
+    // Remembered for the next draw, unless a target is also sampled, or it is the draw itself
+    // that clears: the next of the same registers does so again. (After a fast clear the next
+    // one goes on in the pass that began with it.)
+    const bool rememberable = attachment_feedback_loop == 0 &&
+                              !regs.depth_render_control.depth_clear_enable &&
+                              !regs.depth_render_control.stencil_clear_enable;
     target_memo.valid = false;
     if (rememberable) {
         TargetMemo& m = target_memo;
@@ -2572,8 +2575,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             const bool is_depth = i == AmdGpu::NUM_COLOR_BUFFERS;
             const VideoCore::ImageId image_id =
                 is_depth ? db_desc.image_id
-                         : (i < state.num_color_attachments ? cb_descs[i].image_id
-                                                            : VideoCore::ImageId{});
+                         : (i < state.colour_count ? cb_descs[i].image_id : VideoCore::ImageId{});
             if (is_depth) {
                 m.db_id = image_id;
             } else {
@@ -2594,6 +2596,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         m.scale_num = target_scale_num;
         m.scale_den = target_scale_den;
         m.state = state;
+        vk_pass_begun(&m.state);
         m.valid = true;
     }
 
@@ -2855,7 +2858,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     mapped_ranges.Update([&](IntervalList<>& ranges) { ranges.Subtract(addr, addr + size); });
 }
 
-void Rasterizer::ClearDepthArea(const RenderState& state) {
+void Rasterizer::ClearDepthArea(const vk_pass_t& state) {
     const amdgpu_area_t& area = depth_area_clear.area;
     const s32 right = Common::Min<s32>(area.right, state.width);
     const s32 bottom = Common::Min<s32>(area.bottom, state.height);
@@ -2867,7 +2870,7 @@ void Rasterizer::ClearDepthArea(const RenderState& state) {
             .rect = {{area.left, area.top},
                      {static_cast<u32>(right - area.left), static_cast<u32>(bottom - area.top)}},
             .baseArrayLayer = 0,
-            .layerCount = state.num_layers,
+            .layerCount = state.layer_count,
         };
         vkCmdClearAttachments(scheduler.CommandBuffer(), 1, &clear, 1, &rect);
     }
@@ -2908,11 +2911,6 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
     const GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
     vk_draw_state_t draw;
 
-    if (regs.polygon_control.enable_window_offset &&
-        (regs.window_offset.window_x_offset != 0 || regs.window_offset.window_y_offset != 0)) {
-        LOG_ERROR(Render_Vulkan,
-                  "PA_SU_SC_MODE_CNTL.VTX_WINDOW_OFFSET_ENABLE support is not yet implemented.");
-    }
     static_assert(VK_DRAW_STATE_VIEWPORTS == AmdGpu::NUM_VIEWPORTS &&
                   VK_DRAW_STATE_TARGETS == AmdGpu::NUM_COLOR_BUFFERS &&
                   VK_DRAW_STATE_SAMPLE_LOCS >= AMDGPU_SAMPLE_LOCS_MAX);
@@ -2938,7 +2936,7 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
         depth_control.depth_write_enable && !regs.depth_render_control.depth_clear_enable;
     draw.depth_compare =
         static_cast<VkCompareOp>(LiverpoolToVK::CompareOp(depth_control.depth_func));
-    draw.has_depth_bounds = depth_control.depth_bounds_enable;
+    draw.has_depth_bounds = depth_control.depth_bounds_enable && has_depth;
     draw.depth_bounds[0] = regs.depth_bounds_min;
     draw.depth_bounds[1] = regs.depth_bounds_max;
 

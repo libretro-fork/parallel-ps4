@@ -86,6 +86,14 @@ void d3d12_draw_state_stencil_ref(d3d12_draw_state_t* state, uint32_t ref) {
     }
 }
 
+void d3d12_draw_state_depth_bounds(d3d12_draw_state_t* state, const float* bounds) {
+    state->has_depth_bounds = bounds != NULL;
+    if (bounds && memcmp(state->depth_bounds, bounds, sizeof(state->depth_bounds)) != 0) {
+        memcpy(state->depth_bounds, bounds, sizeof(state->depth_bounds));
+        state->dirty |= D3D12_DRAW_STATE_DEPTH_BOUNDS;
+    }
+}
+
 void d3d12_draw_state_topology(d3d12_draw_state_t* state, uint32_t topology) {
     if (state->topology != topology) {
         state->topology = topology;
@@ -118,7 +126,8 @@ int d3d12_draw_state_indices(d3d12_draw_state_t* state, ID3D12GraphicsCommandLis
 }
 
 uint32_t d3d12_draw_state_commit(d3d12_draw_state_t* state, ID3D12GraphicsCommandList* list) {
-    const uint32_t dirty = state->dirty;
+    const uint32_t kept = state->has_depth_bounds ? 0 : D3D12_DRAW_STATE_DEPTH_BOUNDS;
+    const uint32_t dirty = state->dirty & ~kept;
     if (dirty == 0) {
         return 0;
     }
@@ -133,6 +142,15 @@ uint32_t d3d12_draw_state_commit(d3d12_draw_state_t* state, ID3D12GraphicsComman
     }
     if (dirty & D3D12_DRAW_STATE_STENCIL_REF) {
         ID3D12GraphicsCommandList_OMSetStencilRef(list, state->stencil_ref);
+    }
+    if (dirty & D3D12_DRAW_STATE_DEPTH_BOUNDS) {
+        ID3D12GraphicsCommandList1* list1 = NULL;
+        if (SUCCEEDED(ID3D12GraphicsCommandList_QueryInterface(
+                list, &IID_ID3D12GraphicsCommandList1, (void**)&list1))) {
+            ID3D12GraphicsCommandList1_OMSetDepthBounds(list1, state->depth_bounds[0],
+                                                        state->depth_bounds[1]);
+            ID3D12GraphicsCommandList1_Release(list1);
+        }
     }
     if (dirty & D3D12_DRAW_STATE_TOPOLOGY) {
         ID3D12GraphicsCommandList_IASetPrimitiveTopology(list,

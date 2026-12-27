@@ -255,13 +255,13 @@ private:
     const ComputePipeline* DispatchPipeline();
 
     void PrepareRenderState(const GraphicsPipeline* pipeline);
-    RenderState BeginRendering(const GraphicsPipeline* pipeline);
+    vk_pass_t BeginRendering(const GraphicsPipeline* pipeline);
     /// The registers and pipeline fields PrepareRenderState and BeginRendering read, as bytes
     /// (TargetMemo)
     void BuildTargetKey(const GraphicsPipeline* pipeline);
     /// BeginRendering with the targets of TargetMemo: their state when nothing it depends on
     /// changed, false when the full BeginRendering is needed
-    bool BeginRenderingFromMemo(RenderState& state);
+    bool BeginRenderingFromMemo(vk_pass_t& state);
     /// No target of target_memo is to be found again (Image::binding.needs_rebind)
     bool TargetMemoImagesCurrent();
     void Resolve();
@@ -442,7 +442,7 @@ private:
         amdgpu_area_t area;
     };
     DepthAreaClear depth_area_clear{};
-    void ClearDepthArea(const RenderState& state);
+    void ClearDepthArea(const vk_pass_t& state);
 
     /// The viewports of the registers into @out (room for AMDGPU_VIEWPORTS_MAX), for targets at
     /// that scale; returns how many
@@ -535,7 +535,7 @@ private:
         u16 slices[AmdGpu::NUM_COLOR_BUFFERS + 1];
         u32 scale_num;
         u32 scale_den;
-        RenderState state;
+        vk_pass_t state;
     };
     TargetMemo target_memo{};
     TargetKey target_key{};

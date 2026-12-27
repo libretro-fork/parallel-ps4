@@ -1111,6 +1111,34 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     reds[0] = 0.25f;
     reds[1] = -1.0f;
     expect(COLOUR_ADDRESS + 0x58000u, readback, reds, 0.75f, "depth cleared in a part of it");
+
+    /* With no depth test, but one of whether the depth that is there is within bounds */
+    describe(&draw, vertex[0], pixel, COLOUR_ADDRESS + 0x58000u);
+    draw.key.depth_format = DXGI_FORMAT_D32_FLOAT;
+    draw.key.depth_present = 1;
+    draw.key.depth_control = 1u << 3;
+    draw.depth.address = DEPTH_ADDRESS + 0x9a00000u;
+    draw.depth.width = TARGET_SIZE;
+    draw.depth.height = TARGET_SIZE;
+    draw.depth_clears = D3D12_DRAW_CLEAR_DEPTH;
+    draw.depth_clear_value = 0.5f;
+    draw.depth_bounds[1] = 0.25f;
+    draw.vertex_offset = 4000;
+    draw_it(&draw, "depth that is out of bounds");
+    if (draws.device.caps.depth_bounds) {
+        expect(COLOUR_ADDRESS + 0x58000u, readback, reds, 0.75f, "nothing where depth is outside");
+    } else {
+        /* (its pipeline is made in the same way, and draws without) */
+        printf("d3d12_draws_test: the device has no test of depth's bounds\n");
+        reds[0] = 0.5f;
+        expect(COLOUR_ADDRESS + 0x58000u, readback, reds, 0.75f, "all where there is no test");
+    }
+    draw.depth_clears = 0;
+    draw.depth_bounds[0] = 0.375f;
+    draw.depth_bounds[1] = 0.625f;
+    draw_it(&draw, "depth that is within bounds");
+    reds[0] = 0.5f;
+    expect(COLOUR_ADDRESS + 0x58000u, readback, reds, 0.75f, "and all where it is within");
     reds[0] = 0.5f;
 
     draw_sampled(vertex, pixel, sampling, readback);
@@ -1185,7 +1213,7 @@ static void draw_rest(d3d12_shader_t* const* vertex, const d3d12_shader_t* pixel
     d3d12_image_destroy(&shown);
 
     /* Frames go by: what is not drawn into any more is let go */
-    check(draws.target_count == 22, "a target for each address drawn into");
+    check(draws.target_count == 23, "a target for each address drawn into");
     for (i = 0; i < 700; i++) {
         d3d12_draws_frame(&draws);
     }

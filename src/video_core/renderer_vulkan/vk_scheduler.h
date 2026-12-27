@@ -18,43 +18,13 @@
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_primitive.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
+#include "video_core/renderer_vulkan/vk_pass.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 namespace Vulkan {
 
 class Instance;
-
-struct RenderAttachment {
-    VkImageView image_view;
-    VkImageLayout image_layout;
-    u32 clear_value[4];
-    union {
-        u32 is_clear;
-        struct {
-            bool has_depth;
-            bool depth_clear;
-            bool has_stencil;
-            bool stencil_clear;
-        };
-    };
-};
-static_assert(__has_unique_object_representations(RenderAttachment));
-
-struct RenderState {
-    static constexpr u32 MaxColorAttachments = 8;
-    RenderAttachment color_attachments[MaxColorAttachments];
-    RenderAttachment depth_stencil_attachment;
-    u16 width;
-    u16 height;
-    u16 num_layers;
-    u16 num_color_attachments;
-
-    bool operator==(const RenderState& other) const noexcept {
-        return memcmp(this, &other, sizeof(RenderState)) == 0;
-    }
-};
-static_assert(__has_unique_object_representations(RenderState));
 
 struct SubmitInfo {
     static constexpr u32 MaxSemaphores = 4;
@@ -107,7 +77,7 @@ public:
     void PopPendingOperations();
 
     /// Starts a new rendering scope with provided state.
-    void BeginRendering(const RenderState& new_state);
+    void BeginRendering(const vk_pass_t& new_state);
 
     /// Ends current rendering scope.
     void EndRendering();
@@ -129,11 +99,11 @@ public:
     }
 
     /// Returns the current render state.
-    const RenderState& GetRenderState() const {
-        return render_state;
+    const vk_pass_t& GetPass() const {
+        return open_pass;
     }
 
-    /// Whether a pass is open (render_state is the one it was begun with)
+    /// Whether a pass is open (open_pass is the one it was begun with)
     bool IsRendering() const {
         return is_rendering;
     }
@@ -310,7 +280,7 @@ private:
     PendingOps priority_pending_ops;
     retro_eventcount_t priority_pending_ops_ec{};
     stop_thread_t priority_pending_ops_thread = STOP_THREAD_INIT;
-    RenderState render_state;
+    vk_pass_t open_pass;
     bool is_rendering = false;
 };
 

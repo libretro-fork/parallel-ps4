@@ -2606,7 +2606,7 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
     const AmdGpu::DepthBuffer& db = regs.depth_buffer;
     const bool depth = db.DepthValid();
     const bool stencil = db.StencilValid();
-    if (!(regs.depth_control.depth_enable && depth) &&
+    if (!((regs.depth_control.depth_enable || regs.depth_control.depth_bounds_enable) && depth) &&
         !(regs.depth_control.stencil_enable && stencil)) {
         return;
     }
@@ -2616,6 +2616,8 @@ static void D3D12DescribeTargets(const AmdGpu::Regs& regs, const Vulkan::Graphic
                                      stencil ? static_cast<u32>(db.stencil_info.format) : 0));
     key.depth_present = depth;
     key.stencil_present = stencil;
+    draw->depth_bounds[0] = regs.depth_bounds_min;
+    draw->depth_bounds[1] = regs.depth_bounds_max;
     draw->depth_clear_value = regs.depth_clear;
     draw->stencil_clear_value = regs.stencil_clear;
     memcpy(&key.depth_control, &regs.depth_control, sizeof(u32));

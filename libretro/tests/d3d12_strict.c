@@ -14,6 +14,7 @@
 
 #include <rthreads/rthreads.h>
 
+#include "video_core/renderer_d3d12/d3d12_pipeline.h"
 #include "video_core/renderer_d3d12/liverpool_to_d3d12.h"
 
 #define STRICT_RESOURCES 8192u
@@ -628,6 +629,41 @@ HRESULT strict_graphics(STRICT_AT, ID3D12Device* device,
     strict_leave();
     return hr;
 }
+
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+/* As the renderer puts it together: every part of it, in that order */
+HRESULT strict_stream(STRICT_AT, ID3D12Device2* device,
+                      const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID id, void** out) {
+    const d3d12_pipeline_stream_t* const stream =
+        (const d3d12_pipeline_stream_t*)desc->pPipelineStateSubobjectStream;
+    strict_pipeline_note_t note;
+    HRESULT hr;
+    uint32_t i;
+    strict_enter();
+    memset(&note, 0, sizeof(note));
+    if (desc->SizeInBytes != sizeof(*stream)) {
+        strict_fault(file, line, "a pipeline's parts of another size");
+    }
+    if (stream->depth_format.part.is == DXGI_FORMAT_UNKNOWN) {
+        strict_fault(file, line, "a test of the bounds of a depth that is not there");
+    }
+    hr = ID3D12Device2_CreatePipelineState(device, desc, id, out);
+    if (SUCCEEDED(hr)) {
+        for (i = 0; i < 8; i++) {
+            note.targets[i] = stream->targets.part.is.formats[i];
+        }
+        note.object = (ID3D12PipelineState*)*out;
+        note.root = stream->root.part.is;
+        note.target_count = stream->targets.part.is.count;
+        note.depth = stream->depth_format.part.is;
+        note.samples = stream->samples.part.is.Count;
+        note.topology = stream->topology.part.is;
+        strict_note_pipeline(&note);
+    }
+    strict_leave();
+    return hr;
+}
+#endif
 
 HRESULT strict_compute(STRICT_AT, ID3D12Device* device,
                        const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID id, void** out) {

@@ -77,6 +77,12 @@ void Regs::DescribeViewports(amdgpu_viewport_regs* out) const {
     in.generic_scissor[3] = s16(generic_scissor.bottom_right_y);
     in.window_offset_x = enable_offset ? s16(window_offset.window_x_offset) : s16(0);
     in.window_offset_y = enable_offset ? s16(window_offset.window_y_offset) : s16(0);
+    in.own_offset_x = s16(window_offset.window_x_offset);
+    in.own_offset_y = s16(window_offset.window_y_offset);
+    if (polygon_control.enable_window_offset) {
+        in.vertex_offset_x = in.own_offset_x;
+        in.vertex_offset_y = in.own_offset_y;
+    }
     in.viewport_control = static_cast<u8>((vp_ctl.xscale_enable ? AMDGPU_VIEWPORT_XSCALE : 0u) |
                                           (vp_ctl.xoffset_enable ? AMDGPU_VIEWPORT_XOFFSET : 0u) |
                                           (vp_ctl.yscale_enable ? AMDGPU_VIEWPORT_YSCALE : 0u) |

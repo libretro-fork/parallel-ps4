@@ -95,6 +95,12 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
             if (viewport->min_depth < 0.f) {
                 viewport->min_depth = 0.f;
             }
+            if (viewport->min_depth > 1.f) {
+                viewport->min_depth = 1.f;
+            }
+            if (viewport->max_depth < 0.f) {
+                viewport->max_depth = 0.f;
+            }
             if (viewport->max_depth > 1.f) {
                 viewport->max_depth = 1.f;
             }
@@ -118,20 +124,32 @@ unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t*
             viewport->width = xscale * 2.0f;
             viewport->height = yscale * 2.0f;
         }
+        viewport->x += (float)regs->vertex_offset_x;
+        viewport->y += (float)regs->vertex_offset_y;
         if (regs->viewport_scissors_on) {
             uint16_t scissor[AMDGPU_VIEWPORT_SCISSOR_WORDS];
+            const unsigned char* const words =
+                (const unsigned char*)regs->viewport_scissors + i * sizeof(scissor);
+            int own[4];
+            unsigned k;
             uint16_t own_right;
             uint16_t own_bottom;
             uint16_t clamped_right;
             uint16_t clamped_bottom;
-            memcpy(scissor, (const unsigned char*)regs->viewport_scissors + i * sizeof(scissor),
-                   sizeof(scissor));
-            own_right = scissor[2] & 0x7fffu;
-            own_bottom = scissor[3] & 0x7fffu;
+            memcpy(scissor, words, sizeof(scissor));
+            for (k = 0; k < 4u; k++) {
+                own[k] = scissor[k] & 0x7fff;
+                if (!(scissor[1] & 0x8000u)) {
+                    own[k] += (k & 1u) ? regs->own_offset_y : regs->own_offset_x;
+                }
+                own[k] = own[k] < 0 ? 0 : (own[k] > 0x7fff ? 0x7fff : own[k]);
+            }
+            own_right = (uint16_t)own[2];
+            own_bottom = (uint16_t)own[3];
             clamped_right = viewports_clamp(vp_right);
             clamped_bottom = viewports_clamp(vp_bottom);
-            vp_left = viewports_max16(vp_left, (int16_t)(scissor[0] & 0x7fffu));
-            vp_top = viewports_max16(vp_top, (int16_t)(scissor[1] & 0x7fffu));
+            vp_left = viewports_max16(vp_left, (int16_t)own[0]);
+            vp_top = viewports_max16(vp_top, (int16_t)own[1]);
             vp_right = (int16_t)(clamped_right < own_right ? clamped_right : own_right);
             vp_bottom = (int16_t)(clamped_bottom < own_bottom ? clamped_bottom : own_bottom);
         }

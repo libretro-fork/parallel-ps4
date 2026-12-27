@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: the test of the depth that is there against two bounds, which games use to light or shadow only what is at some distance (Unreal Engine 4 does for the parts of a shadow of the sun). It was not done, and what was drawn so was laid over everything. The GPU of the test rig has no such test: that such a pipeline is made and draws was seen there, what it leaves out was not.
+- Vulkan and Direct3D 12: a draw with that test and with the depth test off had no depth buffer, and nothing was left out.
+- Vulkan: a render pass that begins with a clear goes on for the draws that follow. It ended after its first draw, and another was begun that loaded what had just been stored.
+- Vulkan: a render pass and its targets are C89 (`renderer_vulkan/vk_pass.c`), with a test.
+- Vulkan and Direct3D 12: vertices are moved by the window's offset where a game asks for it, and so are the viewports' own scissors. The log said that it was not done.
+- Vulkan and Direct3D 12: on a GPU that takes no depths outside nought to one, a viewport that is all outside is put at the end it is beyond. It was handed on as it is, which such a GPU does not take.
 - Vulkan and Direct3D 12: the stencil test is worked out by one piece of C89 for both (`amdgpu/depth_stencil.c`), with a test that compares it with the console's for every value over many random registers. Not run with a game. These were wrong:
   - the console has one value to compare the stencil with and another to write, where a host has one for both. With both in use the test was done with the one that is written. When other bits are compared than are written both are had now;
   - the operation that writes all ones wrote the value compared with;

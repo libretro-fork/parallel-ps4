@@ -37,6 +37,9 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
     D3D12_FEATURE_DATA_SHADER_MODEL model;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options;
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1;
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+    D3D12_FEATURE_DATA_D3D12_OPTIONS2 options2;
+#endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 options3;
     uint32_t format;
     memset(&device->caps, 0, sizeof(device->caps));
@@ -65,6 +68,13 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
         device->caps.wave_lanes_max = options1.WaveLaneCountMax;
         device->caps.int64_ops = options1.Int64ShaderOps != 0;
     }
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+    memset(&options2, 0, sizeof(options2));
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS2,
+                                                   &options2, sizeof(options2)))) {
+        device->caps.depth_bounds = options2.DepthBoundsTestSupported != 0;
+    }
+#endif
     memset(&options3, 0, sizeof(options3));
     if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, D3D12_FEATURE_D3D12_OPTIONS3,
                                                    &options3, sizeof(options3)))) {

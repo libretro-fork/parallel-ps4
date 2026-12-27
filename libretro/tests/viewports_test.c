@@ -195,6 +195,22 @@ int main(void) {
     check(out[0].scissor_x == 300 && out[0].scissor_y == 200 && out[0].scissor_width == 700 &&
               out[0].scissor_height == 880,
           "viewport scissors on");
+    /* One the window's offset is not kept from; and the vertices moved by it */
+    regs.own_offset_x = 10;
+    regs.own_offset_y = -20;
+    amdgpu_viewports(&regs, out);
+    check(out[0].scissor_x == 300 && out[0].scissor_y == 200, "a scissor that is not moved");
+    own_scissors[1] = 200;
+    amdgpu_viewports(&regs, out);
+    check(out[0].scissor_x == 310 && out[0].scissor_y == 180 && out[0].scissor_width == 700,
+          "and one that is");
+    regs.vertex_offset_x = 10;
+    regs.vertex_offset_y = -20;
+    amdgpu_viewports(&regs, out + 1);
+    check(out[1].x == out[0].x + 10.f && out[1].y == out[0].y - 20.f &&
+              out[1].width == out[0].width,
+          "a viewport moved with the window");
+    own_scissors[1] = 200 | 0x8000u;
 
     /* Targets scaled: the viewport by as much, the scissor rounded outward */
     usual(&regs);

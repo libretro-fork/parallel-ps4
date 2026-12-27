@@ -24,7 +24,8 @@ RETRO_BEGIN_DECLS
 #define D3D12_DRAW_STATE_BLEND_FACTOR 4u
 #define D3D12_DRAW_STATE_STENCIL_REF 8u
 #define D3D12_DRAW_STATE_TOPOLOGY 16u
-#define D3D12_DRAW_STATE_ALL 31u
+#define D3D12_DRAW_STATE_DEPTH_BOUNDS 32u
+#define D3D12_DRAW_STATE_ALL 63u
 
 typedef struct d3d12_draw_state {
     D3D12_VIEWPORT viewports[AMDGPU_VIEWPORTS_MAX];
@@ -37,7 +38,9 @@ typedef struct d3d12_draw_state {
     uint32_t viewports_y_turned;
     float blend_factor[4];
     uint32_t stencil_ref;
-    uint32_t topology; /* D3D12_PRIMITIVE_TOPOLOGY */
+    float depth_bounds[2];
+    int has_depth_bounds; /* the draw's pipeline has that test: else they are not given */
+    uint32_t topology;    /* D3D12_PRIMITIVE_TOPOLOGY */
     uint32_t dirty;    /* D3D12_DRAW_STATE_*: what the list has yet to be given */
     /* As the list has them; none and 0 for nothing it is known to have */
     D3D12_VERTEX_BUFFER_VIEW vertex_views[D3D12_PIPELINE_VERTEX_INPUTS];
@@ -54,6 +57,8 @@ void d3d12_draw_state_viewports(d3d12_draw_state_t* state, const amdgpu_viewport
                                 unsigned count);
 void d3d12_draw_state_blend_factor(d3d12_draw_state_t* state, const float* rgba);
 void d3d12_draw_state_stencil_ref(d3d12_draw_state_t* state, uint32_t ref);
+/* NULL for a pipeline without the test */
+void d3d12_draw_state_depth_bounds(d3d12_draw_state_t* state, const float* bounds);
 void d3d12_draw_state_topology(d3d12_draw_state_t* state, uint32_t topology);
 
 /* The first @count vertex buffers, and the index buffer: given to @list at once, if it has others.

@@ -169,10 +169,47 @@ int d3d12_pipeline_desc_build(const d3d12_pipeline_key_t* key,
 ID3D12RootSignature* d3d12_pipeline_root_signature_create(d3d12_device_t* device,
                                                           const D3D12_ROOT_SIGNATURE_DESC* desc);
 
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+/* A pipeline with a test of the depth's bounds, which the description above has no place for: the
+ * same part by part, each with what it is before it, at a pointer's alignment */
+#define D3D12_PIPELINE_PART(type, name)                                                            \
+    union {                                                                                        \
+        struct {                                                                                   \
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE kind;                                              \
+            type is;                                                                               \
+        } part;                                                                                    \
+        void* aligned;                                                                             \
+    } name
+typedef struct d3d12_pipeline_stream_formats {
+    DXGI_FORMAT formats[8];
+    UINT count;
+} d3d12_pipeline_stream_formats_t;
+typedef struct d3d12_pipeline_stream {
+    D3D12_PIPELINE_PART(ID3D12RootSignature*, root);
+    D3D12_PIPELINE_PART(D3D12_SHADER_BYTECODE, shaders[D3D12_PIPELINE_STAGES]);
+    D3D12_PIPELINE_PART(D3D12_BLEND_DESC, blend);
+    D3D12_PIPELINE_PART(UINT, sample_mask);
+    D3D12_PIPELINE_PART(D3D12_RASTERIZER_DESC, rasterizer);
+    D3D12_PIPELINE_PART(D3D12_DEPTH_STENCIL_DESC1, depth);
+    D3D12_PIPELINE_PART(D3D12_INPUT_LAYOUT_DESC, inputs);
+    D3D12_PIPELINE_PART(D3D12_INDEX_BUFFER_STRIP_CUT_VALUE, strip_cut);
+    D3D12_PIPELINE_PART(D3D12_PRIMITIVE_TOPOLOGY_TYPE, topology);
+    D3D12_PIPELINE_PART(d3d12_pipeline_stream_formats_t, targets);
+    D3D12_PIPELINE_PART(DXGI_FORMAT, depth_format);
+    D3D12_PIPELINE_PART(DXGI_SAMPLE_DESC, samples);
+    D3D12_PIPELINE_PART(D3D12_CACHED_PIPELINE_STATE, blob);
+} d3d12_pipeline_stream_t;
+#endif
+
 /* Makes the pipeline described: where the shaders are compiled for the GPU, which takes as
- * long as it takes and is not done on the way to a draw. NULL if the device refuses it. */
+ * long as it takes and is not done on the way to a draw. @has_depth_bounds: with that test, which
+ * a device without does not get. NULL if the device refuses it. */
 ID3D12PipelineState* d3d12_pipeline_state_create(d3d12_device_t* device,
-                                                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc);
+                                                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+                                                 int has_depth_bounds);
+
+/* Whether the pipeline of @key tests the depth's bounds, on a device that can */
+int d3d12_pipeline_has_depth_bounds(const d3d12_pipeline_key_t* key);
 
 /* A pipeline made: what its draws bind, and what they have to know */
 typedef struct d3d12_pipeline {

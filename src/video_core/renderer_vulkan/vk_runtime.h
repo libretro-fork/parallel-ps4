@@ -9,6 +9,7 @@
 #include "video_core/renderer_vulkan/early_use.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/renderer_vulkan/vk_motion.h"
+#include "video_core/renderer_vulkan/vk_pass.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_copies.h"
@@ -18,7 +19,6 @@ namespace Vulkan {
 
 class Instance;
 class Scheduler;
-struct RenderState;
 
 class Runtime {
 public:
@@ -159,7 +159,7 @@ private:
     VkFormat DepthFormat(VkFormat format) const;
 
     /// Draws @pipeline's triangle from @from over all of @state, in a pass of its own
-    void DrawHelper(const RenderState& state, VkPipeline pipeline, VkImageView from);
+    void DrawHelper(const vk_pass_t& state, VkPipeline pipeline, VkImageView from);
 
     /// One plane of a depth buffer into a colour image, both ready for it
     void DrawPlane(u32 width, u32 height, const vk_helpers_plane_t& plane, VkFormat from_format,

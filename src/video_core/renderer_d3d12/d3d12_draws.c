@@ -3959,6 +3959,10 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
         d3d12_draw_state_blend_factor(&draws->state, draw->blend_constants);
     }
     d3d12_draw_state_stencil_ref(&draws->state, draw->stencil_ref);
+    d3d12_draw_state_depth_bounds(&draws->state, draws->device.caps.depth_bounds &&
+                                                         d3d12_pipeline_has_depth_bounds(&draw->key)
+                                                     ? draw->depth_bounds
+                                                     : NULL);
     d3d12_draw_state_topology(&draws->state, (uint32_t)pipeline->info.topology);
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);

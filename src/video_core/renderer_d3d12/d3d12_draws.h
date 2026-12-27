@@ -170,6 +170,7 @@ typedef struct d3d12_draw {
     uint32_t turns_y;
     float blend_constants[4];
     uint32_t stencil_ref;
+    float depth_bounds[2]; /* the key's depth_control says if they are looked at */
     /* The indices, this many of @index_size bytes (2 or 4); NULL for a draw without */
     const void* indices;
     uint32_t index_size;

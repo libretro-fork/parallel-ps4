@@ -318,11 +318,82 @@ ID3D12RootSignature* d3d12_pipeline_root_signature_create(d3d12_device_t* device
     return SUCCEEDED(hr) ? root_signature : NULL;
 }
 
+int d3d12_pipeline_has_depth_bounds(const d3d12_pipeline_key_t* key) {
+    return (key->depth_control >> 3 & 1u) && key->depth_present &&
+           key->depth_format != DXGI_FORMAT_UNKNOWN;
+}
+
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+#define D3D12_PIPELINE_PUT(place, type, value)                                                     \
+    ((place).part.kind = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_##type, (place).part.is = (value))
+
+static HRESULT d3d12_pipeline_stream_create(ID3D12Device* device,
+                                            const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+                                            int has_test, ID3D12PipelineState** state) {
+    d3d12_pipeline_stream_t stream;
+    D3D12_PIPELINE_STATE_STREAM_DESC whole;
+    D3D12_DEPTH_STENCIL_DESC1* const depth = &stream.depth.part.is;
+    ID3D12Device2* device2 = NULL;
+    HRESULT hr = ID3D12Device_QueryInterface(device, &IID_ID3D12Device2, (void**)&device2);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    memset(&stream, 0, sizeof(stream));
+    D3D12_PIPELINE_PUT(stream.root, ROOT_SIGNATURE, desc->pRootSignature);
+    D3D12_PIPELINE_PUT(stream.shaders[D3D12_PIPELINE_STAGE_VERTEX], VS, desc->VS);
+    D3D12_PIPELINE_PUT(stream.shaders[D3D12_PIPELINE_STAGE_PIXEL], PS, desc->PS);
+    D3D12_PIPELINE_PUT(stream.shaders[D3D12_PIPELINE_STAGE_DOMAIN], DS, desc->DS);
+    D3D12_PIPELINE_PUT(stream.shaders[D3D12_PIPELINE_STAGE_HULL], HS, desc->HS);
+    D3D12_PIPELINE_PUT(stream.shaders[D3D12_PIPELINE_STAGE_GEOMETRY], GS, desc->GS);
+    D3D12_PIPELINE_PUT(stream.blend, BLEND, desc->BlendState);
+    D3D12_PIPELINE_PUT(stream.sample_mask, SAMPLE_MASK, desc->SampleMask);
+    D3D12_PIPELINE_PUT(stream.rasterizer, RASTERIZER, desc->RasterizerState);
+    stream.depth.part.kind = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1;
+    depth->DepthEnable = desc->DepthStencilState.DepthEnable;
+    depth->DepthWriteMask = desc->DepthStencilState.DepthWriteMask;
+    depth->DepthFunc = desc->DepthStencilState.DepthFunc;
+    depth->StencilEnable = desc->DepthStencilState.StencilEnable;
+    depth->StencilReadMask = desc->DepthStencilState.StencilReadMask;
+    depth->StencilWriteMask = desc->DepthStencilState.StencilWriteMask;
+    depth->FrontFace = desc->DepthStencilState.FrontFace;
+    depth->BackFace = desc->DepthStencilState.BackFace;
+    depth->DepthBoundsTestEnable = has_test;
+    D3D12_PIPELINE_PUT(stream.inputs, INPUT_LAYOUT, desc->InputLayout);
+    D3D12_PIPELINE_PUT(stream.strip_cut, IB_STRIP_CUT_VALUE, desc->IBStripCutValue);
+    D3D12_PIPELINE_PUT(stream.topology, PRIMITIVE_TOPOLOGY, desc->PrimitiveTopologyType);
+    stream.targets.part.kind = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
+    memcpy(stream.targets.part.is.formats, desc->RTVFormats, sizeof(desc->RTVFormats));
+    stream.targets.part.is.count = desc->NumRenderTargets;
+    D3D12_PIPELINE_PUT(stream.depth_format, DEPTH_STENCIL_FORMAT, desc->DSVFormat);
+    D3D12_PIPELINE_PUT(stream.samples, SAMPLE_DESC, desc->SampleDesc);
+    D3D12_PIPELINE_PUT(stream.blob, CACHED_PSO, desc->CachedPSO);
+    whole.SizeInBytes = sizeof(stream);
+    whole.pPipelineStateSubobjectStream = &stream;
+    hr =
+        ID3D12Device2_CreatePipelineState(device2, &whole, &IID_ID3D12PipelineState, (void**)state);
+    ID3D12Device2_Release(device2);
+    return hr;
+}
+#endif
+
 ID3D12PipelineState* d3d12_pipeline_state_create(d3d12_device_t* device,
-                                                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc) {
+                                                 const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc,
+                                                 int has_depth_bounds) {
     ID3D12PipelineState* state = NULL;
-    const HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(
-        device->device, desc, &IID_ID3D12PipelineState, (void**)&state);
+    HRESULT hr;
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+    if (has_depth_bounds) {
+        hr = d3d12_pipeline_stream_create(device->device, desc, device->caps.depth_bounds, &state);
+        if (SUCCEEDED(hr) || device->caps.depth_bounds) {
+            return SUCCEEDED(hr) ? state : NULL;
+        }
+        state = NULL; /* a device of before there was such a test */
+    }
+#else
+    (void)has_depth_bounds;
+#endif
+    hr = ID3D12Device_CreateGraphicsPipelineState(device->device, desc, &IID_ID3D12PipelineState,
+                                                  (void**)&state);
     return SUCCEEDED(hr) ? state : NULL;
 }
 
@@ -356,13 +427,15 @@ int d3d12_pipeline_create(d3d12_pipeline_t* pipeline, d3d12_device_t* device,
     if (driver_blob && driver_blob->bytes && driver_blob->size) {
         desc.CachedPSO.pCachedBlob = driver_blob->bytes;
         desc.CachedPSO.CachedBlobSizeInBytes = driver_blob->size;
-        pipeline->state = d3d12_pipeline_state_create(device, &desc);
+        pipeline->state =
+            d3d12_pipeline_state_create(device, &desc, d3d12_pipeline_has_depth_bounds(key));
         pipeline->from_driver_blob = pipeline->state != NULL;
         desc.CachedPSO.pCachedBlob = NULL;
         desc.CachedPSO.CachedBlobSizeInBytes = 0;
     }
     if (!pipeline->state) {
-        pipeline->state = d3d12_pipeline_state_create(device, &desc);
+        pipeline->state =
+            d3d12_pipeline_state_create(device, &desc, d3d12_pipeline_has_depth_bounds(key));
     }
     if (!pipeline->state) {
         ID3D12RootSignature_Release(pipeline->root_signature);

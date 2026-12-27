@@ -37,6 +37,10 @@ HRESULT strict_heap(STRICT_AT, ID3D12Device* device, const D3D12_DESCRIPTOR_HEAP
                     REFIID id, void** out);
 HRESULT strict_root(STRICT_AT, ID3D12Device* device, UINT node, const void* blob, SIZE_T size,
                     REFIID id, void** out);
+#ifdef __ID3D12Device2_INTERFACE_DEFINED__
+HRESULT strict_stream(STRICT_AT, ID3D12Device2* device,
+                      const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID id, void** out);
+#endif
 HRESULT strict_graphics(STRICT_AT, ID3D12Device* device,
                         const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID id, void** out);
 HRESULT strict_compute(STRICT_AT, ID3D12Device* device,
@@ -118,6 +122,7 @@ HRESULT strict_serialize(const D3D12_ROOT_SIGNATURE_DESC* desc, D3D_ROOT_SIGNATU
 #undef ID3D12Device_CreateCommandList
 #undef ID3D12Device_CreateRootSignature
 #undef ID3D12Device_CreateGraphicsPipelineState
+#undef ID3D12Device2_CreatePipelineState
 #undef ID3D12Device_CreateComputePipelineState
 #undef ID3D12Device_CopyDescriptorsSimple
 #undef ID3D12Device_CreateShaderResourceView
@@ -165,6 +170,7 @@ HRESULT strict_serialize(const D3D12_ROOT_SIGNATURE_DESC* desc, D3D_ROOT_SIGNATU
     strict_list(__FILE__, __LINE__, o, a, b, c, d, e, f)
 #define ID3D12Device_CreateRootSignature(o, a, b, c, d, e)                                         \
     strict_root(__FILE__, __LINE__, o, a, b, c, d, e)
+#define ID3D12Device2_CreatePipelineState(o, a, b, c) strict_stream(__FILE__, __LINE__, o, a, b, c)
 #define ID3D12Device_CreateGraphicsPipelineState(o, a, b, c)                                       \
     strict_graphics(__FILE__, __LINE__, o, a, b, c)
 #define ID3D12Device_CreateComputePipelineState(o, a, b, c)                                        \

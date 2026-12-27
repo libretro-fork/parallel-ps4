@@ -1634,6 +1634,13 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/vk_draw_state_test.c src/video_core/renderer_vulkan/vk_draw_state.c \
     -o "$OUT/vk_draw_state_test"
 "$OUT/vk_draw_state_test"
+# A render pass as Vulkan is told it, and which draws go on in one
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -Wno-c99-extensions -fsanitize=address,undefined \
+    -isystem externals/vulkan-headers/include -Isrc -I$L/include \
+    libretro/tests/vk_pass_test.c src/video_core/renderer_vulkan/vk_pass.c \
+    -o "$OUT/vk_pass_test"
+"$OUT/vk_pass_test"
 # The GPU's texture detail statistics, which a game streams its textures by
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/lod_stats_test.c src/video_core/amdgpu/lod_stats.c -o "$OUT/lod_stats_test"
