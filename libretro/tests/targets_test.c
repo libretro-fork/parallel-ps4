@@ -12,6 +12,7 @@
 
 #include "shader_recompiler/gcn_sharp.h"
 #include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/texture_cache/image_shape.h"
@@ -277,7 +278,105 @@ static void test_values(void) {
     check(sum == 0x9de4831cu, "values as they were");
 }
 
+/* A draw's targets read from the registers: whether all are small, and whether it writes depth
+ * into one that is asked about */
+static uint32_t draw_regs[0x10000];
+
+static void test_draws(void) {
+    uint32_t* const colour = draw_regs + AMDGPU_REG_COLOR_BUFFERS;
+    uint32_t* const second = colour + AMDGPU_COLOUR_WORDS;
+    uint32_t* const depth = draw_regs + AMDGPU_REG_DEPTH_BUFFER;
+    memset(draw_regs, 0, sizeof(draw_regs));
+    check(!amdgpu_targets_are_small(draw_regs), "no targets are not small ones");
+    /* A colour target of 256 by 256: pitch in tiles less one, tiles in a slice less one */
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4;
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xFu;
+    colour[0] = 0x1000;
+    colour[1] = 31;
+    colour[2] = 32 * 32 - 1;
+    colour[4] = 10u << 2;
+    check(amdgpu_targets_are_small(draw_regs), "256 by 256 is small");
+    colour[2] = 32 * 32; /* (a tile more that makes no row: the height is rounded down) */
+    check(amdgpu_targets_are_small(draw_regs), "a tile over is no row over");
+    colour[2] = 32 * 33 - 1;
+    check(!amdgpu_targets_are_small(draw_regs), "256 by 264 is not");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0;
+    check(!amdgpu_targets_are_small(draw_regs), "a target not written is none");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xFu;
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 0;
+    check(!amdgpu_targets_are_small(draw_regs), "nor one with colour off");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4;
+    colour[2] = 32 * 32 - 1;
+    /* A second, large one that is written, has no format, or has no address */
+    second[0] = 0x2000;
+    second[1] = 159;
+    second[2] = 160 * 90 - 1;
+    second[4] = 10u << 2;
+    check(amdgpu_targets_are_small(draw_regs), "a large target that is masked");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0x2Fu;
+    check(!amdgpu_targets_are_small(draw_regs), "a large target that is written");
+    second[4] = 0;
+    check(amdgpu_targets_are_small(draw_regs), "a large target without a format");
+    second[4] = 10u << 2;
+    second[0] = 0;
+    check(amdgpu_targets_are_small(draw_regs), "a large target without an address");
+    /* The depth target: 64 by 64, then 1024 by 512; by its stencil alone too */
+    depth[0] = 3;
+    depth[2] = 0x3000;
+    depth[6] = 7u | 7u << 11;
+    check(amdgpu_targets_are_small(draw_regs), "with a small depth target");
+    depth[6] = 127u | 63u << 11;
+    check(!amdgpu_targets_are_small(draw_regs), "with a large depth target");
+    depth[0] = 0;
+    check(amdgpu_targets_are_small(draw_regs), "a depth target without a format");
+    depth[1] = 1;
+    depth[3] = 0x3100;
+    check(!amdgpu_targets_are_small(draw_regs), "a large stencil target");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 0;
+    depth[6] = 7u | 7u << 11;
+    check(amdgpu_targets_are_small(draw_regs), "a small stencil target alone");
+
+    /* Depth written at an address */
+    depth[0] = 3;
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 6;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "depth written at its address");
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x310000u), "not at another");
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "by a strip");
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_FAN;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "by a fan");
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_RECT_LIST;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not by rectangles");
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    draw_regs[AMDGPU_REG_STAGE_ENABLE] = 0xB0;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not with a geometry shader");
+    draw_regs[AMDGPU_REG_STAGE_ENABLE] = 0;
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 2;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not when depth is only tested");
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 4;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not when it is not tested");
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 7;
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not a clear");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 2;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "a stencil clear that writes it");
+    /* Lines of triangles are not filled ones; modes that are off do not count */
+    draw_regs[AMDGPU_REG_POLYGON_CONTROL] = 1u << 3 | (uint32_t)LIVERPOOL_POLYGON_LINE << 5;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not as lines");
+    draw_regs[AMDGPU_REG_POLYGON_CONTROL] = (uint32_t)LIVERPOOL_POLYGON_LINE << 5;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "modes that are off");
+    draw_regs[AMDGPU_REG_POLYGON_CONTROL] =
+        2u << 3 | (uint32_t)LIVERPOOL_POLYGON_FILL << 5 | (uint32_t)LIVERPOOL_POLYGON_LINE << 8;
+    check(amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "the front's mode");
+    depth[0] = 3u | 1u << 2;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not with two samples");
+    depth[0] = 0;
+    check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not without a format");
+}
+
 int main(void) {
+    test_draws();
     test_clear();
     test_orders();
     test_shapes();

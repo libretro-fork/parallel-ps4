@@ -326,7 +326,6 @@ public:
 
 private:
     bool RefreshGraphicsKey();
-    [[nodiscard]] bool DrawsIntoSmallTargets() const;
     /// Whether a stage of the draw being set up writes to memory (Program::writes_memory)
     bool StagesWriteMemory();
     bool RefreshGraphicsStages();

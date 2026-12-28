@@ -61,6 +61,15 @@ typedef union amdgpu_clear {
  * curve in it is without it here. */
 void amdgpu_clear_colour(const uint32_t words[AMDGPU_COLOUR_WORDS], amdgpu_clear_t* colour);
 
+/* Whether the draw the registers at @regs describe has targets and every one of them (the colour
+ * targets it writes, the depth or stencil target) is of at most 256 by 256 texels. What a game
+ * carries from one frame to the next is kept in such images (exposure, the average luminance). */
+int amdgpu_targets_are_small(const uint32_t* regs);
+
+/* Whether the draw is of filled triangles straight from a vertex shader that tests and writes
+ * depth, without clearing it, into the depth target at @address, of one sample a pixel */
+int amdgpu_targets_write_depth_at(const uint32_t* regs, uint64_t address);
+
 RETRO_END_DECLS
 
 #endif

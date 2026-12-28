@@ -30,6 +30,7 @@
 #include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/sample_locs.h"
 #include "video_core/amdgpu/stage_registers.h"
+#include "video_core/amdgpu/targets.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_cache_blob.h"
@@ -519,35 +520,6 @@ GraphicsPipeline* PipelineCache::FindGraphicsPipeline(const GraphicsPipelineKey&
         ptr_table_find(&graphics_pipelines, hash, MatchGraphicsKey, &key));
 }
 
-// Whether every image the draw renders into is small. What a game carries from one frame to the
-// next is kept in such images at the end of a chain that makes it smaller and smaller (exposure,
-// the scene's average luminance, eye adaptation): a draw into one skipped while the draws that
-// read it run leaves a value the next frames build on (black, or not a number, for good).
-bool PipelineCache::DrawsIntoSmallTargets() const {
-    constexpr u64 SmallTargetTexels = 256 * 256;
-    const AmdGpu::Regs& regs = liverpool->regs;
-    bool any = false;
-    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
-        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
-            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-            if (!col_buf || !regs.color_target_mask.GetMask(cb)) {
-                continue;
-            }
-            any = true;
-            if (u64{col_buf.Pitch()} * col_buf.Height() > SmallTargetTexels) {
-                return false;
-            }
-        }
-    }
-    if (regs.depth_buffer.DepthValid() || regs.depth_buffer.StencilValid()) {
-        any = true;
-        if (u64{regs.depth_buffer.Pitch()} * regs.depth_buffer.Height() > SmallTargetTexels) {
-            return false;
-        }
-    }
-    return any;
-}
-
 void PipelineCache::NoteSkipped() const {
     const AmdGpu::Regs& regs = liverpool->regs;
     instance->Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
@@ -572,17 +544,8 @@ bool PipelineCache::WantsPositions() const {
         return false;
     }
     // Triangles straight from a vertex shader, one sample a pixel, that write depth into it
-    const AmdGpu::Regs& regs = liverpool->regs;
-    const AmdGpu::PrimitiveType prim = regs.primitive_type;
     return !draw_indirect_params.is_indirect &&
-           regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs &&
-           (prim == AmdGpu::PrimitiveType::TriangleList ||
-            prim == AmdGpu::PrimitiveType::TriangleStrip ||
-            prim == AmdGpu::PrimitiveType::TriangleFan) &&
-           regs.polygon_control.PolyMode() == AmdGpu::PolygonMode::Fill &&
-           regs.depth_control.depth_enable && regs.depth_control.depth_write_enable &&
-           !regs.depth_render_control.depth_clear_enable && regs.depth_buffer.DepthValid() &&
-           regs.depth_buffer.DepthAddress() == wanted && regs.depth_buffer.NumSamples() == 1;
+           amdgpu_targets_write_depth_at(liverpool->regs.reg_array, wanted);
 }
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
@@ -1555,8 +1518,8 @@ bool PipelineCache::StagesWriteMemory() {
 
 bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) {
     if (skip < 0) {
-        skip = async_compile && !DrawsIntoSmallTargets() && !StagesWriteMemory() &&
-               (!may_skip || may_skip(ctx));
+        skip = async_compile && !amdgpu_targets_are_small(liverpool->regs.reg_array) &&
+               !StagesWriteMemory() && (!may_skip || may_skip(ctx));
     }
     return skip != 0;
 }

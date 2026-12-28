@@ -8,6 +8,7 @@
 #include "shader_recompiler/gcn_sharp.h"
 #include "video_core/amdgpu/data_format.h"
 #include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/targets.h"
 
 #define SELECT(red, green, blue, alpha)                                                            \
@@ -151,4 +152,62 @@ void amdgpu_clear_colour(const uint32_t words[AMDGPU_COLOUR_WORDS], amdgpu_clear
             colour->numbers[i] = clear_linear(colour->numbers[i]);
         }
     }
+}
+
+#define TARGETS_SMALL_TEXELS (256u * 256u)
+
+int amdgpu_targets_are_small(const uint32_t* regs) {
+    const uint32_t* const depth = regs + AMDGPU_REG_DEPTH_BUFFER;
+    const uint32_t mask = regs[AMDGPU_REG_COLOR_TARGET_MASK];
+    int has_any = 0;
+    uint32_t i;
+    /* (CB_COLOR_CONTROL's mode: 0 has no colour written) */
+    if ((regs[AMDGPU_REG_COLOR_CONTROL] >> 4 & 7u) != 0) {
+        for (i = 0; i < 8; i++) {
+            const uint32_t* const colour =
+                regs + AMDGPU_REG_COLOR_BUFFERS + i * AMDGPU_COLOUR_WORDS;
+            if (colour[0] == 0 || AMDGPU_COLOUR_FORMAT(colour) == 0 || (mask >> i * 4 & 15u) == 0) {
+                continue;
+            }
+            has_any = 1;
+            /* (the height is what its tiles of 8 by 8 make with the pitch, rounded down) */
+            if ((uint64_t)AMDGPU_COLOUR_PITCH(colour) *
+                    (AMDGPU_COLOUR_TILES(colour) * 64u / AMDGPU_COLOUR_PITCH(colour)) >
+                TARGETS_SMALL_TEXELS) {
+                return 0;
+            }
+        }
+    }
+    if ((AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0) ||
+        (AMDGPU_DEPTH_STENCIL(depth, 0) != 0 && AMDGPU_DEPTH_STENCIL_FORMAT(depth) != 0)) {
+        has_any = 1;
+        if ((uint64_t)AMDGPU_DEPTH_PITCH(depth) * AMDGPU_DEPTH_HEIGHT(depth) >
+            TARGETS_SMALL_TEXELS) {
+            return 0;
+        }
+    }
+    return has_any;
+}
+
+int amdgpu_targets_write_depth_at(const uint32_t* regs, uint64_t address) {
+    const uint32_t* const depth = regs + AMDGPU_REG_DEPTH_BUFFER;
+    const uint32_t primitive = regs[AMDGPU_REG_PRIMITIVE_TYPE];
+    const uint32_t polygon = regs[AMDGPU_REG_POLYGON_CONTROL];
+    /* (PA_SU_SC_MODE_CNTL: the front's mode counts where modes are on at all) */
+    const uint32_t mode = (polygon >> 3 & 3u) ? (polygon >> 5 & 7u) : LIVERPOOL_POLYGON_FILL;
+    if (regs[AMDGPU_REG_STAGE_ENABLE] != 0) {
+        return 0;
+    }
+    if (primitive != LIVERPOOL_PRIMITIVE_TRIANGLE_LIST &&
+        primitive != LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP &&
+        primitive != LIVERPOOL_PRIMITIVE_TRIANGLE_FAN) {
+        return 0;
+    }
+    /* (DB_DEPTH_CONTROL: bit 1 tests depth, bit 2 writes it; DB_RENDER_CONTROL: bit 0 clears) */
+    if (mode != LIVERPOOL_POLYGON_FILL || (regs[AMDGPU_REG_DEPTH_CONTROL] & 6u) != 6u ||
+        (regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] & 1u) != 0) {
+        return 0;
+    }
+    return AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0 &&
+           AMDGPU_DEPTH_ADDRESS(depth, 0) == address && AMDGPU_DEPTH_SAMPLES(depth) == 1;
 }
