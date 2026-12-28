@@ -69,6 +69,11 @@ typedef struct d3d12_device {
     /* The device keeps what its lists were at (d3d12_device_record_loss): each draw and dispatch
      * is to say what it is before it (d3d12_device_note) */
     int records_loss;
+    /* For a device that records: what the system's own checks of it say (ID3D12InfoQueue; NULL
+     * where the checks are not on the system), and of that what has been told */
+    void* said_queue;
+    uint32_t said_ids[24];
+    uint32_t said_count;
 } d3d12_device_t;
 
 /* Devices made from now on keep, for each list given to the GPU, the commands of it and how far
@@ -87,6 +92,12 @@ void d3d12_device_note(const d3d12_device_t* device, ID3D12GraphicsCommandList* 
  * And the address the GPU could not read or write, where that is why. 0 where nothing is known:
  * the device does not record, or is not lost. */
 int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size);
+
+/* A device that records has the system's checks of what it is asked on as well (the debug layer,
+ * where it is installed). What they found wrong since last asked, one message a call, into @text:
+ * errors and corruption only, each kind of message once, and 24 kinds at most. Returns 0 for
+ * nothing more. Not on the path of a draw: asked once a batch of them. */
+int d3d12_device_said(d3d12_device_t* device, char* text, size_t size);
 
 /* Makes the device on the adapter numbered @adapter_luid (eight bytes; NULL: the system's
  * first that will do). The frontend's adapter is the one to give: images are shared with its

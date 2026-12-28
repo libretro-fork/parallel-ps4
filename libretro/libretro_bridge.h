@@ -144,6 +144,9 @@ void RetryGameSize();
 /// The emulator's images cannot be shared with the frontend: frames are read back into the
 /// shared memory from now on, and the core is told why.
 void GpuFramesFailed(const char* why);
+/// The emulator's graphics device is lost and draws nothing more: the core says so and asks
+/// the frontend to close the content, in place of a picture that stands still.
+void GpuDeviceLost();
 
 /// The image to draw the next frame into: not the newest one published, not the
 /// one the core is showing, and not one the frontend may still draw from. One

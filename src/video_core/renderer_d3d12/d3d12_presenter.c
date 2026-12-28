@@ -439,6 +439,12 @@ static void d3d12_presenter_tell(d3d12_presenter_t* presenter) {
     if (d3d12_draws_lost_where(presenter->draws, text, sizeof(text)) && presenter->host->trouble) {
         presenter->host->trouble(text);
     }
+    /* (of a device that records only: 24 messages in a run at most) */
+    while (d3d12_draws_said(presenter->draws, text, sizeof(text))) {
+        if (presenter->host->trouble) {
+            presenter->host->trouble(text);
+        }
+    }
 }
 
 /* What has been recorded is given to the GPU: it draws while the game goes on */

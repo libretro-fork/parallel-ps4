@@ -470,6 +470,9 @@ int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size);
 /* Where the lists of a device that was lost were, once, for one that records it: 0 for nothing.
  * @size: 448 at least. */
 int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size);
+/* What the system's checks say of what the device was asked (d3d12_device_said), one message a
+ * call: 0 for nothing more. @size: 448 at least. */
+int d3d12_draws_said(d3d12_draws_t* draws, char* text, size_t size);
 
 /* A dispatch, the same */
 int d3d12_draws_dispatch(d3d12_draws_t* draws, const d3d12_dispatch_t* dispatch);

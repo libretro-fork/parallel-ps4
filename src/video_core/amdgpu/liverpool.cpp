@@ -1835,13 +1835,18 @@ static void D3D12LossFile(char* path, size_t size) {
 
 static void D3D12Trouble(const char* text) {
     LOG_ERROR(Render, "Direct3D 12: %s", text);
-    if (!d3d12_records_loss && strncmp(text, "The device is lost", 18) == 0) {
+    if (strncmp(text, "The device is lost", 18) != 0) {
+        return;
+    }
+    if (!d3d12_records_loss) {
         char path[PATH_MAX_LENGTH];
         D3D12LossFile(path, sizeof(path));
         if (filestream_write_file(path, "1", 1)) {
             LOG_INFO(Render, "Direct3D 12: the next run records where the device is lost");
         }
     }
+    // Nothing is drawn any more: the frontend closes the content
+    Libretro::GpuDeviceLost();
 }
 
 static int D3D12FramesWanted(void) {

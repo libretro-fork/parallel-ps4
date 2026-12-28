@@ -573,6 +573,10 @@ int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
     return 1;
 }
 
+int d3d12_draws_said(d3d12_draws_t* draws, char* text, size_t size) {
+    return d3d12_device_said(&draws->device, text, size);
+}
+
 /* A list was refused, and what it was to copy is not there: all of it is read again */
 static void d3d12_draws_list_refused(d3d12_draws_t* draws) {
     draws->refused_seen = draws->commands.refused_lists;

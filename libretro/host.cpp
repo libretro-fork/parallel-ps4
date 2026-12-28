@@ -909,6 +909,10 @@ void GpuFramesFailed(const char* why) {
     LOG_WARNING(Render_Vulkan, "The picture goes through system memory: %s", why);
 }
 
+void GpuDeviceLost() {
+    retro_atomic_store_release_int(&shared->gpu_device_lost, 1);
+}
+
 std::uint32_t AcquireImage(int &generation) {
   // Never waits (frame_slots.h): an image free, else one whose frame the GPU is
   // still drawing, taken over for this one

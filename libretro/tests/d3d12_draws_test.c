@@ -5271,6 +5271,9 @@ int main(void) {
         draws.device.records_loss = 1;
         (void)d3d12_device_lost_where(&draws.device, said, sizeof(said));
         draws.device.records_loss = 0;
+        /* And nothing of the system's checks, which a device that does not record has not */
+        check(!d3d12_draws_said(&draws, said, sizeof(said)),
+              "no checks are told of by a device that does not record");
     }
     d3d12_draws_destroy(&draws);
     if (!failures) {

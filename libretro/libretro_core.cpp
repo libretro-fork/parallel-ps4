@@ -2240,6 +2240,14 @@ RETRO_API void retro_run(void) {
             shutdown_requested = true;
             environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
         }
+        // The emulator's graphics device is lost: it draws nothing more. Said, and the content
+        // closed, in place of the last picture standing still for good.
+        if (!shutdown_requested && retro_atomic_load_acquire_int(&shared->gpu_device_lost) != 0) {
+            Notify("ParaLLEl PS4: the GPU stopped answering and the graphics device was lost; "
+                   "see shad_log.txt in the log directory");
+            shutdown_requested = true;
+            environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+        }
 
         SendInput();
         ApplyRumble();

@@ -6,6 +6,16 @@
 
 #include "video_core/renderer_d3d12/d3d12_device.h"
 
+#ifdef _WIN32
+#include <d3d12sdklayers.h>
+
+/* ID3D12Debug and ID3D12InfoQueue, by their numbers: no library is linked for them */
+static const GUID d3d12_device_iid_debug = {
+    0x344488b7, 0x6846, 0x474b, {0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0}};
+static const GUID d3d12_device_iid_info_queue = {
+    0x0742a90b, 0xc387, 0x483f, {0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58}};
+#endif
+
 /* d3d12_device_record_loss: set before the renderer is made, on the thread that makes it */
 static int d3d12_device_records;
 
@@ -139,6 +149,7 @@ static int d3d12_device_begin_record(HMODULE d3d12_module) {
     const d3d12_debug_interface_fn interface_of =
         (d3d12_debug_interface_fn)(void*)GetProcAddress(d3d12_module, "D3D12GetDebugInterface");
     ID3D12DeviceRemovedExtendedDataSettings* settings = NULL;
+    ID3D12Debug* checks = NULL;
     if (!interface_of ||
         FAILED(interface_of(&IID_ID3D12DeviceRemovedExtendedDataSettings, (void**)&settings)) ||
         !settings) {
@@ -149,7 +160,33 @@ static int d3d12_device_begin_record(HMODULE d3d12_module) {
     ID3D12DeviceRemovedExtendedDataSettings_SetPageFaultEnablement(settings,
                                                                    D3D12_DRED_ENABLEMENT_FORCED_ON);
     ID3D12DeviceRemovedExtendedDataSettings_Release(settings);
+    /* And the system's checks of every command, where they are installed: a command the device
+     * should not have been given is said in words (d3d12_device_said) */
+    if (SUCCEEDED(interface_of(&d3d12_device_iid_debug, (void**)&checks)) && checks) {
+        ID3D12Debug_EnableDebugLayer(checks);
+        ID3D12Debug_Release(checks);
+    }
     return 1;
+}
+
+/* What the checks say is kept by the device: errors and corruption, and not without end */
+static void d3d12_device_begin_said(d3d12_device_t* device) {
+    ID3D12InfoQueue* queue = NULL;
+    D3D12_INFO_QUEUE_FILTER filter;
+    D3D12_MESSAGE_SEVERITY kept[2];
+    if (FAILED(ID3D12Device_QueryInterface(device->device, &d3d12_device_iid_info_queue,
+                                           (void**)&queue)) ||
+        !queue) {
+        return;
+    }
+    kept[0] = D3D12_MESSAGE_SEVERITY_CORRUPTION;
+    kept[1] = D3D12_MESSAGE_SEVERITY_ERROR;
+    memset(&filter, 0, sizeof(filter));
+    filter.AllowList.NumSeverities = 2;
+    filter.AllowList.pSeverityList = kept;
+    ID3D12InfoQueue_PushStorageFilter(queue, &filter);
+    ID3D12InfoQueue_SetMessageCountLimit(queue, 256);
+    device->said_queue = queue;
 }
 
 /* The device on the adapter asked for. The two libraries are loaded here, not linked: the
@@ -198,6 +235,9 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
                 memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
                 d3d12_device_identity(adapter, &desc, device->adapter_identity);
                 device->memory_budget = d3d12_device_budget(adapter);
+                if (device->records_loss) {
+                    d3d12_device_begin_said(device);
+                }
             }
             if (SUCCEEDED(hr) || adapter_luid) {
                 IDXGIAdapter1_Release(adapter);
@@ -297,6 +337,9 @@ int d3d12_device_share(d3d12_device_t* device, const d3d12_device_t* from) {
 #ifdef _WIN32
     /* The libraries are looked in through both views and are the first's to let go of */
     device->modules_borrowed = 1;
+    if (device->said_queue) {
+        ID3D12InfoQueue_AddRef((ID3D12InfoQueue*)device->said_queue);
+    }
 #endif
     if (SUCCEEDED(ID3D12Device_CreateFence(device->device, 0, D3D12_FENCE_FLAG_NONE,
                                            &IID_ID3D12Fence, (void**)&device->fence))) {
@@ -333,6 +376,11 @@ void d3d12_device_destroy(d3d12_device_t* device) {
     if (device->queue) {
         ID3D12CommandQueue_Release(device->queue);
     }
+#ifdef _WIN32
+    if (device->said_queue) {
+        ID3D12InfoQueue_Release((ID3D12InfoQueue*)device->said_queue);
+    }
+#endif
     if (device->device) {
         ID3D12Device_Release(device->device);
     }
@@ -493,4 +541,58 @@ void d3d12_device_wait(d3d12_device_t* device, uint64_t mark) {
     if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(device->fence, mark, device->fence_event))) {
         d3d12_event_wait(device->fence_event);
     }
+}
+
+int d3d12_device_said(d3d12_device_t* device, char* text, size_t size) {
+#ifdef _WIN32
+    ID3D12InfoQueue* const queue = (ID3D12InfoQueue*)device->said_queue;
+    /* A message and its words: those longer than this are told by their number alone */
+    union {
+        D3D12_MESSAGE message;
+        char bytes[2048];
+    } kept;
+    UINT64 stored;
+    UINT64 at;
+    if (!queue || size < 96u) {
+        return 0;
+    }
+    stored = ID3D12InfoQueue_GetNumStoredMessages(queue);
+    for (at = 0; at < stored && device->said_count < 24u; at++) {
+        SIZE_T length = 0;
+        uint32_t i;
+        if (FAILED(ID3D12InfoQueue_GetMessage(queue, at, NULL, &length)) || length == 0 ||
+            length > sizeof(kept)) {
+            continue;
+        }
+        if (FAILED(ID3D12InfoQueue_GetMessage(queue, at, &kept.message, &length))) {
+            continue;
+        }
+        for (i = 0; i < device->said_count && device->said_ids[i] != (uint32_t)kept.message.ID;
+             i++) {
+        }
+        if (i < device->said_count) {
+            continue;
+        }
+        device->said_ids[device->said_count++] = (uint32_t)kept.message.ID;
+        at = (UINT64)sprintf(text, "The system's check %u says: ", (unsigned)kept.message.ID);
+        for (i = 0; kept.message.pDescription && i < kept.message.DescriptionByteLength &&
+                    kept.message.pDescription[i] != 0 && at + 1u < size;
+             i++) {
+            text[at++] = kept.message.pDescription[i];
+        }
+        text[at] = 0;
+        /* (the rest of what is stored is looked at by the next call) */
+        return 1;
+    }
+    /* All of it was told or is of a kind told before: room for what comes */
+    if (stored != 0) {
+        ID3D12InfoQueue_ClearStoredMessages(queue);
+    }
+    return 0;
+#else
+    (void)device;
+    (void)text;
+    (void)size;
+    return 0;
+#endif
 }

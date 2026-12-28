@@ -326,6 +326,10 @@ struct SharedState {
     /// core uploads it into an image of the frontend's device.
     retro_atomic_int_t gpu_frames_state;
 
+    /// Set by the emulator when its graphics device is lost (the GPU stopped answering and the
+    /// system reset it): nothing more is drawn, so the core says so and has the content closed.
+    retro_atomic_int_t gpu_device_lost;
+
     /// What the frontend's temporal upscaler wants of the frames to come
     /// (libretro/gpu_upscaler.h), read by the core from the frontend before
     /// each frame and written here when it changes. Written by the core only:
