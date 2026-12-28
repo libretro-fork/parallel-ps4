@@ -132,13 +132,8 @@ static void describe_depth(const d3d12_describe_from_t* from, int is_written,
     target->height = extent ? extent >> 16 : AMDGPU_DEPTH_HEIGHT(words);
 }
 
-/* CB_COLOR_CONTROL's modes */
-enum describe_mode {
-    DESCRIBE_COLORS_OFF = 0,
-    DESCRIBE_FAST_CLEAR_OUT = 2,
-    DESCRIBE_RESOLVE = 3,
-    DESCRIBE_FMASK_OUT = 5
-};
+/* CB_COLOR_CONTROL's mode that has no colour written */
+#define DESCRIBE_COLORS_OFF 0u
 
 static uint32_t describe_color_mode(const uint32_t* regs) {
     return BITS(regs[AMDGPU_REG_COLOR_CONTROL], 4, 3);
@@ -146,17 +141,13 @@ static uint32_t describe_color_mode(const uint32_t* regs) {
 
 /* Samples of depth into a colour, whose red it is and whose green is stencil: the target's mask
  * says which of the two the game is after */
-static int describe_depth_to_color(const d3d12_describe_from_t* from, d3d12_draw_t* draw) {
+static int describe_depth_to_color(const d3d12_describe_from_t* from,
+                                   const amdgpu_special_draw_info_t* special, d3d12_draw_t* draw) {
     const uint32_t* const regs = from->regs;
-    const uint32_t control = regs[AMDGPU_REG_DEPTH_RENDER_CONTROL];
-    const uint32_t mask = describe_target_mask(regs, 0);
     const uint32_t selectors = amdgpu_colour_selectors(describe_color_words(regs, 0));
-    const int is_depth = BIT(control, 2) && (mask & 1u);
-    const int is_stencil = BIT(control, 3) && (mask & 2u);
     gcn_target_info_t target;
     uint32_t i;
-    if (!(is_depth ? describe_has_depth(regs, 0) : is_stencil && describe_has_stencil(regs, 0)) ||
-        !describe_color(from, 0, draw)) {
+    if (!special->has_source || !describe_color(from, 0, draw)) {
         return D3D12_DRAW_NOTHING;
     }
     memset(&target, 0, sizeof(target));
@@ -165,55 +156,46 @@ static int describe_depth_to_color(const d3d12_describe_from_t* from, d3d12_draw
     }
     describe_depth(from, 0, &draw->depth);
     draw->key.target_write_masks[0] = (uint8_t)amdgpu_target_writes(regs, 0, &target);
-    draw->pass_sample = BITS(control, 8, 4);
-    draw->pass_stencil = !is_depth;
+    draw->pass_sample = special->sample;
+    draw->pass_stencil = !special->is_depth;
     draw->pass = D3D12_DRAW_PASS_DEPTH_TO_COLOUR;
     return D3D12_DRAWN;
 }
 
 int d3d12_describe_pass(const d3d12_describe_from_t* from, d3d12_draw_t* draw) {
     const uint32_t* const regs = from->regs;
-    const uint32_t* const depth = &regs[AMDGPU_REG_DEPTH_BUFFER];
-    const uint32_t mode = describe_color_mode(regs);
-    const uint32_t forced = regs[AMDGPU_REG_DEPTH_RENDER_OVERRIDE];
+    amdgpu_special_draw_info_t special;
     draw->pass = D3D12_DRAW_PASS_NONE;
-    if (mode == DESCRIBE_FAST_CLEAR_OUT || mode == DESCRIBE_FMASK_OUT) {
+    switch (amdgpu_special_draw(regs, &special)) {
+    case AMDGPU_SPECIAL_DRAW_FAST_CLEAR_OUT:
+    case AMDGPU_SPECIAL_DRAW_FMASK_OUT:
         if (!describe_has_color(regs, 0) || !describe_color(from, 0, draw)) {
             return D3D12_DRAW_NOTHING;
         }
         draw->pass = D3D12_DRAW_PASS_CLEAR;
         draw->key.sample_count = (uint8_t)AMDGPU_COLOUR_SAMPLES(describe_color_words(regs, 0));
         return D3D12_DRAWN;
-    }
-    if (mode == DESCRIBE_RESOLVE) {
+    case AMDGPU_SPECIAL_DRAW_RESOLVE:
         if (!describe_has_color(regs, 0) || !describe_has_color(regs, 1) ||
             !describe_color(from, 0, draw) || !describe_color(from, 1, draw)) {
             return D3D12_DRAW_NOTHING;
         }
         draw->pass = D3D12_DRAW_PASS_RESOLVE;
         return D3D12_DRAWN;
-    }
-    if (regs[AMDGPU_REG_PRIMITIVE_TYPE] == (uint32_t)LIVERPOOL_PRIMITIVE_NONE) {
+    case AMDGPU_SPECIAL_DRAW_NO_PRIMITIVE:
         return D3D12_DRAW_SPECIAL;
-    }
-    if (BITS(regs[AMDGPU_REG_DEPTH_RENDER_CONTROL], 2, 2) != 0 && describe_has_color(regs, 0) &&
-        AMDGPU_DEPTH_SAMPLES(depth) > 1u) {
-        return describe_depth_to_color(from, draw);
-    }
-    /* Both are said to be as they are and to be written, to where they are not */
-    if (mode == DESCRIBE_COLORS_OFF &&
-        ((BIT(forced, 27) && BIT(forced, 29) && describe_has_depth(regs, 0) &&
-          describe_has_depth(regs, 1) &&
-          AMDGPU_DEPTH_ADDRESS(depth, 0) != AMDGPU_DEPTH_ADDRESS(depth, 1)) ||
-         (BIT(forced, 28) && BIT(forced, 30) && describe_has_stencil(regs, 0) &&
-          describe_has_stencil(regs, 1) &&
-          AMDGPU_DEPTH_STENCIL(depth, 0) != AMDGPU_DEPTH_STENCIL(depth, 1)))) {
+    case AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR:
+        return describe_depth_to_color(from, &special, draw);
+    case AMDGPU_SPECIAL_DRAW_DEPTH_COPY:
+        /* Both are said to be as they are and to be written, to where they are not */
         describe_depth(from, 0, &draw->depth);
         describe_depth(from, 1, &draw->depth_to);
         draw->depth_clear_value = describe_float(regs, AMDGPU_REG_DEPTH_CLEAR);
         draw->pass = D3D12_DRAW_PASS_DEPTH_COPY;
+        return D3D12_DRAWN;
+    default:
+        return D3D12_DRAWN;
     }
-    return D3D12_DRAWN;
 }
 
 static void describe_stencil_test(const uint32_t* regs, int has_depth, d3d12_draw_t* draw) {

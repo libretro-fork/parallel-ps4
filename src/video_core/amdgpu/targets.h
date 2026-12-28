@@ -61,6 +61,31 @@ typedef union amdgpu_clear {
  * curve in it is without it here. */
 void amdgpu_clear_colour(const uint32_t words[AMDGPU_COLOUR_WORDS], amdgpu_clear_t* colour);
 
+/* What a draw is in place of a draw with its shaders */
+enum amdgpu_special_draw {
+    AMDGPU_SPECIAL_DRAW_NONE = 0,       /* a draw */
+    AMDGPU_SPECIAL_DRAW_FAST_CLEAR_OUT, /* what a fast clear left out is written */
+    AMDGPU_SPECIAL_DRAW_FMASK_OUT,      /* the same, of a multisampled target's samples */
+    AMDGPU_SPECIAL_DRAW_RESOLVE,        /* the first colour target's samples into the second */
+    AMDGPU_SPECIAL_DRAW_NO_PRIMITIVE,   /* nothing */
+    /* The depth block writes a sample of what it reads to the first colour target: depth as its
+     * red, where the target's mask has red, or else stencil as its green where it has green */
+    AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR,
+    /* Depth, stencil or both are copied from where they are read to where they are written */
+    AMDGPU_SPECIAL_DRAW_DEPTH_COPY
+};
+
+typedef struct amdgpu_special_draw_info {
+    uint8_t is_depth;   /* depth is copied */
+    uint8_t is_stencil; /* stencil is; of a copy to colour, where depth is not */
+    uint8_t has_source; /* of a copy to colour: there is a target of what is copied */
+    uint8_t sample;     /* of a copy to colour: the one that is */
+} amdgpu_special_draw_info_t;
+
+/* Which of those the draw the registers at @regs describe is, and into @info what of it the two
+ * copies are. Reads the registers and nothing else. */
+int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info);
+
 /* Whether the draw the registers at @regs describe has targets and every one of them (the colour
  * targets it writes, the depth or stencil target) is of at most 256 by 256 texels. What a game
  * carries from one frame to the next is kept in such images (exposure, the average luminance). */

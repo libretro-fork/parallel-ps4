@@ -275,18 +275,6 @@ private:
     u32 DepthBits(const GraphicsPipelineKey& key) const;
 
     bool FilterDraw();
-    /// What a draw with @regs is instead of a draw with its pipeline (anything but None:
-    /// FilterDraw does it and the draw goes no further). Reads the registers and nothing else.
-    enum class SpecialDraw : u32 {
-        None,
-        EliminateFastClear,
-        FmaskDecompress,
-        Resolve,
-        NoPrimitive,
-        DepthToColor,
-        DepthStencilCopy,
-    };
-    static SpecialDraw ClassifyDraw(const AmdGpu::Regs& regs);
 
     void BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                      Shader::PushData& push_data);

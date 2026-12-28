@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include <math.h>
+#include <string.h>
 
 #include <math/float16.h>
 
@@ -210,4 +211,62 @@ int amdgpu_targets_write_depth_at(const uint32_t* regs, uint64_t address) {
     }
     return AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0 &&
            AMDGPU_DEPTH_ADDRESS(depth, 0) == address && AMDGPU_DEPTH_SAMPLES(depth) == 1;
+}
+
+static int targets_has_depth(const uint32_t* depth, int is_written) {
+    return AMDGPU_DEPTH_ADDRESS(depth, is_written) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0;
+}
+
+static int targets_has_stencil(const uint32_t* depth, int is_written) {
+    return AMDGPU_DEPTH_STENCIL(depth, is_written) != 0 && AMDGPU_DEPTH_STENCIL_FORMAT(depth) != 0;
+}
+
+int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info) {
+    const uint32_t* const depth = regs + AMDGPU_REG_DEPTH_BUFFER;
+    const uint32_t* const colour = regs + AMDGPU_REG_COLOR_BUFFERS;
+    /* CB_COLOR_CONTROL's mode */
+    const uint32_t mode = regs[AMDGPU_REG_COLOR_CONTROL] >> 4 & 7u;
+    /* DB_RENDER_CONTROL: bit 2 copies depth, bit 3 stencil, of the sample in bits 8 to 11 */
+    const uint32_t control = regs[AMDGPU_REG_DEPTH_RENDER_CONTROL];
+    /* DB_RENDER_OVERRIDE: bits 27 and 28 say depth and stencil are to be written, bits 29 and 30
+     * that they are as they should be */
+    const uint32_t forced = regs[AMDGPU_REG_DEPTH_RENDER_OVERRIDE];
+    memset(info, 0, sizeof(*info));
+    if (mode == 2u) {
+        return AMDGPU_SPECIAL_DRAW_FAST_CLEAR_OUT;
+    }
+    if (mode == 5u) {
+        return AMDGPU_SPECIAL_DRAW_FMASK_OUT;
+    }
+    if (mode == 3u) {
+        return AMDGPU_SPECIAL_DRAW_RESOLVE;
+    }
+    if (regs[AMDGPU_REG_PRIMITIVE_TYPE] == (uint32_t)LIVERPOOL_PRIMITIVE_NONE) {
+        return AMDGPU_SPECIAL_DRAW_NO_PRIMITIVE;
+    }
+    if ((control >> 2 & 3u) != 0 && colour[0] != 0 && AMDGPU_COLOUR_FORMAT(colour) != 0 &&
+        AMDGPU_DEPTH_SAMPLES(depth) > 1u) {
+        const uint32_t mask = regs[AMDGPU_REG_COLOR_TARGET_MASK] & 15u;
+        info->is_depth = (uint8_t)((control >> 2 & 1u) && (mask & 1u));
+        info->is_stencil = (uint8_t)(!info->is_depth && (control >> 3 & 1u) && (mask & 2u));
+        info->has_source =
+            (uint8_t)(info->is_depth ? targets_has_depth(depth, 0)
+                                     : info->is_stencil && targets_has_stencil(depth, 0));
+        info->sample = (uint8_t)(control >> 8 & 15u);
+        return AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR;
+    }
+    if (mode == 0) {
+        info->is_depth =
+            (uint8_t)((forced >> 27 & 1u) && (forced >> 29 & 1u) && targets_has_depth(depth, 0) &&
+                      targets_has_depth(depth, 1) &&
+                      AMDGPU_DEPTH_ADDRESS(depth, 0) != AMDGPU_DEPTH_ADDRESS(depth, 1));
+        info->is_stencil =
+            (uint8_t)((forced >> 28 & 1u) && (forced >> 30 & 1u) && targets_has_stencil(depth, 0) &&
+                      targets_has_stencil(depth, 1) &&
+                      AMDGPU_DEPTH_STENCIL(depth, 0) != AMDGPU_DEPTH_STENCIL(depth, 1));
+        if (info->is_depth || info->is_stencil) {
+            return AMDGPU_SPECIAL_DRAW_DEPTH_COPY;
+        }
+    }
+    return AMDGPU_SPECIAL_DRAW_NONE;
 }

@@ -375,8 +375,105 @@ static void test_draws(void) {
     check(!amdgpu_targets_write_depth_at(draw_regs, 0x300000u), "not without a format");
 }
 
+/* What a draw is in place of a draw */
+static void test_special(void) {
+    uint32_t* const colour = draw_regs + AMDGPU_REG_COLOR_BUFFERS;
+    uint32_t* const depth = draw_regs + AMDGPU_REG_DEPTH_BUFFER;
+    amdgpu_special_draw_info_t info;
+    memset(draw_regs, 0, sizeof(draw_regs));
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4 | 0xCCu << 16;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE, "a draw");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 2u << 4 | 1u;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_FAST_CLEAR_OUT,
+          "a fast clear written out");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 5u << 4;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_FMASK_OUT, "samples out");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 3u << 4;
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_NONE;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_RESOLVE,
+          "a resolve, before its primitive is asked about");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NO_PRIMITIVE, "nothing");
+    draw_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_RECT_LIST;
+
+    /* Depth to colour: four samples of depth, a first colour target, sample 2 */
+    colour[0] = 0x1000;
+    colour[4] = 10u << 2;
+    depth[0] = 3u | 2u << 2;
+    depth[1] = 1;
+    depth[2] = 0x3000;
+    depth[3] = 0x3100;
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1u << 2 | 1u << 3 | 2u << 8;
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xF3u;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR &&
+              info.is_depth && !info.is_stencil && info.has_source && info.sample == 2,
+          "depth to colour");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xF2u;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR &&
+              !info.is_depth && info.is_stencil && info.has_source,
+          "stencil to colour where red is not written");
+    depth[3] = 0;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR &&
+              !info.has_source,
+          "stencil to colour without stencil");
+    depth[3] = 0x3100;
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xF1u;
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1u << 3;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR &&
+              !info.is_depth && !info.is_stencil && !info.has_source,
+          "stencil to colour where green is not written");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xF4u;
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1u << 2;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_TO_COLOUR &&
+              !info.has_source,
+          "depth to colour where red is not written");
+    depth[0] = 3u;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "one sample of depth is a draw");
+    depth[0] = 3u | 2u << 2;
+    colour[4] = 0;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "and so is one without a first colour target");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 0;
+
+    /* A copy of depth and stencil: colour off, both forced, read where they are not written */
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 0;
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_OVERRIDE] = 15u << 27;
+    depth[4] = 0x4000;
+    depth[5] = 0x4100;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_COPY &&
+              info.is_depth && info.is_stencil,
+          "a copy of depth and stencil");
+    depth[5] = 0x3100;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_COPY &&
+              info.is_depth && !info.is_stencil,
+          "stencil that stays where it is");
+    depth[4] = 0x3000;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "nothing to copy is a draw");
+    depth[5] = 0x4100;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_COPY &&
+              !info.is_depth && info.is_stencil,
+          "a copy of stencil");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_OVERRIDE] = 1u << 28;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "stencil said to be written but not to be right");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_OVERRIDE] = 5u << 27;
+    depth[4] = 0x4000;
+    depth[0] = 2u << 2;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "depth without a format");
+    depth[0] = 3u | 2u << 2;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_DEPTH_COPY, "with one");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4;
+    check(amdgpu_special_draw(draw_regs, &info) == AMDGPU_SPECIAL_DRAW_NONE,
+          "with colour on it is a draw");
+}
+
 int main(void) {
     test_draws();
+    test_special();
     test_clear();
     test_orders();
     test_shapes();
