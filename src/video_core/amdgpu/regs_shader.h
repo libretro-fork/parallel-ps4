@@ -221,22 +221,4 @@ struct ComputeProgram {
 static_assert(sizeof(BinaryInfo) == AMDGPU_SHADER_BINARY_BYTES);
 static_assert(offsetof(BinaryInfo, shader_hash) == 16 && offsetof(BinaryInfo, crc32) == 24);
 
-static inline const BinaryInfo& SearchBinaryInfo(const u32* code) {
-    if (const u8* const binary = amdgpu_shader_binary_find(code)) {
-        return *reinterpret_cast<const BinaryInfo*>(binary);
-    }
-    UNREACHABLE_MSG("Shader binary info not found.");
-}
-
-template <typename ShaderRegs>
-static inline Shader::ShaderParams GetParams(const ShaderRegs& sh) {
-    const u32* code = sh.template Address<u32*>();
-    const BinaryInfo& bininfo = SearchBinaryInfo(code);
-    return {
-        .user_data = sh.user_data,
-        .code = std::span{code, bininfo.length / sizeof(u32)},
-        .hash = bininfo.shader_hash,
-    };
-}
-
 } // namespace AmdGpu

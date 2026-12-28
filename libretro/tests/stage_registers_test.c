@@ -286,6 +286,22 @@ static void programs(void) {
         check(!amdgpu_stage_program(regs, stage, &program), "none where there is no code");
     }
     check(!amdgpu_stage_program(regs, GCN_HARDWARE_COMPUTE, &program), "none of compute");
+    {
+        /* A compute program's words are its own, apart from the registers */
+        uint32_t compute[AMDGPU_COMPUTE_USER_DATA + 16];
+        memset(compute, 0, sizeof(compute));
+        check(!amdgpu_compute_program(compute, &program) && program.code == NULL,
+              "no compute program without code");
+        compute[AMDGPU_COMPUTE_ADDRESS] = (uint32_t)((uint64_t)(size_t)code >> 8);
+        compute[AMDGPU_COMPUTE_ADDRESS + 1] =
+            (uint32_t)((uint64_t)(size_t)code >> 40) | 0xFFFFFF00u;
+        compute[AMDGPU_COMPUTE_ADDRESS - 1] = 0xFFFFFFFFu; /* (the most waves, beside it) */
+        compute[AMDGPU_COMPUTE_USER_DATA] = 91;
+        check(amdgpu_compute_program(compute, &program) && program.code == code &&
+                  program.binary == binary && program.word_count == 12 && program.hash == hash &&
+                  program.user_data[0] == 91,
+              "a compute program");
+    }
 }
 
 static uint32_t seed = 12345;

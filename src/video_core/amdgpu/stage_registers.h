@@ -89,6 +89,9 @@ typedef struct amdgpu_stage_program {
  * nought then. A program without what says how long it is has no words. */
 int amdgpu_stage_program(const uint32_t* regs, uint32_t hw_stage, amdgpu_stage_program_t* program);
 
+/* The same of the compute program whose words are at @compute: 0 where it has no code */
+int amdgpu_compute_program(const uint32_t* compute, amdgpu_stage_program_t* program);
+
 /* The same of a compute shader. @program: its registers, from the first of a compute program's */
 void amdgpu_compute_runtime(const uint32_t* program, int knows_scale, gcn_runtime_info_t* out);
 

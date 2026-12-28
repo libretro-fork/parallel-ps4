@@ -212,6 +212,8 @@ static_assert(offsetof(ShaderProgram, settings) / sizeof(u32) == AMDGPU_PROGRAM_
 static_assert(offsetof(ShaderProgram, user_data) / sizeof(u32) == AMDGPU_PROGRAM_USER_DATA);
 static_assert(offsetof(ComputeProgram, num_thread_x) / sizeof(u32) == AMDGPU_COMPUTE_THREADS_X);
 static_assert(offsetof(ComputeProgram, settings) / sizeof(u32) == AMDGPU_COMPUTE_RESOURCES_1);
+static_assert(offsetof(ComputeProgram, pad1) / sizeof(u32) == AMDGPU_COMPUTE_ADDRESS + 2);
+static_assert(offsetof(ComputeProgram, user_data) / sizeof(u32) == AMDGPU_COMPUTE_USER_DATA);
 static_assert(u32{ShaderStageEnable::LsHs} == AMDGPU_STAGES_LS_HS);
 static_assert(u32{ShaderStageEnable::LsHsEsGs} == AMDGPU_STAGES_LS_HS_ES_GS);
 static_assert(u32{ShaderStageEnable::EsGs} == AMDGPU_STAGES_ES_GS);

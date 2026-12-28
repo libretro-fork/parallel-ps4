@@ -241,11 +241,16 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     };
     amdgpu_stage_runtime(regs.reg_array, stage, l_stage, &host, &draw, &info);
     if (stage == HwStage::Geometry) {
-        const Shader::ShaderParams copy = AmdGpu::GetParams(regs.vs_program);
-        info.hw.gs.copy_code = copy.code.data();
-        info.hw.gs.copy_word_count = copy.code.size();
+        // The shader that copies what the geometry shader wrote: the vertex stage's program
+        amdgpu_stage_program_t copy;
+        const bool has_copy =
+            amdgpu_stage_program(regs.reg_array, GCN_HARDWARE_VERTEX, &copy) && copy.binary;
+        ASSERT_MSG(has_copy, "A geometry shader without a copy shader");
+        info.hw.gs.copy_code = copy.code;
+        info.hw.gs.copy_word_count = copy.word_count;
         info.hw.gs.copy_hash = copy.hash;
-        DumpShader(copy.code, copy.hash, Shader::HwStage::Vertex, 0, "copy.bin");
+        DumpShader(Common::Span<const u32>{copy.code, copy.word_count}, copy.hash,
+                   Shader::HwStage::Vertex, 0, "copy.bin");
     }
     return info;
 }
@@ -831,8 +836,18 @@ bool PipelineCache::RefreshGraphicsStages() {
 
 bool PipelineCache::RefreshComputeKey() {
     gcn_bindings_t binding{};
-    const AmdGpu::ComputeProgram& cs_pgm = liverpool->GetCsRegs();
-    const Shader::ShaderParams cs_params = AmdGpu::GetParams(cs_pgm);
+    amdgpu_stage_program_t program;
+    const bool has_program =
+        amdgpu_compute_program(reinterpret_cast<const u32*>(&liverpool->GetCsRegs()), &program) &&
+        program.binary;
+    ASSERT_MSG(has_program, "A dispatch without a compute shader");
+    const Shader::ShaderParams cs_params{
+        .user_data =
+            std::span<const u32, Shader::ShaderParams::NumShaderUserData>{
+                program.user_data, Shader::ShaderParams::NumShaderUserData},
+        .code = std::span{program.code, program.word_count},
+        .hash = program.hash,
+    };
     const Result result = GetProgram(HwStage::Compute, SwStage::Compute, cs_params, binding);
     infos[0] = result.info;
     modules[0] = result.module;
@@ -1589,13 +1604,15 @@ PipelineCache::CompileJob* PipelineCache::MakeJob(HwStage hw_stage, SwStage sw_s
     memcpy(job->user_data, params.user_data.data(), sizeof(job->user_data));
     // The game's code, borrowed, with what tells whether it is still the same
     (void)program;
-    const AmdGpu::BinaryInfo& info = AmdGpu::SearchBinaryInfo(params.code.data());
+    const u8* const binary = amdgpu_shader_binary_find(params.code.data());
+    ASSERT_MSG(binary, "Shader binary info not found.");
     job->code = params.code;
-    job->code_info = reinterpret_cast<VAddr>(&info);
-    job->code_hash = info.shader_hash;
-    job->code_crc = info.crc32;
+    job->code_info = reinterpret_cast<VAddr>(binary);
+    job->code_hash = amdgpu_shader_binary_hash(binary);
+    job->code_crc = amdgpu_shader_binary_crc(binary);
     u64 backing_offset{};
-    (void)Core::Memory::Instance()->BackingRun(job->code_info, sizeof(info), &backing_offset);
+    (void)Core::Memory::Instance()->BackingRun(job->code_info, AMDGPU_SHADER_BINARY_BYTES,
+                                               &backing_offset);
     job->code_static = backing_offset == ~u64{0};
     Core::MemoryManager* const memory = Core::Memory::Instance();
     if (const void* const lent = backing_lend(CodeRun, memory, memory->BackingBase(), params.Base(),

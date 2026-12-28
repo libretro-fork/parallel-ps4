@@ -19,8 +19,10 @@ enum amdgpu_program_words {
 enum amdgpu_compute_words {
     AMDGPU_COMPUTE_GROUPS_X = 1,
     AMDGPU_COMPUTE_THREADS_X = 7, /* in its low half: how many, in all but the last group */
+    AMDGPU_COMPUTE_ADDRESS = 12,  /* forty bits, in units of 256 bytes */
     AMDGPU_COMPUTE_RESOURCES_1 = 18,
-    AMDGPU_COMPUTE_RESOURCES_2 = 19
+    AMDGPU_COMPUTE_RESOURCES_2 = 19,
+    AMDGPU_COMPUTE_USER_DATA = 64
 };
 
 enum amdgpu_register {

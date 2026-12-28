@@ -272,10 +272,26 @@ uint32_t amdgpu_shader_binary_crc(const uint8_t* binary) {
     return crc;
 }
 
+/* The program whose address is in the two words at @words: forty bits, in units of 256 bytes */
+static int stage_program_at(const uint32_t* words, const uint32_t* user_data,
+                            amdgpu_stage_program_t* program) {
+    const uint64_t address = ((uint64_t)words[0] | (uint64_t)(words[1] & 0xFFu) << 32) << 8;
+    if (address == 0) {
+        return 0;
+    }
+    program->code = (const uint32_t*)(size_t)address;
+    program->user_data = user_data;
+    program->binary = amdgpu_shader_binary_find(program->code);
+    if (program->binary) {
+        program->word_count = amdgpu_shader_binary_length(program->binary) / 4u;
+        program->hash = amdgpu_shader_binary_hash(program->binary);
+    }
+    return 1;
+}
+
 int amdgpu_stage_program(const uint32_t* regs, uint32_t hw_stage, amdgpu_stage_program_t* program) {
     const uint32_t enabled = regs[AMDGPU_REG_STAGE_ENABLE];
     const uint32_t* words;
-    uint64_t address;
     int is_enabled;
     memset(program, 0, sizeof(*program));
     switch (hw_stage) {
@@ -302,19 +318,13 @@ int amdgpu_stage_program(const uint32_t* regs, uint32_t hw_stage, amdgpu_stage_p
         return 0;
     }
     words = regs + stage_program(hw_stage);
-    /* Forty bits, in units of 256 bytes */
-    address = ((uint64_t)words[0] | (uint64_t)(words[1] & 0xFFu) << 32) << 8;
-    if (address == 0) {
-        return 0;
-    }
-    program->code = (const uint32_t*)(size_t)address;
-    program->user_data = words + AMDGPU_PROGRAM_USER_DATA;
-    program->binary = amdgpu_shader_binary_find(program->code);
-    if (program->binary) {
-        program->word_count = amdgpu_shader_binary_length(program->binary) / 4u;
-        program->hash = amdgpu_shader_binary_hash(program->binary);
-    }
-    return 1;
+    return stage_program_at(words, words + AMDGPU_PROGRAM_USER_DATA, program);
+}
+
+int amdgpu_compute_program(const uint32_t* compute, amdgpu_stage_program_t* program) {
+    memset(program, 0, sizeof(*program));
+    return stage_program_at(compute + AMDGPU_COMPUTE_ADDRESS, compute + AMDGPU_COMPUTE_USER_DATA,
+                            program);
 }
 
 static void stage_plan_add(amdgpu_stage_plan_t* plan, uint32_t hw_stage, uint32_t sw_stage) {
