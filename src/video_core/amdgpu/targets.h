@@ -93,6 +93,10 @@ int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info);
 #define AMDGPU_TARGETS_WRITES_STENCIL 2u
 uint32_t amdgpu_targets_depth_writes(const uint32_t* regs);
 
+/* What of the depth target the draw clears, in the same bits: depth where it is said to and the
+ * draw tests and writes depth, stencil where it is said to */
+uint32_t amdgpu_targets_depth_clears(const uint32_t* regs);
+
 /* The addresses of what the draw the registers at @regs describe draws into: its colour targets
  * that are written, each at its number, and after them the depth target, or the stencil target
  * where there is no depth. 0 for one that is not there. Returns how many there are. */

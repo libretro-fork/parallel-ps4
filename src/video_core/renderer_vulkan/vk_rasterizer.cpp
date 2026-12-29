@@ -1285,7 +1285,8 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT> divisors;
     VertexInputs<AmdGpu::Buffer> guest_buffers;
     pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
-                              regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
+                              regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_0],
+                              regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_1]);
 
     if (instance.IsVertexInputDynamicState() &&
         vk_draw_states_new_vertex_inputs(&scheduler.DrawStates(), bindings.data(),
@@ -1744,7 +1745,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
             } else if (desc.buffer_kind == GCN_BUFFER_CLIP_PLANES) {
                 // Permutations compiled without enabled planes never read the buffer, so the
                 // declared binding is satisfied with a null descriptor instead of a copy.
-                if (Regs().clipper_control.user_clip_plane_enable == 0) {
+                // (PA_CL_CLIP_CNTL's low six bits: the planes that are on)
+                if ((Regs().reg_array[AMDGPU_REG_CLIPPER_CONTROL] & 0x3Fu) == 0) {
                     buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
                 } else {
                     // The planes straight from the registers into the stream buffer: x, y, z
@@ -1753,7 +1755,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                     VideoCore::StreamBuffer& vk_buffer = buffer_cache.GetStreamBuffer();
                     const u32 ubo_size =
                         static_cast<u32>(sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES);
-                    const u64 offset = vk_buffer.Copy(Regs().clip_user_data, ubo_size, alignment);
+                    const u64 offset = vk_buffer.Copy(&Regs().reg_array[AMDGPU_REG_CLIP_PLANES],
+                                                      ubo_size, alignment);
                     buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
                 }
             } else if (desc.buffer_kind == GCN_BUFFER_PAGE_TABLE) {
@@ -2334,7 +2337,7 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     target_scale_num = 1;
     target_scale_den = 1;
     depth_area_clear.aspects = 0;
-    const AmdGpu::Regs& regs = Regs();
+    const u32* const words = Regs().reg_array;
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
     vk_pass_t state;
     state.width = instance.GetMaxFramebufferWidth();
@@ -2363,11 +2366,12 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         const u16 slice = image_view.info.range.base.layer;
         const u16 mip = image_view.info.range.base.level;
 
-        const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-        metas[cb] = col_buf.CmaskAddress();
+        const u32* const colour = &words[AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS];
+        const VAddr cmask = AMDGPU_COLOUR_CMASK(colour);
+        metas[cb] = cmask;
         slices[cb] = slice;
-        const bool is_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
-        texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
+        const bool is_clear = texture_cache.IsMetaCleared(cmask, slice);
+        texture_cache.TouchMeta(cmask, slice, false);
 
         const image_uses_t uses = UsesOf(*image);
         attachment_feedback_loop |= image_uses_loop(&uses);
@@ -2385,14 +2389,17 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         state.layer_count =
             Common::Min<u32>(state.layer_count, image_view.info.range.extent.layers);
 
-        const VkClearValue clear_value =
-            is_clear ? LiverpoolToVK::ColorBufferClearValue(col_buf) : VkClearValue{};
         // (all of its bytes are said: passes are compared by them)
         vk_pass_target_t& attachment = state.colours[cb];
         attachment = {};
         attachment.view = image_view.Handle();
         attachment.layout = static_cast<VkImageLayout>(image->backing->states.whole.layout);
-        memcpy(attachment.clear_value, clear_value.color.uint32, sizeof(attachment.clear_value));
+        if (is_clear) {
+            amdgpu_clear_t clear;
+            static_assert(sizeof(attachment.clear_value) == sizeof(clear));
+            amdgpu_clear_colour(colour, &clear);
+            memcpy(attachment.clear_value, &clear, sizeof(attachment.clear_value));
+        }
         attachment.clears = is_clear;
 
         image->usage.render_target = 1u;
@@ -2402,8 +2409,8 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
                           u64(attachment.layout) << 32,
                       u64(image->HostSize().width) | u64(image->HostSize().height) << 16);
         instance.Note("colour target 2: index, attributes|image number<<32, cmask at, fmask at", cb,
-                      u64(col_buf.attrib.raw) | u64(image_id.index) << 32, col_buf.CmaskAddress(),
-                      col_buf.FmaskAddress());
+                      u64(colour[5]) | u64(image_id.index) << 32, cmask,
+                      u64(AMDGPU_COLOUR_FMASK(colour)));
     }
     for (u32 cb = state.colour_count; cb < VK_PASS_COLOURS; ++cb) {
         state.colours[cb] = {};
@@ -2411,7 +2418,12 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 
     if (VideoCore::ImageId image_id = db_desc.image_id; image_id) {
         VideoCore::TextureCache::ImageDesc& desc = db_desc.desc;
-        const VAddr htile_address = regs.depth_htile_data_base.GetAddress();
+        const VAddr htile_address = VAddr(words[AMDGPU_REG_DEPTH_HTILE]) << 8;
+        const u32* const depth = &words[AMDGPU_REG_DEPTH_BUFFER];
+        const bool has_depth =
+            AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0;
+        const bool has_stencil =
+            AMDGPU_DEPTH_STENCIL(depth, 0) != 0 && AMDGPU_DEPTH_STENCIL_FORMAT(depth) != 0;
         if (texture_cache.GetImage(image_id).binding.needs_rebind) {
             db_desc.image_id = image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
             texture_cache.GetImage(image_id).binding.is_target = 1u;
@@ -2422,8 +2434,8 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         image.sample_locs_grid = 0;
         if (key.sample_locations) {
             image.sample_locs_grid = static_cast<u8>(amdgpu_sample_locs(
-                regs.aa_sample_locs, key.num_samples, instance.SampleLocationGrid(key.num_samples),
-                image.sample_locs));
+                &words[AMDGPU_REG_AA_SAMPLE_LOCS], key.num_samples,
+                instance.SampleLocationGrid(key.num_samples), image.sample_locs));
             image.sample_locs_samples = key.num_samples;
         }
 
@@ -2431,21 +2443,22 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         const image_uses_t uses = UsesOf(image); // (before the fast clear is taken)
         metas[AmdGpu::NUM_COLOR_BUFFERS] = htile_address;
         slices[AmdGpu::NUM_COLOR_BUFFERS] = slice;
-        bool is_depth_clear = regs.depth_render_control.depth_clear_enable &&
-                              regs.depth_control.depth_enable &&
-                              regs.depth_control.depth_write_enable;
-        bool is_stencil_clear = regs.depth_render_control.stencil_clear_enable;
+        const u32 clears = amdgpu_targets_depth_clears(words);
+        bool is_depth_clear = (clears & AMDGPU_TARGETS_WRITES_DEPTH) != 0;
+        bool is_stencil_clear = (clears & AMDGPU_TARGETS_WRITES_STENCIL) != 0;
         if (is_depth_clear || is_stencil_clear) {
             // What the draw covers: with less than all of it, by itself in the pass
             amdgpu_viewport_t viewports[AMDGPU_VIEWPORTS_MAX];
             const u32 num_viewports = DescribeViewports(viewports, 1, 1);
             const int cleared =
-                amdgpu_cleared_area(regs.reg_array, viewports, num_viewports, image.info.size.width,
+                amdgpu_cleared_area(words, viewports, num_viewports, image.info.size.width,
                                     image.info.size.height, &depth_area_clear.area);
             if (cleared == AMDGPU_CLEAR_PART) {
                 depth_area_clear.aspects = (is_depth_clear ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
                                            (is_stencil_clear ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
-                depth_area_clear.value = {regs.depth_clear, regs.stencil_clear};
+                memcpy(&depth_area_clear.value.depth, &words[AMDGPU_REG_DEPTH_CLEAR],
+                       sizeof(float));
+                depth_area_clear.value.stencil = words[AMDGPU_REG_STENCIL_CLEAR];
                 if (image.IsScaled()) {
                     amdgpu_area_scale(&depth_area_clear.area, image.scale_num, image.scale_den);
                 }
@@ -2475,9 +2488,8 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         attachment.layout = static_cast<VkImageLayout>(image.backing->states.whole.layout);
         instance.Note("depth target 2: z info|stencil info<<32, depth read at, stencil read at, "
                       "image number|htile at<<32",
-                      u64(Raw(regs.depth_buffer.z_info)) | u64(Raw(regs.depth_buffer.stencil_info))
-                                                               << 32,
-                      regs.depth_buffer.DepthAddress(), regs.depth_buffer.StencilAddress(),
+                      u64(depth[0]) | u64(depth[1]) << 32, u64(AMDGPU_DEPTH_ADDRESS(depth, 0)),
+                      u64(AMDGPU_DEPTH_STENCIL(depth, 0)),
                       u64(image_id.index) | u64(htile_address) << 32);
 
         // Only the planes the image has: the game may name a stencil format for a depth buffer
@@ -2491,17 +2503,15 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
                       u64(image.info.pixel_format) | u64(image.backing->num_samples) << 16 |
                           u64(attachment.layout) << 32,
                       u64(image.HostSize().width) | u64(image.HostSize().height) << 16,
-                      u64(regs.depth_buffer.DepthValid()) |
-                          u64(regs.depth_buffer.StencilValid()) << 1 | u64(image_has_depth) << 2 |
+                      u64(has_depth) | u64(has_stencil) << 1 | u64(image_has_depth) << 2 |
                           u64(image_has_stencil) << 3);
-        if (regs.depth_buffer.DepthValid() && image_has_depth) {
-            attachment.clear_value[0] =
-                is_depth_clear ? Common::BitCast<u32>(regs.depth_clear) : 0u;
+        if (has_depth && image_has_depth) {
+            attachment.clear_value[0] = is_depth_clear ? words[AMDGPU_REG_DEPTH_CLEAR] : 0u;
             attachment.has_depth = true;
             attachment.clears = is_depth_clear;
         }
-        if (regs.depth_buffer.StencilValid() && image_has_stencil) {
-            attachment.clear_value[1] = is_stencil_clear ? regs.stencil_clear : 0u;
+        if (has_stencil && image_has_stencil) {
+            attachment.clear_value[1] = is_stencil_clear ? words[AMDGPU_REG_STENCIL_CLEAR] : 0u;
             attachment.has_stencil = true;
             attachment.clears_stencil = is_stencil_clear;
         }
@@ -2528,9 +2538,9 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     // Remembered for the next draw, unless a target is also sampled, or it is the draw itself
     // that clears: the next of the same registers does so again. (After a fast clear the next
     // one goes on in the pass that began with it.)
-    const bool rememberable = attachment_feedback_loop == 0 &&
-                              !regs.depth_render_control.depth_clear_enable &&
-                              !regs.depth_render_control.stencil_clear_enable;
+    // (DB_RENDER_CONTROL's low two bits: it clears depth, stencil)
+    const bool rememberable =
+        attachment_feedback_loop == 0 && (words[AMDGPU_REG_DEPTH_RENDER_CONTROL] & 3u) == 0;
     target_memo.valid = false;
     if (rememberable) {
         TargetMemo& m = target_memo;
@@ -2929,7 +2939,7 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
     draw.sample_grid = 0;
     if (key.sample_locations) {
         draw.sample_grid = static_cast<u8>(
-            amdgpu_sample_locs(regs.aa_sample_locs, key.num_samples,
+            amdgpu_sample_locs(&regs.reg_array[AMDGPU_REG_AA_SAMPLE_LOCS], key.num_samples,
                                instance.SampleLocationGrid(key.num_samples), draw.sample_locs));
         draw.sample_count = key.num_samples;
     }
@@ -3298,8 +3308,8 @@ void Rasterizer::PipeThread(void* arg) {
 
 void Rasterizer::PipeFlushRegs() {
     if (retro_atomic_exchange_int(&liverpool->gs_rings_written, 0) != 0) {
-        liverpool->MarkField(liverpool->regs.vgt_esgs_ring_size);
-        liverpool->MarkField(liverpool->regs.vgt_gsvs_ring_size);
+        liverpool->MarkRegs(AMDGPU_REG_ESGS_RING_SIZE, 1);
+        liverpool->MarkRegs(AMDGPU_REG_GSVS_RING_SIZE, 1);
     }
     reg_blocks_t& marks = liverpool->reg_writes;
     while (marks.count != 0) {

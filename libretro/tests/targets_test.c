@@ -531,6 +531,21 @@ static void test_depth_writes(void) {
           "stencil by its clear");
     draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1;
     check(amdgpu_targets_depth_writes(draw_regs) == 0, "a depth clear is no stencil write");
+    /* What is cleared: depth only by a draw that tests and writes it */
+    check(amdgpu_targets_depth_clears(draw_regs) == 0, "no depth clear without the depth test");
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 2;
+    check(amdgpu_targets_depth_clears(draw_regs) == 0, "nor without depth written");
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 6;
+    check(amdgpu_targets_depth_clears(draw_regs) == AMDGPU_TARGETS_WRITES_DEPTH, "a depth clear");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 3;
+    check(amdgpu_targets_depth_clears(draw_regs) ==
+              (AMDGPU_TARGETS_WRITES_DEPTH | AMDGPU_TARGETS_WRITES_STENCIL),
+          "a clear of both");
+    draw_regs[AMDGPU_REG_DEPTH_CONTROL] = 0;
+    check(amdgpu_targets_depth_clears(draw_regs) == AMDGPU_TARGETS_WRITES_STENCIL,
+          "a stencil clear by itself");
+    draw_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 0;
+    check(amdgpu_targets_depth_clears(draw_regs) == 0, "no clear that is not said");
 }
 
 int main(void) {

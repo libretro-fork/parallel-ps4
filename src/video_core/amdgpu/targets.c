@@ -315,3 +315,16 @@ uint32_t amdgpu_targets_depth_writes(const uint32_t* regs) {
     }
     return writes;
 }
+
+uint32_t amdgpu_targets_depth_clears(const uint32_t* regs) {
+    /* DB_RENDER_CONTROL: bit 0 clears depth, bit 1 stencil */
+    const uint32_t control = regs[AMDGPU_REG_DEPTH_RENDER_CONTROL];
+    uint32_t clears = 0;
+    if ((control & 1u) && (regs[AMDGPU_REG_DEPTH_CONTROL] & 6u) == 6u) {
+        clears |= AMDGPU_TARGETS_WRITES_DEPTH;
+    }
+    if (control & 2u) {
+        clears |= AMDGPU_TARGETS_WRITES_STENCIL;
+    }
+    return clears;
+}
