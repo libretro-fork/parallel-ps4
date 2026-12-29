@@ -21,16 +21,12 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image,
     view_shape_of_texture(this, words, &desc);
 }
 
-ImageViewInfo::ImageViewInfo(const AmdGpu::ColorBuffer& col_buffer) noexcept {
-    view_shape_of_colour(this, col_buffer.Words());
+ImageViewInfo::ImageViewInfo(const u32* colour_words) noexcept {
+    view_shape_of_colour(this, colour_words);
 }
 
-ImageViewInfo::ImageViewInfo(const AmdGpu::DepthBuffer& depth_buffer, AmdGpu::DepthView view,
-                             AmdGpu::DepthControl ctl) noexcept {
-    u32 slices;
-    static_assert(sizeof(slices) == sizeof(view));
-    memcpy(&slices, &view, sizeof(slices));
-    view_shape_of_depth(this, depth_buffer.Words(), slices, ctl.depth_write_enable);
+ImageViewInfo::ImageViewInfo(const u32* depth_words, u32 depth_view, bool writes_depth) noexcept {
+    view_shape_of_depth(this, depth_words, depth_view, writes_depth);
 }
 
 ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info_,

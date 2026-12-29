@@ -44,13 +44,13 @@ ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexc
         attrib.tiling_mode == VIDEO_OUT_TILING_MODE_TILE, Libraries::Kernel::sceKernelIsNeoMode());
 }
 
-ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint) noexcept {
-    image_shape_of_colour(this, buffer.Words(), hint.raw, Libraries::Kernel::sceKernelIsNeoMode());
+ImageInfo::ImageInfo(const u32* colour_words, AmdGpu::CbDbExtent hint) noexcept {
+    image_shape_of_colour(this, colour_words, hint.raw, Libraries::Kernel::sceKernelIsNeoMode());
 }
 
-ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr htile_address,
+ImageInfo::ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address,
                      AmdGpu::CbDbExtent hint, bool write_buffer) noexcept {
-    image_shape_of_depth(this, buffer.Words(), num_slices, htile_address, hint.raw, write_buffer);
+    image_shape_of_depth(this, depth_words, num_slices, htile_address, hint.raw, write_buffer);
 }
 
 ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept {

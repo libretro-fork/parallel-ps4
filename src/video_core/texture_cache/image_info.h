@@ -38,9 +38,11 @@ struct ImageInfo : image_shape_t {
         meta_info.htile_clear_mask = -1;
     }
     ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexcept;
-    ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint) noexcept;
-    ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr htile_address,
-              AmdGpu::CbDbExtent hint, bool write_buffer = false) noexcept;
+    /// Of a colour target, from its registers' words (targets.h)
+    ImageInfo(const u32* colour_words, AmdGpu::CbDbExtent hint) noexcept;
+    /// Of the depth target, from its registers' words
+    ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address, AmdGpu::CbDbExtent hint,
+              bool write_buffer) noexcept;
     ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept;
 
     bool IsTiled() const {

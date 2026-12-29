@@ -11,6 +11,8 @@
 #include "common/slot_vector.h"
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
+#include "video_core/amdgpu/registers.h"
+#include "video_core/amdgpu/targets.h"
 #include "video_core/renderer_vulkan/vk_helpers.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/evictions.h"
@@ -66,13 +68,24 @@ public:
         ImageDesc(const AmdGpu::Image& image, const Shader::ImageResource& desc)
             : info{image, desc}, view_info{image, desc},
               type{desc.is_written ? BindingType::Storage : BindingType::Texture} {}
-        ImageDesc(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
-            : info{buffer, hint}, view_info{buffer}, type{BindingType::RenderTarget} {}
-        ImageDesc(const AmdGpu::DepthBuffer& buffer, AmdGpu::DepthView view,
-                  AmdGpu::DepthControl ctl, VAddr htile_address, AmdGpu::CbDbExtent hint,
-                  bool write_buffer = false)
-            : info{buffer, view.NumSlices(), htile_address, hint, write_buffer},
-              view_info{buffer, view, ctl}, type{BindingType::DepthTarget} {}
+        /// The colour target @cb of the register file @regs
+        ImageDesc(const u32* regs, u32 cb, AmdGpu::CbDbExtent hint)
+            : info{regs + AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS, hint},
+              view_info{regs + AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS},
+              type{BindingType::RenderTarget} {}
+        /// Its depth target: what is read, or with @write_buffer what is written
+        struct OfDepth {
+            bool write_buffer;
+        };
+        ImageDesc(const u32* regs, AmdGpu::CbDbExtent hint, OfDepth depth)
+            : info{regs + AMDGPU_REG_DEPTH_BUFFER,
+                   // (DB_DEPTH_VIEW's last slice, and one)
+                   (regs[AMDGPU_REG_DEPTH_VIEW] >> 13 & 0x7FFu) + 1u,
+                   VAddr(regs[AMDGPU_REG_DEPTH_HTILE]) << 8, hint, depth.write_buffer},
+              // (DB_DEPTH_CONTROL's bit 2: depth is written)
+              view_info{regs + AMDGPU_REG_DEPTH_BUFFER, regs[AMDGPU_REG_DEPTH_VIEW],
+                        (regs[AMDGPU_REG_DEPTH_CONTROL] >> 2 & 1u) != 0},
+              type{BindingType::DepthTarget} {}
         ImageDesc(const BufferAttributeGroup& group, VAddr cpu_address)
             : info{group, cpu_address}, type{BindingType::VideoOut} {}
     };

@@ -30,9 +30,10 @@ struct ImageViewInfo : view_shape_t {
         view_shape_init(this);
     }
     ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageResource& desc) noexcept;
-    ImageViewInfo(const AmdGpu::ColorBuffer& col_buffer) noexcept;
-    ImageViewInfo(const AmdGpu::DepthBuffer& depth_buffer, AmdGpu::DepthView view,
-                  AmdGpu::DepthControl ctl) noexcept;
+    /// Of a colour target, from its registers' words (targets.h)
+    explicit ImageViewInfo(const u32* colour_words) noexcept;
+    /// Of the depth target, from its registers' words and DB_DEPTH_VIEW's
+    ImageViewInfo(const u32* depth_words, u32 depth_view, bool writes_depth) noexcept;
 
     bool operator==(const ImageViewInfo& other) const noexcept {
         return view_shape_same(this, &other) != 0;

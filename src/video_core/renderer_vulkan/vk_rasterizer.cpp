@@ -617,28 +617,34 @@ bool Rasterizer::FilterDraw() {
 
 void Rasterizer::BuildTargetKey(const GraphicsPipeline* pipeline) {
     const Vulkan::GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
-    const AmdGpu::Regs& regs = Regs();
+    const u32* const words = Regs().reg_array;
     TargetKey& k = target_key;
     // Byte for byte: what is not set is zero
     memset(&k, 0, sizeof(k));
     const u32 num_cbs = Common::BitWidth(key.mrt_mask);
     for (u32 cb = 0; cb < num_cbs && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
-        memcpy(&k.color_buffers[cb], &regs.color_buffers[cb], sizeof(k.color_buffers[cb]));
+        static_assert(sizeof(k.color_buffers[cb]) == AMDGPU_COLOUR_WORDS * sizeof(u32));
+        memcpy(&k.color_buffers[cb], &words[AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS],
+               sizeof(k.color_buffers[cb]));
         memcpy(&k.cb_extent[cb], &CbExtent()[cb], sizeof(k.cb_extent[cb]));
         k.color_samples[cb] = key.color_samples[cb];
     }
-    memcpy(&k.depth_buffer, &regs.depth_buffer, sizeof(k.depth_buffer));
-    memcpy(&k.depth_view, &regs.depth_view, sizeof(k.depth_view));
-    memcpy(&k.depth_control, &regs.depth_control, sizeof(k.depth_control));
-    memcpy(&k.depth_render_control, &regs.depth_render_control, sizeof(k.depth_render_control));
+    static_assert(sizeof(k.depth_buffer) == AMDGPU_DEPTH_WORDS * sizeof(u32) &&
+                  sizeof(k.depth_view) == 4 && sizeof(k.depth_control) == 4 &&
+                  sizeof(k.depth_render_control) == 4 && sizeof(k.color_control) == 4 &&
+                  sizeof(k.color_target_mask) == 4 && sizeof(k.depth_clear) == 4 &&
+                  sizeof(k.aa_sample_locs) == 16 * sizeof(u32));
+    memcpy(&k.depth_buffer, &words[AMDGPU_REG_DEPTH_BUFFER], sizeof(k.depth_buffer));
+    memcpy(&k.depth_view, &words[AMDGPU_REG_DEPTH_VIEW], 4);
+    memcpy(&k.depth_control, &words[AMDGPU_REG_DEPTH_CONTROL], 4);
+    memcpy(&k.depth_render_control, &words[AMDGPU_REG_DEPTH_RENDER_CONTROL], 4);
     memcpy(&k.db_extent, &DbExtent(), sizeof(k.db_extent));
-    k.htile_address = regs.depth_htile_data_base.GetAddress();
-    memcpy(k.aa_sample_locs, regs.aa_sample_locs, sizeof(k.aa_sample_locs));
-    static_assert(sizeof(regs.color_control) == 4 && sizeof(regs.color_target_mask) == 4);
-    memcpy(&k.color_control, &regs.color_control, 4);
-    memcpy(&k.color_target_mask, &regs.color_target_mask, 4);
-    k.stencil_clear = regs.stencil_clear;
-    memcpy(&k.depth_clear, &regs.depth_clear, 4);
+    k.htile_address = VAddr(words[AMDGPU_REG_DEPTH_HTILE]) << 8;
+    memcpy(k.aa_sample_locs, &words[AMDGPU_REG_AA_SAMPLE_LOCS], sizeof(k.aa_sample_locs));
+    memcpy(&k.color_control, &words[AMDGPU_REG_COLOR_CONTROL], 4);
+    memcpy(&k.color_target_mask, &words[AMDGPU_REG_COLOR_TARGET_MASK], 4);
+    k.stencil_clear = words[AMDGPU_REG_STENCIL_CLEAR];
+    memcpy(&k.depth_clear, &words[AMDGPU_REG_DEPTH_CLEAR], 4);
     k.mrt_mask = key.mrt_mask;
     k.num_samples = key.num_samples;
     k.sample_locations = key.sample_locations;
@@ -688,23 +694,25 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         return;
     }
     target_memo.valid = false;
-    if (regs.color_control.degamma_enable) {
+    const u32* const words = Regs().reg_array;
+    // (CB_COLOR_CONTROL: bit 3 has the colours taken out of gamma, bits 4 to 6 are the mode)
+    if (words[AMDGPU_REG_COLOR_CONTROL] >> 3 & 1u) {
         LOG_WARNING(Render_Vulkan, "Color buffers require gamma correction");
     }
 
-    const bool skip_cb_binding =
-        regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
+    const bool skip_cb_binding = (words[AMDGPU_REG_COLOR_CONTROL] >> 4 & 7u) == 0;
     for (s32 cb = 0; cb < static_cast<s32>(Common::BitWidth(key.mrt_mask)); ++cb) {
         VideoCore::ImageId& image_id = cb_descs[cb].image_id;
         VideoCore::TextureCache::ImageDesc& desc = cb_descs[cb].desc;
-        const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-        const u32 target_mask = regs.color_target_mask.GetMask(cb);
-        if (skip_cb_binding || !col_buf || !target_mask || (key.mrt_mask & (1 << cb)) == 0) {
+        const u32* const colour = &words[AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS];
+        const bool has_target = colour[0] != 0 && AMDGPU_COLOUR_FORMAT(colour) != 0;
+        const u32 target_mask = words[AMDGPU_REG_COLOR_TARGET_MASK] >> (cb * 4) & 15u;
+        if (skip_cb_binding || !has_target || !target_mask || (key.mrt_mask & (1 << cb)) == 0) {
             image_id = {};
             continue;
         }
         const AmdGpu::CbDbExtent& hint = CbExtent()[cb];
-        new (&desc) VideoCore::TextureCache::ImageDesc(col_buf, hint);
+        new (&desc) VideoCore::TextureCache::ImageDesc(words, u32(cb), hint);
         image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
         VideoCore::Image& image = texture_cache.GetImage(image_id);
         image.binding.is_target = 1u;
@@ -715,15 +723,18 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     }
 
     // (its bounds are tested by themselves too: a game may do that with the depth test off)
-    if (((regs.depth_control.depth_enable || regs.depth_control.depth_bounds_enable) &&
-         regs.depth_buffer.DepthValid()) ||
-        (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid())) {
-        const VAddr htile_address = regs.depth_htile_data_base.GetAddress();
+    // (DB_DEPTH_CONTROL: bit 0 tests stencil, bit 1 depth, bit 3 depth's bounds)
+    const u32* const depth = &words[AMDGPU_REG_DEPTH_BUFFER];
+    const u32 tests = words[AMDGPU_REG_DEPTH_CONTROL];
+    const bool has_depth = AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0;
+    const bool has_stencil =
+        AMDGPU_DEPTH_STENCIL(depth, 0) != 0 && AMDGPU_DEPTH_STENCIL_FORMAT(depth) != 0;
+    if (((tests & 0xAu) != 0 && has_depth) || ((tests & 1u) != 0 && has_stencil)) {
         const AmdGpu::CbDbExtent& hint = DbExtent();
         VideoCore::ImageId& image_id = db_desc.image_id;
         VideoCore::TextureCache::ImageDesc& desc = db_desc.desc;
-        new (&desc) VideoCore::TextureCache::ImageDesc(regs.depth_buffer, regs.depth_view,
-                                                       regs.depth_control, htile_address, hint);
+        new (&desc) VideoCore::TextureCache::ImageDesc(
+            words, hint, VideoCore::TextureCache::ImageDesc::OfDepth{false});
         image_id = bound_images.emplace_back(texture_cache.FindImage(desc));
         VideoCore::Image& image = texture_cache.GetImage(image_id);
         image.binding.is_target = 1u;
@@ -751,24 +762,31 @@ static void GetDrawOffsets(const AmdGpu::Regs& regs, const Shader::Info& info,
 }
 
 void Rasterizer::EliminateFastClear() {
-    const AmdGpu::ColorBuffer& col_buf = Regs().color_buffers[0];
-    if (!col_buf || !col_buf.info.fast_clear) {
+    const u32* const words = Regs().reg_array;
+    const u32* const colour = &words[AMDGPU_REG_COLOR_BUFFERS];
+    if (colour[0] == 0 || AMDGPU_COLOUR_FORMAT(colour) == 0 ||
+        !AMDGPU_COLOUR_IS_FAST_CLEAR(colour)) {
         return;
     }
-    VideoCore::TextureCache::ImageDesc desc(col_buf, CbExtent()[0]);
+    const VAddr cmask = AMDGPU_COLOUR_CMASK(colour);
+    VideoCore::TextureCache::ImageDesc desc(words, 0, CbExtent()[0]);
     const VideoCore::ImageId image_id = texture_cache.FindImage(desc);
     const VideoCore::ImageView& image_view = texture_cache.FindRenderTarget(image_id, desc);
     // The layers of it that were cleared, and no other: those have a picture
     VideoCore::Image& image = texture_cache.GetImage(image_id);
-    const VkClearValue clear_value = LiverpoolToVK::ColorBufferClearValue(col_buf);
-    const u32 first_slice = col_buf.view.slice_start;
-    const u32 end_slice = col_buf.view.slice_max + 1;
+    amdgpu_clear_t clear;
+    amdgpu_clear_colour(colour, &clear);
+    VkClearValue clear_value;
+    static_assert(sizeof(clear_value.color) == sizeof(clear));
+    memcpy(&clear_value.color, &clear, sizeof(clear));
+    const u32 first_slice = AMDGPU_COLOUR_FIRST_SLICE(colour);
+    const u32 end_slice = AMDGPU_COLOUR_LAST_SLICE(colour) + 1;
     view_shape_range_t range = desc.view_info.range;
     const u32 first_layer = range.base.layer;
     if (image.info.props.is_volume) {
         // Vulkan clears all slices of a volume or none
         for (u32 slice = first_slice; slice < end_slice; ++slice) {
-            if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice)) {
+            if (!texture_cache.IsMetaCleared(cmask, slice)) {
                 return;
             }
         }
@@ -776,12 +794,12 @@ void Rasterizer::EliminateFastClear() {
             return;
         }
     }
-    HostMarkerBegin("EliminateFastClear:MRT=0x%" PRIx64 ":M=0x%" PRIxPTR, col_buf.Address(),
-                    col_buf.CmaskAddress());
+    HostMarkerBegin("EliminateFastClear:MRT=0x%" PRIx64 ":M=0x%" PRIxPTR, desc.info.guest_address,
+                    cmask);
     for (u32 slice = first_slice; slice < end_slice;) {
         u32 end = slice;
-        while (end < end_slice && texture_cache.IsMetaCleared(col_buf.CmaskAddress(), end)) {
-            texture_cache.TouchMeta(col_buf.CmaskAddress(), end, false);
+        while (end < end_slice && texture_cache.IsMetaCleared(cmask, end)) {
+            texture_cache.TouchMeta(cmask, end, false);
             ++end;
         }
         if (end == slice) {
@@ -2551,28 +2569,28 @@ vk_pass_t Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 void Rasterizer::Resolve() {
     const AmdGpu::CbDbExtent& mrt0_hint = CbExtent()[0];
     const AmdGpu::CbDbExtent& mrt1_hint = CbExtent()[1];
-    VideoCore::TextureCache::ImageDesc mrt0_desc{Regs().color_buffers[0], mrt0_hint};
-    VideoCore::TextureCache::ImageDesc mrt1_desc{Regs().color_buffers[1], mrt1_hint};
+    VideoCore::TextureCache::ImageDesc mrt0_desc{Regs().reg_array, 0, mrt0_hint};
+    VideoCore::TextureCache::ImageDesc mrt1_desc{Regs().reg_array, 1, mrt1_hint};
     VideoCore::Image& mrt0_image = texture_cache.GetImage(texture_cache.FindImage(mrt0_desc, true));
     VideoCore::Image& mrt1_image = texture_cache.GetImage(texture_cache.FindImage(mrt1_desc, true));
 
-    HostMarkerBegin("Resolve:MRT0=0x%" PRIx64 ":MRT1=0x%" PRIx64,
-                    Regs().color_buffers[0].Address(),
-                    Regs().color_buffers[1].Address());
+    HostMarkerBegin("Resolve:MRT0=0x%" PRIx64 ":MRT1=0x%" PRIx64, mrt0_desc.info.guest_address,
+                    mrt1_desc.info.guest_address);
     runtime.ResolveImage(&mrt0_image, &mrt1_image, mrt0_desc.view_info.range,
                          mrt1_desc.view_info.range);
     ScopeMarkerEnd();
 }
 
 void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
-    const AmdGpu::Regs& regs = Regs();
+    const u32* const words = Regs().reg_array;
+    const u32* const depth = &words[AMDGPU_REG_DEPTH_BUFFER];
+    // (DB_DEPTH_VIEW: its first slice, and from bit 13 its last)
+    const u32 slices = words[AMDGPU_REG_DEPTH_VIEW];
 
-    VideoCore::TextureCache::ImageDesc read_desc = VideoCore::TextureCache::ImageDesc(
-        regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), DbExtent(), false);
-    VideoCore::TextureCache::ImageDesc write_desc = VideoCore::TextureCache::ImageDesc(
-        regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), DbExtent(), true);
+    VideoCore::TextureCache::ImageDesc read_desc(
+        words, DbExtent(), VideoCore::TextureCache::ImageDesc::OfDepth{false});
+    VideoCore::TextureCache::ImageDesc write_desc(
+        words, DbExtent(), VideoCore::TextureCache::ImageDesc::OfDepth{true});
 
     VideoCore::Image& read_image = texture_cache.GetImage(texture_cache.FindImage(read_desc));
     const VideoCore::ImageId write_id = texture_cache.FindImage(write_desc);
@@ -2581,13 +2599,13 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
     texture_cache.AssociateStencil(write_id, write_desc.info);
 
     VideoCore::SubresourceRange sub_range;
-    sub_range.base.layer = Regs().depth_view.slice_start;
-    sub_range.extent.layers = Regs().depth_view.NumSlices() - sub_range.base.layer;
+    sub_range.base.layer = slices & 0x7FFu;
+    sub_range.extent.layers = (slices >> 13 & 0x7FFu) + 1u - sub_range.base.layer;
 
     HostMarkerBegin("DepthStencilCopy:DR=0x%" PRIx64 ":SR=0x%" PRIx64 ":DW=0x%" PRIx64
                     ":SW=0x%" PRIx64,
-                    regs.depth_buffer.DepthAddress(), regs.depth_buffer.StencilAddress(),
-                    regs.depth_buffer.DepthWriteAddress(), regs.depth_buffer.StencilWriteAddress());
+                    u64(AMDGPU_DEPTH_ADDRESS(depth, 0)), u64(AMDGPU_DEPTH_STENCIL(depth, 0)),
+                    u64(AMDGPU_DEPTH_ADDRESS(depth, 1)), u64(AMDGPU_DEPTH_STENCIL(depth, 1)));
 
     runtime.CopyDepthStencil(&read_image, &write_image, sub_range);
 
@@ -2595,21 +2613,19 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
 }
 
 void Rasterizer::DepthToColor(bool is_stencil, u32 sample) {
-    const AmdGpu::Regs& regs = Regs();
-    const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[0];
+    const u32* const words = Regs().reg_array;
+    const u32* const colour = &words[AMDGPU_REG_COLOR_BUFFERS];
 
-    VideoCore::TextureCache::ImageDesc depth_desc = VideoCore::TextureCache::ImageDesc(
-        regs.depth_buffer, regs.depth_view, regs.depth_control,
-        regs.depth_htile_data_base.GetAddress(), DbExtent(), false);
-    VideoCore::TextureCache::ImageDesc color_desc =
-        VideoCore::TextureCache::ImageDesc(col_buf, CbExtent()[0]);
+    VideoCore::TextureCache::ImageDesc depth_desc(
+        words, DbExtent(), VideoCore::TextureCache::ImageDesc::OfDepth{false});
+    VideoCore::TextureCache::ImageDesc color_desc(words, 0, CbExtent()[0]);
 
     const VideoCore::ImageId depth_id = texture_cache.FindImage(depth_desc);
     const VideoCore::ImageId color_id = texture_cache.FindImage(color_desc);
     texture_cache.UpdateImage(depth_id);
     // Marks the target as written by the GPU and keeps its cmask and fmask known
     const VideoCore::ImageView& color_view = texture_cache.FindRenderTarget(color_id, color_desc);
-    texture_cache.TouchMeta(col_buf.CmaskAddress(), color_view.info.range.base.layer, false);
+    texture_cache.TouchMeta(AMDGPU_COLOUR_CMASK(colour), color_view.info.range.base.layer, false);
 
     VideoCore::Image& depth_image = texture_cache.GetImage(depth_id);
     VideoCore::Image& color_image = texture_cache.GetImage(color_id);
@@ -2618,11 +2634,21 @@ void Rasterizer::DepthToColor(bool is_stencil, u32 sample) {
                     depth_image.info.guest_address, color_image.info.guest_address,
                     (is_stencil) ? "true" : "false", sample);
     // The channels of the image the game's mask stands for
-    const VkColorComponentFlags write_mask =
-        col_buf.Swizzle().ApplyMask(regs.color_target_mask.GetMask(0));
+    const u32 selectors = amdgpu_colour_selectors(colour);
+    const u32 game_mask = words[AMDGPU_REG_COLOR_TARGET_MASK] & 15u;
+    VkColorComponentFlags write_mask = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        // (each of the image's components is one of the shader's, 4 its red to 7 its alpha, or
+        // is none of them and goes by its own place)
+        const u32 from = selectors >> (3 * i) & 7u;
+        write_mask |= (game_mask >> (from >= 4 ? from - 4 : i) & 1u) << i;
+    }
+    const u32 number =
+        gcn_map_number_format(amdgpu_colour_number(colour), AMDGPU_COLOUR_FORMAT(colour));
     runtime.CopyDepthToColor(&depth_image, &color_image, is_stencil,
-                             AmdGpu::IsInteger(col_buf.GetNumberFmt()), write_mask, sample,
-                             regs.depth_view.slice_start, color_view.info.range.base.layer);
+                             number == LIVERPOOL_NUMBER_UINT || number == LIVERPOOL_NUMBER_SINT,
+                             write_mask, sample, words[AMDGPU_REG_DEPTH_VIEW] & 0x7FFu,
+                             color_view.info.range.base.layer);
     ScopeMarkerEnd();
 }
 
