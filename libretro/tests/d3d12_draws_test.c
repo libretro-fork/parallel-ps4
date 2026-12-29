@@ -3137,6 +3137,7 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
     d3d12_draw_image_t image;
     float reds[4];
     uint32_t copied;
+    unsigned copies_between;
     uint32_t i;
     layered_to = COLOUR_ADDRESS + 0x30000000u;
     memset(memory, 0, 16u * PAGE);
@@ -3286,6 +3287,10 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
         expect_layers(vertex, &image, layers_at, reds, readback, "a volume's slices drawn");
         check(draws.parts_copied == copied + 3u, "each copied into the volume once");
         reds[3] = 0.375f;
+        /* From here as a device that does not say it copies between a volume and layers has it:
+         * through a buffer, into the volume and then out of it */
+        copies_between = draws.device.caps.copies_between_dimensions;
+        draws.device.caps.copies_between_dimensions = 0;
         /* (as a device that records where it is lost has it: the draw says what it is) */
         draws.device.records_loss = 1;
         draw_part(vertex, pixel, desc->address + 3u * 4096u, LAYERED_SIDE, reds[3],
@@ -3320,6 +3325,22 @@ static void draw_layers(d3d12_shader_t* const* vertex, const d3d12_shader_t* pix
             }
             expect_layers(vertex, &image, layers_at, reds, readback,
                           "a slice drawn on has what a shader wrote of the volume");
+            /* And the same again of another slice, by a device that does copy between them */
+            draws.device.caps.copies_between_dimensions = 1;
+            check(d3d12_draws_dispatch(&draws, &dispatch) == D3D12_DRAWN, "a volume written again");
+            put_quarter(6600, 0, 0.5f);
+            describe(&draw, vertex[0], pixel, desc->address + 2u * 4096u);
+            draw.vertex_offset = 6600;
+            draw.targets[0].width = draw.targets[0].height = LAYERED_SIDE;
+            draw.key.target_formats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            draw.key.target_number_formats[0] = LIVERPOOL_NUMBER_FLOAT;
+            draw.viewports[0].y = draw.viewports[0].width = (float)LAYERED_SIDE;
+            draw.viewports[0].height = -(float)LAYERED_SIDE;
+            draw.viewports[0].scissor_width = draw.viewports[0].scissor_height = LAYERED_SIDE;
+            draw_it(&draw, "a quarter of another slice drawn after");
+            expect_layers(vertex, &image, layers_at, reds, readback,
+                          "the same by a device that copies between a volume and layers");
+            draws.device.caps.copies_between_dimensions = (uint8_t)copies_between;
         }
         expects_volume = 0;
     }

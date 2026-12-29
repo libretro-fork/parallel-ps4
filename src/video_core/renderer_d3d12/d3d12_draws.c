@@ -1019,15 +1019,76 @@ static int d3d12_draws_copy_over(d3d12_draws_t* draws, d3d12_image_t* from, uint
     }
 }
 
+/* A volume's slice and a layer of the same size, one copied to the other through the scratch
+ * buffer: for a device that does not say it copies between the two as they are. @volume_part: the
+ * volume's level. Returns 0 when it can not be, or with *@needs_submit. */
+static int d3d12_draws_slice_through(d3d12_draws_t* draws, d3d12_image_t* volume,
+                                     uint32_t volume_part, uint32_t slice, d3d12_image_t* layers,
+                                     uint32_t layer, int is_to_volume, int* needs_submit) {
+    d3d12_buffer_t* const scratch = &draws->buffers.scratch;
+    D3D12_TEXTURE_COPY_LOCATION in_buffer;
+    D3D12_TEXTURE_COPY_LOCATION in_volume;
+    D3D12_TEXTURE_COPY_LOCATION in_layers;
+    d3d12_image_upload_t rows;
+    D3D12_BOX box;
+    uint64_t at = 0;
+    *needs_submit = 0;
+    if (d3d12_image_upload_layout(layers, &draws->device, 0, layer, &rows) == 0 ||
+        !d3d12_buffers_room(&draws->buffers, &draws->device,
+                            (uint64_t)rows.row_pitch * rows.row_count,
+                            D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &at, needs_submit)) {
+        return 0;
+    }
+    memset(&in_buffer, 0, sizeof(in_buffer));
+    in_buffer.pResource = scratch->resource;
+    in_buffer.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    in_buffer.PlacedFootprint = rows.placed;
+    in_buffer.PlacedFootprint.Offset = at;
+    memset(&in_volume, 0, sizeof(in_volume));
+    in_volume.pResource = volume->resource;
+    in_volume.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    in_volume.SubresourceIndex = volume_part;
+    in_layers = in_volume;
+    in_layers.pResource = layers->resource;
+    in_layers.SubresourceIndex = rows.subresource;
+    d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (is_to_volume) {
+        d3d12_image_transition(layers, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &in_buffer, 0, 0, 0, &in_layers,
+                                                    NULL);
+        d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        d3d12_image_transition(volume, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &in_volume, 0, 0, slice,
+                                                    &in_buffer, NULL);
+        return 1;
+    }
+    memset(&box, 0, sizeof(box));
+    box.right = rows.placed.Footprint.Width;
+    box.bottom = rows.placed.Footprint.Height;
+    box.front = slice;
+    box.back = slice + 1u;
+    d3d12_image_transition(volume, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &in_buffer, 0, 0, 0, &in_volume, &box);
+    d3d12_buffers_transition(scratch, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    d3d12_image_transition(layers, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &in_layers, 0, 0, 0, &in_buffer, NULL);
+    return 1;
+}
+
 /* Slice @slice of the volume @from copied into layer @to_layer of @to, of its size and one sample
- * a pixel. Returns 0 where the device does not copy texels of one to the other as they are. */
+ * a pixel. Returns 0 where the device does not copy texels of one to the other as they are, or
+ * with *@needs_submit. */
 static int d3d12_draws_copy_slice(d3d12_draws_t* draws, d3d12_image_t* from, uint32_t slice,
-                                  d3d12_image_t* to, uint32_t to_layer) {
+                                  d3d12_image_t* to, uint32_t to_layer, int* needs_submit) {
     D3D12_TEXTURE_COPY_LOCATION source;
     D3D12_TEXTURE_COPY_LOCATION at;
     D3D12_BOX box;
+    *needs_submit = 0;
     if (!d3d12_draws_is_family(&from->desc, &to->desc) || (to->desc.usage & D3D12_IMAGE_DEPTH)) {
         return 0;
+    }
+    if (!draws->device.caps.copies_between_dimensions) {
+        return d3d12_draws_slice_through(draws, from, 0, slice, to, to_layer, 0, needs_submit);
     }
     memset(&source, 0, sizeof(source));
     source.pResource = from->resource;
@@ -1148,9 +1209,10 @@ static int d3d12_draws_target_from_texture(d3d12_draws_t* draws, d3d12_drawn_tar
     if (texture->image.desc.dimensions == 3) {
         /* A volume that shaders wrote (Unreal Engine clears those it lights translucent things
          * from in a dispatch, then draws into their slices): its slices are the layers */
-        for (part = 0; part < target->layers; part++) {
-            if (!d3d12_draws_copy_slice(draws, &texture->image, layer + part, &target->image,
-                                        part)) {
+        for (part = d3d12_draws_resumed(draws, target); part < target->layers; part++) {
+            if (!d3d12_draws_copy_slice(draws, &texture->image, layer + part, &target->image, part,
+                                        needs_submit)) {
+                d3d12_draws_resume_at(draws, target, *needs_submit ? part : 0);
                 return 0;
             }
         }
@@ -2375,6 +2437,20 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             }
             source = d3d12_draws_single(draws, target);
             if (!source) {
+                continue;
+            }
+            if (to->desc.dimensions == 3 && !draws->device.caps.copies_between_dimensions) {
+                /* (a volume's slices are whole ones of its one level: d3d12_layers_parts) */
+                if (!d3d12_draws_slice_through(draws, to, d3d12_image_subresource(to, mip, layer),
+                                               layer, source, layers->target_layers[part], 1,
+                                               needs_submit)) {
+                    if (*needs_submit) {
+                        return 0;
+                    }
+                    continue; /* more than there is room for */
+                }
+                layers->copied[part] = d3d12_draws_content(target);
+                draws->parts_copied++;
                 continue;
             }
             layers->copied[part] = d3d12_draws_content(target);

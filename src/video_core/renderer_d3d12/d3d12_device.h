@@ -31,6 +31,10 @@ typedef struct d3d12_device_caps {
     uint8_t int64_ops;
     uint8_t doubles;
     uint8_t barycentrics;
+    /* The device copies between a volume's slice and a layer or a picture of two dimensions
+     * (TextureCopyBetweenDimensionsSupported). Where it does not say so, such a copy is one a
+     * driver may do, may leave out or may lose the device over: it goes through a buffer. */
+    uint8_t copies_between_dimensions;
     uint8_t typed_uav_load_formats; /* four values a texel loaded from a written texture */
     uint8_t layer_from_any_stage;   /* a vertex shader may write the render target's index */
     uint8_t stencil_from_shader;    /* a pixel shader may give the stencil's value */

@@ -94,6 +94,16 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
                                                    &options3, sizeof(options3)))) {
         device->caps.barycentrics = options3.BarycentricsSupported != 0;
     }
+    {
+        /* D3D12_FEATURE_D3D12_OPTIONS13, by its number and its six answers: not all headers the
+         * renderer is built with have it */
+        BOOL options13[6];
+        memset(options13, 0, sizeof(options13));
+        if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(device->device, (D3D12_FEATURE)42, options13,
+                                                       sizeof(options13)))) {
+            device->caps.copies_between_dimensions = options13[4] != 0;
+        }
+    }
     for (format = 1; format < D3D12_DEVICE_FORMATS; format++) {
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support;
         memset(&support, 0, sizeof(support));

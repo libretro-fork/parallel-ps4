@@ -2038,6 +2038,10 @@ static int D3D12DrawsStart(const d3d12_device* device) {
     // them itself with the weights; one that only has them mixed is not made to.
     profile.supports_fragment_shader_barycentric = caps.barycentrics != 0;
     profile.prefers_flat_inputs = true;
+    if (!caps.copies_between_dimensions) {
+        LOG_INFO(Render, "Direct3D 12: the device does not say it copies between a volume and "
+                         "layers, so those copies go through a buffer");
+    }
     profile.fast_shader_math = emu_settings_get_fast_shader_math();
     profile.numbers_from_draw_start = true;
     profile.supports_shader_stencil_export = caps.stencil_from_shader != 0;
