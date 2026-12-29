@@ -8,6 +8,7 @@
 
 #include "video_core/amdgpu/data_format.h"
 #include "video_core/amdgpu/depth_stencil.h"
+#include "video_core/amdgpu/draw_packets.h"
 #include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/targets.h"
@@ -607,22 +608,19 @@ int d3d12_describe_vertices(const d3d12_describe_from_t* from, d3d12_describe_ro
 void d3d12_describe_indices(const d3d12_describe_from_t* from, uint32_t index_offset,
                             int is_indirect, d3d12_draw_t* draw) {
     const uint32_t* const regs = from->regs;
-    const int is_16_bits = BITS(regs[AMDGPU_REG_INDEX_TYPE], 0, 2) == 0;
-    const uint32_t index_size = is_16_bits ? 2u : 4u;
-    const uint32_t most = regs[AMDGPU_REG_INDEX_MOST];
-    const uint32_t wanted = regs[AMDGPU_REG_INDEX_COUNT];
-    const uint64_t address = ((uint64_t)(regs[AMDGPU_REG_INDEX_BASE] & 0xFFu) << 32 |
-                              (regs[AMDGPU_REG_INDEX_BASE + 1] & ~1u)) +
-                             (uint64_t)index_offset * index_size;
+    amdgpu_draw_indices_t indices;
+    amdgpu_draw_indices(regs, index_offset, is_indirect, &indices);
     /* All of them, for a draw that says elsewhere which it takes. As far as there is memory: the
      * indices are read where they are */
-    const uint64_t bytes = (uint64_t)(is_indirect || wanted > most ? most : wanted) * index_size;
-    draw->indices = (const void*)(uintptr_t)address;
-    draw->index_size = index_size;
-    draw->vertex_count = (uint32_t)(from->memory->there(address, bytes) / index_size);
+    draw->indices = (const void*)(uintptr_t)indices.address;
+    draw->index_size = indices.index_size;
+    draw->vertex_count =
+        (uint32_t)(from->memory->there(indices.address,
+                                       (uint64_t)indices.readable * indices.index_size) /
+                   indices.index_size);
     if (BIT(regs[AMDGPU_REG_PRIMITIVE_RESTART], 0)) {
         draw->key.strip_cut =
-            is_16_bits ? D3D12_PIPELINE_STRIP_CUT_16 : D3D12_PIPELINE_STRIP_CUT_32;
+            indices.is_32_bits ? D3D12_PIPELINE_STRIP_CUT_32 : D3D12_PIPELINE_STRIP_CUT_16;
     }
 }
 

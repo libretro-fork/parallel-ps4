@@ -779,7 +779,7 @@ for san in address,undefined thread; do
             src/video_core/renderer_d3d12/liverpool_to_d3d12.c \
             $(printf 'src/video_core/amdgpu/%s ' viewports.c targets.c data_format.c tiling.c \
                 image_layout.c depth_stencil.c graphics_key.c blend.c sample_locs.c \
-                known_dispatch.c) \
+                known_dispatch.c draw_packets.c reg_blocks.c) \
             src/video_core/texture_cache/image_shape.c \
             src/video_core/texture_cache/host_compatibility.c \
             src/video_core/renderer_vulkan/liverpool_vk.c -lm -o "$OUT/$name"

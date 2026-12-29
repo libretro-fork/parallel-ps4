@@ -67,3 +67,23 @@ void amdgpu_packet_draw_index_auto(uint32_t* regs, reg_blocks_t* writes, const u
     draw_packets_set(regs, writes, AMDGPU_REG_INDEX_COUNT, body[0]);
     draw_packets_set(regs, writes, AMDGPU_REG_DRAW_INITIATOR, body[1]);
 }
+
+void amdgpu_draw_indices(const uint32_t* regs, uint32_t index_offset, int is_indirect,
+                         amdgpu_draw_indices_t* indices) {
+    const uint32_t most = regs[AMDGPU_REG_INDEX_MOST];
+    const uint32_t count = regs[AMDGPU_REG_INDEX_COUNT];
+    /* (VGT_INDEX_TYPE's low two bits: 0 is sixteen bits an index) */
+    indices->is_32_bits = (regs[AMDGPU_REG_INDEX_TYPE] & 3u) != 0;
+    indices->index_size = indices->is_32_bits ? 4u : 2u;
+    /* (the upper word's low eight bits; the lower word's lowest bit is none of the address) */
+    indices->base = (uint64_t)(regs[AMDGPU_REG_INDEX_BASE] & 0xFFu) << 32 |
+                    (regs[AMDGPU_REG_INDEX_BASE + 1] & ~1u);
+    indices->address = indices->base + (uint64_t)index_offset * indices->index_size;
+    indices->count = count;
+    indices->readable = is_indirect || count > most ? most : count;
+}
+
+uint32_t amdgpu_draw_instances(const uint32_t* regs) {
+    const uint32_t count = regs[AMDGPU_REG_INSTANCE_COUNT];
+    return count ? count : 1u;
+}

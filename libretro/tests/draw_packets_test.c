@@ -111,6 +111,34 @@ int main(void) {
           "a draw without indices");
     handed("which is marked");
 
+    /* What a draw is of, read back: sixteen bits an index, 6 of 44 from the ninth */
+    {
+        amdgpu_draw_indices_t indices;
+        regs[AMDGPU_REG_INDEX_TYPE] = 0;
+        regs[AMDGPU_REG_INDEX_COUNT] = 6;
+        regs[AMDGPU_REG_INDEX_BASE + 1] = 0x00200001u; /* (its lowest bit is no address) */
+        amdgpu_draw_indices(regs, 9, 0, &indices);
+        check(!indices.is_32_bits && indices.index_size == 2 && indices.base == 0x100200000ull &&
+                  indices.address == 0x100200012ull && indices.count == 6 && indices.readable == 6,
+              "a draw's indices of sixteen bits");
+        regs[AMDGPU_REG_INDEX_TYPE] = 1 | 2u << 2; /* (with a swap mode beside it) */
+        amdgpu_draw_indices(regs, 9, 0, &indices);
+        check(indices.is_32_bits && indices.index_size == 4 && indices.address == 0x100200024ull,
+              "of thirty-two");
+        regs[AMDGPU_REG_INDEX_COUNT] = 50;
+        amdgpu_draw_indices(regs, 0, 0, &indices);
+        check(indices.count == 50 && indices.readable == 44 && indices.address == indices.base,
+              "no more are read than there are");
+        regs[AMDGPU_REG_INDEX_COUNT] = 6;
+        amdgpu_draw_indices(regs, 0, 1, &indices);
+        check(indices.count == 6 && indices.readable == 44,
+              "all there are, of a draw that says elsewhere which it takes");
+        check(amdgpu_draw_instances(regs) == 7, "how many instances");
+        regs[AMDGPU_REG_INSTANCE_COUNT] = 0;
+        check(amdgpu_draw_instances(regs) == 1, "none said is one");
+        memcpy(others, regs, sizeof(regs));
+    }
+
     /* Without marks: written all the same */
     body[0] = 2;
     amdgpu_packet_index_type(regs, NULL, body);

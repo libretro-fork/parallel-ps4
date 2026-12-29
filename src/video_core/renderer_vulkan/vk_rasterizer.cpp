@@ -16,6 +16,7 @@
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/depth_stencil.h"
+#include "video_core/amdgpu/draw_packets.h"
 #include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
@@ -371,18 +372,20 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
     push.base_vertex = vertex_offset;
     push.base_instance = instance_offset;
 
-    const u32 instances = regs.num_instances.NumInstances();
-    u32 count = regs.num_indices;
+    const u32 instances = amdgpu_draw_instances(regs.reg_array);
+    amdgpu_draw_indices_t indices;
+    amdgpu_draw_indices(regs.reg_array, index_offset, 0, &indices);
+    u32 count = indices.count;
     u32 lowest = 0;
     u32 vertices = count;
     VAddr index_address = 0;
     // The pipeline was picked for the target chosen then; another may have been since
     bool noted = depth_counting && frame_depth_address != 0 &&
                  bound_depth_address == frame_depth_address && count != 0;
-    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    const bool is_index16 = !indices.is_32_bits;
     if (noted && is_indexed) {
-        const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
-        index_address = regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+        const u32 index_size = indices.index_size;
+        index_address = indices.address;
         // Indices the GPU wrote are not in the game's memory to be looked at
         const u32 readable = Common::Min(count, bound_index_bytes / index_size);
         noted = readable != 0 &&
@@ -432,7 +435,8 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
                 draw->bias_constant = state.depth_bias.constant;
                 draw->bias_clamp = state.depth_bias.clamp;
                 draw->bias_slope = state.depth_bias.slope;
-                draw->topology = static_cast<u8>(LiverpoolToVK::PrimitiveType(regs.primitive_type));
+                draw->topology = static_cast<u8>(
+                    liverpool_vk_topology(regs.reg_array[AMDGPU_REG_PRIMITIVE_TYPE]));
                 draw->cull_mode = static_cast<u8>(state.cull_mode);
                 draw->front_face = static_cast<u8>(state.front_face);
                 draw->restart = state.restarts_primitives;
@@ -728,7 +732,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 static void GetDrawOffsets(const AmdGpu::Regs& regs, const Shader::Info& info,
                            const Shader::Gcn::FetchShaderData& fetch_shader, u32* out_vertex_offset,
                            u32* out_instance_offset) {
-    u32 vertex_offset = regs.index_offset;
+    u32 vertex_offset = regs.reg_array[AMDGPU_REG_INDEX_OFFSET];
     u32 instance_offset = 0;
     if (!fetch_shader.Empty()) {
         if (vertex_offset == 0 && fetch_shader.vertex_offset_sgpr != -1) {
@@ -856,16 +860,18 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
     instance.Note("draw: vertex shader, fragment shader, indices|indexed<<32, instances",
                   vs_info.pgm_hash, pipeline->StageHash(Shader::SwStage::Fragment),
-                  u64(regs.num_indices) | u64(is_indexed) << 32, regs.num_instances.NumInstances());
+                  u64(regs.reg_array[AMDGPU_REG_INDEX_COUNT]) | u64(is_indexed) << 32,
+                  amdgpu_draw_instances(regs.reg_array));
 
     u32 occlusion_slot = 0;
     const bool occlusion_counted = OcclusionBegin(cmdbuf, &occlusion_slot);
     if (is_indexed) {
-        vkCmdDrawIndexed(cmdbuf, regs.num_indices, regs.num_instances.NumInstances(), 0,
-                         s32(vertex_offset), instance_offset);
+        vkCmdDrawIndexed(cmdbuf, regs.reg_array[AMDGPU_REG_INDEX_COUNT],
+                         amdgpu_draw_instances(regs.reg_array), 0, s32(vertex_offset),
+                         instance_offset);
     } else {
-        vkCmdDraw(cmdbuf, regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
-                  instance_offset);
+        vkCmdDraw(cmdbuf, regs.reg_array[AMDGPU_REG_INDEX_COUNT],
+                  amdgpu_draw_instances(regs.reg_array), vertex_offset, instance_offset);
     }
     OcclusionEnd(cmdbuf, occlusion_counted, occlusion_slot);
 
@@ -1213,15 +1219,17 @@ void Rasterizer::CaptureDrawVertices(const GraphicsPipeline* pipeline, bool is_i
     GetDrawOffsets(regs, pipeline->GetStage(Shader::SwStage::Vertex), pipeline->GetFetchShader(),
                    &vertex_offset, &instance_offset);
     capture_first_vertex = vertex_offset;
-    capture_num_vertices = regs.num_indices;
+    capture_num_vertices = regs.reg_array[AMDGPU_REG_INDEX_COUNT];
     if (!is_indexed) {
         return;
     }
-    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
-    const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
-    const VAddr base_address = regs.index_base_address.Address<VAddr>();
-    const VAddr address = base_address + u64(index_offset) * index_size;
-    const u64 wanted = u64(Common::Min(regs.num_indices, regs.max_index_size)) * index_size;
+    amdgpu_draw_indices_t indices;
+    amdgpu_draw_indices(regs.reg_array, index_offset, 0, &indices);
+    const bool is_index16 = !indices.is_32_bits;
+    const u32 index_size = indices.index_size;
+    const VAddr base_address = indices.base;
+    const VAddr address = indices.address;
+    const u64 wanted = u64(indices.readable) * index_size;
     const u64 size = base_address != 0 ? memory->ClampRangeSize(address, wanted) : 0;
     capture_num_vertices = 0;
     if (size < index_size) {
@@ -1337,8 +1345,9 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
             captured.push_back({attributes[i].location, static_cast<u32>(attributes[i].format),
                                 buffer.GetStride(), flags, buffer.base_address, buffer.GetSize()});
         }
-        const u32 draw = VertexCapture::Draw(static_cast<u32>(regs.primitive_type),
-                                             regs.num_indices, regs.num_instances.NumInstances(),
+        const u32 draw = VertexCapture::Draw(regs.reg_array[AMDGPU_REG_PRIMITIVE_TYPE],
+                                             regs.reg_array[AMDGPU_REG_INDEX_COUNT],
+                                             amdgpu_draw_instances(regs.reg_array),
                                              capture_first_vertex, capture_num_vertices, captured);
         capture_num_vertices = 0;
         Vulkan::StagingBufferPool& staging_pool = runtime.GetStagingPool();
@@ -1384,15 +1393,16 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
     const AmdGpu::Regs& regs = Regs();
 
     // Figure out index type and size.
-    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    amdgpu_draw_indices_t indices;
+    amdgpu_draw_indices(regs.reg_array, index_offset, is_indirect, &indices);
+    const bool is_index16 = !indices.is_32_bits;
     const VkIndexType index_type = is_index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-    const u32 index_size = is_index16 ? sizeof(u16) : sizeof(u32);
-    const VAddr base_address = regs.index_base_address.Address<VAddr>();
-    const VAddr index_address = base_address + u64(index_offset) * index_size;
+    const u32 index_size = indices.index_size;
+    const VAddr base_address = indices.base;
+    const VAddr index_address = indices.address;
 
     // Bind index buffer.
-    const u32 num_indices =
-        is_indirect ? regs.max_index_size : Common::Min(regs.num_indices, regs.max_index_size);
+    const u32 num_indices = indices.readable;
     const u64 requested_size = u64(num_indices) * index_size;
     const u64 mapped_size =
         base_address != 0 ? memory->ClampRangeSize(index_address, requested_size) : 0;
