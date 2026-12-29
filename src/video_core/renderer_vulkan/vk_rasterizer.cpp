@@ -2860,59 +2860,20 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
         draw.scissors[0] = VkRect2D{{0, 0}, {1, 1}};
     }
 
-    const AmdGpu::DepthControl depth_control = regs.depth_control;
-    const bool has_depth = regs.depth_buffer.DepthValid();
-    draw.has_depth_test = depth_control.depth_enable && has_depth;
-    draw.writes_depth =
-        depth_control.depth_write_enable && !regs.depth_render_control.depth_clear_enable;
-    draw.depth_compare =
-        static_cast<VkCompareOp>(LiverpoolToVK::CompareOp(depth_control.depth_func));
-    draw.has_depth_bounds = depth_control.depth_bounds_enable && has_depth;
-    draw.depth_bounds[0] = regs.depth_bounds_min;
-    draw.depth_bounds[1] = regs.depth_bounds_max;
-
-    // What is not made of triangles has no face to be culled
-    const bool has_faces = LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type);
-    u32 polygon_control = Raw(regs.polygon_control);
-    if (!has_faces) {
-        polygon_control &= ~3u;
-    }
-    amdgpu_depth_bias_t bias;
-    static_assert(sizeof(regs.poly_offset) == 5 * sizeof(float));
-    draw.has_depth_bias = regs.polygon_control.NeedsBias() &&
-                          amdgpu_depth_bias(polygon_control, regs.poly_offset_db_fmt_cntl,
-                                            &regs.poly_offset.depth_bias, DepthBits(key), &bias);
-    if (draw.has_depth_bias) {
-        draw.depth_bias = {bias.constant, bias.clamp, bias.slope};
-    }
-
-    draw.has_stencil_test = depth_control.stencil_enable && regs.depth_buffer.StencilValid();
-    if (draw.has_stencil_test) {
-        amdgpu_stencil_face_t faces[2];
-        amdgpu_stencil_faces(Raw(depth_control), Raw(regs.stencil_control),
-                             Raw(regs.stencil_ref_front), Raw(regs.stencil_ref_back),
-                             regs.depth_render_control.stencil_clear_enable, has_depth, faces);
-        for (u32 i = 0; i < 2; ++i) {
-            draw.stencil[i] = {
-                .fail = liverpool_vk_stencil_op(faces[i].fail),
-                .pass = liverpool_vk_stencil_op(faces[i].pass),
-                .depth_fail = liverpool_vk_stencil_op(faces[i].depth_fail),
-                .compare = liverpool_vk_compare(faces[i].compare),
-                .reference = faces[i].reference,
-                .write_mask = faces[i].write_mask,
-                .compare_mask = faces[i].compare_mask,
-            };
-        }
-        if (!faces[0].is_exact || !faces[1].is_exact) [[unlikely]] {
-            static retro_atomic_int_t said{0};
-            if (retro_atomic_load_relaxed_int(&said) < 4 &&
-                retro_atomic_fetch_add_int(&said, 1) < 4) {
-                LOG_WARNING(Render_Vulkan,
-                            "A stencil test the host has no equal of: control 0x%x, depth 0x%x, "
-                            "values 0x%x, 0x%x",
-                            Raw(regs.stencil_control), Raw(depth_control),
-                            Raw(regs.stencil_ref_front), Raw(regs.stencil_ref_back));
-            }
+    // (the depth buffer's bits are asked only for a draw with a bias, which is in steps of them)
+    const bool has_bias = (regs.reg_array[AMDGPU_REG_POLYGON_CONTROL] >> 11 & 7u) != 0;
+    if (!vk_draw_state_of_registers(regs.reg_array,
+                                    has_bias ? DepthBits(key) : u32{AMDGPU_DEPTH_IS_FLOAT}, &draw))
+        [[unlikely]] {
+        static retro_atomic_int_t said{0};
+        if (retro_atomic_load_relaxed_int(&said) < 4 && retro_atomic_fetch_add_int(&said, 1) < 4) {
+            LOG_WARNING(Render_Vulkan,
+                        "A stencil test the host has no equal of: control 0x%x, depth 0x%x, "
+                        "values 0x%x, 0x%x",
+                        regs.reg_array[AMDGPU_REG_STENCIL_CONTROL],
+                        regs.reg_array[AMDGPU_REG_DEPTH_CONTROL],
+                        regs.reg_array[AMDGPU_REG_STENCIL_REF_FRONT],
+                        regs.reg_array[AMDGPU_REG_STENCIL_REF_BACK]);
         }
     }
 
@@ -2930,16 +2891,8 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
         }
     }
     draw.restarts_primitives = prim_restart;
-    draw.discards_all = regs.clipper_control.dx_rasterization_kill;
-    draw.cull_mode = has_faces ? static_cast<VkCullModeFlags>(
-                                     LiverpoolToVK::CullMode(regs.polygon_control.CullingMode()))
-                               : static_cast<VkCullModeFlags>(VK_CULL_MODE_NONE);
-    draw.front_face =
-        static_cast<VkFrontFace>(LiverpoolToVK::FrontFace(regs.polygon_control.front_face));
 
-    static_assert(sizeof(draw.blend_constants) == sizeof(regs.blend_constants) &&
-                  sizeof(draw.write_masks) == sizeof(key.write_masks));
-    memcpy(draw.blend_constants, regs.blend_constants, sizeof(draw.blend_constants));
+    static_assert(sizeof(draw.write_masks) == sizeof(key.write_masks));
     for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
         const bool is_written = cb < key.num_color_attachments && (key.mrt_mask & (1u << cb)) != 0;
         draw.write_masks[cb] =
@@ -2948,9 +2901,6 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
                               ? TargetBlend(regs, cb, key.color_buffers[cb])
                               : 0;
     }
-    draw.topology =
-        static_cast<VkPrimitiveTopology>(LiverpoolToVK::PrimitiveType(regs.primitive_type));
-    draw.line_width = regs.line_control.Width();
     draw.loop_aspects = attachment_feedback_loop;
     draw.sample_grid = 0;
     if (key.sample_locations) {

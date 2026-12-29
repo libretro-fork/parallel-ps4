@@ -65,6 +65,14 @@ typedef struct vk_draw_state {
     uint8_t sample_locs[VK_DRAW_STATE_SAMPLE_LOCS];
 } vk_draw_state_t;
 
+/* What of a draw's state the registers at @regs say by themselves, into @draw: the depth test,
+ * its bounds and its bias, the stencil test, which faces are culled and which way round they
+ * are, whether all is discarded, the blend constants, the topology and a line's width. The rest
+ * of @draw is left as it is. @depth_bits: of the host's depth buffer (AMDGPU_DEPTH_IS_FLOAT for a
+ * float), which the bias is in steps of. Returns 0 where the stencil test is one a host has no
+ * equal of, and what is nearest is set. */
+int vk_draw_state_of_registers(const uint32_t* regs, uint32_t depth_bits, vk_draw_state_t* draw);
+
 typedef struct vk_draw_vertex_input {
     uint32_t stride;
     uint32_t input_rate;

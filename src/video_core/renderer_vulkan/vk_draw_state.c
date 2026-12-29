@@ -9,6 +9,9 @@
 #include <vulkan/vulkan_symbol_wrapper.h>
 
 #include "video_core/amdgpu/blend.h"
+#include "video_core/amdgpu/depth_stencil.h"
+#include "video_core/amdgpu/registers.h"
+#include "video_core/amdgpu/targets.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
 
@@ -350,4 +353,73 @@ int vk_draw_states_new_index_buffer(vk_draw_states_t* states, VkBuffer buffer, V
     states->index_type = type;
     states->known |= KNOWN_INDEX_BUFFER;
     return 1;
+}
+
+int vk_draw_state_of_registers(const uint32_t* regs, uint32_t depth_bits, vk_draw_state_t* draw) {
+    const uint32_t* const depth = regs + AMDGPU_REG_DEPTH_BUFFER;
+    /* DB_DEPTH_CONTROL: bit 0 tests stencil, bit 1 depth, bit 2 writes depth, bit 3 tests its
+     * bounds, bits 4 to 6 are the comparison */
+    const uint32_t tests = regs[AMDGPU_REG_DEPTH_CONTROL];
+    /* DB_RENDER_CONTROL: bit 0 clears depth, bit 1 stencil */
+    const uint32_t control = regs[AMDGPU_REG_DEPTH_RENDER_CONTROL];
+    /* PA_SU_SC_MODE_CNTL: bit 0 culls the front, bit 1 the back, bit 2 is which way round a
+     * front is, bits 11 to 13 say a bias is on */
+    uint32_t polygons = regs[AMDGPU_REG_POLYGON_CONTROL];
+    const int has_depth = AMDGPU_DEPTH_ADDRESS(depth, 0) != 0 && AMDGPU_DEPTH_FORMAT(depth) != 0;
+    const int has_stencil =
+        AMDGPU_DEPTH_STENCIL(depth, 0) != 0 && AMDGPU_DEPTH_STENCIL_FORMAT(depth) != 0;
+    /* What is not made of triangles has no face to be culled */
+    const int has_faces = liverpool_vk_primitive_culled(regs[AMDGPU_REG_PRIMITIVE_TYPE]);
+    const int has_bias = (polygons >> 11 & 7u) != 0;
+    amdgpu_depth_bias_t bias;
+    float offsets[5];
+    int is_exact = 1;
+    uint32_t i;
+
+    draw->has_depth_test = (tests >> 1 & 1u) && has_depth;
+    draw->writes_depth = (tests >> 2 & 1u) && !(control & 1u);
+    draw->depth_compare = liverpool_vk_compare(tests >> 4 & 7u);
+    draw->has_depth_bounds = (tests >> 3 & 1u) && has_depth;
+    memcpy(draw->depth_bounds, &regs[AMDGPU_REG_DEPTH_BOUNDS], sizeof(draw->depth_bounds));
+
+    if (!has_faces) {
+        polygons &= ~3u;
+    }
+    memcpy(offsets, &regs[AMDGPU_REG_POLYGON_OFFSETS], sizeof(offsets));
+    draw->has_depth_bias =
+        has_bias && amdgpu_depth_bias(polygons, regs[AMDGPU_REG_POLYGON_OFFSET_FORMAT], offsets,
+                                      depth_bits, &bias);
+    if (draw->has_depth_bias) {
+        draw->depth_bias.constant = bias.constant;
+        draw->depth_bias.clamp = bias.clamp;
+        draw->depth_bias.slope = bias.slope;
+    }
+
+    draw->has_stencil_test = (tests & 1u) && has_stencil;
+    if (draw->has_stencil_test) {
+        amdgpu_stencil_face_t faces[2];
+        amdgpu_stencil_faces(tests, regs[AMDGPU_REG_STENCIL_CONTROL],
+                             regs[AMDGPU_REG_STENCIL_REF_FRONT], regs[AMDGPU_REG_STENCIL_REF_BACK],
+                             (int)(control >> 1 & 1u), has_depth, faces);
+        for (i = 0; i < 2u; i++) {
+            draw->stencil[i].fail = liverpool_vk_stencil_op(faces[i].fail);
+            draw->stencil[i].pass = liverpool_vk_stencil_op(faces[i].pass);
+            draw->stencil[i].depth_fail = liverpool_vk_stencil_op(faces[i].depth_fail);
+            draw->stencil[i].compare = liverpool_vk_compare(faces[i].compare);
+            draw->stencil[i].reference = faces[i].reference;
+            draw->stencil[i].write_mask = faces[i].write_mask;
+            draw->stencil[i].compare_mask = faces[i].compare_mask;
+        }
+        is_exact = faces[0].is_exact && faces[1].is_exact;
+    }
+
+    /* PA_CL_CLIP_CNTL: bit 22 has nothing rasterized */
+    draw->discards_all = regs[AMDGPU_REG_CLIPPER_CONTROL] >> 22 & 1u;
+    draw->cull_mode =
+        has_faces ? liverpool_vk_cull_mode(polygons & 3u) : (VkCullModeFlags)VK_CULL_MODE_NONE;
+    draw->front_face = liverpool_vk_front_face(polygons >> 2 & 1u);
+    memcpy(draw->blend_constants, &regs[AMDGPU_REG_BLEND_CONSTANTS], sizeof(draw->blend_constants));
+    draw->topology = liverpool_vk_topology(regs[AMDGPU_REG_PRIMITIVE_TYPE]);
+    draw->line_width = (float)((double)regs[AMDGPU_REG_LINE_CONTROL] / 8.0);
+    return is_exact;
 }

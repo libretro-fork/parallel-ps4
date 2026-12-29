@@ -1673,8 +1673,8 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     -Wno-c99-extensions -fsanitize=address,undefined \
     -isystem externals/vulkan-headers/include -Isrc -isystem $L/include \
     libretro/tests/vk_draw_state_test.c src/video_core/renderer_vulkan/vk_draw_state.c \
-    src/video_core/renderer_vulkan/liverpool_vk.c \
-    -o "$OUT/vk_draw_state_test"
+    src/video_core/renderer_vulkan/liverpool_vk.c src/video_core/amdgpu/depth_stencil.c \
+    -lm -o "$OUT/vk_draw_state_test"
 "$OUT/vk_draw_state_test"
 # A render pass as Vulkan is told it, and which draws go on in one
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \

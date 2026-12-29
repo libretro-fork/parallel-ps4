@@ -13,7 +13,9 @@
 #endif
 #include <vulkan/vulkan_symbol_wrapper.h>
 
+#include "video_core/amdgpu/depth_stencil.h"
 #include "video_core/amdgpu/liverpool_values.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
 
@@ -420,7 +422,97 @@ static void test_bound(void) {
           "all of it in another command buffer");
 }
 
+/* What the registers say of a draw by themselves */
+static uint32_t state_regs[0x10000];
+
+static void set_float(uint32_t at, float value) {
+    memcpy(&state_regs[at], &value, sizeof(value));
+}
+
+static void test_registers(void) {
+    uint32_t* const depth = state_regs + AMDGPU_REG_DEPTH_BUFFER;
+    vk_draw_state_t draw;
+    memset(state_regs, 0, sizeof(state_regs));
+    memset(&draw, 0x55, sizeof(draw));
+    state_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+    state_regs[AMDGPU_REG_DEPTH_CONTROL] =
+        1u | 2u | 4u | 8u | (uint32_t)LIVERPOOL_COMPARE_GREATER << 4;
+    /* With no depth buffer no test of it is on, but that it is written is as the game says */
+    check(vk_draw_state_of_registers(state_regs, AMDGPU_DEPTH_IS_FLOAT, &draw) &&
+              !draw.has_depth_test && !draw.has_depth_bounds && !draw.has_stencil_test &&
+              draw.writes_depth && draw.depth_compare == VK_COMPARE_OP_GREATER,
+          "no tests without a depth buffer");
+    check(!draw.has_depth_bias && draw.cull_mode == VK_CULL_MODE_NONE &&
+              draw.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE && !draw.discards_all &&
+              draw.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && draw.line_width == 0.0f,
+          "and the rest as registers of nothing say");
+    check(draw.viewport_count == 0x55555555u && draw.restarts_primitives == 0x55555555u &&
+              draw.write_masks[0] == 0x55555555u && draw.sample_count == 0x55u,
+          "what is not the registers' alone is left");
+    depth[0] = 3;
+    depth[1] = 1;
+    depth[2] = 0x3000;
+    depth[3] = 0x3100;
+    set_float(AMDGPU_REG_DEPTH_BOUNDS, 0.25f);
+    set_float(AMDGPU_REG_DEPTH_BOUNDS + 1, 0.75f);
+    state_regs[AMDGPU_REG_STENCIL_REF_FRONT] = 0x21u | 0xF0u << 8 | 0x0Fu << 16 | 0x21u << 24;
+    state_regs[AMDGPU_REG_STENCIL_REF_BACK] = 0x21u | 0xF0u << 8 | 0x0Fu << 16 | 0x21u << 24;
+    check(vk_draw_state_of_registers(state_regs, AMDGPU_DEPTH_IS_FLOAT, &draw) &&
+              draw.has_depth_test && draw.has_depth_bounds && draw.has_stencil_test &&
+              draw.depth_bounds[0] == 0.25f && draw.depth_bounds[1] == 0.75f,
+          "the tests with one, and the bounds");
+    check(draw.stencil[0].reference == 0x21u && draw.stencil[0].compare_mask == 0xF0u &&
+              draw.stencil[0].write_mask == 0x0Fu && draw.stencil[1].reference == 0x21u,
+          "the stencil test's values");
+    /* A depth clear: not written by the draw */
+    state_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 1;
+    (void)vk_draw_state_of_registers(state_regs, AMDGPU_DEPTH_IS_FLOAT, &draw);
+    check(!draw.writes_depth, "depth is not written by the draw that clears it");
+    state_regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] = 0;
+
+    /* Faces: the back culled, fronts clockwise; lines have none */
+    state_regs[AMDGPU_REG_POLYGON_CONTROL] = 2u | 4u;
+    (void)vk_draw_state_of_registers(state_regs, AMDGPU_DEPTH_IS_FLOAT, &draw);
+    check(draw.cull_mode == VK_CULL_MODE_BACK_BIT && draw.front_face == VK_FRONT_FACE_CLOCKWISE,
+          "the back culled, fronts clockwise");
+    state_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_LINE_LIST;
+    (void)vk_draw_state_of_registers(state_regs, AMDGPU_DEPTH_IS_FLOAT, &draw);
+    check(draw.cull_mode == VK_CULL_MODE_NONE && draw.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+          "lines have no face to cull");
+    state_regs[AMDGPU_REG_PRIMITIVE_TYPE] = LIVERPOOL_PRIMITIVE_TRIANGLE_LIST;
+
+    /* The bias, as amdgpu_depth_bias has it of the same registers */
+    {
+        amdgpu_depth_bias_t bias;
+        float offsets[5];
+        state_regs[AMDGPU_REG_POLYGON_CONTROL] = 2u | 1u << 11 | 1u << 12;
+        set_float(AMDGPU_REG_POLYGON_OFFSETS, 0.5f);
+        set_float(AMDGPU_REG_POLYGON_OFFSETS + 1, 32.0f);
+        set_float(AMDGPU_REG_POLYGON_OFFSETS + 2, 4.0f);
+        set_float(AMDGPU_REG_POLYGON_OFFSETS + 3, 32.0f);
+        set_float(AMDGPU_REG_POLYGON_OFFSETS + 4, 4.0f);
+        memcpy(offsets, &state_regs[AMDGPU_REG_POLYGON_OFFSETS], sizeof(offsets));
+        check(amdgpu_depth_bias(state_regs[AMDGPU_REG_POLYGON_CONTROL], 0, offsets, 24, &bias),
+              "(a bias)");
+        (void)vk_draw_state_of_registers(state_regs, 24, &draw);
+        check(draw.has_depth_bias && draw.depth_bias.constant == bias.constant &&
+                  draw.depth_bias.clamp == bias.clamp && draw.depth_bias.slope == bias.slope,
+              "the bias");
+        state_regs[AMDGPU_REG_POLYGON_CONTROL] = 2u;
+        (void)vk_draw_state_of_registers(state_regs, 24, &draw);
+        check(!draw.has_depth_bias, "no bias that is not on");
+    }
+    state_regs[AMDGPU_REG_CLIPPER_CONTROL] = 1u << 22;
+    state_regs[AMDGPU_REG_LINE_CONTROL] = 20;
+    set_float(AMDGPU_REG_BLEND_CONSTANTS + 2, 0.5f);
+    (void)vk_draw_state_of_registers(state_regs, 24, &draw);
+    check(draw.discards_all == 1u && draw.line_width == 2.5f && draw.blend_constants[2] == 0.5f &&
+              draw.blend_constants[0] == 0.0f,
+          "all discarded, a line's width, the blend constants");
+}
+
 int main(void) {
+    test_registers();
     test_classes();
     test_draws();
     test_bound();
