@@ -5295,6 +5295,41 @@ int main(void) {
         /* And nothing of the system's checks, which a device that does not record has not */
         check(!d3d12_draws_said(&draws, said, sizeof(said)),
               "no checks are told of by a device that does not record");
+        /* The batches the GPU was given are kept, and those it was not seen done with are said
+         * when the device is lost: none while it is not, all that are kept were the fence never
+         * seen to move, and none were it seen at the last of them */
+        check(!d3d12_draws_lost_where(&draws, said, sizeof(said)),
+              "nothing of batches by a device that is not lost");
+        {
+            const uint64_t seen = draws.device.fence_seen;
+            uint32_t lines = 0;
+            uint32_t slices = 0;
+            uint32_t worked = 0;
+            (void)d3d12_draws_submit(&draws);
+            check(draws.batch_note_count >= D3D12_DRAWS_BATCH_NOTES, "(batches enough)");
+            draws.device.fence_seen = 0;
+            draws.lost_line = 1;
+            while (d3d12_draws_lost_where(&draws, said, sizeof(said))) {
+                check(strncmp(said, "The GPU was not seen done with a batch of frame ", 48) == 0,
+                      "a batch not seen done is said");
+                lines++;
+            }
+            check(lines == D3D12_DRAWS_BATCH_NOTES && draws.lost_line == 0,
+                  "each batch that is kept, once");
+            draws.device.fence_seen = draws.device.fence_submitted;
+            draws.lost_line = 1;
+            check(!d3d12_draws_lost_where(&draws, said, sizeof(said)),
+                  "none that the GPU was seen done with");
+            draws.device.fence_seen = seen;
+            for (i = 0; i < D3D12_DRAWS_BATCH_NOTES; i++) {
+                slices += draws.batch_notes[i].slices_direct + draws.batch_notes[i].slices_through;
+                worked += draws.batch_notes[i].work_count;
+                check(draws.batch_notes[i].dispatch_count <= draws.batch_notes[i].work_count,
+                      "dispatches are of the batch's work");
+            }
+            check(worked != 0, "the batches' draws are counted");
+            (void)slices;
+        }
     }
     d3d12_draws_destroy(&draws);
     if (!failures) {

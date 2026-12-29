@@ -416,6 +416,8 @@ uint64_t d3d12_device_completed(d3d12_device_t* device) {
     /* A lost device's fences are at the highest there is */
     if (completed == ~(uint64_t)0) {
         device->is_lost = 1;
+    } else {
+        device->fence_seen = completed;
     }
     return completed;
 }

@@ -232,6 +232,19 @@ typedef struct d3d12_dispatch {
 
 #define D3D12_DRAWS_TARGETS 256u
 
+/* A batch of draws as the GPU was given it */
+#define D3D12_DRAWS_BATCH_NOTES 8u
+typedef struct d3d12_draws_batch_note {
+    uint64_t mark;             /* the fence is there when the GPU is done with it; 0: none */
+    uint64_t first_shaders[2]; /* of its first draw or dispatch: vertex and pixel, or compute */
+    uint64_t last_shaders[2];
+    uint32_t frame;
+    uint32_t work_count; /* draws and dispatches */
+    uint32_t dispatch_count;
+    uint32_t slices_direct;  /* slices of volumes copied as they are */
+    uint32_t slices_through; /* and through the scratch buffer */
+} d3d12_draws_batch_note_t;
+
 #define D3D12_DRAWS_RESULT_NONE 0u
 #define D3D12_DRAWS_RESULT_WANTED 1u /* with this batch */
 #define D3D12_DRAWS_RESULT_TAKEN 2u  /* copied out, not written yet */
@@ -411,6 +424,13 @@ typedef struct d3d12_draws {
     char trouble[192]; /* to be said (d3d12_draws_trouble); empty: nothing */
     /* Where a lost device's lists were (d3d12_device_lost_where), said after it; empty: nothing */
     char lost_where[448];
+    /* What each of the last batches given to the GPU was, for when the device is lost: those the
+     * GPU was not seen done with are said (d3d12_draws_lost_where). @batch_now: the one being
+     * recorded. @lost_line: 0 nothing to say, 1 lost_where is next, from 2 on the batches. */
+    d3d12_draws_batch_note_t batch_notes[D3D12_DRAWS_BATCH_NOTES];
+    d3d12_draws_batch_note_t batch_now;
+    uint32_t batch_note_count;
+    uint32_t lost_line;
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
     uint32_t dispatch_results[D3D12_DRAW_RESULTS];
@@ -469,6 +489,8 @@ int d3d12_draws_draw(d3d12_draws_t* draws, d3d12_draw_t* draw);
 int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size);
 /* Where the lists of a device that was lost were, once, for one that records it: 0 for nothing.
  * @size: 448 at least. */
+/* (one line a call, until it returns 0: where the lists were, where the device records that, then
+ * each batch the GPU was not seen done with) */
 int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size);
 /* What the system's checks say of what the device was asked (d3d12_device_said), one message a
  * call: 0 for nothing more. @size: 448 at least. */

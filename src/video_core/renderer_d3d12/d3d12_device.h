@@ -50,6 +50,9 @@ typedef struct d3d12_device {
     /* The last value the queue was told to set the fence to: work submitted before it is
      * done when the fence has reached it */
     uint64_t fence_submitted;
+    /* The last value the fence was seen at while the device was there (d3d12_device_completed):
+     * a lost device's fence says nothing of how far it got */
+    uint64_t fence_seen;
     d3d12_device_caps_t caps;
     /* Which adapter, as DXGI numbers them (a LUID's eight bytes); zeros where there is no
      * telling */

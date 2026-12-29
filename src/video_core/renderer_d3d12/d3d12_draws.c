@@ -565,12 +565,55 @@ int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size) {
 }
 
 int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
-    if (draws->lost_where[0] == 0 || size < sizeof(draws->lost_where)) {
+    if (draws->lost_line == 0 || size < sizeof(draws->lost_where)) {
         return 0;
     }
-    memcpy(text, draws->lost_where, sizeof(draws->lost_where));
-    draws->lost_where[0] = 0;
-    return 1;
+    if (draws->lost_line == 1) {
+        draws->lost_line = 2;
+        if (draws->lost_where[0] != 0) {
+            memcpy(text, draws->lost_where, sizeof(draws->lost_where));
+            draws->lost_where[0] = 0;
+            return 1;
+        }
+    }
+    /* The batches the GPU was not seen done with, the oldest first: it stopped in one of them,
+     * most likely the first */
+    while (draws->lost_line - 2u < D3D12_DRAWS_BATCH_NOTES) {
+        const d3d12_draws_batch_note_t* const note =
+            &draws->batch_notes[(draws->batch_note_count + draws->lost_line - 2u) %
+                                D3D12_DRAWS_BATCH_NOTES];
+        draws->lost_line++;
+        if (note->mark == 0 || note->mark <= draws->device.fence_seen) {
+            continue;
+        }
+        sprintf(
+            text,
+            "The GPU was not seen done with a batch of frame %u: %u draws and dispatches (%u "
+            "dispatches), %u slices of volumes copied as they are and %u through a buffer, "
+            "from shaders 0x%016llx 0x%016llx to 0x%016llx 0x%016llx",
+            (unsigned)note->frame, (unsigned)note->work_count, (unsigned)note->dispatch_count,
+            (unsigned)note->slices_direct, (unsigned)note->slices_through,
+            (unsigned long long)note->first_shaders[0], (unsigned long long)note->first_shaders[1],
+            (unsigned long long)note->last_shaders[0], (unsigned long long)note->last_shaders[1]);
+        return 1;
+    }
+    draws->lost_line = 0;
+    return 0;
+}
+
+/* A draw or dispatch goes into the batch being recorded */
+static void d3d12_draws_batch_work(d3d12_draws_t* draws, int is_compute, uint64_t first,
+                                   uint64_t second) {
+    d3d12_draws_batch_note_t* const now = &draws->batch_now;
+    if (now->work_count == 0) {
+        now->first_shaders[0] = first;
+        now->first_shaders[1] = second;
+        now->frame = draws->frame;
+    }
+    now->last_shaders[0] = first;
+    now->last_shaders[1] = second;
+    now->work_count++;
+    now->dispatch_count += is_compute != 0;
 }
 
 int d3d12_draws_said(d3d12_draws_t* draws, char* text, size_t size) {
@@ -605,6 +648,7 @@ static void d3d12_draws_check(d3d12_draws_t* draws, const d3d12_pipeline_key_t* 
                                          sizeof(draws->lost_where))) {
                 draws->lost_where[0] = 0;
             }
+            draws->lost_line = 1;
         }
         return;
     }
@@ -648,6 +692,9 @@ uint64_t d3d12_draws_submit(d3d12_draws_t* draws) {
     d3d12_counting_finish(&draws->counting, draws->list);
     mark = d3d12_commands_submit(&draws->commands, &draws->device);
     draws->list = NULL;
+    draws->batch_now.mark = mark;
+    draws->batch_notes[draws->batch_note_count++ % D3D12_DRAWS_BATCH_NOTES] = draws->batch_now;
+    memset(&draws->batch_now, 0, sizeof(draws->batch_now));
     d3d12_counting_commit(&draws->counting, mark,
                           draws->commands.refused_lists != draws->refused_seen);
     draws->motion.list_state = D3D12_MOTION_LIST_NOTHING;
@@ -1044,6 +1091,7 @@ static int d3d12_draws_slice_through(d3d12_draws_t* draws, d3d12_image_t* volume
     in_buffer.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     in_buffer.PlacedFootprint = rows.placed;
     in_buffer.PlacedFootprint.Offset = at;
+    draws->batch_now.slices_through++;
     memset(&in_volume, 0, sizeof(in_volume));
     in_volume.pResource = volume->resource;
     in_volume.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -1104,6 +1152,7 @@ static int d3d12_draws_copy_slice(d3d12_draws_t* draws, d3d12_image_t* from, uin
     d3d12_image_transition(from, draws->list, D3D12_RESOURCE_STATE_COPY_SOURCE);
     d3d12_image_transition(to, draws->list, D3D12_RESOURCE_STATE_COPY_DEST);
     ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0, 0, &source, &box);
+    draws->batch_now.slices_direct++;
     return 1;
 }
 
@@ -2474,6 +2523,7 @@ static int d3d12_draws_layers_copy(d3d12_draws_t* draws, const d3d12_draw_image_
             ID3D12GraphicsCommandList_CopyTextureRegion(draws->list, &at, 0, 0,
                                                         to->desc.dimensions == 3 ? layer : 0u,
                                                         &from, is_whole ? NULL : &box);
+            draws->batch_now.slices_direct += to->desc.dimensions == 3;
             draws->parts_copied++;
         }
     }
@@ -4320,6 +4370,8 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_device_note(&draws->device, draws->list, 0,
                       draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
                       draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
+    d3d12_draws_batch_work(draws, 0, draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
+                           draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
     if (vertices->arguments) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list,
                                                   vertices->indexed ? draws->indexed_signature
@@ -5431,6 +5483,7 @@ static int d3d12_draws_record_dispatch(d3d12_draws_t* draws, const d3d12_dispatc
     }
     d3d12_draws_ready(draws);
     d3d12_device_note(&draws->device, draws->list, 1, dispatch->shader_hash, 0);
+    d3d12_draws_batch_work(draws, 1, dispatch->shader_hash, 0);
     if (from_gpu) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list, draws->dispatch_signature, 1,
                                                   place.resource, place.offset, NULL, 0);
