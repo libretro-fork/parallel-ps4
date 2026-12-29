@@ -479,7 +479,7 @@ private:
     /// Stage A's count of the game's frames is gpu.pipe_frame (target_addrs.h): a flip sent
     /// counts one
     /// The targets stage A marked last, and in which frame: marked again only when they change
-    u64 pipe_marked[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
+    u64 pipe_marked[AmdGpu::NUM_COLOR_BUFFERS + 1]{}; // (AMDGPU_TARGETS_WRITTEN of them)
     u32 pipe_marked_frame{};
     const Pipeline* pipe_picked{};
     bool pipe_has_picked{};

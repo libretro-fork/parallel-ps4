@@ -471,7 +471,49 @@ static void test_special(void) {
           "with colour on it is a draw");
 }
 
+/* The addresses of what a draw draws into */
+static void test_written(void) {
+    uint32_t* const colour = draw_regs + AMDGPU_REG_COLOR_BUFFERS;
+    uint32_t* const third = colour + 2 * AMDGPU_COLOUR_WORDS;
+    uint32_t* const depth = draw_regs + AMDGPU_REG_DEPTH_BUFFER;
+    uint64_t at[AMDGPU_TARGETS_WRITTEN];
+    uint32_t i;
+    memset(draw_regs, 0, sizeof(draw_regs));
+    memset(at, 0xFF, sizeof(at));
+    check(amdgpu_targets_written(draw_regs, at) == 0, "a draw into nothing");
+    for (i = 0; i < AMDGPU_TARGETS_WRITTEN; i++) {
+        check(at[i] == 0, "and no address of it");
+    }
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 1u << 4;
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0xF0Fu;
+    colour[0] = 0x1000;
+    colour[4] = 10u << 2;
+    third[0] = 0x2000;
+    third[3] = 0x1A5; /* (a first slice, which is a start in bytes only when it is not tiled) */
+    third[4] = 10u << 2;
+    check(amdgpu_targets_written(draw_regs, at) == 2 && at[0] == 0x100000u && at[1] == 0 &&
+              at[2] == 0x200000u && at[8] == 0,
+          "two colour targets, each at its number");
+    third[4] |= 1u << 7;
+    check(amdgpu_targets_written(draw_regs, at) == 2 && at[2] == 0x2000A5u,
+          "one that is not tiled, from within its first bytes");
+    draw_regs[AMDGPU_REG_COLOR_TARGET_MASK] = 0x00Fu;
+    check(amdgpu_targets_written(draw_regs, at) == 1 && at[2] == 0, "one that is not written");
+    depth[0] = 3;
+    depth[1] = 1;
+    depth[2] = 0x3000;
+    depth[3] = 0x3100;
+    check(amdgpu_targets_written(draw_regs, at) == 2 && at[8] == 0x300000u, "with depth");
+    depth[0] = 0;
+    check(amdgpu_targets_written(draw_regs, at) == 2 && at[8] == 0x310000u,
+          "with stencil where there is no depth");
+    draw_regs[AMDGPU_REG_COLOR_CONTROL] = 0;
+    check(amdgpu_targets_written(draw_regs, at) == 1 && at[0] == 0 && at[8] == 0x310000u,
+          "with colour off");
+}
+
 int main(void) {
+    test_written();
     test_draws();
     test_special();
     test_clear();

@@ -19,6 +19,7 @@
 #include "video_core/amdgpu/known_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/sample_locs.h"
 #include "video_core/amdgpu/stencil_fill.h"
 #include "video_core/amdgpu/targets.h"
@@ -450,23 +451,9 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
 }
 
 void Rasterizer::CountDepthDraw() {
-    const AmdGpu::Regs& regs = Regs();
-    if (bound_depth_address == 0 || !regs.depth_control.depth_enable ||
-        !regs.depth_control.depth_write_enable) {
+    const u32 order = depth_pick_order(Regs().reg_array[AMDGPU_REG_DEPTH_CONTROL]);
+    if (bound_depth_address == 0 || order == DEPTH_PICK_ORDER_NONE) {
         return;
-    }
-    u32 order = DEPTH_PICK_ORDER_NONE;
-    switch (regs.depth_control.depth_func) {
-    case AmdGpu::CompareFunc::Less:
-    case AmdGpu::CompareFunc::LessEqual:
-        order = DEPTH_PICK_ORDER_LESS;
-        break;
-    case AmdGpu::CompareFunc::Greater:
-    case AmdGpu::CompareFunc::GreaterEqual:
-        order = DEPTH_PICK_ORDER_GREATER;
-        break;
-    default:
-        break;
     }
     depth_pick_draw(&depth_pick, bound_depth_address, bound_depth_width, bound_depth_height, order);
 }
@@ -475,27 +462,18 @@ bool Rasterizer::TargetsDrawnLastFrame() {
     // A draw is left out while its pipeline is made only if the game drew into every image
     // it draws into the frame before (common/target_frames.h): an image it draws once is
     // never made again, and one it has just started on holds nothing yet
-    const AmdGpu::Regs& regs = Regs();
-    bool any = false;
+    u64 addrs[AMDGPU_TARGETS_WRITTEN];
     bool all = true;
-    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
-        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
-            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-            if (col_buf && regs.color_target_mask.GetMask(cb)) {
-                any = true;
-                // Every one is asked, and so noted: no stopping at the first that says no
-                all &= texture_cache.DrawnLastFrame(col_buf.Address());
-            }
+    if (amdgpu_targets_written(Regs().reg_array, addrs) == 0) {
+        return false;
+    }
+    for (const u64 addr : addrs) {
+        if (addr) {
+            // Every one is asked, and so noted: no stopping at the first that says no
+            all &= texture_cache.DrawnLastFrame(addr);
         }
     }
-    if (regs.depth_buffer.DepthValid()) {
-        any = true;
-        all &= texture_cache.DrawnLastFrame(regs.depth_buffer.DepthAddress());
-    } else if (regs.depth_buffer.StencilValid()) {
-        any = true;
-        all &= texture_cache.DrawnLastFrame(regs.depth_buffer.StencilAddress());
-    }
-    return any && all;
+    return all;
 }
 
 const GraphicsPipeline* Rasterizer::DrawPipeline(const DrawIndirectParams params) {
@@ -3493,47 +3471,23 @@ void Rasterizer::PipeDefer(void* ctx, PipelineCache::DeferFn fn, void* a, void* 
 bool Rasterizer::PipeMaySkip(void* arg) {
     // TargetsDrawnLastFrame, by the targets' addresses and stage A's count of the frames
     Rasterizer* const self = static_cast<Rasterizer*>(arg);
-    const AmdGpu::Regs& regs = self->liverpool->regs;
-    bool any = false;
+    u64 addrs[AMDGPU_TARGETS_WRITTEN];
     bool all = true;
-    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
-        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
-            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-            if (col_buf && regs.color_target_mask.GetMask(cb)) {
-                any = true;
-                all &= target_addrs_recurring_draw(self->pipe_targets, col_buf.Address(),
-                                                   self->gpu.pipe_frame) != 0;
-            }
+    if (amdgpu_targets_written(self->liverpool->regs.reg_array, addrs) == 0) {
+        return false;
+    }
+    for (const u64 addr : addrs) {
+        if (addr) {
+            all &= target_addrs_recurring_draw(self->pipe_targets, addr, self->gpu.pipe_frame) != 0;
         }
     }
-    if (regs.depth_buffer.DepthValid()) {
-        any = true;
-        all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.DepthAddress(),
-                                           self->gpu.pipe_frame) != 0;
-    } else if (regs.depth_buffer.StencilValid()) {
-        any = true;
-        all &= target_addrs_recurring_draw(self->pipe_targets, regs.depth_buffer.StencilAddress(),
-                                           self->gpu.pipe_frame) != 0;
-    }
-    return any && all;
+    return all;
 }
 
 void Rasterizer::PipeMarkTargets() {
-    const AmdGpu::Regs& regs = liverpool->regs;
-    u64 addrs[AmdGpu::NUM_COLOR_BUFFERS + 1]{};
-    if (regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable) {
-        for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
-            const AmdGpu::ColorBuffer& col_buf = regs.color_buffers[cb];
-            if (col_buf && regs.color_target_mask.GetMask(cb)) {
-                addrs[cb] = col_buf.Address();
-            }
-        }
-    }
-    if (regs.depth_buffer.DepthValid()) {
-        addrs[AmdGpu::NUM_COLOR_BUFFERS] = regs.depth_buffer.DepthAddress();
-    } else if (regs.depth_buffer.StencilValid()) {
-        addrs[AmdGpu::NUM_COLOR_BUFFERS] = regs.depth_buffer.StencilAddress();
-    }
+    u64 addrs[AMDGPU_TARGETS_WRITTEN];
+    static_assert(sizeof(addrs) == sizeof(pipe_marked));
+    amdgpu_targets_written(liverpool->regs.reg_array, addrs);
     if (pipe_marked_frame == gpu.pipe_frame && memcmp(addrs, pipe_marked, sizeof(addrs)) == 0) {
         return;
     }

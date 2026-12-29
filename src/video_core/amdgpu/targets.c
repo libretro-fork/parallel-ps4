@@ -270,3 +270,34 @@ int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info) 
     }
     return AMDGPU_SPECIAL_DRAW_NONE;
 }
+
+unsigned amdgpu_targets_written(const uint32_t* regs, uint64_t addresses[AMDGPU_TARGETS_WRITTEN]) {
+    const uint32_t* const depth = regs + AMDGPU_REG_DEPTH_BUFFER;
+    const uint32_t mask = regs[AMDGPU_REG_COLOR_TARGET_MASK];
+    unsigned count = 0;
+    uint32_t i;
+    memset(addresses, 0, AMDGPU_TARGETS_WRITTEN * sizeof(addresses[0]));
+    if ((regs[AMDGPU_REG_COLOR_CONTROL] >> 4 & 7u) != 0) {
+        for (i = 0; i < 8; i++) {
+            const uint32_t* const colour =
+                regs + AMDGPU_REG_COLOR_BUFFERS + i * AMDGPU_COLOUR_WORDS;
+            if (colour[0] == 0 || AMDGPU_COLOUR_FORMAT(colour) == 0 || (mask >> i * 4 & 15u) == 0) {
+                continue;
+            }
+            /* (one that is not tiled at all may start within its first 256 bytes) */
+            addresses[i] =
+                AMDGPU_COLOUR_BASE(colour) |
+                (AMDGPU_COLOUR_IS_LINEAR_GENERAL(colour) ? AMDGPU_COLOUR_FIRST_SLICE(colour) & 0xFFu
+                                                         : 0u);
+            count++;
+        }
+    }
+    if (targets_has_depth(depth, 0)) {
+        addresses[8] = AMDGPU_DEPTH_ADDRESS(depth, 0);
+        count++;
+    } else if (targets_has_stencil(depth, 0)) {
+        addresses[8] = AMDGPU_DEPTH_STENCIL(depth, 0);
+        count++;
+    }
+    return count;
+}

@@ -86,6 +86,12 @@ typedef struct amdgpu_special_draw_info {
  * copies are. Reads the registers and nothing else. */
 int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info);
 
+/* The addresses of what the draw the registers at @regs describe draws into: its colour targets
+ * that are written, each at its number, and after them the depth target, or the stencil target
+ * where there is no depth. 0 for one that is not there. Returns how many there are. */
+#define AMDGPU_TARGETS_WRITTEN 9u
+unsigned amdgpu_targets_written(const uint32_t* regs, uint64_t addresses[AMDGPU_TARGETS_WRITTEN]);
+
 /* Whether the draw the registers at @regs describe has targets and every one of them (the colour
  * targets it writes, the depth or stencil target) is of at most 256 by 256 texels. What a game
  * carries from one frame to the next is kept in such images (exposure, the average luminance). */

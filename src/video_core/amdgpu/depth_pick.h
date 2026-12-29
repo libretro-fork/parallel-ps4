@@ -55,6 +55,11 @@ typedef struct depth_pick {
 
 void depth_pick_init(depth_pick_t* pick);
 
+/* The order (DEPTH_PICK_ORDER_*) of the draw whose depth tests are in the register word
+ * @depth_control (DB_DEPTH_CONTROL): none unless it tests depth and writes it, and none of a test
+ * that is neither for less nor for greater */
+uint32_t depth_pick_order(uint32_t depth_control);
+
 /* A draw that writes depth into the target at @address, @width by @height, its test of
  * @order (DEPTH_PICK_ORDER_*) */
 void depth_pick_draw(depth_pick_t* pick, uint64_t address, uint32_t width, uint32_t height,

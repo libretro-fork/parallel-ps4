@@ -34,6 +34,18 @@ int main(void) {
     int changed = 0;
     unsigned i;
     depth_pick_init(&pick);
+    /* A draw's order from its depth tests: it tests depth, writes it, for less or for greater */
+    check(depth_pick_order(6u | 1u << 4) == DEPTH_PICK_ORDER_LESS &&
+              depth_pick_order(6u | 3u << 4) == DEPTH_PICK_ORDER_LESS &&
+              depth_pick_order(6u | 4u << 4) == DEPTH_PICK_ORDER_GREATER &&
+              depth_pick_order(7u | 6u << 4 | 0xFFFFFF00u) == DEPTH_PICK_ORDER_GREATER,
+          "the order of a draw that tests and writes depth");
+    check(depth_pick_order(2u | 1u << 4) == DEPTH_PICK_ORDER_NONE &&
+              depth_pick_order(4u | 1u << 4) == DEPTH_PICK_ORDER_NONE &&
+              depth_pick_order(6u | 7u << 4) == DEPTH_PICK_ORDER_NONE &&
+              depth_pick_order(6u | 2u << 4) == DEPTH_PICK_ORDER_NONE &&
+              depth_pick_order(6u) == DEPTH_PICK_ORDER_NONE,
+          "no order of one that does not, or tests for neither");
     check(depth_pick_frame(&pick, 1920, 1080, &changed) == 0 && !changed,
           "a frame with no draws has none");
 

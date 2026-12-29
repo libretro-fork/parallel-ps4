@@ -109,3 +109,20 @@ uint64_t depth_pick_frame(depth_pick_t* pick, uint32_t width, uint32_t height, i
     }
     return pick->chosen;
 }
+
+uint32_t depth_pick_order(uint32_t depth_control) {
+    /* Bit 1 tests depth, bit 2 writes it; bits 4 to 6 are the comparison */
+    if ((depth_control & 6u) != 6u) {
+        return DEPTH_PICK_ORDER_NONE;
+    }
+    switch (depth_control >> 4 & 7u) {
+    case 1: /* less */
+    case 3: /* less or equal */
+        return DEPTH_PICK_ORDER_LESS;
+    case 4: /* greater */
+    case 6: /* greater or equal */
+        return DEPTH_PICK_ORDER_GREATER;
+    default:
+        return DEPTH_PICK_ORDER_NONE;
+    }
+}
