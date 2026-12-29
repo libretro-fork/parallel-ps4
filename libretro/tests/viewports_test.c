@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/viewports.h"
 
 static int failures;
@@ -106,10 +107,34 @@ static void clears(void) {
     check(amdgpu_clear_area(two, 1, 2048, 2048, &area) == AMDGPU_CLEAR_NOTHING, "beside it");
 }
 
+/* What takes a position to the window, from the register file itself */
+static uint32_t window_regs[0x10000];
+
+static void to_window(void) {
+    const float first[4] = {960.f, 961.f, -540.f, 541.f}; /* x scale, x offset, y scale, y offset */
+    float got[4];
+    memset(window_regs, 0, sizeof(window_regs));
+    memcpy(&window_regs[AMDGPU_REG_VIEWPORTS], first, sizeof(first));
+    amdgpu_viewport_to_window(window_regs, got);
+    check(got[0] == 0.f && got[1] == 0.f && got[2] == 1.f && got[3] == 1.f,
+          "offsets and scales that are off are 0 and 1");
+    window_regs[AMDGPU_REG_VIEWPORT_CONTROL] = AMDGPU_VIEWPORT_XSCALE | AMDGPU_VIEWPORT_XOFFSET |
+                                               AMDGPU_VIEWPORT_YSCALE | AMDGPU_VIEWPORT_YOFFSET;
+    amdgpu_viewport_to_window(window_regs, got);
+    check(got[0] == 961.f && got[1] == 541.f && got[2] == 960.f && got[3] == -540.f,
+          "the x offset, the y offset, the x scale, the y scale");
+    window_regs[AMDGPU_REG_VIEWPORT_CONTROL] = AMDGPU_VIEWPORT_YSCALE | AMDGPU_VIEWPORT_XOFFSET;
+    amdgpu_viewport_to_window(window_regs, got);
+    check(got[0] == 961.f && got[1] == 0.f && got[2] == 1.f && got[3] == -540.f,
+          "each by its own bit");
+}
+
 int main(void) {
     amdgpu_viewport_regs_t regs;
     amdgpu_viewport_t out[AMDGPU_VIEWPORTS_MAX];
     unsigned count;
+
+    to_window();
 
     usual(&regs);
     count = amdgpu_viewports(&regs, out);

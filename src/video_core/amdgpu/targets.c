@@ -301,3 +301,17 @@ unsigned amdgpu_targets_written(const uint32_t* regs, uint64_t addresses[AMDGPU_
     }
     return count;
 }
+
+uint32_t amdgpu_targets_depth_writes(const uint32_t* regs) {
+    /* DB_DEPTH_CONTROL: bit 0 tests stencil, bit 1 depth, bit 2 writes depth. DB_RENDER_CONTROL:
+     * bit 1 clears stencil */
+    const uint32_t tests = regs[AMDGPU_REG_DEPTH_CONTROL];
+    uint32_t writes = 0;
+    if ((tests & 6u) == 6u) {
+        writes |= AMDGPU_TARGETS_WRITES_DEPTH;
+    }
+    if ((tests & 1u) || (regs[AMDGPU_REG_DEPTH_RENDER_CONTROL] & 2u)) {
+        writes |= AMDGPU_TARGETS_WRITES_STENCIL;
+    }
+    return writes;
+}

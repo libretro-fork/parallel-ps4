@@ -176,6 +176,8 @@ static_assert(GFX6_3D_REG_INDEX(color_control) == AMDGPU_REG_COLOR_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(polygon_control) == AMDGPU_REG_POLYGON_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(db_alpha_to_mask) == AMDGPU_REG_ALPHA_TO_MASK);
 static_assert(GFX6_3D_REG_INDEX(aa_sample_locs) == AMDGPU_REG_AA_SAMPLE_LOCS);
+static_assert(GFX6_3D_REG_INDEX(aa_mask) == AMDGPU_REG_AA_MASK);
+static_assert(GFX6_3D_REG_INDEX(db_eqaa) == AMDGPU_REG_DB_EQAA);
 static_assert(GFX6_3D_REG_INDEX(color_buffers) == AMDGPU_REG_COLOR_BUFFERS);
 static_assert(GFX6_3D_REG_INDEX(depth_render_control) == AMDGPU_REG_DEPTH_RENDER_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(depth_view) == AMDGPU_REG_DEPTH_VIEW);

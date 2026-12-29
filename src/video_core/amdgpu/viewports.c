@@ -278,3 +278,14 @@ int amdgpu_cleared_area(const uint32_t* regs, const amdgpu_viewport_t* viewports
     return amdgpu_clear_area(viewports, says_viewport || count == 0 ? count : 1u, width, height,
                              area);
 }
+
+void amdgpu_viewport_to_window(const uint32_t* regs, float to_window[4]) {
+    const uint32_t control = regs[AMDGPU_REG_VIEWPORT_CONTROL];
+    /* The first viewport: its x scale, x offset, y scale, y offset */
+    float first[4];
+    memcpy(first, &regs[AMDGPU_REG_VIEWPORTS], sizeof(first));
+    to_window[0] = (control & AMDGPU_VIEWPORT_XOFFSET) ? first[1] : 0.f;
+    to_window[1] = (control & AMDGPU_VIEWPORT_YOFFSET) ? first[3] : 0.f;
+    to_window[2] = (control & AMDGPU_VIEWPORT_XSCALE) ? first[0] : 1.f;
+    to_window[3] = (control & AMDGPU_VIEWPORT_YSCALE) ? first[2] : 1.f;
+}

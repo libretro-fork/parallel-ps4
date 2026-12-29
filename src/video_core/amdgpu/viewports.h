@@ -84,6 +84,11 @@ typedef struct amdgpu_viewport {
  * left at no limit and no scale. It points into the registers. */
 void amdgpu_viewports_of(const uint32_t* regs, amdgpu_viewport_regs_t* out);
 
+/* What takes a position in the first viewport from the clip space to the window, read from the
+ * register file at @regs for a shader that does it itself: the x offset, the y offset, the x
+ * scale and the y scale. An offset the registers have off is 0, and a scale 1. */
+void amdgpu_viewport_to_window(const uint32_t* regs, float to_window[4]);
+
 /* The viewports the registers enable (those with an x scale), in order, into @out (room for
  * AMDGPU_VIEWPORTS_MAX). Returns how many; none is a draw with nothing to draw into. */
 unsigned amdgpu_viewports(const amdgpu_viewport_regs_t* regs, amdgpu_viewport_t* out);

@@ -86,6 +86,13 @@ typedef struct amdgpu_special_draw_info {
  * copies are. Reads the registers and nothing else. */
 int amdgpu_special_draw(const uint32_t* regs, amdgpu_special_draw_info_t* info);
 
+/* What of the depth target the draw the registers at @regs describe writes by its tests: bit 0
+ * depth (it tests depth and writes it), bit 1 stencil (it tests stencil, or clears it: stencil can
+ * be written while depth is not) */
+#define AMDGPU_TARGETS_WRITES_DEPTH 1u
+#define AMDGPU_TARGETS_WRITES_STENCIL 2u
+uint32_t amdgpu_targets_depth_writes(const uint32_t* regs);
+
 /* The addresses of what the draw the registers at @regs describe draws into: its colour targets
  * that are written, each at its number, and after them the depth target, or the stencil target
  * where there is no depth. 0 for one that is not there. Returns how many there are. */

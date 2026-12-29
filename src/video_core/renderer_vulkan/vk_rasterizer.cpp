@@ -64,10 +64,11 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
     // is encountered and implemented in the recompiler.
     Shader::PushData push_data{};
-    push_data.xoffset = regs.viewport_control.xoffset_enable ? regs.viewports[0].xoffset : 0.f;
-    push_data.xscale = regs.viewport_control.xscale_enable ? regs.viewports[0].xscale : 1.f;
-    push_data.yoffset = regs.viewport_control.yoffset_enable ? regs.viewports[0].yoffset : 0.f;
-    push_data.yscale = regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f;
+    static_assert(offsetof(Shader::PushData, xoffset) == 0 &&
+                  offsetof(Shader::PushData, yoffset) == sizeof(float) &&
+                  offsetof(Shader::PushData, xscale) == 2 * sizeof(float) &&
+                  offsetof(Shader::PushData, yscale) == 3 * sizeof(float));
+    amdgpu_viewport_to_window(regs.reg_array, &push_data.xoffset);
     return push_data;
 }
 
@@ -548,24 +549,27 @@ static void NoteRegisters(const Instance& instance, const AmdGpu::Regs& regs) {
 
 bool Rasterizer::FilterDraw() {
     const AmdGpu::Regs& regs = Regs();
+    const u32* const words = regs.reg_array;
     frame_notes_draw();
     NoteRegisters(instance, regs);
     // Every draw the game asks for, before anything is made of it
-    instance.Note("draw asked: vertex shader|pixel shader<<32, db render control|db "
-                  "eqaa<<32, aa config|colour control<<32, depth control|ps input ena<<40|ps "
-                  "input addr<<52",
-                  u64(regs.vs_program.Address<VAddr>() & 0xffffffffu) |
-                      u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32,
-                  u64(Raw(regs.depth_render_control)) | u64(regs.db_eqaa) << 32,
-                  u64(Raw(regs.aa_config)) | u64(Raw(regs.color_control)) << 32,
-                  u64(Raw(regs.depth_control)) | u64(Raw(regs.ps_input_ena) & 0xfff) << 40 |
-                      u64(Raw(regs.ps_input_addr) & 0xfff) << 52);
-    instance.Note("draw asked 2: aa mask 0|1<<32, sample positions X0Y0|X0Y1<<32, target "
-                  "mask|shader mask<<32, indices|primitive<<32",
-                  u64(regs.aa_mask[0]) | u64(regs.aa_mask[1]) << 32,
-                  u64(regs.aa_sample_locs[0]) | u64(regs.aa_sample_locs[8]) << 32,
-                  u64(Raw(regs.color_target_mask)) | u64(Raw(regs.color_shader_mask)) << 32,
-                  u64(regs.num_indices) | u64(regs.primitive_type) << 32);
+    instance.Note(
+        "draw asked: vertex shader|pixel shader<<32, db render control|db "
+        "eqaa<<32, aa config|colour control<<32, depth control|ps input ena<<40|ps "
+        "input addr<<52",
+        u64(u32(words[AMDGPU_REG_VS_PROGRAM] << 8)) | u64(u32(words[AMDGPU_REG_PS_PROGRAM] << 8))
+                                                          << 32,
+        u64(words[AMDGPU_REG_DEPTH_RENDER_CONTROL]) | u64(words[AMDGPU_REG_DB_EQAA]) << 32,
+        u64(words[AMDGPU_REG_AA_CONFIG]) | u64(words[AMDGPU_REG_COLOR_CONTROL]) << 32,
+        u64(words[AMDGPU_REG_DEPTH_CONTROL]) | u64(words[AMDGPU_REG_PS_INPUT_ENA] & 0xfff) << 40 |
+            u64(words[AMDGPU_REG_PS_INPUT_ADDR] & 0xfff) << 52);
+    instance.Note(
+        "draw asked 2: aa mask 0|1<<32, sample positions X0Y0|X0Y1<<32, target "
+        "mask|shader mask<<32, indices|primitive<<32",
+        u64(words[AMDGPU_REG_AA_MASK]) | u64(words[AMDGPU_REG_AA_MASK + 1]) << 32,
+        u64(words[AMDGPU_REG_AA_SAMPLE_LOCS]) | u64(words[AMDGPU_REG_AA_SAMPLE_LOCS + 8]) << 32,
+        u64(words[AMDGPU_REG_COLOR_TARGET_MASK]) | u64(words[AMDGPU_REG_COLOR_SHADER_MASK]) << 32,
+        u64(words[AMDGPU_REG_INDEX_COUNT]) | u64(words[AMDGPU_REG_PRIMITIVE_TYPE]) << 32);
     amdgpu_special_draw_info_t special;
     switch (amdgpu_special_draw(regs.reg_array, &special)) {
     case AMDGPU_SPECIAL_DRAW_NONE:
@@ -2112,15 +2116,15 @@ image_uses_t Rasterizer::UsesOf(const VideoCore::Image& image) {
     uses.reads_depth = image.binding.reads_depth;
     uses.reads_stencil = image.binding.reads_stencil;
     if (image.info.props.is_depth && image.binding.is_target) {
-        const AmdGpu::Regs& regs = Regs();
+        const u32* const regs = Regs().reg_array;
+        const u32 writes = amdgpu_targets_depth_writes(regs);
         const u16 slice = db_desc.desc.view_info.range.base.layer;
         uses.writes_depth =
-            (regs.depth_control.depth_enable && regs.depth_control.depth_write_enable) ||
-            texture_cache.IsMetaCleared(regs.depth_htile_data_base.GetAddress(), slice);
+            (writes & AMDGPU_TARGETS_WRITES_DEPTH) != 0 ||
+            texture_cache.IsMetaCleared(u64(regs[AMDGPU_REG_DEPTH_HTILE]) << 8, slice);
         // (stencil writes can be enabled while depth writes are off)
         uses.writes_stencil =
-            image.info.props.has_stencil &&
-            (regs.depth_control.stencil_enable || regs.depth_render_control.stencil_clear_enable);
+            image.info.props.has_stencil && (writes & AMDGPU_TARGETS_WRITES_STENCIL) != 0;
     }
     return uses;
 }
@@ -2831,22 +2835,6 @@ u32 Rasterizer::DescribeViewports(amdgpu_viewport_t* out, u32 scale_num, u32 sca
     return amdgpu_viewports(&in, out);
 }
 
-static bool IsListTopology(const AmdGpu::PrimitiveType type) {
-    const VkPrimitiveTopology topology =
-        static_cast<VkPrimitiveTopology>(LiverpoolToVK::PrimitiveType(type));
-    return topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ||
-           topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
-           topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
-           topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY ||
-           topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY;
-}
-
-static bool IsPatchListTopology(const AmdGpu::PrimitiveType type) {
-    // Quad and rect lists are emulated using tessellation.
-    return type == AmdGpu::PrimitiveType::PatchPrimitive ||
-           type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
-}
-
 void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed) {
     const AmdGpu::Regs& regs = Regs();
     const GraphicsPipelineKey& key = pipeline->GetGraphicsKey();
@@ -2887,17 +2875,17 @@ void Rasterizer::SetDrawState(const GraphicsPipeline* pipeline, bool is_indexed)
         }
     }
 
-    const bool prim_restart =
-        (regs.enable_primitive_restart & 1) != 0 &&
-        (instance.IsListRestartSupported() || !IsListTopology(regs.primitive_type)) &&
-        (instance.IsPatchListRestartSupported() || !IsPatchListTopology(regs.primitive_type));
-    if (is_indexed && prim_restart && regs.primitive_restart_index != 0xFFFF &&
-        regs.primitive_restart_index != 0xFFFFFFFF) {
+    const u32 restart_index = regs.reg_array[AMDGPU_REG_PRIMITIVE_RESTART_INDEX];
+    const bool prim_restart = (regs.reg_array[AMDGPU_REG_PRIMITIVE_RESTART] & 1) != 0 &&
+                              liverpool_vk_restarts(regs.reg_array[AMDGPU_REG_PRIMITIVE_TYPE],
+                                                    instance.IsListRestartSupported(),
+                                                    instance.IsPatchListRestartSupported());
+    if (is_indexed && prim_restart && restart_index != 0xFFFF && restart_index != 0xFFFFFFFF) {
         // It stopped the core here before
         static retro_atomic_int_t said{0};
         if (retro_atomic_load_relaxed_int(&said) < 4 && retro_atomic_fetch_add_int(&said, 1) < 4) {
             LOG_ERROR(Render_Vulkan, "Primitives are restarted by index 0x%x, which is not done",
-                      regs.primitive_restart_index);
+                      restart_index);
         }
     }
     draw.restarts_primitives = prim_restart;

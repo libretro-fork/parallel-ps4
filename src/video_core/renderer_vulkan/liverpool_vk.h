@@ -20,6 +20,10 @@ VkStencilOp liverpool_vk_stencil_op(uint32_t stencil_func);
 VkCompareOp liverpool_vk_compare(uint32_t compare_func); /* a sampler's too */
 int liverpool_vk_primitive_culled(uint32_t primitive_type);
 VkPrimitiveTopology liverpool_vk_topology(uint32_t primitive_type);
+/* Whether an index can restart the primitives of that type on a host: lists only where it
+ * restarts lists (@lists_restart), and patches, which quads and rectangles are drawn as, only
+ * where it restarts those (@patches_restart) */
+int liverpool_vk_restarts(uint32_t primitive_type, int lists_restart, int patches_restart);
 /* The first of the primitive types that a pipeline for @primitive_type is one for: which of them
  * is drawn is set for each draw */
 uint32_t liverpool_vk_primitive_class(uint32_t primitive_type);

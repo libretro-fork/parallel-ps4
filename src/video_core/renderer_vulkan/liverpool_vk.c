@@ -478,3 +478,18 @@ VkFormat liverpool_vk_as_depth(VkFormat format) {
         return VK_FORMAT_D32_SFLOAT;
     }
 }
+
+int liverpool_vk_restarts(uint32_t primitive_type, int lists_restart, int patches_restart) {
+    switch (liverpool_vk_topology(primitive_type)) {
+    case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+        return lists_restart != 0;
+    case VK_PRIMITIVE_TOPOLOGY_PATCH_LIST:
+        return patches_restart != 0;
+    default:
+        return 1;
+    }
+}

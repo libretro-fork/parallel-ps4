@@ -511,7 +511,26 @@ static void test_registers(void) {
           "all discarded, a line's width, the blend constants");
 }
 
+/* Which primitives an index restarts on a host */
+static void test_restarts(void) {
+    check(liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_TRIANGLE_STRIP, 0, 0) &&
+              liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_LINE_STRIP, 0, 0) &&
+              liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_TRIANGLE_FAN, 0, 0),
+          "strips and fans restart on any host");
+    check(!liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_TRIANGLE_LIST, 0, 1) &&
+              !liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_POINT_LIST, 0, 1) &&
+              !liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_ADJ_LINE_LIST, 0, 1) &&
+              liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_TRIANGLE_LIST, 1, 0),
+          "lists where the host restarts lists");
+    check(!liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_PATCH, 1, 0) &&
+              !liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_QUAD_LIST, 1, 0) &&
+              !liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_RECT_LIST, 1, 0) &&
+              liverpool_vk_restarts(LIVERPOOL_PRIMITIVE_RECT_LIST, 0, 1),
+          "patches, and what is drawn as them, where it restarts patches");
+}
+
 int main(void) {
+    test_restarts();
     test_registers();
     test_classes();
     test_draws();
