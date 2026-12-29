@@ -19,6 +19,7 @@
 #include "core/libraries/videoout/videoout_gpu_c.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "video_core/amdgpu/draw_packets.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -570,6 +571,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
         case 3:
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
+            // The packet's words after its header, and where the registers it writes are
+            // marked (draw_packets.h)
+            const u32* const body = reinterpret_cast<const u32*>(header + 1);
+            reg_blocks_t* const written = track_reg_writes ? &reg_writes : nullptr;
             // For a stall report: the packet the graphics queue is at
             retro_atomic_store_relaxed_int(&gfx_at, static_cast<int>(opcode));
             switch (opcode) {
@@ -751,25 +756,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::IndexType: {
-                const AmdGpu::PM4CmdDrawIndexType* index_type =
-                    reinterpret_cast<const PM4CmdDrawIndexType*>(header);
-                regs.index_buffer_type.raw = index_type->raw;
-                MarkField(regs.index_buffer_type);
+                amdgpu_packet_index_type(regs.reg_array, written, body);
                 break;
             }
             case PM4ItOpcode::DrawIndex2: {
-                const AmdGpu::PM4CmdDrawIndex2* draw_index =
-                    reinterpret_cast<const PM4CmdDrawIndex2*>(header);
-                regs.max_index_size = draw_index->max_size;
-                MarkField(regs.max_index_size);
-                regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
-                MarkField(regs.index_base_address);
-                regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
-                MarkField(regs.index_base_address);
-                regs.num_indices = draw_index->index_count;
-                MarkField(regs.num_indices);
-                regs.draw_initiator = draw_index->draw_initiator;
-                MarkField(regs.draw_initiator);
+                amdgpu_packet_draw_index_2(regs.reg_array, written, body);
                 if (!rasterizer) {
                     break;
                 }
@@ -781,55 +772,30 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             case PM4ItOpcode::DrawIndexMultiInst: {
                 // An indexed draw that carries its own number of instances: the game's
                 // NUM_INSTANCES is put back after it, as it was
-                const AmdGpu::PM4CmdDrawIndexMultiInst* draw_index =
-                    reinterpret_cast<const PM4CmdDrawIndexMultiInst*>(header);
-                const u32 instances_before = regs.num_instances.num_instances;
-                regs.num_instances.num_instances = draw_index->instance_count;
-                MarkField(regs.num_instances);
-                regs.max_index_size = draw_index->max_size;
-                MarkField(regs.max_index_size);
-                regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
-                MarkField(regs.index_base_address);
-                regs.index_base_address.base_addr_hi = draw_index->index_base_hi;
-                MarkField(regs.index_base_address);
-                regs.num_indices = draw_index->index_count;
-                MarkField(regs.num_indices);
-                regs.draw_initiator = draw_index->draw_initiator;
-                MarkField(regs.draw_initiator);
+                const u32 instances_before =
+                    amdgpu_packet_draw_index_multi_inst(regs.reg_array, written, body);
                 if (rasterizer) {
                     const void* const cmd_address = reinterpret_cast<const void*>(header);
                     ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexMultiInst", cmd_address,
                                 [&] { gpu_rasterizer_draw(rasterizer, true, 0); });
                 }
-                regs.num_instances.num_instances = instances_before;
-                MarkField(regs.num_instances);
+                amdgpu_packet_instances(regs.reg_array, written, &instances_before);
                 break;
             }
             case PM4ItOpcode::DrawIndexOffset2: {
-                const AmdGpu::PM4CmdDrawIndexOffset2* draw_index_off =
-                    reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
-                regs.max_index_size = draw_index_off->max_size;
-                MarkField(regs.max_index_size);
-                regs.num_indices = draw_index_off->index_count;
-                MarkField(regs.num_indices);
-                regs.draw_initiator = draw_index_off->draw_initiator;
-                MarkField(regs.draw_initiator);
+                const u32 first_index =
+                    amdgpu_packet_draw_index_offset_2(regs.reg_array, written, body);
                 if (!rasterizer) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
                 ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexOffset2", cmd_address, [&] {
-                    gpu_rasterizer_draw(rasterizer, true, draw_index_off->index_offset);
+                    gpu_rasterizer_draw(rasterizer, true, first_index);
                 });
                 break;
             }
             case PM4ItOpcode::DrawIndexAuto: {
-                const AmdGpu::PM4CmdDrawIndexAuto* draw_index =
-                    reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
-                regs.num_indices = draw_index->index_count;
-                MarkField(regs.num_indices);
-                regs.draw_initiator = draw_index->draw_initiator;
-                MarkField(regs.draw_initiator);
+                amdgpu_packet_draw_index_auto(regs.reg_array, written, body);
                 if (!rasterizer) {
                     break;
                 }
@@ -892,8 +858,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     reinterpret_cast<const PM4CmdDrawIndexIndirect*>(header);
                 const u32 offset = draw_index_indirect->data_offset;
                 const size_t stride = sizeof(DrawIndexedIndirectArgs);
-                regs.max_index_size = index_buffer_num_indices;
-                MarkField(regs.max_index_size);
+                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
                 if (!rasterizer) {
                     break;
                 }
@@ -909,8 +874,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawIndexIndirectMulti* draw_index_indirect =
                     reinterpret_cast<const PM4CmdDrawIndexIndirectMulti*>(header);
                 const u32 offset = draw_index_indirect->data_offset;
-                regs.max_index_size = index_buffer_num_indices;
-                MarkField(regs.max_index_size);
+                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
                 if (!rasterizer) {
                     break;
                 }
@@ -927,8 +891,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const AmdGpu::PM4CmdDrawIndexIndirectCountMulti* draw_index_indirect =
                     reinterpret_cast<const PM4CmdDrawIndexIndirectCountMulti*>(header);
                 const u32 offset = draw_index_indirect->data_offset;
-                regs.max_index_size = index_buffer_num_indices;
-                MarkField(regs.max_index_size);
+                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
                 if (!rasterizer) {
                     break;
                 }
@@ -976,19 +939,11 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::NumInstances: {
-                const AmdGpu::PM4CmdDrawNumInstances* num_instances =
-                    reinterpret_cast<const PM4CmdDrawNumInstances*>(header);
-                regs.num_instances.num_instances = num_instances->num_instances;
-                MarkField(regs.num_instances);
+                amdgpu_packet_instances(regs.reg_array, written, body);
                 break;
             }
             case PM4ItOpcode::IndexBase: {
-                const AmdGpu::PM4CmdDrawIndexBase* index_base =
-                    reinterpret_cast<const PM4CmdDrawIndexBase*>(header);
-                regs.index_base_address.base_addr_lo = index_base->addr_lo;
-                MarkField(regs.index_base_address);
-                regs.index_base_address.base_addr_hi = index_base->addr_hi;
-                MarkField(regs.index_base_address);
+                amdgpu_packet_index_base(regs.reg_array, written, body);
                 break;
             }
             case PM4ItOpcode::IndexBufferSize: {

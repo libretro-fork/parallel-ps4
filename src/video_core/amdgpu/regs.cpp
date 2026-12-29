@@ -199,6 +199,8 @@ static_assert(GFX6_3D_REG_INDEX(index_base_address) == AMDGPU_REG_INDEX_BASE);
 static_assert(GFX6_3D_REG_INDEX(depth_control) == AMDGPU_REG_DEPTH_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(mode_control) == AMDGPU_REG_MODE_CONTROL);
 static_assert(GFX6_3D_REG_INDEX(max_index_size) == AMDGPU_REG_INDEX_MOST);
+static_assert(GFX6_3D_REG_INDEX(draw_initiator) == AMDGPU_REG_DRAW_INITIATOR);
+static_assert(offsetof(IndexBufferBase, base_addr_lo) == sizeof(u32));
 static_assert(GFX6_3D_REG_INDEX(index_buffer_type) == AMDGPU_REG_INDEX_TYPE);
 static_assert(GFX6_3D_REG_INDEX(enable_primitive_restart) == AMDGPU_REG_PRIMITIVE_RESTART);
 static_assert(GFX6_3D_REG_INDEX(primitive_restart_index) == AMDGPU_REG_PRIMITIVE_RESTART_INDEX);

@@ -1819,6 +1819,12 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/reg_blocks_test.c src/video_core/amdgpu/reg_blocks.c -o "$OUT/reg_blocks_test"
 "$OUT/reg_blocks_test"
+# What the packets that draw write into the registers, and that it is marked
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/draw_packets_test.c src/video_core/amdgpu/draw_packets.c \
+    src/video_core/amdgpu/reg_blocks.c -o "$OUT/draw_packets_test"
+"$OUT/draw_packets_test"
 # The frames drawn into, kept by the target's address, for the draw pipe's first thread
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/target_addrs_test.c src/common/target_addrs.c -o "$OUT/target_addrs_test"
