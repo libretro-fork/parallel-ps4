@@ -727,9 +727,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const size_t set_size = (count - 1) * sizeof(u32);
 
                 if (set_data->reg_offset >= 0x200 &&
-                    set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
-                    ASSERT(set_size <= sizeof(ComputeProgram));
-                    u32* addr = reinterpret_cast<u32*>(&mapped_queues[GfxQueueId].cs_state) +
+                    set_data->reg_offset <= (0x200 + AMDGPU_COMPUTE_WORDS)) {
+                    ASSERT(set_size <= sizeof(amdgpu_compute_regs_t));
+                    u32* addr = mapped_queues[GfxQueueId].cs_state.words +
                                 (set_data->reg_offset - 0x200);
                     memcpy(addr, header + 2, set_size);
                 } else {
@@ -910,7 +910,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             }
             case PM4ItOpcode::DispatchDirect: {
                 const bool runs = amdgpu_packet_dispatch_direct(
-                    reinterpret_cast<u32*>(&GetCsRegs()), body);
+                    GetCsRegs().words, body);
                 if (!rasterizer || !runs) {
                     break;
                 }
@@ -925,7 +925,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 const u32 offset = dispatch_indirect->data_offset;
                 const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
                 if (!rasterizer ||
-                    !amdgpu_dispatch_runs(reinterpret_cast<const u32*>(&GetCsRegs()))) {
+                    !amdgpu_dispatch_runs(GetCsRegs().words)) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -1396,9 +1396,9 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             const size_t set_size = (header->type3.NumWords() - 1) * sizeof(u32);
 
             if (set_data->reg_offset >= 0x200 &&
-                set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
-                ASSERT(set_size <= sizeof(ComputeProgram));
-                u32* addr = reinterpret_cast<u32*>(&mapped_queues[vqid + 1].cs_state) +
+                set_data->reg_offset <= (0x200 + AMDGPU_COMPUTE_WORDS)) {
+                ASSERT(set_size <= sizeof(amdgpu_compute_regs_t));
+                u32* addr = mapped_queues[vqid + 1].cs_state.words +
                             (set_data->reg_offset - 0x200);
                 memcpy(addr, header + 2, set_size);
             } else {
@@ -1430,7 +1430,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 break;
             }
             const bool runs = amdgpu_packet_dispatch_direct(
-                reinterpret_cast<u32*>(&GetCsRegs()), reinterpret_cast<const u32*>(header + 1));
+                GetCsRegs().words, reinterpret_cast<const u32*>(header + 1));
             if (!rasterizer || !runs) {
                 break;
             }
@@ -1444,7 +1444,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 reinterpret_cast<const PM4CmdDispatchIndirectMec*>(header);
             const VAddr ib_address = dispatch_indirect->Address<VAddr>();
             const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
-            if (!rasterizer || !amdgpu_dispatch_runs(reinterpret_cast<const u32*>(&GetCsRegs()))) {
+            if (!rasterizer || !amdgpu_dispatch_runs(GetCsRegs().words)) {
                 break;
             }
             const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -2352,7 +2352,7 @@ static int D3D12DescribeDispatch(d3d12_dispatch* dispatch) {
     const Shader::Info& info = *front.StageInfo(0);
     const d3d12_describe_from_t from = D3D12DescribeFrom();
     // (first: a fill of what is beside a target is done also when the shader cannot be run)
-    d3d12_describe_groups(reinterpret_cast<const u32*>(&d3d12_front.gpu->GetCsRegs()), &info,
+    d3d12_describe_groups(d3d12_front.gpu->GetCsRegs().words, &info,
                           info.FlatBuf(), dispatch);
     d3d12_draw_stage_t& stage = dispatch->stage;
     stage.shader = reinterpret_cast<const d3d12_shader_t*>(front.StageModule(0));

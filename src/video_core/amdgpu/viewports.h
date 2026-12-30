@@ -20,9 +20,9 @@ extern "C" {
 
 #define AMDGPU_VIEWPORTS_MAX 16u
 
-/* A viewport's six floats in the register file (AmdGpu::ViewportBounds) */
+/* A viewport's six floats in the register file: the scale and the offset of x, of y and of z */
 #define AMDGPU_VIEWPORT_FLOATS 6u
-/* A viewport scissor's four words there (AmdGpu::ViewportScissor): left, top (its high bit
+/* A viewport scissor's four words there, of sixteen bits: left, top (its high bit
  * is another setting's), right, bottom, 15 bits each */
 #define AMDGPU_VIEWPORT_SCISSOR_WORDS 4u
 

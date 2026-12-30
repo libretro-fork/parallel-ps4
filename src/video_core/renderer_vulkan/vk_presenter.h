@@ -97,8 +97,6 @@ public:
         return image;
     }
 
-    bool IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const;
-
     /// @game_hdr: the game set its output to HDR (Bt2020PQ): its buffer holds PQ already
     Frame* PrepareFrame(const BufferAttributeGroup& attribute, VAddr cpu_address, bool game_hdr);
 

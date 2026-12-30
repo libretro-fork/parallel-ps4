@@ -207,8 +207,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
     const bool knows_scale = retro_atomic_load_acquire_int(&draws_smaller) != 0;
     static_assert(sizeof(Shader::RuntimeInfo) == sizeof(gcn_runtime_info_t));
     if (stage == HwStage::Compute) {
-        amdgpu_compute_runtime(reinterpret_cast<const u32*>(&liverpool->GetCsRegs()), knows_scale,
-                               &info);
+        amdgpu_compute_runtime(liverpool->GetCsRegs().words, knows_scale, &info);
         return info;
     }
     const AmdGpu::Regs& regs = liverpool->regs;
@@ -803,8 +802,7 @@ bool PipelineCache::RefreshComputeKey() {
     gcn_bindings_t binding{};
     amdgpu_stage_program_t program;
     const bool has_program =
-        amdgpu_compute_program(reinterpret_cast<const u32*>(&liverpool->GetCsRegs()), &program) &&
-        program.binary;
+        amdgpu_compute_program(liverpool->GetCsRegs().words, &program) && program.binary;
     ASSERT_MSG(has_program, "A dispatch without a compute shader");
     const Shader::ShaderParams cs_params{
         .user_data =

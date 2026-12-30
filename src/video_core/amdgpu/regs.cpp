@@ -52,17 +52,7 @@ void Regs::SetDefaults() {
     reg_array[ContextRegWordOffset + 0x0317] = 0x00000010u;
 }
 
-static_assert(offsetof(IndexBufferBase, base_addr_lo) == sizeof(u32));
-static_assert(offsetof(ComputeProgram, dim_x) / sizeof(u32) == AMDGPU_COMPUTE_GROUPS_X);
-static_assert(offsetof(ShaderProgram, settings) / sizeof(u32) == AMDGPU_PROGRAM_RESOURCES_1);
-static_assert(offsetof(ShaderProgram, user_data) / sizeof(u32) == AMDGPU_PROGRAM_USER_DATA);
-static_assert(offsetof(ComputeProgram, num_thread_x) / sizeof(u32) == AMDGPU_COMPUTE_THREADS_X);
-static_assert(offsetof(ComputeProgram, settings) / sizeof(u32) == AMDGPU_COMPUTE_RESOURCES_1);
-static_assert(offsetof(ComputeProgram, pad1) / sizeof(u32) == AMDGPU_COMPUTE_ADDRESS + 2);
-static_assert(offsetof(ComputeProgram, user_data) / sizeof(u32) == AMDGPU_COMPUTE_USER_DATA);
-static_assert(u32{ShaderStageEnable::LsHs} == AMDGPU_STAGES_LS_HS);
-static_assert(u32{ShaderStageEnable::LsHsEsGs} == AMDGPU_STAGES_LS_HS_ES_GS);
-static_assert(u32{ShaderStageEnable::EsGs} == AMDGPU_STAGES_ES_GS);
+static_assert(AMDGPU_COMPUTE_USER_DATA + NUM_USER_DATA == AMDGPU_COMPUTE_WORDS);
 
 // The registers' values as the Direct3D 12 renderer's C names them
 // (renderer_d3d12/liverpool_to_d3d12.h): each held to the value it has here.
@@ -237,11 +227,6 @@ LIVERPOOL_SAME(LIVERPOOL_STENCIL_FORMAT_8, DepthBuffer::StencilFormat::Stencil8)
 static_assert(LIVERPOOL_FORMAT_COUNT == 64 && LIVERPOOL_NUMBER_COUNT == 16);
 
 // amdgpu/viewports.h reads the viewports and their scissors where the register file has them
-static_assert(sizeof(ViewportBounds) == AMDGPU_VIEWPORT_FLOATS * sizeof(float));
-static_assert(sizeof(ViewportScissor) == AMDGPU_VIEWPORT_SCISSOR_WORDS * sizeof(u16));
 static_assert(NUM_VIEWPORTS == AMDGPU_VIEWPORTS_MAX);
-static_assert(offsetof(ViewportBounds, xscale) == 0 && offsetof(ViewportBounds, xoffset) == 4 &&
-              offsetof(ViewportBounds, yscale) == 8 && offsetof(ViewportBounds, yoffset) == 12 &&
-              offsetof(ViewportBounds, zscale) == 16 && offsetof(ViewportBounds, zoffset) == 20);
 
 } // namespace AmdGpu

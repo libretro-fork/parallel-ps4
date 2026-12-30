@@ -623,16 +623,6 @@ Presenter::FrameSlotTarget Presenter::AcquireFrameSlot(u32 width, u32 height) {
     return {buffer, slot};
 }
 
-bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const {
-    const VAddr address = color_buffer.Address();
-    for (const VAddr vo_address : vo_buffers_addr) {
-        if (vo_address == address) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     const VkDevice device = instance.GetDevice();
     if (frame->image_view) {

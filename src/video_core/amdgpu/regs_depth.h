@@ -21,21 +21,6 @@ enum class CompareFunc : u32 {
     Always = 7,
 };
 
-struct DepthControl {
-    u32 stencil_enable : 1;
-    u32 depth_enable : 1;
-    u32 depth_write_enable : 1;
-    u32 depth_bounds_enable : 1;
-    CompareFunc depth_func : 3;
-    u32 backface_enable : 1;
-    CompareFunc stencil_ref_func : 3;
-    u32 : 9;
-    CompareFunc stencil_bf_func : 3;
-    u32 : 7;
-    u32 enable_color_writes_on_depth_fail : 1;
-    u32 disable_color_writes_on_depth_pass : 1;
-};
-
 enum class StencilFunc : u32 {
     Keep = 0,
     Zero = 1,
@@ -53,47 +38,6 @@ enum class StencilFunc : u32 {
     Nand = 13,
     Nor = 14,
     Xnor = 15,
-};
-
-struct StencilControl {
-    StencilFunc stencil_fail_front : 4;
-    StencilFunc stencil_zpass_front : 4;
-    StencilFunc stencil_zfail_front : 4;
-    StencilFunc stencil_fail_back : 4;
-    StencilFunc stencil_zpass_back : 4;
-    StencilFunc stencil_zfail_back : 4;
-};
-
-struct StencilRefMask {
-    u8 stencil_test_val;
-    u8 stencil_mask;
-    u8 stencil_write_mask;
-    u8 stencil_op_val;
-};
-
-struct DepthRenderControl {
-    u32 depth_clear_enable : 1;
-    u32 stencil_clear_enable : 1;
-    u32 depth_copy : 1;
-    u32 stencil_copy : 1;
-    u32 resummarize_enable : 1;
-    u32 stencil_compress_disable : 1;
-    u32 depth_compress_disable : 1;
-    u32 copy_centroid : 1;
-    u32 copy_sample : 4;
-    u32 decompress_enable : 1;
-};
-
-struct DepthView {
-    u32 slice_start : 11;
-    u32 : 2;
-    u32 slice_max : 11;
-    u32 z_read_only : 1;
-    u32 stencil_read_only : 1;
-
-    u32 NumSlices() const {
-        return slice_max + 1u;
-    }
 };
 
 struct DepthBuffer {

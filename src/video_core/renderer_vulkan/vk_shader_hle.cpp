@@ -14,7 +14,7 @@ namespace Vulkan {
 
 static constexpr u64 COPY_SHADER_HASH = 0xfefebf9f;
 
-static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::ComputeProgram& cs_program,
+static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_regs_t& cs_program,
                                  Rasterizer& rasterizer) {
     Vulkan::Runtime& runtime = rasterizer.GetRuntime();
     VideoCore::BufferCache& buffer_cache = rasterizer.GetBufferCache();
@@ -39,9 +39,9 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
     // Kept from call to call: grown only by a dispatch with more copies than any before
     static Common::SmallVector<VkBufferCopy, 64> copies;
     copies.clear();
-    copies.reserve(cs_program.dim_x);
+    copies.reserve(AMDGPU_COMPUTE_GROUPS(&cs_program, 0));
 
-    for (u32 i = 0; i < cs_program.dim_x; i++) {
+    for (u32 i = 0; i < AMDGPU_COMPUTE_GROUPS(&cs_program, 0); i++) {
         const CopyShaderControl& ctl = ctl_buf[i];
         VkBufferCopy copy;
         copy.srcOffset = ctl.src_idx * buf_stride;
@@ -126,7 +126,7 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
     };
     static Common::SmallVector<Range, 64> ranges;
     ranges.clear();
-    for (u32 i = 0; i < cs_program.dim_x; i++) {
+    for (u32 i = 0; i < AMDGPU_COMPUTE_GROUPS(&cs_program, 0); i++) {
         const VAddr dst_addr = dst_buf_sharp.base_address + (ctl_buf[i].dst_idx * buf_stride);
         const u32 size = (ctl_buf[i].end + 1) * buf_stride;
         ranges.push_back(Range{dst_addr, dst_addr + size});
@@ -146,7 +146,7 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const AmdGpu::Compute
 }
 
 bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
-                      const AmdGpu::ComputeProgram& cs_program, Rasterizer& rasterizer) {
+                      const amdgpu_compute_regs_t& cs_program, Rasterizer& rasterizer) {
     switch (info.pgm_hash) {
     case COPY_SHADER_HASH:
         return ExecuteCopyShaderHLE(info, cs_program, rasterizer);

@@ -12,8 +12,6 @@
 #include "video_core/texture_cache/types.h"
 
 namespace AmdGpu {
-struct ColorBuffer;
-struct DepthBuffer;
 struct Image;
 enum class ImageType : u64;
 } // namespace AmdGpu

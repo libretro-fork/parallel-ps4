@@ -42,49 +42,6 @@ struct BinaryInfo {
     }
 };
 
-enum class FpRoundMode : u32 {
-    NearestEven = 0,
-    PlusInf = 1,
-    MinInf = 2,
-    ToZero = 3,
-};
-
-enum class FpDenormMode : u32 {
-    InOutFlush = 0,
-    InAllowOutFlush = 1,
-    InFlushOutAllow = 2,
-    InOutAllow = 3,
-};
-
-struct ShaderProgram {
-    u64 address : 40;
-    struct {
-        u32 num_vgprs : 6;
-        u32 num_sgprs : 4;
-        u32 priority : 2;
-        FpRoundMode fp_round_mode32 : 2;
-        FpRoundMode fp_round_mode64 : 2;
-        FpDenormMode fp_denorm_mode32 : 2;
-        FpDenormMode fp_denorm_mode64 : 2;
-        u32 : 1;
-        u32 dx10_clamp : 1;
-        u32 debug_mode : 1;
-        u32 ieee_mode : 1;
-        u32 vgpr_comp_cnt : 2;
-        u32 : 6;
-        u32 scratch_en : 1;
-        u32 num_user_regs : 5;
-        u32 : 1;
-        u32 oc_lds_en : 1;
-    } settings;
-    UserData user_data;
-
-    template <typename T = u8*>
-    const T Address() const {
-        return Common::BitCast<T>(address << 8);
-    }
-};
-
 struct PsInput {
     u32 persp_sample_ena : 1;
     u32 persp_center_ena : 1;
@@ -106,6 +63,23 @@ struct PsInput {
     bool operator==(const PsInput&) const = default;
 };
 
+static_assert(sizeof(BinaryInfo) == AMDGPU_SHADER_BINARY_BYTES);
+static_assert(offsetof(BinaryInfo, shader_hash) == 16 && offsetof(BinaryInfo, crc32) == 24);
+
+enum class FpRoundMode : u32 {
+    NearestEven = 0,
+    PlusInf = 1,
+    MinInf = 2,
+    ToZero = 3,
+};
+
+enum class FpDenormMode : u32 {
+    InOutFlush = 0,
+    InAllowOutFlush = 1,
+    InFlushOutAllow = 2,
+    InOutAllow = 3,
+};
+
 enum class ShaderExportFormat : u32 {
     Zero = 0,
     R_32 = 1,
@@ -118,64 +92,5 @@ enum class ShaderExportFormat : u32 {
     ABGR_SINT16 = 8,
     ABGR_32 = 9,
 };
-
-struct ComputeProgram {
-    u32 dispatch_initiator;
-    u32 dim_x;
-    u32 dim_y;
-    u32 dim_z;
-    u32 start_x;
-    u32 start_y;
-    u32 start_z;
-    struct {
-        u16 full;
-        u16 partial;
-    } num_thread_x, num_thread_y, num_thread_z;
-    u32 pad0;
-    u32 max_wave_id : 12;
-    u64 address : 40;
-    u32 pad1[4];
-    struct {
-        u32 num_vgprs : 6;
-        u32 num_sgprs : 4;
-        u32 : 2;
-        FpRoundMode fp_round_mode32 : 2;
-        FpRoundMode fp_round_mode64 : 2;
-        FpDenormMode fp_denorm_mode32 : 2;
-        FpDenormMode fp_denorm_mode64 : 2;
-        u32 : 1;
-        u32 dx10_clamp : 1;
-        u32 debug_mode : 1;
-        u32 ieee_mode : 1;
-        u32 : 8;
-        u32 scratch_en : 1;
-        u32 num_user_regs : 5;
-        u32 : 1;
-        u32 tgid_enable : 3;
-        u32 : 5;
-        u32 lds_dwords : 9;
-    } settings;
-    u32 pad2;
-    u32 resource_limits;
-    u32 pad3[42];
-    UserData user_data;
-
-    template <typename T = u8*>
-    const T Address() const {
-        return Common::BitCast<T>(address << 8);
-    }
-
-    u32 SharedMemSize() const noexcept {
-        // lds_dwords is in units of 128 dwords. We return bytes.
-        return settings.lds_dwords * 128 * 4;
-    }
-
-    u32 NumWorkgroups() const noexcept {
-        return dim_x * dim_y * dim_z;
-    }
-};
-
-static_assert(sizeof(BinaryInfo) == AMDGPU_SHADER_BINARY_BYTES);
-static_assert(offsetof(BinaryInfo, shader_hash) == 16 && offsetof(BinaryInfo, crc32) == 24);
 
 } // namespace AmdGpu

@@ -37,7 +37,6 @@ namespace AmdGpu {
 struct Liverpool;
 union Regs;
 union CbDbExtent;
-struct ComputeProgram;
 }
 
 namespace Core {
@@ -196,7 +195,7 @@ private:
     const AmdGpu::CbDbExtent& DbExtent() const {
         return *db_extent_view;
     }
-    const AmdGpu::ComputeProgram& CsRegs() const;
+    const amdgpu_compute_regs_t& CsRegs() const;
 
     /// The game's occlusion queries (OcclusionDump): the host's query pool, a slot a draw
     /// counted in a window, and their bookkeeping; the results read and written into the
@@ -442,7 +441,7 @@ private:
     const AmdGpu::CbDbExtent* cb_extent_view{};
     const AmdGpu::CbDbExtent* db_extent_view{};
     // Null: the running queue's (Liverpool::GetCsRegs)
-    const AmdGpu::ComputeProgram* cs_regs_view{};
+    const amdgpu_compute_regs_t* cs_regs_view{};
 
     /// The draw pipe: the ring, stage B's thread, its registers; stage A's targets and frame
     /// count; stage B's pipeline for the draw or dispatch it records, picked on stage A
@@ -492,12 +491,12 @@ private:
     /// same backing in the same layout, and not fast cleared since. Any draw that does not
     /// use it forgets it.
     struct TargetKey {
-        AmdGpu::ColorBuffer color_buffers[AmdGpu::NUM_COLOR_BUFFERS];
+        u32 color_buffers[AmdGpu::NUM_COLOR_BUFFERS][AMDGPU_COLOUR_WORDS];
         AmdGpu::CbDbExtent cb_extent[AmdGpu::NUM_COLOR_BUFFERS];
-        AmdGpu::DepthBuffer depth_buffer;
-        AmdGpu::DepthView depth_view;
-        AmdGpu::DepthControl depth_control;
-        AmdGpu::DepthRenderControl depth_render_control;
+        u32 depth_buffer[AMDGPU_DEPTH_WORDS];
+        u32 depth_view;
+        u32 depth_control;
+        u32 depth_render_control;
         AmdGpu::CbDbExtent db_extent;
         u64 htile_address;
         u32 aa_sample_locs[16];

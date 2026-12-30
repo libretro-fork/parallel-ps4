@@ -54,13 +54,4 @@ inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberForm
                                                static_cast<u32>(number_format));
 }
 
-inline VkClearValue ColorBufferClearValue(const AmdGpu::ColorBuffer& color_buffer) {
-    amdgpu_clear_t clear;
-    amdgpu_clear_colour(color_buffer.Words(), &clear);
-    VkClearValue value;
-    static_assert(sizeof(value.color) == sizeof(clear));
-    memcpy(&value.color, &clear, sizeof(clear));
-    return value;
-}
-
 } // namespace Vulkan::LiverpoolToVK

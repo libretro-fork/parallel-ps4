@@ -1026,7 +1026,7 @@ void Rasterizer::DispatchDirect() {
         FlushEarly();
     }
 
-    const AmdGpu::ComputeProgram& cs_program = CsRegs();
+    const amdgpu_compute_regs_t& cs_program = CsRegs();
     const ComputePipeline* pipeline = DispatchPipeline();
     if (!pipeline) {
         return;
@@ -1051,9 +1051,12 @@ void Rasterizer::DispatchDirect() {
 
     const VkCommandBuffer cmdbuf = scheduler.CommandBuffer();
     vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->Handle());
-    instance.Mark(cmdbuf, "dispatch: shader, x, y, z", cs.pgm_hash, cs_program.dim_x,
-                  cs_program.dim_y, cs_program.dim_z);
-    vkCmdDispatch(cmdbuf, cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
+    const u32 groups[3] = {AMDGPU_COMPUTE_GROUPS(&cs_program, 0),
+                           AMDGPU_COMPUTE_GROUPS(&cs_program, 1),
+                           AMDGPU_COMPUTE_GROUPS(&cs_program, 2)};
+    instance.Mark(cmdbuf, "dispatch: shader, x, y, z", cs.pgm_hash, groups[0], groups[1],
+                  groups[2]);
+    vkCmdDispatch(cmdbuf, groups[0], groups[1], groups[2]);
 
     ResetBindings(true);
     if (!capture_textures.empty()) [[unlikely]] {
@@ -1073,7 +1076,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
         FlushEarly();
     }
 
-    const AmdGpu::ComputeProgram& cs_program = CsRegs();
+    const amdgpu_compute_regs_t& cs_program = CsRegs();
     const ComputePipeline* pipeline = DispatchPipeline();
     if (!pipeline) {
         return;
@@ -1518,10 +1521,12 @@ void Rasterizer::ResetBindings(bool is_compute) {
 }
 
 bool Rasterizer::RunKnown(const Shader::Info& info, bool is_indirect) {
-    const AmdGpu::ComputeProgram& program = CsRegs();
-    const u32 groups[3] = {program.dim_x, program.dim_y, program.dim_z};
-    const u32 threads[3] = {program.num_thread_x.full, program.num_thread_y.full,
-                            program.num_thread_z.full};
+    const amdgpu_compute_regs_t& program = CsRegs();
+    const u32 groups[3] = {AMDGPU_COMPUTE_GROUPS(&program, 0), AMDGPU_COMPUTE_GROUPS(&program, 1),
+                           AMDGPU_COMPUTE_GROUPS(&program, 2)};
+    const u32 threads[3] = {AMDGPU_COMPUTE_THREADS(&program, 0),
+                            AMDGPU_COMPUTE_THREADS(&program, 1),
+                            AMDGPU_COMPUTE_THREADS(&program, 2)};
     amdgpu_known_dispatch_t known;
     amdgpu_known_init(&known, groups, threads, info.has_bitwise_xor);
     known.has_groups = !is_indirect;
@@ -1751,10 +1756,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                 } else {
                     // The planes straight from the registers into the stream buffer: x, y, z
                     // and w of each, the bits of the floats the shader reads
-                    static_assert(sizeof(AmdGpu::ClipUserData) == 4 * sizeof(u32));
+                    static_assert(sizeof(float) == sizeof(u32));
                     VideoCore::StreamBuffer& vk_buffer = buffer_cache.GetStreamBuffer();
                     const u32 ubo_size =
-                        static_cast<u32>(sizeof(AmdGpu::ClipUserData) * AmdGpu::NUM_CLIP_PLANES);
+                        static_cast<u32>(4 * sizeof(float) * AmdGpu::NUM_CLIP_PLANES);
                     const u64 offset = vk_buffer.Copy(&Regs().reg_array[AMDGPU_REG_CLIP_PLANES],
                                                       ubo_size, alignment);
                     buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
@@ -1766,9 +1771,14 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                 const VideoCore::Buffer* fault_buffer = buffer_cache.GetFaultBuffer();
                 buffer_infos.emplace_back(fault_buffer->Handle(), 0, fault_buffer->SizeBytes());
             } else if (desc.buffer_kind == GCN_BUFFER_SHARED_MEMORY) {
-                const AmdGpu::ComputeProgram& cs_program = CsRegs();
+                const amdgpu_compute_regs_t& cs_program = CsRegs();
                 const u64 lds_size = Common::AlignUp(
-                    u64(cs_program.SharedMemSize()) * cs_program.NumWorkgroups(), u64{4});
+                    u64(AMDGPU_COMPUTE_SHARED_BYTES(&cs_program)) *
+                        // (how many groups, as a word: more than that wraps, as it did)
+                        u32(AMDGPU_COMPUTE_GROUPS(&cs_program, 0) *
+                            AMDGPU_COMPUTE_GROUPS(&cs_program, 1) *
+                            AMDGPU_COMPUTE_GROUPS(&cs_program, 2)),
+                    u64{4});
                 if (lds_size == 0) {
                     buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
                 } else if (lds_size > 64_KB) {
@@ -2799,7 +2809,7 @@ bool Rasterizer::ReadMemory(VAddr addr, u64 size, bool assume_locks) {
     return true;
 }
 
-const AmdGpu::ComputeProgram& Rasterizer::CsRegs() const {
+const amdgpu_compute_regs_t& Rasterizer::CsRegs() const {
     return cs_regs_view ? *cs_regs_view : liverpool->GetCsRegs();
 }
 
@@ -3132,7 +3142,7 @@ struct PipeWorkPacket {
     AmdGpu::CbDbExtent cb_extent[AmdGpu::NUM_COLOR_BUFFERS];
     AmdGpu::CbDbExtent db_extent;
     u32 pad;
-    AmdGpu::ComputeProgram cs;
+    amdgpu_compute_regs_t cs;
 };
 static_assert(sizeof(PipeWorkPacket) % 8 == 0);
 

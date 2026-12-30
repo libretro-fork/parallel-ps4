@@ -193,7 +193,7 @@ public:
         copy_ring = cmd_copy_ring_new(DcbWords, CcbWords, 3);
     }
 
-    inline ComputeProgram& GetCsRegs() {
+    inline amdgpu_compute_regs_t& GetCsRegs() {
         return mapped_queues[curr_qid].cs_state;
     }
 
@@ -347,7 +347,7 @@ private:
 
     struct GpuQueue {
         TaskQueue submits{};
-        ComputeProgram cs_state{};
+        amdgpu_compute_regs_t cs_state{};
     };
     GpuQueue mapped_queues[NumTotalQueues]{};
     TaskQueue ce_submits;

@@ -1,9 +1,8 @@
 /* SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* The registers of a colour target (AmdGpu::ColorBuffer) and of the depth target
- * (AmdGpu::DepthBuffer), as the words they are, and what a fast clear makes of a colour target. For
- * both renderers. */
+/* The registers of a colour target and of the depth target, as the words they are, and what a
+ * fast clear makes of a colour target. For both renderers. */
 
 #ifndef SHADPS4_VIDEO_CORE_AMDGPU_TARGETS_H
 #define SHADPS4_VIDEO_CORE_AMDGPU_TARGETS_H

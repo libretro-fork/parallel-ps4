@@ -29,16 +29,6 @@ enum class PrimitiveType : u32 {
     Polygon = 21,
 };
 
-struct IndexBufferBase {
-    u32 base_addr_hi : 8;
-    u32 base_addr_lo;
-
-    template <typename T = VAddr>
-    T Address() const {
-        return Common::BitCast<T>((base_addr_lo & ~1U) | u64(base_addr_hi) << 32);
-    }
-};
-
 enum class IndexType : u32 {
     Index16 = 0,
     Index32 = 1,
@@ -52,29 +42,16 @@ struct Address {
     }
 };
 
-union ShaderStageEnable {
-    enum VgtStages : u32 {
-        Vs = 0u, // always enabled
-        EsGs = 0xB0u,
-        LsHs = 0x45u,
-        LsHsEsGs = 0xAD,
-    };
-
-    VgtStages raw;
-    struct {
-        u32 ls_en : 2;
-        u32 hs_en : 1;
-        u32 es_en : 2;
-        u32 gs_en : 1;
-        u32 vs_en : 2;
-        u32 dynamic_hs : 1;
-    };
-};
-
 enum class GsOutputPrimitiveType : u32 {
     PointList = 0,
     LineStrip = 1,
     TriangleStrip = 2,
+};
+
+enum class TessellationType : u32 {
+    Isoline = 0,
+    Triangle = 1,
+    Quad = 2,
 };
 
 enum class GsScenario : u32 {
@@ -83,12 +60,6 @@ enum class GsScenario : u32 {
     ScenarioB = 2,
     ScenarioG = 3,
     ScenarioC = 4,
-};
-
-enum class TessellationType : u32 {
-    Isoline = 0,
-    Triangle = 1,
-    Quad = 2,
 };
 
 enum class TessellationPartitioning : u32 {

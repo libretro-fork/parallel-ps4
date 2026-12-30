@@ -9,9 +9,7 @@
 #include "video_core/texture_cache/types.h"
 #include "video_core/texture_cache/view_shape.h"
 
-namespace AmdGpu {
-struct ColorBuffer;
-}
+namespace AmdGpu {}
 
 namespace Shader {
 struct ImageResource;

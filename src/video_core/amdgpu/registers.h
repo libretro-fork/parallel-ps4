@@ -1,11 +1,13 @@
 /* SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* Where the GPU's registers are in the file of them (AmdGpu::Regs::reg_array), for C. regs.cpp
- * holds each to its place in AmdGpu::Regs. */
+/* Where the GPU's registers are in the file of them (AmdGpu::Regs::reg_array): each one's number,
+ * which is all that says where it is. */
 
 #ifndef SHADPS4_VIDEO_CORE_AMDGPU_REGISTERS_H
 #define SHADPS4_VIDEO_CORE_AMDGPU_REGISTERS_H
+
+#include <stdint.h>
 
 /* A stage's program: its address in two words, its settings (SPI_SHADER_PGM_RSRC1 and 2), and
  * what the game puts in its first registers */
@@ -24,6 +26,22 @@ enum amdgpu_compute_words {
     AMDGPU_COMPUTE_RESOURCES_2 = 19,
     AMDGPU_COMPUTE_USER_DATA = 64
 };
+
+/* A compute program's registers: each queue has its own, apart from the register file. Word 0 is
+ * the dispatch initiator, then how many groups there are each way. */
+#define AMDGPU_COMPUTE_WORDS 80u
+typedef struct amdgpu_compute_regs {
+    uint32_t words[AMDGPU_COMPUTE_WORDS];
+} amdgpu_compute_regs_t;
+
+/* How many groups a dispatch is of, along axis @i */
+#define AMDGPU_COMPUTE_GROUPS(compute, i) ((compute)->words[AMDGPU_COMPUTE_GROUPS_X + (i)])
+/* How many threads a group has along it, in all but the last group */
+#define AMDGPU_COMPUTE_THREADS(compute, i)                                                         \
+    ((compute)->words[AMDGPU_COMPUTE_THREADS_X + (i)] & 0xFFFFu)
+/* The bytes of memory the threads of a group share: nine bits, in units of 128 words */
+#define AMDGPU_COMPUTE_SHARED_BYTES(compute)                                                       \
+    (((compute)->words[AMDGPU_COMPUTE_RESOURCES_2] >> 15 & 0x1FFu) * 128u * 4u)
 
 enum amdgpu_register {
     AMDGPU_REG_PS_PROGRAM = 0x2C08,

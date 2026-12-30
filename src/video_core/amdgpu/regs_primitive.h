@@ -22,11 +22,6 @@ enum class PolygonMode : u32 {
     Fill = 2,
 };
 
-enum class ProvokingVtxLast : u32 {
-    First = 0,
-    Last = 1,
-};
-
 enum class CullMode : u32 {
     None = 0,
     Front = 1,
@@ -37,94 +32,6 @@ enum class CullMode : u32 {
 enum class FrontFace : u32 {
     CounterClockwise = 0,
     Clockwise = 1,
-};
-
-struct PolygonControl {
-    u32 cull_front : 1;
-    u32 cull_back : 1;
-    FrontFace front_face : 1;
-    u32 enable_polygon_mode : 2;
-    PolygonMode polygon_mode_front : 3;
-    PolygonMode polygon_mode_back : 3;
-    u32 enable_polygon_offset_front : 1;
-    u32 enable_polygon_offset_back : 1;
-    u32 enable_polygon_offset_para : 1;
-    u32 : 2;
-    u32 enable_window_offset : 1;
-    u32 : 2;
-    ProvokingVtxLast provoking_vtx_last : 1;
-    u32 persp_corr_dis : 1;
-    u32 multi_prim_ib_ena : 1;
-
-    PolygonMode PolyMode() const {
-        return enable_polygon_mode ? polygon_mode_front : PolygonMode::Fill;
-    }
-
-    CullMode CullingMode() const {
-        return static_cast<CullMode>(cull_front | cull_back << 1);
-    }
-
-    bool NeedsBias() const {
-        return enable_polygon_offset_back || enable_polygon_offset_front ||
-               enable_polygon_offset_para;
-    }
-};
-
-struct ModeControl {
-    u32 msaa_enable : 1;
-    u32 vport_scissor_enable : 1;
-    u32 line_stripple_enable : 1;
-    u32 send_unlit_stiles_to_pkr : 1;
-};
-
-struct ViewportScissor {
-    struct {
-        u16 top_left_x : 15;
-        u16 top_left_y : 15;
-        u16 window_offset_disable : 1;
-    };
-    struct {
-        u16 bottom_right_x : 15;
-        u16 bottom_right_y : 15;
-    };
-
-    u32 GetWidth() const {
-        return bottom_right_x - top_left_x;
-    }
-
-    u32 GetHeight() const {
-        return bottom_right_y - top_left_y;
-    }
-};
-
-struct ViewportBounds {
-    float xscale;
-    float xoffset;
-    float yscale;
-    float yoffset;
-    float zscale;
-    float zoffset;
-};
-
-struct ViewportControl {
-    u32 xscale_enable : 1;
-    u32 xoffset_enable : 1;
-    u32 yscale_enable : 1;
-    u32 yoffset_enable : 1;
-    u32 zscale_enable : 1;
-    u32 zoffset_enable : 1;
-    u32 : 2;
-    u32 xy_transformed : 1;
-    u32 z_transformed : 1;
-    u32 w_transformed : 1;
-    u32 perfcounter_ref : 1;
-};
-
-struct ClipUserData {
-    u32 data_x;
-    u32 data_y;
-    u32 data_z;
-    u32 data_w;
 };
 
 } // namespace AmdGpu
