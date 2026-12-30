@@ -16,27 +16,6 @@ enum class ClipSpace : u32 {
     ZeroToW = 1,
 };
 
-enum class PrimKillCond : u32 {
-    AllVtx = 0,
-    AnyVtx = 1,
-};
-
-struct ClipperControl {
-    u32 user_clip_plane_enable : 6;
-    u32 : 10;
-    u32 clip_disable : 1;
-    u32 : 2;
-    ClipSpace clip_space : 1;
-    u32 : 1;
-    PrimKillCond vtx_kill_or : 1;
-    u32 dx_rasterization_kill : 1;
-    u32 : 1;
-    u32 dx_linear_attr_clip_enable : 1;
-    u32 : 1;
-    u32 zclip_near_disable : 1;
-    u32 zclip_far_disable : 1;
-};
-
 enum class PolygonMode : u32 {
     Point = 0,
     Line = 1,
@@ -91,62 +70,11 @@ struct PolygonControl {
     }
 };
 
-struct VsOutputControl {
-    u32 clip_distance_enable : 8;
-    u32 cull_distance_enable : 8;
-    u32 use_vtx_point_size : 1;
-    u32 use_vtx_edge_flag : 1;
-    u32 use_vtx_render_target_idx : 1;
-    u32 use_vtx_viewport_idx : 1;
-    u32 use_vtx_kill_flag : 1;
-    u32 vs_out_misc_enable : 1;
-    u32 vs_out_ccdist0_enable : 1;
-    u32 vs_out_ccdist1_enable : 1;
-    u32 vs_out_misc_side_bus_ena : 1;
-    u32 use_vtx_gs_cut_flag : 1;
-};
-
-struct LineControl {
-    u32 width_fixed_point;
-
-    float Width() const {
-        return static_cast<float>(width_fixed_point) / 8.0;
-    }
-};
-
 struct ModeControl {
     u32 msaa_enable : 1;
     u32 vport_scissor_enable : 1;
     u32 line_stripple_enable : 1;
     u32 send_unlit_stiles_to_pkr : 1;
-};
-
-struct Scissor {
-    struct {
-        s16 top_left_x;
-        s16 top_left_y;
-    };
-    struct {
-        s16 bottom_right_x;
-        s16 bottom_right_y;
-    };
-
-    static u16 Clamp(s16 value) {
-        return Common::Max(s16(0), value);
-    }
-
-    u32 GetWidth() const {
-        return static_cast<u32>(Clamp(bottom_right_x) - Clamp(top_left_x));
-    }
-
-    u32 GetHeight() const {
-        return static_cast<u32>(Clamp(bottom_right_y) - Clamp(top_left_y));
-    }
-};
-
-struct WindowOffset {
-    s32 window_x_offset : 16;
-    s32 window_y_offset : 16;
 };
 
 struct ViewportScissor {
@@ -167,11 +95,6 @@ struct ViewportScissor {
     u32 GetHeight() const {
         return bottom_right_y - top_left_y;
     }
-};
-
-struct ViewportDepth {
-    float zmin;
-    float zmax;
 };
 
 struct ViewportBounds {
@@ -202,22 +125,6 @@ struct ClipUserData {
     u32 data_y;
     u32 data_z;
     u32 data_w;
-};
-
-struct AaConfig {
-    u32 msaa_num_samples : 3;
-    u32 : 1;
-    u32 aa_mask_centroid_dtmn : 1;
-    u32 : 8;
-    u32 max_sample_dst : 4;
-    u32 : 3;
-    u32 msaa_exposed_samples : 3;
-    u32 : 1;
-    u32 detail_to_exposed_mode : 2;
-
-    u32 NumSamples() const {
-        return 1 << msaa_num_samples;
-    }
 };
 
 } // namespace AmdGpu

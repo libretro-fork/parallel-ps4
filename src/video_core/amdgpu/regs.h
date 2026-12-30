@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
@@ -16,10 +17,8 @@ struct amdgpu_area;
 
 namespace AmdGpu {
 
-#define DO_CONCAT2(x, y) x##y
-#define CONCAT2(x, y) DO_CONCAT2(x, y)
-#define INSERT_PADDING_WORDS(num_words) [[maybe_unused]] u32 CONCAT2(pad, __LINE__)[num_words]
-
+/// The register file: its words, which registers.h has the numbers of. (It was a union of them
+/// with a structure that named each register; nothing reads through names any more.)
 union Regs {
     static constexpr u32 NumRegs = 0xD000;
     static constexpr u32 UconfigRegWordOffset = 0xC000;
@@ -27,160 +26,16 @@ union Regs {
     static constexpr u32 ConfigRegWordOffset = 0x2000;
     static constexpr u32 ShRegWordOffset = 0x2C00;
 
-    struct {
-        INSERT_PADDING_WORDS(11272);
-        ShaderProgram ps_program;
-        INSERT_PADDING_WORDS(44);
-        ShaderProgram vs_program;
-        INSERT_PADDING_WORDS(44);
-        ShaderProgram gs_program;
-        INSERT_PADDING_WORDS(44);
-        ShaderProgram es_program;
-        INSERT_PADDING_WORDS(44);
-        ShaderProgram hs_program;
-        INSERT_PADDING_WORDS(44);
-        ShaderProgram ls_program;
-        INSERT_PADDING_WORDS(164);
-        ComputeProgram cs_program;
-        INSERT_PADDING_WORDS(29104);
-        DepthRenderControl depth_render_control;
-        INSERT_PADDING_WORDS(1);
-        DepthView depth_view;
-        DepthRenderOverride depth_render_override;
-        INSERT_PADDING_WORDS(1);
-        Address depth_htile_data_base;
-        INSERT_PADDING_WORDS(2);
-        float depth_bounds_min;
-        float depth_bounds_max;
-        u32 stencil_clear;
-        float depth_clear;
-        Scissor screen_scissor;
-        INSERT_PADDING_WORDS(2);
-        DepthBuffer depth_buffer;
-        INSERT_PADDING_WORDS(8);
-        BorderColorBuffer ta_bc_base;
-        INSERT_PADDING_WORDS(94);
-        WindowOffset window_offset;
-        ViewportScissor window_scissor;
-        INSERT_PADDING_WORDS(11);
-        ColorBufferMask color_target_mask;
-        ColorBufferMask color_shader_mask;
-        ViewportScissor generic_scissor;
-        INSERT_PADDING_WORDS(2);
-        ViewportScissor viewport_scissors[NUM_VIEWPORTS];
-        ViewportDepth viewport_depths[NUM_VIEWPORTS];
-        INSERT_PADDING_WORDS(46);
-        u32 index_offset;
-        u32 primitive_restart_index;
-        INSERT_PADDING_WORDS(1);
-        BlendConstants blend_constants;
-        INSERT_PADDING_WORDS(2);
-        StencilControl stencil_control;
-        StencilRefMask stencil_ref_front;
-        StencilRefMask stencil_ref_back;
-        INSERT_PADDING_WORDS(1);
-        ViewportBounds viewports[NUM_VIEWPORTS];
-        ClipUserData clip_user_data[NUM_CLIP_PLANES];
-        INSERT_PADDING_WORDS(10);
-        PsInputControl ps_inputs[32];
-        VsOutputConfig vs_output_config;
-        INSERT_PADDING_WORDS(1);
-        PsInput ps_input_ena;
-        PsInput ps_input_addr;
-        INSERT_PADDING_WORDS(1);
-        u32 num_interp : 6;
-        INSERT_PADDING_WORDS(1);
-        BarycentricControl barycentric_control;
-        INSERT_PADDING_WORDS(10);
-        ShaderPosFormat shader_pos_format;
-        ShaderExportFormat z_export_format;
-        ColorExportFormat color_export_format;
-        INSERT_PADDING_WORDS(26);
-        BlendControl blend_control[NUM_COLOR_BUFFERS];
-        INSERT_PADDING_WORDS(17);
-        IndexBufferBase index_base_address;
-        INSERT_PADDING_WORDS(1);
-        u32 draw_initiator;
-        INSERT_PADDING_WORDS(3);
-        DepthControl depth_control;
-        u32 db_eqaa;
-        ColorControl color_control;
-        DepthShaderControl depth_shader_control;
-        ClipperControl clipper_control;
-        PolygonControl polygon_control;
-        ViewportControl viewport_control;
-        VsOutputControl vs_output_control;
-        INSERT_PADDING_WORDS(122);
-        LineControl line_control;
-        INSERT_PADDING_WORDS(4);
-        TessFactorClamp hs_clamp;
-        INSERT_PADDING_WORDS(7);
-        GsMode vgt_gs_mode;
-        GsOnchip vgt_gs_onchip_control;
-        ModeControl mode_control;
-        INSERT_PADDING_WORDS(5);
-        RingOffset vgt_gsvs_ring_offset_1;
-        RingOffset vgt_gsvs_ring_offset_2;
-        RingOffset vgt_gsvs_ring_offset_3;
-        GsOutPrimitiveType vgt_gs_out_prim_type;
-        INSERT_PADDING_WORDS(1);
-        u32 index_size;
-        u32 max_index_size;
-        IndexBufferType index_buffer_type;
-        INSERT_PADDING_WORDS(1);
-        u32 enable_primitive_id;
-        INSERT_PADDING_WORDS(3);
-        u32 enable_primitive_restart;
-        INSERT_PADDING_WORDS(2);
-        u32 vgt_instance_step_rate_0;
-        u32 vgt_instance_step_rate_1;
-        INSERT_PADDING_WORDS(1);
-        u32 vgt_esgs_ring_itemsize;
-        u32 vgt_gsvs_ring_itemsize;
-        INSERT_PADDING_WORDS(33);
-        u32 vgt_gs_max_vert_out : 11;
-        INSERT_PADDING_WORDS(6);
-        ShaderStageEnable stage_enable;
-        LsHsConfig ls_hs_config;
-        u32 vgt_gs_vert_itemsize[4];
-        TessellationConfig tess_config;
-        u32 db_alpha_to_mask;
-        INSERT_PADDING_WORDS(1);
-        u32 poly_offset_db_fmt_cntl;
-        PolygonOffset poly_offset;
-        GsInstances vgt_gs_instance_cnt;
-        StreamOutConfig vgt_strmout_config;
-        StreamOutBufferConfig vgt_strmout_buffer_config;
-        INSERT_PADDING_WORDS(17);
-        AaConfig aa_config;
-        INSERT_PADDING_WORDS(5);
-        u32 aa_sample_locs[16]; // four words for each pixel of a 2x2 block: X0Y0, X1Y0, X0Y1, X1Y1
-        u32 aa_mask[2];
-        INSERT_PADDING_WORDS(8);
-        ColorBuffer color_buffers[NUM_COLOR_BUFFERS];
-        INSERT_PADDING_WORDS(7343);
-        StreamOutControl cp_strmout_cntl;
-        INSERT_PADDING_WORDS(512);
-        u32 vgt_esgs_ring_size;
-        u32 vgt_gsvs_ring_size;
-        PrimitiveType primitive_type;
-        INSERT_PADDING_WORDS(9);
-        u32 num_indices;
-        VgtNumInstances num_instances;
-        INSERT_PADDING_WORDS(2);
-        TessFactorMemoryBase vgt_tf_memory_base;
-    };
     u32 reg_array[NumRegs];
 
+    /// Whether what is drawn is not clipped: the registers say so (PA_CL_CLIP_CNTL's bit 16), or
+    /// it is rectangles
     bool IsClipDisabled() const {
-        return clipper_control.clip_disable || primitive_type == PrimitiveType::RectList;
+        return (reg_array[AMDGPU_REG_CLIPPER_CONTROL] >> 16 & 1u) != 0 ||
+               reg_array[AMDGPU_REG_PRIMITIVE_TYPE] == u32(PrimitiveType::RectList);
     }
 
     void SetDefaults();
 };
-
-#undef DO_CONCAT2
-#undef CONCAT2
-#undef INSERT_PADDING_WORDS
 
 } // namespace AmdGpu

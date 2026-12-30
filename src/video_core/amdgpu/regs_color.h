@@ -95,26 +95,6 @@ struct ColorControl {
     LogicOp rop3 : 8;
 };
 
-struct ColorBufferMask {
-    enum ColorComponent : u32 {
-        ComponentR = (1u << 0),
-        ComponentG = (1u << 1),
-        ComponentB = (1u << 2),
-        ComponentA = (1u << 3),
-    };
-
-    u32 raw;
-
-    u32 GetMask(u32 buf_id) const {
-        return (raw >> (buf_id * 4)) & 0xfu;
-    }
-
-    void SetMask(u32 buf_id, u32 mask) {
-        raw &= ~(0xf << (buf_id * 4));
-        raw |= (mask << (buf_id * 4));
-    }
-};
-
 struct ColorBuffer {
     enum class EndianSwap : u32 {
         None = 0,

@@ -9,13 +9,4 @@
 
 namespace AmdGpu {
 
-struct BorderColorBuffer {
-    u64 base_addr : 40;
-
-    template <typename T = VAddr>
-    const T Address() const {
-        return Common::BitCast<T>(base_addr << 8);
-    }
-};
-
 } // namespace AmdGpu

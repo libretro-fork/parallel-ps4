@@ -10,35 +10,6 @@
 
 namespace AmdGpu {
 
-enum class ZOrder : u32 {
-    LateZ = 0,
-    EarlyZLateZ = 1,
-    ReZ = 2,
-    EarlyZReZ = 3,
-};
-
-enum class ConservativeDepth : u32 {
-    Any = 0,
-    LessThanZ = 1,
-    GreaterThanZ = 2,
-};
-
-struct DepthShaderControl {
-    u32 z_export_enable : 1;
-    u32 stencil_test_val_export_enable : 1;
-    u32 stencil_op_val_export_enable : 1;
-    u32 : 1;
-    ZOrder z_order : 2;
-    u32 kill_enable : 1;
-    u32 coverage_to_mask_enable : 1;
-    u32 mask_export_enable : 1;
-    u32 exec_on_hier_fail : 1;
-    u32 exec_on_noop : 1;
-    u32 alpha_to_mask_disable : 1;
-    u32 depth_before_shader : 1;
-    ConservativeDepth conservative_z_export : 2;
-};
-
 enum class CompareFunc : u32 {
     Never = 0,
     Less = 1,
@@ -123,65 +94,6 @@ struct DepthView {
     u32 NumSlices() const {
         return slice_max + 1u;
     }
-};
-
-enum class ForceEnable : u32 {
-    Off = 0,
-    Enable = 1,
-    Disable = 2,
-};
-
-enum class ForceSumm : u32 {
-    Off = 0,
-    MinZ = 1,
-    MaxZ = 2,
-    Both = 3,
-};
-
-struct DepthRenderOverride {
-    ForceEnable force_hiz_enable : 2;
-    ForceEnable force_his_enable0 : 2;
-    ForceEnable force_his_enable1 : 2;
-    u32 force_shader_z_order : 1;
-    u32 fast_z_disable : 1;
-    u32 fast_stencil_disable : 1;
-    u32 noop_cull_disable : 1;
-    u32 force_color_kill : 1;
-    u32 force_z_read : 1;
-    u32 force_stencil_read : 1;
-    ForceEnable force_full_z_range : 2;
-    u32 force_qc_smask_conflict : 1;
-    u32 disable_viewport_clamp : 1;
-    u32 ignore_sc_zrange : 1;
-    u32 disable_fully_covered : 1;
-    ForceSumm force_z_limit_summ : 2;
-    u32 max_tiles_in_dtt : 5;
-    u32 disable_tile_rate_tiles : 1;
-    u32 force_z_dirty : 1;
-    u32 force_stencil_dirty : 1;
-    u32 force_z_valid : 1;
-    u32 force_stencil_valid : 1;
-    u32 preserve_compression : 1;
-};
-
-struct Eqaa {
-    u32 max_anchor_samples : 1;
-    u32 : 3;
-    u32 ps_iter_samples : 3;
-    u32 : 1;
-    u32 mask_export_num_samples : 3;
-    u32 : 1;
-    u32 alpha_to_mask_num_samples : 3;
-    u32 : 1;
-    u32 high_quality_intersections : 1;
-    u32 incoherent_eqaa_reads : 1;
-    u32 interpolate_comp_z : 1;
-    u32 interpolate_src_z : 1;
-    u32 static_anchor_associations : 1;
-    u32 alpha_to_mask_eqaa_disable : 1;
-    u32 : 2;
-    u32 overrasterization_amount : 3;
-    u32 enable_postz_overrasterization : 1;
 };
 
 struct DepthBuffer {

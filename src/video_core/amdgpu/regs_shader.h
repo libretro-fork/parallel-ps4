@@ -85,24 +85,6 @@ struct ShaderProgram {
     }
 };
 
-struct VsOutputConfig {
-    u32 : 1;
-    u32 export_count_min_one : 5;
-    u32 half_pack : 1;
-
-    u32 NumExports() const {
-        return export_count_min_one + 1;
-    }
-};
-
-struct PsInputControl {
-    u32 input_offset : 5;
-    u32 use_default : 1;
-    u32 : 2;
-    u32 default_value : 2;
-    u32 flat_shade : 1;
-};
-
 struct PsInput {
     u32 persp_sample_ena : 1;
     u32 persp_center_ena : 1;
@@ -124,27 +106,6 @@ struct PsInput {
     bool operator==(const PsInput&) const = default;
 };
 
-struct BarycentricControl {
-    u32 : 24;
-    u32 front_face_all_bits : 1;
-};
-static_assert(sizeof(BarycentricControl) == sizeof(u32));
-
-enum class ShaderExportComp : u32 {
-    None = 0,
-    OneComp = 1,
-    TwoComp = 2,
-    FourCompCompressed = 3,
-    FourComp = 4,
-};
-
-struct ShaderPosFormat {
-    ShaderExportComp pos0 : 4;
-    ShaderExportComp pos1 : 4;
-    ShaderExportComp pos2 : 4;
-    ShaderExportComp pos3 : 4;
-};
-
 enum class ShaderExportFormat : u32 {
     Zero = 0,
     R_32 = 1,
@@ -156,10 +117,6 @@ enum class ShaderExportFormat : u32 {
     ABGR_UINT16 = 7,
     ABGR_SINT16 = 8,
     ABGR_32 = 9,
-};
-
-struct ColorExportFormat {
-    u32 raw;
 };
 
 struct ComputeProgram {
