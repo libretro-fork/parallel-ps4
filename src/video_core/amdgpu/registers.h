@@ -100,6 +100,7 @@ enum amdgpu_register {
     AMDGPU_REG_COLOR_BUFFERS = 0xA318, /* targets.h: 15 words each */
     AMDGPU_REG_PRIMITIVE_TYPE = 0xC242,
     AMDGPU_REG_INDEX_COUNT = 0xC24C,
+    AMDGPU_REG_STREAM_OUT_CONTROL = 0xC03F, /* bit 0: the offsets are updated */
     AMDGPU_REG_ESGS_RING_SIZE = 0xC240,
     AMDGPU_REG_GSVS_RING_SIZE = 0xC241,
     AMDGPU_REG_INSTANCE_COUNT = 0xC24D

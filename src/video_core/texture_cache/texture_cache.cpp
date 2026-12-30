@@ -1064,9 +1064,8 @@ void TextureCache::TileImage(Image& in_image, VkBufferImageCopy* buffer_copies, 
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 }
 
-VkSampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp,
-                                   AmdGpu::BorderColorBuffer border_color_base, const bool is_depth,
-                                   const float more_bias) {
+VkSampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp, VAddr border_color_base,
+                                   const bool is_depth, const float more_bias) {
     // Compare and plain uses of one S# need separate samplers.
     u64 hash = HashCombine(xxh3_64(&sharp, sizeof(sharp), 0), is_depth);
     if (more_bias != 0.0f) [[unlikely]] {

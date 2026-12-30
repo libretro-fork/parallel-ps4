@@ -49,6 +49,14 @@ uint32_t amdgpu_packet_draw_index_offset_2(uint32_t* regs, reg_blocks_t* writes,
 /* IT_DRAW_INDEX_AUTO: how many, the draw initiator */
 void amdgpu_packet_draw_index_auto(uint32_t* regs, reg_blocks_t* writes, const uint32_t* body);
 
+/* IT_DISPATCH_DIRECT: how many groups there are each way, then the dispatch initiator, into the
+ * words of the compute program at @compute (a queue's own, apart from the register file).
+ * Returns whether the initiator has the dispatch run. */
+int amdgpu_packet_dispatch_direct(uint32_t* compute, const uint32_t* body);
+
+/* Whether the compute program's initiator has a dispatch run: of one whose groups are in memory */
+int amdgpu_dispatch_runs(const uint32_t* compute);
+
 /* The indices of the draw the registers at @regs describe */
 typedef struct amdgpu_draw_indices {
     uint64_t base;       /* where the game's indices start; 0: it has none */

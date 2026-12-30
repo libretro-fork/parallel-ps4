@@ -525,8 +525,8 @@ void PipelineCache::NoteSkipped() const {
     instance->Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
                    "pixel shader<<32",
                    1,
-                   u64(regs.vs_program.Address<VAddr>() & 0xffffffffu) |
-                       u64(regs.ps_program.Address<VAddr>() & 0xffffffffu) << 32);
+                   u64(u32(regs.reg_array[AMDGPU_REG_VS_PROGRAM] << 8)) |
+                       u64(u32(regs.reg_array[AMDGPU_REG_PS_PROGRAM] << 8)) << 32);
 }
 
 void PipelineCache::Defer(DeferFn fn, void* a, void* b) {
@@ -574,9 +574,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 const AmdGpu::Regs& regs = liverpool->regs;
                 instance->Note("draw left out: reason (2 stages refused), stage enable, gs onchip|"
                                "streamout config<<32, geometry supported|tessellation supported<<1",
-                               2, regs.stage_enable.raw,
-                               u64(regs.vgt_gs_mode.onchip) | u64(regs.vgt_strmout_config.raw)
-                                                                  << 32,
+                               2, regs.reg_array[AMDGPU_REG_STAGE_ENABLE],
+                               // (VGT_GS_MODE's bits 21 and 22: the rings are in the chip)
+                               u64(regs.reg_array[AMDGPU_REG_GS_MODE] >> 21 & 3u) |
+                                   u64(regs.reg_array[AMDGPU_REG_STREAM_OUT_CONFIG]) << 32,
                                u64(front.geometry_stage) | u64(front.tessellation) << 1);
                 return nullptr;
             }
@@ -766,7 +767,8 @@ bool PipelineCache::RefreshGraphicsStages() {
     case AMDGPU_STAGE_PLAN_NO_TESSELLATION:
         return false;
     default:
-        LOG_WARNING(Render_Vulkan, "unimplemented shader stage %u", (u32)regs.stage_enable.raw);
+        LOG_WARNING(Render_Vulkan, "unimplemented shader stage %u",
+                    regs.reg_array[AMDGPU_REG_STAGE_ENABLE]);
         return false;
     }
     for (u32 i = 0; i < plan.stage_count; ++i) {

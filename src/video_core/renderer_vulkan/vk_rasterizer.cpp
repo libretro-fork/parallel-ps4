@@ -2081,10 +2081,13 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
         binding.unified += i - first;
     }
 
+    // Where the game's border colours are: forty bits, in units of 256 bytes
+    const u32* const border_words = &Regs().reg_array[AMDGPU_REG_BORDER_COLORS];
+    const VAddr border_colours = (u64(border_words[0]) | u64(border_words[1] & 0xFFu) << 32) << 8;
     for (const Shader::SamplerResource& sampler : stage.Samplers()) {
         AmdGpu::Sampler ssharp = sampler.GetSharp(stage);
         if (!ssharp.Valid() || (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
-                                Regs().ta_bc_base.Address() == 0)) {
+                                border_colours == 0)) {
             LOG_WARNING(Render_Vulkan,
                         "Rejecting invalid S# max_aniso=%u, filter_mode=%u, mip_filter=%u, "
                         "border_color_type=%u, border_color_base=0x%llx",
@@ -2092,11 +2095,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
                         static_cast<u32>(ssharp.filter_mode.Value()),
                         static_cast<u32>(ssharp.mip_filter.Value()),
                         static_cast<u32>(ssharp.border_color_type.Value()),
-                        static_cast<unsigned long long>(Regs().ta_bc_base.Address()));
+                        static_cast<unsigned long long>(border_colours));
             ssharp = AmdGpu::Sampler{};
         }
         VkSampler_T* const vk_sampler =
-            texture_cache.GetSampler(ssharp, Regs().ta_bc_base, sampler.is_depth,
+            texture_cache.GetSampler(ssharp, border_colours, sampler.is_depth,
                                      sampler.level_kind == GCN_LEVEL_AUTOMATIC ? lod_bias : 0.0f);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
         VkWriteDescriptorSet& set_write = set_writes[set_write_index++];

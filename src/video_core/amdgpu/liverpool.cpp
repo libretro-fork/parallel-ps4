@@ -21,6 +21,7 @@
 #include "core/platform.h"
 #include "video_core/amdgpu/draw_packets.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/lod_stats.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/gpu_backend.h"
@@ -908,14 +909,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DispatchDirect: {
-                const AmdGpu::PM4CmdDispatchDirect* dispatch_direct =
-                    reinterpret_cast<const PM4CmdDispatchDirect*>(header);
-                AmdGpu::ComputeProgram& cs_program = GetCsRegs();
-                cs_program.dim_x = dispatch_direct->dim_x;
-                cs_program.dim_y = dispatch_direct->dim_y;
-                cs_program.dim_z = dispatch_direct->dim_z;
-                cs_program.dispatch_initiator = dispatch_direct->dispatch_initiator;
-                if (!rasterizer || (cs_program.dispatch_initiator & 1) == 0) {
+                const bool runs = amdgpu_packet_dispatch_direct(
+                    reinterpret_cast<u32*>(&GetCsRegs()), body);
+                if (!rasterizer || !runs) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -926,10 +922,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             case PM4ItOpcode::DispatchIndirect: {
                 const AmdGpu::PM4CmdDispatchIndirect* dispatch_indirect =
                     reinterpret_cast<const PM4CmdDispatchIndirect*>(header);
-                AmdGpu::ComputeProgram& cs_program = GetCsRegs();
                 const u32 offset = dispatch_indirect->data_offset;
                 const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
-                if (!rasterizer || (cs_program.dispatch_initiator & 1) == 0) {
+                if (!rasterizer ||
+                    !amdgpu_dispatch_runs(reinterpret_cast<const u32*>(&GetCsRegs()))) {
                     break;
                 }
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -970,8 +966,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 if (event->event_type.Value() == EventType::SoVgtStreamoutFlush) {
                     // TODO: handle proper synchronization, for now signal that update is done
                     // immediately
-                    regs.cp_strmout_cntl.offset_update_done = 1;
-                    MarkField(regs.cp_strmout_cntl);
+                    regs.reg_array[AMDGPU_REG_STREAM_OUT_CONTROL] |= 1u;
+                    MarkRegs(AMDGPU_REG_STREAM_OUT_CONTROL, 1);
                 } else if (event->event_index.Value() == EventIndex::ZpassDone) {
                     if (event->event_type.Value() == EventType::PixelPipeStatDump) {
                         static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
@@ -1421,8 +1417,6 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::DispatchDirect: {
-            const AmdGpu::PM4CmdDispatchDirect* dispatch_direct =
-                reinterpret_cast<const PM4CmdDispatchDirect*>(header);
             const IndirectPatch* patch = nullptr;
             for (const IndirectPatch& candidate : indirect_patches) {
                 if (candidate.header == header) {
@@ -1435,12 +1429,9 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 gpu_rasterizer_dispatch_indirect(rasterizer, patch->indirect_addr, 0, size);
                 break;
             }
-            AmdGpu::ComputeProgram& cs_program = GetCsRegs();
-            cs_program.dim_x = dispatch_direct->dim_x;
-            cs_program.dim_y = dispatch_direct->dim_y;
-            cs_program.dim_z = dispatch_direct->dim_z;
-            cs_program.dispatch_initiator = dispatch_direct->dispatch_initiator;
-            if (!rasterizer || (cs_program.dispatch_initiator & 1) == 0) {
+            const bool runs = amdgpu_packet_dispatch_direct(
+                reinterpret_cast<u32*>(&GetCsRegs()), reinterpret_cast<const u32*>(header + 1));
+            if (!rasterizer || !runs) {
                 break;
             }
             const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -1451,10 +1442,9 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         case PM4ItOpcode::DispatchIndirect: {
             const AmdGpu::PM4CmdDispatchIndirectMec* dispatch_indirect =
                 reinterpret_cast<const PM4CmdDispatchIndirectMec*>(header);
-            AmdGpu::ComputeProgram& cs_program = GetCsRegs();
             const VAddr ib_address = dispatch_indirect->Address<VAddr>();
             const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
-            if (!rasterizer || (cs_program.dispatch_initiator & 1) == 0) {
+            if (!rasterizer || !amdgpu_dispatch_runs(reinterpret_cast<const u32*>(&GetCsRegs()))) {
                 break;
             }
             const void* const cmd_address = reinterpret_cast<const void*>(header);
@@ -2270,7 +2260,8 @@ static int D3D12DescribeDraw(d3d12_draw* draw, int is_indexed, uint32_t index_of
         result != D3D12_DRAWN || draw->pass != D3D12_DRAW_PASS_NONE) {
         return result;
     }
-    if (d3d12_front.gpu->regs.clipper_control.dx_rasterization_kill) {
+    // (PA_CL_CLIP_CNTL's bit 22: nothing is rasterized)
+    if (d3d12_front.gpu->regs.reg_array[AMDGPU_REG_CLIPPER_CONTROL] >> 22 & 1u) {
         return D3D12_DRAW_NOTHING;
     }
     const Vulkan::DrawIndirectParams params = {vertex_sgpr_offset, instance_sgpr_offset,
@@ -2576,8 +2567,8 @@ extern "C" void gnm_gpu_asc_queue(u32 index, const u32** map_addr, u32* ring_siz
 
 extern "C" void gnm_gpu_set_gs_ring_sizes(u32 esgs, u32 gsvs) {
     if (liverpool) {
-        liverpool->regs.vgt_esgs_ring_size = esgs;
-        liverpool->regs.vgt_gsvs_ring_size = gsvs;
+        liverpool->regs.reg_array[AMDGPU_REG_ESGS_RING_SIZE] = esgs;
+        liverpool->regs.reg_array[AMDGPU_REG_GSVS_RING_SIZE] = gsvs;
         // Marked by the draw pipe's first thread, which keeps the registers
         retro_atomic_store_release_int(&liverpool->gs_rings_written, 1);
     }

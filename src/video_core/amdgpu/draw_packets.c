@@ -87,3 +87,16 @@ uint32_t amdgpu_draw_instances(const uint32_t* regs) {
     const uint32_t count = regs[AMDGPU_REG_INSTANCE_COUNT];
     return count ? count : 1u;
 }
+
+int amdgpu_packet_dispatch_direct(uint32_t* compute, const uint32_t* body) {
+    compute[AMDGPU_COMPUTE_GROUPS_X] = body[0];
+    compute[AMDGPU_COMPUTE_GROUPS_X + 1] = body[1];
+    compute[AMDGPU_COMPUTE_GROUPS_X + 2] = body[2];
+    compute[0] = body[3];
+    return amdgpu_dispatch_runs(compute);
+}
+
+int amdgpu_dispatch_runs(const uint32_t* compute) {
+    /* (the initiator's lowest bit: the compute shader is on) */
+    return (int)(compute[0] & 1u);
+}

@@ -139,6 +139,26 @@ int main(void) {
         memcpy(others, regs, sizeof(regs));
     }
 
+    /* A dispatch: its groups and its initiator into the compute program's words */
+    {
+        uint32_t compute[80];
+        memset(compute, 0, sizeof(compute));
+        body[0] = 16;
+        body[1] = 8;
+        body[2] = 4;
+        body[3] = 1;
+        check(amdgpu_packet_dispatch_direct(compute, body) && compute[0] == 1 &&
+                  compute[AMDGPU_COMPUTE_GROUPS_X] == 16 &&
+                  compute[AMDGPU_COMPUTE_GROUPS_X + 1] == 8 &&
+                  compute[AMDGPU_COMPUTE_GROUPS_X + 2] == 4 && compute[4] == 0,
+              "a dispatch that runs");
+        check(amdgpu_dispatch_runs(compute), "its initiator has it run");
+        body[3] = 0x40;
+        check(!amdgpu_packet_dispatch_direct(compute, body) && compute[0] == 0x40 &&
+                  !amdgpu_dispatch_runs(compute),
+              "one whose initiator has the compute shader off");
+    }
+
     /* Without marks: written all the same */
     body[0] = 2;
     amdgpu_packet_index_type(regs, NULL, body);

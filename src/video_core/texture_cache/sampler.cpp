@@ -10,8 +10,7 @@
 namespace VideoCore {
 
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
-                 const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth,
-                 const float more_bias) {
+                 const VAddr border_color_base, const bool is_depth, const float more_bias) {
     const sampler_shape_limits_t limits = {
         .most_anisotropy =
             instance.IsAnisotropicFilteringSupported() ? instance.MaxSamplerAnisotropy() : 0.f,
@@ -21,8 +20,8 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
     u32 words[sizeof(sampler) / sizeof(u32)];
     memcpy(words, &sampler, sizeof(words));
     sampler_shape_ask_t ask;
-    if (!sampler_shape_ask(words, border_color_base.Address<const float*>(), is_depth, more_bias,
-                           &limits, &ask)) {
+    if (!sampler_shape_ask(words, reinterpret_cast<const float*>(border_color_base), is_depth,
+                           more_bias, &limits, &ask)) {
         LOG_WARNING(Render_Vulkan, "Custom border color is not supported, falling back to black");
     }
 
