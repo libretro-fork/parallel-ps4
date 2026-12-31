@@ -19,7 +19,11 @@
 #include "core/libraries/videoout/videoout_gpu_c.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "common/uint128.h"
+#include "core/libraries/gnmdriver/gnmdriver.h"
+#include "core/libraries/kernel/time.h"
 #include "video_core/amdgpu/draw_packets.h"
+#include "video_core/amdgpu/event_packets.h"
 #include "video_core/amdgpu/memory_packets.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/registers.h"
@@ -140,29 +144,52 @@ bool DmaFillOrCopy(gpu_rasterizer* rasterizer, int kind, const amdgpu_dma_t* dma
 /// Stage A's note of a WRITE_DATA sent to stage B: its words, any of which may be a label
 /// (the first 16; one beyond is not kept, as an older note there would be stale only if a
 /// wait looked at it before stage B wrote it)
-void NoteWriteDataLabels(gpu_rasterizer* rasterizer, const AmdGpu::PM4CmdWriteData* w) {
+void NoteWriteDataLabels(gpu_rasterizer* rasterizer, const amdgpu_write_data_t* w) {
     if (!rasterizer) {
         return;
     }
-    const u32 words = w->header.count.Value() - 2;
-    const VAddr addr = w->Address<VAddr>();
-    for (u32 i = 0; i < words && i < 16; ++i) {
-        gpu_rasterizer_pipe_note_label(rasterizer, addr + i * 4, w->data[i], sizeof(u32));
+    for (u32 i = 0; i < w->words && i < 16; ++i) {
+        gpu_rasterizer_pipe_note_label(rasterizer, w->address + i * 4, w->data[i], sizeof(u32));
     }
 }
 
 /// Stage A's note of a fence's label sent to stage B: its value where it is known now
-void NoteFenceLabel(gpu_rasterizer* rasterizer, VAddr addr, AmdGpu::DataSelect sel, u32 lo,
-                    u64 qword) {
-    if (!rasterizer) {
+void NoteFenceLabel(gpu_rasterizer* rasterizer, const amdgpu_fence_t* fence) {
+    if (!rasterizer || fence->data == AMDGPU_FENCE_NONE) {
         return;
     }
-    if (sel == AmdGpu::DataSelect::Data32Low) {
-        gpu_rasterizer_pipe_note_label(rasterizer, addr, lo, sizeof(u32));
-    } else if (sel == AmdGpu::DataSelect::Data64) {
-        gpu_rasterizer_pipe_note_label(rasterizer, addr, qword, sizeof(u64));
-    } else if (sel != AmdGpu::DataSelect::None) {
-        gpu_rasterizer_pipe_note_label(rasterizer, addr, 0, 0);
+    if (fence->data == AMDGPU_FENCE_DATA32) {
+        gpu_rasterizer_pipe_note_label(rasterizer, fence->address,
+                                       static_cast<u32>(fence->value), sizeof(u32));
+    } else if (fence->data == AMDGPU_FENCE_DATA64) {
+        gpu_rasterizer_pipe_note_label(rasterizer, fence->address, fence->value, sizeof(u64));
+    } else {
+        gpu_rasterizer_pipe_note_label(rasterizer, fence->address, 0, 0);
+    }
+}
+
+/// The GPU's clock a game is given with its end-of-pipeline events: the game's time, in
+/// nanoseconds
+u64 GpuClock64() {
+    return Libraries::Kernel::GameNow();
+}
+
+u64 GpuPerfCounter() {
+    const u64 cpu_freq = Libraries::Kernel::sceKernelGetTscFrequency();
+    const u32 gpu_freq = sceGnmGetGpuCoreClockFrequency();
+    const u64 cpu_cycles = Libraries::Kernel::sceKernelReadTsc();
+    return Common::MultiplyAndDivide64(cpu_cycles, gpu_freq, cpu_freq);
+}
+
+/// The value a fence writes, where it writes one (amdgpu_fence_bytes of it)
+u64 FenceValue(const amdgpu_fence_t* fence) {
+    switch (fence->data) {
+    case AMDGPU_FENCE_CLOCK:
+        return GpuClock64();
+    case AMDGPU_FENCE_PERF_COUNTER:
+        return GpuPerfCounter();
+    default:
+        return fence->value;
     }
 }
 
@@ -480,21 +507,16 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
         const u32* it_body = reinterpret_cast<const u32*>(header) + 1;
         switch (opcode) {
         case PM4ItOpcode::Nop: {
-            // const auto* nop = reinterpret_cast<const PM4CmdNop*>(header);
             break;
         }
         case PM4ItOpcode::WriteConstRam: {
-            const AmdGpu::PM4WriteConstRam* write_const =
-                reinterpret_cast<const PM4WriteConstRam*>(header);
-            memcpy(cblock.constants_heap + write_const->Offset(), &write_const->data,
-                   write_const->Size());
+            amdgpu_packet_const_ram_write(cblock.constants_heap, sizeof(cblock.constants_heap),
+                                          it_body, header->type3.NumWords());
             break;
         }
         case PM4ItOpcode::DumpConstRam: {
-            const AmdGpu::PM4DumpConstRam* dump_const =
-                reinterpret_cast<const PM4DumpConstRam*>(header);
-            memcpy(dump_const->Address<void*>(), cblock.constants_heap + dump_const->Offset(),
-                   dump_const->Size());
+            amdgpu_packet_const_ram_dump(cblock.constants_heap, sizeof(cblock.constants_heap),
+                                         it_body);
             break;
         }
         case PM4ItOpcode::IncrementCeCounter: {
@@ -523,10 +545,10 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
             break;
         }
         case PM4ItOpcode::IndirectBufferConst: {
-            const AmdGpu::PM4CmdIndirectBuffer* indirect_buffer =
-                reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
-            Liverpool::Task task =
-                ProcessCeUpdate({indirect_buffer->Address<const u32>(), indirect_buffer->ib_size});
+            u32 ib_words;
+            const u64 ib_address = amdgpu_packet_indirect_buffer(it_body, &ib_words);
+            Liverpool::Task task = ProcessCeUpdate(
+                {reinterpret_cast<const u32*>(static_cast<uintptr_t>(ib_address)), ib_words});
             SCOPE_EXIT {
                 task.handle.destroy();
             };
@@ -834,50 +856,41 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::EventWrite: {
-                const AmdGpu::PM4CmdEventWrite* event =
-                    reinterpret_cast<const PM4CmdEventWrite*>(header);
+                amdgpu_event_t event;
+                amdgpu_packet_event_write(body, &event);
                 LOG_DEBUG(Render, "Encountered EventWrite: event_type = %s, event_index = %s",
-                          enum_name(&enum_names_AmdGpu_EventType,
-                                    static_cast<s64>(event->event_type.Value())),
-                          enum_name(&enum_names_AmdGpu_EventIndex,
-                                    static_cast<s64>(event->event_index.Value())));
-                if (event->event_type.Value() == EventType::SoVgtStreamoutFlush) {
+                          enum_name(&enum_names_AmdGpu_EventType, static_cast<s64>(event.type)),
+                          enum_name(&enum_names_AmdGpu_EventIndex, static_cast<s64>(event.index)));
+                if (event.type == AMDGPU_EVENT_SO_VGT_STREAMOUT_FLUSH) {
                     // TODO: handle proper synchronization, for now signal that update is done
                     // immediately
                     regs.reg_array[AMDGPU_REG_STREAM_OUT_CONTROL] |= 1u;
                     MarkRegs(AMDGPU_REG_STREAM_OUT_CONTROL, 1);
-                } else if (event->event_index.Value() == EventIndex::ZpassDone) {
-                    if (event->event_type.Value() == EventType::PixelPipeStatDump) {
-                        static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
-                        const u64 occlusion[3] = {event->Address<u64>(), pixel_counter,
-                                                  u64{num_counter_pairs}};
-                        InOrder(OcclusionInOrder, occlusion, sizeof(occlusion) / (sizeof(u32)),
-                                occlusion[0], u64{num_counter_pairs} * 16);
-                        pixel_counter += OcclusionCounterStep;
-                    }
+                } else if (event.index == AMDGPU_EVENT_INDEX_ZPASS_DONE &&
+                           event.type == AMDGPU_EVENT_PIXEL_PIPE_STAT_DUMP) {
+                    static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
+                    const u64 occlusion[3] = {event.address, pixel_counter,
+                                              u64{num_counter_pairs}};
+                    InOrder(OcclusionInOrder, occlusion, sizeof(occlusion) / (sizeof(u32)),
+                            occlusion[0], u64{num_counter_pairs} * 16);
+                    pixel_counter += OcclusionCounterStep;
                 }
                 break;
             }
             case PM4ItOpcode::EventWriteEos: {
-                const auto* eos = reinterpret_cast<const PM4CmdEventWriteEos*>(header);
-                const VAddr addr = reinterpret_cast<VAddr>(eos->Address());
-                InOrder(EventEosInOrder, header, sizeof(PM4CmdEventWriteEos) / sizeof(u32), addr,
+                amdgpu_fence_t fence;
+                amdgpu_packet_event_eos(body, &fence);
+                InOrder(EventEosInOrder, header, AMDGPU_EVENT_EOS_WORDS, fence.address,
                         sizeof(u64));
-                if (rasterizer) {
-                    const bool fence =
-                        eos->command.Value() == PM4CmdEventWriteEos::Command::SignalFence;
-                    gpu_rasterizer_pipe_note_label(rasterizer, addr, fence ? eos->DataDWord() : 0,
-                                                   fence ? sizeof(u32) : 0);
-                }
+                NoteFenceLabel(rasterizer, &fence);
                 break;
             }
             case PM4ItOpcode::EventWriteEop: {
-                const auto* eop = reinterpret_cast<const PM4CmdEventWriteEop*>(header);
-                const VAddr addr = reinterpret_cast<VAddr>(eop->Address<u32>());
-                InOrder(EventEopInOrder, header, sizeof(PM4CmdEventWriteEop) / sizeof(u32), addr,
+                amdgpu_fence_t fence;
+                amdgpu_packet_event_eop(body, &fence);
+                InOrder(EventEopInOrder, header, AMDGPU_EVENT_EOP_WORDS, fence.address,
                         sizeof(u64));
-                NoteFenceLabel(rasterizer, addr, eop->data_sel.Value(), eop->DataDWord(),
-                               eop->DataQWord());
+                NoteFenceLabel(rasterizer, &fence);
                 break;
             }
             case PM4ItOpcode::DmaData: {
@@ -894,26 +907,24 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::WriteData: {
-                const AmdGpu::PM4CmdWriteData* write_data =
-                    reinterpret_cast<const PM4CmdWriteData*>(header);
-                ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
-                if (write_data->wr_one_addr.Value()) {
+                amdgpu_write_data_t write;
+                amdgpu_packet_write_data(body, count, &write);
+                ASSERT(write.dst_select == 2 || write.dst_select == 5);
+                if (write.is_one_address) {
                     UNREACHABLE();
                 }
-                InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
-                        write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
-                NoteWriteDataLabels(rasterizer, write_data);
+                InOrder(WriteDataInOrder, header, count + 1, write.address, write.words * 4u);
+                NoteWriteDataLabels(rasterizer, &write);
                 break;
             }
             case PM4ItOpcode::CopyData: {
-                const AmdGpu::PM4CmdCopyData* copy_data =
-                    reinterpret_cast<const PM4CmdCopyData*>(header);
+                amdgpu_copy_data_t copy;
+                amdgpu_packet_copy_data(body, &copy);
                 LOG_WARNING(Render,
                             "unhandled IT_COPY_DATA src_sel = %u, dst_sel = %u, "
                             "count_sel = %u, wr_confirm = %u, engine_sel = %u",
-                            u32(copy_data->src_sel.Value()), u32(copy_data->dst_sel.Value()),
-                            copy_data->count_sel.Value(), copy_data->wr_confirm.Value(),
-                            u32(copy_data->engine_sel.Value()));
+                            u32{copy.src_select}, u32{copy.dst_select}, u32{copy.count_select},
+                            u32{copy.wr_confirm}, u32{copy.engine});
                 break;
             }
             case PM4ItOpcode::MemSemaphore: {
@@ -937,7 +948,6 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::AcquireMem: {
-                // const auto* acquire_mem = reinterpret_cast<PM4CmdAcquireMem*>(header);
                 break;
             }
             case PM4ItOpcode::Rewind: {
@@ -998,10 +1008,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::IndirectBuffer: {
-                const AmdGpu::PM4CmdIndirectBuffer* indirect_buffer =
-                    reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+                u32 ib_words;
+                const u64 ib_address = amdgpu_packet_indirect_buffer(body, &ib_words);
                 Liverpool::Task task = ProcessGraphics(
-                    {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size});
+                    {reinterpret_cast<const u32*>(static_cast<uintptr_t>(ib_address)), ib_words});
                 SCOPE_EXIT {
                     task.handle.destroy();
                 };
@@ -1035,15 +1045,15 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::StrmoutBufferUpdate: {
-                const AmdGpu::PM4CmdStrmoutBufferUpdate* strmout =
-                    reinterpret_cast<const PM4CmdStrmoutBufferUpdate*>(header);
+                amdgpu_stream_out_update_t strmout;
+                amdgpu_packet_stream_out_update(body, &strmout);
                 LOG_WARNING(Render_Vulkan,
                             "Unimplemented IT_STRMOUT_BUFFER_UPDATE, update_memory = %u, "
                             "source_select = %s, buffer_select = %u",
-                            strmout->update_memory.Value(),
+                            u32{strmout.updates_memory},
                             enum_name(&enum_names_AmdGpu_SourceSelect,
-                                      static_cast<s64>(strmout->source_select.Value())),
-                            strmout->buffer_select.Value());
+                                      static_cast<s64>(strmout.source_select)),
+                            u32{strmout.buffer});
                 break;
             }
             case PM4ItOpcode::GetLodStats: {
@@ -1154,14 +1164,14 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         const u32* it_body = reinterpret_cast<const u32*>(header) + 1;
         switch (opcode) {
         case PM4ItOpcode::Nop: {
-            const AmdGpu::PM4CmdNop* nop = reinterpret_cast<const PM4CmdNop*>(header);
             break;
         }
         case PM4ItOpcode::IndirectBuffer: {
-            const AmdGpu::PM4CmdIndirectBuffer* indirect_buffer =
-                reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+            u32 ib_words;
+            const u64 ib_address = amdgpu_packet_indirect_buffer(it_body, &ib_words);
             Liverpool::Task task = ProcessCompute<true>(
-                {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, vqid);
+                {reinterpret_cast<const u32*>(static_cast<uintptr_t>(ib_address)), ib_words},
+                vqid);
             SCOPE_EXIT {
                 task.handle.destroy();
             };
@@ -1223,10 +1233,11 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::SetQueueReg: {
-            const AmdGpu::PM4CmdSetQueueReg* set_data =
-                reinterpret_cast<const PM4CmdSetQueueReg*>(header);
+            u32 set_queue;
+            u32 set_reg;
+            amdgpu_packet_set_queue_reg(it_body, &set_queue, &set_reg);
             LOG_WARNING(Render, "Encountered compute SetQueueReg: vqid = %u, reg_offset = 0x%x",
-                        set_data->vqid.Value(), set_data->reg_offset.Value());
+                        set_queue, set_reg);
             break;
         }
         case PM4ItOpcode::DispatchDirect: {
@@ -1265,15 +1276,15 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::WriteData: {
-            const AmdGpu::PM4CmdWriteData* write_data =
-                reinterpret_cast<const PM4CmdWriteData*>(header);
-            ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
-            if (write_data->wr_one_addr.Value()) {
+            amdgpu_write_data_t write;
+            amdgpu_packet_write_data(it_body, header->type3.NumWords(), &write);
+            ASSERT(write.dst_select == 2 || write.dst_select == 5);
+            if (write.is_one_address) {
                 UNREACHABLE();
             }
-            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1,
-                    write_data->Address<VAddr>(), (header->type3.count.Value() - 2) * 4u);
-            NoteWriteDataLabels(rasterizer, write_data);
+            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1, write.address,
+                    write.words * 4u);
+            NoteWriteDataLabels(rasterizer, &write);
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
@@ -1316,19 +1327,18 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         case PM4ItOpcode::ReleaseMem: {
             // The queue's pipe, then the packet
-            u32 release[1 + sizeof(PM4CmdReleaseMem) / sizeof(u32)];
+            u32 release[1 + AMDGPU_RELEASE_MEM_WORDS];
+            amdgpu_fence_t fence;
             release[0] = queue.pipe_id;
-            memcpy(release + 1, header, sizeof(PM4CmdReleaseMem));
+            memcpy(release + 1, header, AMDGPU_RELEASE_MEM_WORDS * sizeof(u32));
+            amdgpu_packet_release_mem(it_body, &fence);
             // The fence, or as much as a GDS copy can write
-            const auto* rel = reinterpret_cast<const PM4CmdReleaseMem*>(header);
-            InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32),
-                    rel->Address<VAddr>(), 256_KB);
-            NoteFenceLabel(rasterizer, rel->Address<VAddr>(), rel->data_sel.Value(),
-                           rel->DataDWord(), rel->DataQWord());
+            InOrder(ReleaseMemInOrder, release, sizeof(release) / sizeof(u32), fence.address,
+                    256_KB);
+            NoteFenceLabel(rasterizer, &fence);
             break;
         }
         case PM4ItOpcode::EventWrite: {
-            // const auto* event = reinterpret_cast<const PM4CmdEventWrite*>(header);
             break;
         }
         default:
@@ -1345,50 +1355,62 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
     }
 }
 
+/// A fence's value written where the game waits for it, through the backing: the label may be
+/// on pages the GPU's tracking protects
+static void FenceWriteBacking(const amdgpu_fence_t* fence) {
+    const u32 bytes = amdgpu_fence_bytes(fence);
+    if (bytes) {
+        const u64 value = FenceValue(fence);
+        Core::MemoryManager* memory = Core::Memory::Instance();
+        ASSERT(memory->TryWriteBacking(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(fence->address)), &value, bytes));
+    }
+}
+
 void Liverpool::EventEosInOrder(void* ctx, const u32* data, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
-    const PM4CmdEventWriteEos* event_eos = reinterpret_cast<const PM4CmdEventWriteEos*>(data);
+    amdgpu_fence_t fence;
+    amdgpu_packet_event_eos(data + 1, &fence);
     if (self->rasterizer) {
         gpu_rasterizer_on_fence(self->rasterizer);
     }
-    event_eos->SignalFence([](void* address, u64 value, u32 num_bytes) {
-        Core::MemoryManager* memory = Core::Memory::Instance();
-        ASSERT(memory->TryWriteBacking(address, &value, num_bytes));
-    });
-    if (event_eos->command == PM4CmdEventWriteEos::Command::GdsStore) {
-        ASSERT(event_eos->size == 1);
+    ASSERT_MSG(fence.data != AMDGPU_FENCE_UNKNOWN, "IT_EVENT_WRITE_EOS: unknown command");
+    FenceWriteBacking(&fence);
+    if (fence.data == AMDGPU_FENCE_GDS) {
+        ASSERT(fence.gds_words == 1);
         if (self->rasterizer) {
             gpu_rasterizer_finish(self->rasterizer);
             const u32 value =
-                gpu_rasterizer_read_data_from_gds(self->rasterizer, event_eos->gds_index);
-            *event_eos->Address() = value;
+                gpu_rasterizer_read_data_from_gds(self->rasterizer, fence.gds_offset);
+            *reinterpret_cast<u32*>(static_cast<uintptr_t>(fence.address)) = value;
         }
     }
 }
 
 void Liverpool::EventEopInOrder(void* ctx, const u32* data, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
-    const PM4CmdEventWriteEop* event_eop = reinterpret_cast<const PM4CmdEventWriteEop*>(data);
+    amdgpu_fence_t fence;
+    amdgpu_packet_event_eop(data + 1, &fence);
     if (self->rasterizer) {
         gpu_rasterizer_on_fence(self->rasterizer);
     }
-    event_eop->SignalFence(
-        [](void* address, u64 value, u32 num_bytes) {
-            Core::MemoryManager* memory = Core::Memory::Instance();
-            ASSERT(memory->TryWriteBacking(address, &value, num_bytes));
-        },
-        [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
+    ASSERT_MSG(fence.data != AMDGPU_FENCE_UNKNOWN && !fence.is_bad_interrupt,
+               "IT_EVENT_WRITE_EOP: unknown data or interrupt");
+    FenceWriteBacking(&fence);
+    if (fence.interrupts) {
+        Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop);
+    }
 }
 
-void Liverpool::WriteDataInOrder(void* ctx, const u32* data, u32) {
+void Liverpool::WriteDataInOrder(void* ctx, const u32* data, u32 words) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
-    const PM4CmdWriteData* write_data = reinterpret_cast<const PM4CmdWriteData*>(data);
-    const PM4Header* header = reinterpret_cast<const PM4Header*>(data);
-    const u32 data_size = (header->type3.count.Value() - 2) * 4;
+    amdgpu_write_data_t write;
+    amdgpu_packet_write_data(data + 1, words ? words - 1 : 0, &write);
     if (self->rasterizer) {
         gpu_rasterizer_on_fence(self->rasterizer);
     }
-    memcpy(write_data->Address<void*>(), write_data->data, data_size);
+    memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(write.address)), write.data,
+           size_t{write.words} * 4);
 }
 
 void Liverpool::SemaphoreSignalInOrder(void*, const u32* data, u32) {
@@ -1433,18 +1455,25 @@ void Liverpool::OcclusionInOrder(void* ctx, const u32* data, u32) {
 void Liverpool::ReleaseMemInOrder(void* ctx, const u32* data, u32) {
     Liverpool* const self = static_cast<Liverpool*>(ctx);
     const u32 pipe_id = data[0];
-    const PM4CmdReleaseMem* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(data + 1);
+    amdgpu_fence_t fence;
+    // The pipe, the packet's header, its words
+    amdgpu_packet_release_mem(data + 2, &fence);
     if (self->rasterizer) {
         gpu_rasterizer_on_fence(self->rasterizer);
     }
-    release_mem->SignalFence(
-        [pipe_id] {
-            Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
-        },
-        [self](VAddr dst, u16 gds_index, u16 num_dwords) {
-            gpu_rasterizer_copy_buffer(self->rasterizer, dst, gds_index, num_dwords * sizeof(u32),
-                                       false, true);
-        });
+    ASSERT_MSG(fence.data != AMDGPU_FENCE_UNKNOWN && !fence.is_bad_interrupt,
+               "IT_RELEASE_MEM: unknown data or interrupt");
+    if (fence.data == AMDGPU_FENCE_GDS) {
+        gpu_rasterizer_copy_buffer(self->rasterizer, fence.address, fence.gds_offset,
+                                   fence.gds_words * sizeof(u32), false, true);
+    } else {
+        const u64 value = FenceValue(&fence);
+        memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(fence.address)), &value,
+               amdgpu_fence_bytes(&fence));
+    }
+    if (fence.interrupts) {
+        Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
+    }
 }
 
 void Liverpool::DeCounterInOrder(void* ctx, const u32*, u32) {

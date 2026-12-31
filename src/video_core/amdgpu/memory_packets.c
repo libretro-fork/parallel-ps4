@@ -4,6 +4,7 @@
 #include "video_core/amdgpu/memory_packets.h"
 
 #include <stddef.h>
+#include <string.h>
 
 /* IT_DMA_DATA's selectors */
 #define MEMORY_PACKETS_DMA_MEMORY 0u
@@ -125,4 +126,64 @@ void amdgpu_packet_cond_exec(const uint32_t* body, amdgpu_cond_exec_t* cond) {
     cond->address = memory_packets_address(body[0] & ~3u, body[1] & 0xFFFFu);
     cond->is_reserved = (body[1] >> 28) != 0;
     cond->skip_words = body[2] & 0x3FFFu;
+}
+
+void amdgpu_packet_write_data(const uint32_t* body, uint32_t body_words,
+                              amdgpu_write_data_t* write) {
+    write->dst_select = (uint8_t)((body[0] >> 8) & 0xFu);
+    write->is_one_address = (uint8_t)((body[0] >> 16) & 1u);
+    write->address = memory_packets_address(body[1], body[2]);
+    write->data = body + 3;
+    write->words = body_words > 3u ? body_words - 3u : 0u;
+}
+
+void amdgpu_packet_copy_data(const uint32_t* body, amdgpu_copy_data_t* copy) {
+    copy->src_select = (uint8_t)(body[0] & 0xFu);
+    copy->dst_select = (uint8_t)((body[0] >> 8) & 0xFu);
+    copy->count_select = (uint8_t)((body[0] >> 16) & 1u);
+    copy->wr_confirm = (uint8_t)((body[0] >> 20) & 1u);
+    copy->engine = (uint8_t)(body[0] >> 30);
+}
+
+void amdgpu_packet_stream_out_update(const uint32_t* body, amdgpu_stream_out_update_t* update) {
+    update->updates_memory = (uint8_t)(body[0] & 1u);
+    update->source_select = (uint8_t)((body[0] >> 1) & 3u);
+    update->buffer = (uint8_t)((body[0] >> 8) & 3u);
+}
+
+/* How many of @bytes from @offset on are inside a heap of @heap_bytes */
+static uint32_t memory_packets_inside(uint32_t heap_bytes, uint32_t offset, uint32_t bytes) {
+    if (offset >= heap_bytes) {
+        return 0;
+    }
+    return bytes < heap_bytes - offset ? bytes : heap_bytes - offset;
+}
+
+void amdgpu_packet_const_ram_write(uint8_t* heap, uint32_t heap_bytes, const uint32_t* body,
+                                   uint32_t body_words) {
+    const uint32_t offset = body[0] & 0xFFFFu;
+    const uint32_t bytes = body_words ? (body_words - 1u) * 4u : 0u;
+    const uint32_t inside = memory_packets_inside(heap_bytes, offset, bytes);
+    if (inside) {
+        memcpy(heap + offset, body + 1, inside);
+    }
+}
+
+void amdgpu_packet_const_ram_dump(const uint8_t* heap, uint32_t heap_bytes, const uint32_t* body) {
+    const uint32_t offset = body[0] & 0xFFFFu;
+    const uint32_t bytes = (body[1] & 0x7FFFu) * 4u;
+    const uint32_t inside = memory_packets_inside(heap_bytes, offset, bytes);
+    if (inside) {
+        memcpy((void*)(size_t)memory_packets_address(body[2], body[3]), heap + offset, inside);
+    }
+}
+
+uint64_t amdgpu_packet_indirect_buffer(const uint32_t* body, uint32_t* words) {
+    *words = body[2] & 0xFFFFFu;
+    return memory_packets_address(body[0], body[1] & 0xFFFFu);
+}
+
+void amdgpu_packet_set_queue_reg(const uint32_t* body, uint32_t* queue, uint32_t* reg) {
+    *queue = (body[0] >> 16) & 0x3FFu;
+    *reg = body[0] & 0xFFu;
 }

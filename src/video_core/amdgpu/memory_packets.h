@@ -90,6 +90,52 @@ typedef struct amdgpu_cond_exec {
 
 void amdgpu_packet_cond_exec(const uint32_t* body, amdgpu_cond_exec_t* cond);
 
+/* IT_WRITE_DATA: words written at an address */
+typedef struct amdgpu_write_data {
+    uint64_t address;
+    const uint32_t* data;
+    uint32_t words;         /* how many @data has: 0 for a packet too short to have any */
+    uint8_t dst_select;     /* 2 and 5 are memory, which is all that is done */
+    uint8_t is_one_address; /* all of them go to the one address (not done) */
+} amdgpu_write_data_t;
+
+/* @body_words: how many words the packet has after its header */
+void amdgpu_packet_write_data(const uint32_t* body, uint32_t body_words,
+                              amdgpu_write_data_t* write);
+
+/* IT_COPY_DATA and IT_STRMOUT_BUFFER_UPDATE are not done: what a log line says of one */
+typedef struct amdgpu_copy_data {
+    uint8_t src_select;
+    uint8_t dst_select;
+    uint8_t count_select;
+    uint8_t wr_confirm;
+    uint8_t engine;
+} amdgpu_copy_data_t;
+
+void amdgpu_packet_copy_data(const uint32_t* body, amdgpu_copy_data_t* copy);
+
+typedef struct amdgpu_stream_out_update {
+    uint8_t updates_memory;
+    uint8_t source_select;
+    uint8_t buffer;
+} amdgpu_stream_out_update_t;
+
+void amdgpu_packet_stream_out_update(const uint32_t* body, amdgpu_stream_out_update_t* update);
+
+/* IT_WRITE_CONST_RAM: the packet's words after the first into the constant engine's memory of
+ * @heap_bytes at @heap, at the place the first gives. IT_DUMP_CONST_RAM: so many words of it
+ * from a place, out to an address. Neither goes past the end of @heap. */
+void amdgpu_packet_const_ram_write(uint8_t* heap, uint32_t heap_bytes, const uint32_t* body,
+                                   uint32_t body_words);
+void amdgpu_packet_const_ram_dump(const uint8_t* heap, uint32_t heap_bytes, const uint32_t* body);
+
+/* IT_INDIRECT_BUFFER and IT_INDIRECT_BUFFER_CNST: more packets elsewhere. Returns where, in 48
+ * bits; *@words: how many words of them. */
+uint64_t amdgpu_packet_indirect_buffer(const uint32_t* body, uint32_t* words);
+
+/* IT_SET_QUEUE_REG (not done): which queue's register it sets */
+void amdgpu_packet_set_queue_reg(const uint32_t* body, uint32_t* queue, uint32_t* reg);
+
 RETRO_END_DECLS
 
 #endif

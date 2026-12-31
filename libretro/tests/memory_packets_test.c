@@ -190,7 +190,91 @@ static void test_others(void) {
     check(cond.is_reserved, "a command that is not known");
 }
 
+static void test_written(void) {
+    amdgpu_write_data_t write;
+    amdgpu_copy_data_t copy;
+    amdgpu_stream_out_update_t update;
+    uint32_t body[8];
+    uint32_t words = 9, queue = 9, reg = 9;
+    static uint8_t heap[64];
+    static uint32_t out[8];
+    unsigned i;
+
+    body[0] = 0x40100500u; /* destination 5, confirm, the engine; not one address */
+    body[1] = 0x11223340u;
+    body[2] = 0x0000BEEFu;
+    body[3] = 0xAAAA0001u;
+    body[4] = 0xAAAA0002u;
+    amdgpu_packet_write_data(body, 5, &write);
+    check(write.address == (((uint64_t)0xBEEFu << 32) | 0x11223340u) && write.words == 2 &&
+              write.data == body + 3 && write.dst_select == 5 && !write.is_one_address,
+          "words written at an address");
+    body[0] = 0x00010200u;
+    amdgpu_packet_write_data(body, 3, &write);
+    check(write.words == 0 && write.dst_select == 2 && write.is_one_address,
+          "a packet of none, to one address");
+    amdgpu_packet_write_data(body, 1, &write);
+    check(write.words == 0, "a packet too short to have any has none");
+
+    body[0] = 0x80110305u;
+    amdgpu_packet_copy_data(body, &copy);
+    check(copy.src_select == 5 && copy.dst_select == 3 && copy.count_select == 1 &&
+              copy.wr_confirm == 1 && copy.engine == 2,
+          "what a copy of data is of");
+    body[0] = 0xFFFFF2FDu;
+    amdgpu_packet_stream_out_update(body, &update);
+    check(update.updates_memory == 1 && update.source_select == 2 && update.buffer == 2,
+          "what a stream-out update is of");
+
+    body[0] = 0x12345678u;
+    body[1] = 0xFFF0ABCDu;
+    body[2] = 0x0FF12345u;
+    check(amdgpu_packet_indirect_buffer(body, &words) ==
+                  (((uint64_t)0xABCDu << 32) | 0x12345678u) &&
+              words == 0x12345u,
+          "where more packets are and how many words");
+    body[0] = 0x02A58037u;
+    amdgpu_packet_set_queue_reg(body, &queue, &reg);
+    check(queue == 0x2A5u && reg == 0x37u, "a queue's register");
+
+    /* The constant engine's memory: written at a place, dumped from one, never past its end */
+    memset(heap, 0, sizeof(heap));
+    body[0] = 0xFFFF0000u | 8u;
+    body[1] = 0x04030201u;
+    body[2] = 0x08070605u;
+    amdgpu_packet_const_ram_write(heap, sizeof(heap), body, 3);
+    for (i = 0; i < 64; i++) {
+        check(heap[i] == (i >= 8 && i < 16 ? i - 7 : 0), "two words into it at a place");
+    }
+    body[0] = 60u;
+    amdgpu_packet_const_ram_write(heap, sizeof(heap), body, 3);
+    check(heap[60] == 1 && heap[63] == 4, "one that runs past its end writes what fits");
+    body[0] = 64u;
+    amdgpu_packet_const_ram_write(heap, sizeof(heap), body, 3);
+    body[0] = 0xFFFFu;
+    amdgpu_packet_const_ram_write(heap, sizeof(heap), body, 3);
+    check(heap[63] == 4, "and one past it writes nothing");
+
+    memset(out, 0xEE, sizeof(out));
+    body[0] = 0xABCD0000u | 8u;
+    body[1] = 0xFFFF8000u | 2u;
+    body[2] = (uint32_t)(size_t)out;
+    body[3] = (uint32_t)((uint64_t)(size_t)out >> 32);
+    amdgpu_packet_const_ram_dump(heap, sizeof(heap), body);
+    check(out[0] == 0x04030201u && out[1] == 0x08070605u && out[2] == 0xEEEEEEEEu,
+          "two words of it out to an address");
+    body[0] = 60u;
+    body[1] = 4u;
+    amdgpu_packet_const_ram_dump(heap, sizeof(heap), body);
+    check(out[0] == 0x04030201u && out[1] == 0x08070605u, "no more out than it has");
+    body[0] = 100u;
+    out[0] = 7;
+    amdgpu_packet_const_ram_dump(heap, sizeof(heap), body);
+    check(out[0] == 7, "and nothing from past its end");
+}
+
 int main(void) {
+    test_written();
     test_dma();
     test_wait();
     test_semaphore();
