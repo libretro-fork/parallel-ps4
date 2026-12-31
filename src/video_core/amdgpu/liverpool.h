@@ -31,8 +31,6 @@ struct VideoOutPort;
 
 namespace AmdGpu {
 
-union PM4Header;
-
 struct Liverpool {
     static constexpr u32 GfxQueueId = 0u;
     static constexpr u32 NumGfxRings = 1u;     // actually 2, but HP is reserved by system software
@@ -263,7 +261,6 @@ private:
         Common::Span<const u32> ccb;
     };
     CmdBuffer CopyCmdBuffers(Common::Span<const u32> dcb, Common::Span<const u32> ccb);
-    void WriteType0(const PM4Header* header, const u32* body, size_t available);
     Task ProcessGraphics(Common::Span<const u32> dcb);
     Task ProcessCeUpdate(Common::Span<const u32> ccb);
     template <bool is_indirect = false>

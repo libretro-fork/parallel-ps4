@@ -12,12 +12,19 @@
 #define SHADPS4_VIDEO_CORE_AMDGPU_DRAW_PACKETS_H
 
 #include <retro_common_api.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "video_core/amdgpu/reg_blocks.h"
 #include "video_core/amdgpu/registers.h"
 
 RETRO_BEGIN_DECLS
+
+/* A packet of type 0, whose first word is @header (packet_header.h): the @available words at
+ * @body, or as many as the header says where that is fewer, are values for the registers from
+ * its base on. Those inside the register file are written and marked. */
+void amdgpu_packet_type0(uint32_t* regs, reg_blocks_t* writes, uint32_t header,
+                         const uint32_t* body, size_t available);
 
 /* IT_SET_CONFIG_REG, IT_SET_CONTEXT_REG, IT_SET_UCONFIG_REG: the packet's @body_words words are
  * where in the part at @part (registers.h's AMDGPU_REGS_*) the first register is, in the low half

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "video_core/amdgpu/draw_packets.h"
+#include "video_core/amdgpu/packet_header.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -22,6 +23,25 @@ static void draw_packets_set_base(uint32_t* regs, reg_blocks_t* writes, uint32_t
     regs[AMDGPU_REG_INDEX_BASE] = (regs[AMDGPU_REG_INDEX_BASE] & ~0xFFu) | (upper & 0xFFu);
     if (writes) {
         reg_blocks_mark(writes, AMDGPU_REG_INDEX_BASE, 2);
+    }
+}
+
+void amdgpu_packet_type0(uint32_t* regs, reg_blocks_t* writes, uint32_t header,
+                         const uint32_t* body, size_t available) {
+    const uint32_t base = AMDGPU_PACKET0_BASE(header);
+    uint32_t count = AMDGPU_PACKET0_BODY_WORDS(header);
+    if (count > available) {
+        count = (uint32_t)available;
+    }
+    if (base >= AMDGPU_REGS_COUNT) {
+        return;
+    }
+    if (count > AMDGPU_REGS_COUNT - base) {
+        count = AMDGPU_REGS_COUNT - base;
+    }
+    memcpy(&regs[base], body, count * sizeof(regs[0]));
+    if (writes && count) {
+        reg_blocks_mark(writes, base, count);
     }
 }
 

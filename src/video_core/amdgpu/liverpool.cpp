@@ -25,6 +25,8 @@
 #include "video_core/amdgpu/draw_packets.h"
 #include "video_core/amdgpu/event_packets.h"
 #include "video_core/amdgpu/memory_packets.h"
+#include "video_core/amdgpu/packet_header.h"
+#include "video_core/amdgpu/pm4_opcodes.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/lod_stats.h"
@@ -496,22 +498,22 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
     while (!ccb.empty()) {
         ProcessCommands();
 
-        const AmdGpu::PM4Header* header = reinterpret_cast<const PM4Header*>(ccb.data());
-        const u32 type = header->type;
+        const u32* const header = ccb.data();
+        const u32 type = AMDGPU_PACKET_TYPE(*header);
         if (type != 3) {
             // No other types of packets were spotted so far
             UNREACHABLE_MSG("Invalid PM4 type %u", type);
         }
 
-        const PM4ItOpcode opcode = header->type3.opcode;
-        const u32* it_body = reinterpret_cast<const u32*>(header) + 1;
+        const PM4ItOpcode opcode = static_cast<PM4ItOpcode>(AMDGPU_PACKET3_OPCODE(*header));
+        const u32* it_body = header + 1;
         switch (opcode) {
         case PM4ItOpcode::Nop: {
             break;
         }
         case PM4ItOpcode::WriteConstRam: {
             amdgpu_packet_const_ram_write(cblock.constants_heap, sizeof(cblock.constants_heap),
-                                          it_body, header->type3.NumWords());
+                                          it_body, AMDGPU_PACKET3_BODY_WORDS(*header));
             break;
         }
         case PM4ItOpcode::DumpConstRam: {
@@ -561,26 +563,12 @@ Liverpool::Task Liverpool::ProcessCeUpdate(Common::Span<const u32> ccb) {
             break;
         }
         default:
-            const u32 count = header->type3.NumWords();
+            const u32 count = AMDGPU_PACKET3_BODY_WORDS(*header);
             UNREACHABLE_MSG("Unknown PM4 type 3 opcode 0x%x with count %u",
                             static_cast<u32>(opcode), count);
         }
-        ccb = NextPacket(ccb, header->type3.NumWords() + 1);
+        ccb = NextPacket(ccb, AMDGPU_PACKET3_BODY_WORDS(*header) + 1);
     }
-}
-
-// A type-0 packet's words, @available of them at @body, written to the registers from its base
-// on, those within the register file
-void Liverpool::WriteType0(const PM4Header* header, const u32* body, size_t available) {
-    const u32 base = header->type0.base.Value();
-    u32 count = header->type0.NumWords();
-    if (count > available) {
-        count = static_cast<u32>(available);
-    }
-    for (u32 i = 0; i < count && base + i < Regs::NumRegs; ++i) {
-        regs.reg_array[base + i] = body[i];
-    }
-    MarkRegs(base, count);
 }
 
 Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
@@ -589,8 +577,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
     while (!dcb.empty()) {
         ProcessCommands();
 
-        const AmdGpu::PM4Header* header = reinterpret_cast<const PM4Header*>(dcb.data());
-        const u32 type = header->type;
+        const u32* const header = dcb.data();
+        const u32 type = AMDGPU_PACKET_TYPE(*header);
 
         switch (type) {
         default:
@@ -600,8 +588,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             // A type-0 packet writes its words to registers one after another from its base,
             // as the command processor does (Dark Souls III has one, base 1, as it enters an
             // area). It stopped the core with "Unimplemented PM4 type 0".
-            WriteType0(header, dcb.data() + 1, dcb.size() - 1);
-            dcb = NextPacket(dcb, header->type0.NumWords() + 1);
+            amdgpu_packet_type0(regs.reg_array, track_reg_writes ? &reg_writes : nullptr, *header,
+                                dcb.data() + 1, dcb.size() - 1);
+            dcb = NextPacket(dcb, AMDGPU_PACKET0_BODY_WORDS(*header) + 1);
             continue;
         }
         case 2:
@@ -609,23 +598,25 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
             dcb = NextPacket(dcb, 1);
             continue;
         case 3:
-            const u32 count = header->type3.NumWords();
-            const PM4ItOpcode opcode = header->type3.opcode;
+            const u32 count = AMDGPU_PACKET3_BODY_WORDS(*header);
+            const PM4ItOpcode opcode = static_cast<PM4ItOpcode>(AMDGPU_PACKET3_OPCODE(*header));
             // The packet's words after its header, and where the registers it writes are
             // marked (draw_packets.h)
-            const u32* const body = reinterpret_cast<const u32*>(header + 1);
+            const u32* const body = header + 1;
             reg_blocks_t* const written = track_reg_writes ? &reg_writes : nullptr;
             // For a stall report: the packet the graphics queue is at
             retro_atomic_store_relaxed_int(&gfx_at, static_cast<int>(opcode));
             switch (opcode) {
             case PM4ItOpcode::Nop: {
-                const AmdGpu::PM4CmdNop* nop = reinterpret_cast<const PM4CmdNop*>(header);
-                if (nop->header.count.Value() == 0) {
+                // Its count field: one less than its words, so 0 is a NOP of the one word that
+                // says what it is, and too short to be any of these
+                const u32 nop_count = AMDGPU_PACKET_COUNT(*header);
+                if (nop_count == 0) {
                     break;
                 }
 
-                switch (nop->data_block[0]) {
-                case PM4CmdNop::PayloadType::PatchedFlip: {
+                switch (body[0]) {
+                case AMDGPU_NOP_PATCHED_FLIP: {
                     // There is no evidence that GPU CP drives flip events by parsing
                     // special NOP packets. For convenience lets assume that it does.
                     // In order with the draws of the frame it flips (the draw pipe's second
@@ -637,26 +628,26 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     }
                     break;
                 }
-                case PM4CmdNop::PayloadType::DebugMarkerPush: {
+                case AMDGPU_NOP_DEBUG_MARKER_PUSH: {
                     if (guest_markers_enabled) {
                         // The guest's label, ended by a NUL within its words
                         gpu_rasterizer_marker_begin(
-                            rasterizer, reinterpret_cast<const char*>(&nop->data_block[1]), true);
+                            rasterizer, reinterpret_cast<const char*>(&body[1]), true);
                     }
                     break;
                 }
-                case PM4CmdNop::PayloadType::DebugColorMarkerPush: {
+                case AMDGPU_NOP_DEBUG_COLOR_MARKER_PUSH: {
                     if (guest_markers_enabled) {
-                        const u32 marker_sz = nop->header.count.Value() * 2;
+                        const u32 marker_sz = nop_count * 2;
                         const char* const label =
-                            reinterpret_cast<const char*>(&nop->data_block[1]);
+                            reinterpret_cast<const char*>(&body[1]);
                         const u32 color = *reinterpret_cast<const u32*>(
-                            reinterpret_cast<const u8*>(&nop->data_block[1]) + marker_sz);
+                            reinterpret_cast<const u8*>(&body[1]) + marker_sz);
                         gpu_rasterizer_marker_insert_color(rasterizer, label, color, true);
                     }
                     break;
                 }
-                case PM4CmdNop::PayloadType::DebugMarkerPop: {
+                case AMDGPU_NOP_DEBUG_MARKER_POP: {
                     if (guest_markers_enabled) {
                         gpu_rasterizer_marker_end(rasterizer, true);
                     }
@@ -1062,7 +1053,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     LOG_WARNING(Render_Vulkan, "IT_GET_LOD_STATS of %u words", count);
                     break;
                 }
-                InOrder(LodStatsInOrder, header, header->type3.NumWords() + 1, 0, ~u64{0});
+                InOrder(LodStatsInOrder, header, AMDGPU_PACKET3_BODY_WORDS(*header) + 1, 0, ~u64{0});
                 break;
             }
             case PM4ItOpcode::CondExec: {
@@ -1078,7 +1069,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                     *reinterpret_cast<const u8*>(static_cast<uintptr_t>(cond.address)) == 0;
                 if (skip) {
                     dcb = NextPacket(dcb,
-                                     header->type3.NumWords() + 1 + cond.skip_words);
+                                     AMDGPU_PACKET3_BODY_WORDS(*header) + 1 + cond.skip_words);
                     continue;
                 }
                 break;
@@ -1087,7 +1078,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 UNREACHABLE_MSG("Unknown PM4 type 3 opcode 0x%x with count %u",
                                 static_cast<u32>(opcode), count);
             }
-            dcb = NextPacket(dcb, header->type3.NumWords() + 1);
+            dcb = NextPacket(dcb, AMDGPU_PACKET3_BODY_WORDS(*header) + 1);
             break;
         }
     }
@@ -1098,7 +1089,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
     AmdGpu::Liverpool::AscQueueInfo& queue = asc_queues[{vqid}];
 
     struct IndirectPatch {
-        const PM4Header* header;
+        const u32* header;
         VAddr indirect_addr;
     };
     Common::SmallVector<IndirectPatch, 4> indirect_patches;
@@ -1108,13 +1099,13 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
     while (!acb.empty()) {
         ProcessCommands();
 
-        const AmdGpu::PM4Header* header = reinterpret_cast<const PM4Header*>(acb.data());
-        u32 next_dw_off = header->type3.NumWords() + 1;
+        const u32* header = acb.data();
+        u32 next_dw_off = AMDGPU_PACKET3_BODY_WORDS(*header) + 1;
 
         // If we have a buffered packet, use it.
         if (queue.tmp_dwords > 0) [[unlikely]] {
-            header = reinterpret_cast<const PM4Header*>(queue.tmp_packet);
-            next_dw_off = header->type3.NumWords() + 1 - queue.tmp_dwords;
+            header = queue.tmp_packet;
+            next_dw_off = AMDGPU_PACKET3_BODY_WORDS(*header) + 1 - queue.tmp_dwords;
             memcpy(queue.tmp_packet + queue.tmp_dwords, acb.data(), next_dw_off * sizeof(u32));
             queue.tmp_dwords = 0;
         }
@@ -1130,7 +1121,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
 
-        if (header->type == 2) {
+        if (AMDGPU_PACKET_TYPE(*header) == 2) {
             // Type-2 packet are used for padding purposes
             next_dw_off = 1;
             acb = NextPacket(acb, next_dw_off);
@@ -1141,9 +1132,10 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             continue;
         }
 
-        if (header->type == 0) {
+        if (AMDGPU_PACKET_TYPE(*header) == 0) {
             // Registers written one after another, as in the graphics queue
-            WriteType0(header, reinterpret_cast<const u32*>(header) + 1, next_dw_off - 1);
+            amdgpu_packet_type0(regs.reg_array, track_reg_writes ? &reg_writes : nullptr, *header,
+                                header + 1, next_dw_off - 1);
             acb = NextPacket(acb, next_dw_off);
             if constexpr (!is_indirect) {
                 *queue.read_addr += next_dw_off;
@@ -1152,16 +1144,16 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             continue;
         }
 
-        if (header->type != 3) {
+        if (AMDGPU_PACKET_TYPE(*header) != 3) {
             // No other types of packets were spotted so far
-            UNREACHABLE_MSG("Invalid PM4 type %u", header->type.Value());
+            UNREACHABLE_MSG("Invalid PM4 type %u", AMDGPU_PACKET_TYPE(*header));
         }
 
-        const PM4ItOpcode opcode = header->type3.opcode;
+        const PM4ItOpcode opcode = static_cast<PM4ItOpcode>(AMDGPU_PACKET3_OPCODE(*header));
         // For a stall report: the packet this compute queue is at
         retro_atomic_store_relaxed_int(&asc_at, static_cast<int>(vqid << 8 | u32(opcode)));
 
-        const u32* it_body = reinterpret_cast<const u32*>(header) + 1;
+        const u32* it_body = header + 1;
         switch (opcode) {
         case PM4ItOpcode::Nop: {
             break;
@@ -1185,7 +1177,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         case PM4ItOpcode::DmaData: {
             amdgpu_dma_t dma;
-            const int kind = amdgpu_packet_dma(reinterpret_cast<const u32*>(header + 1), &dma);
+            const int kind = amdgpu_packet_dma(header + 1, &dma);
             if (dma.dst_low == 0x3022C || !rasterizer) {
                 break;
             }
@@ -1193,11 +1185,12 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             if (kind == AMDGPU_DMA_COPY && !dma.dst_is_gds && !dma.src_is_gds) {
                 // The groups of the dispatch after it, copied into its packet: it is dispatched
                 // from where they are instead
-                const PM4Header* patched =
-                    reinterpret_cast<const PM4Header*>(dma.dst - sizeof(PM4Header));
+                const u32* const patched = reinterpret_cast<const u32*>(
+                    static_cast<uintptr_t>(dma.dst - sizeof(u32)));
                 if (dma.dst >= base_addr && dma.dst < base_addr + acb_size &&
-                    dma.bytes == AMDGPU_DISPATCH_ARGS_BYTES && patched->type == 3 &&
-                    patched->type3.opcode == PM4ItOpcode::DispatchDirect) {
+                    dma.bytes == AMDGPU_DISPATCH_ARGS_BYTES && AMDGPU_PACKET_TYPE(*patched) == 3 &&
+                    static_cast<PM4ItOpcode>(AMDGPU_PACKET3_OPCODE(*patched)) ==
+                        PM4ItOpcode::DispatchDirect) {
                     indirect_patches.emplace_back(patched, dma.src);
                     break;
                 }
@@ -1215,7 +1208,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             if (!rasterizer) {
                 break;
             }
-            const u32* const rewind = reinterpret_cast<const u32*>(header + 1);
+            const u32* const rewind = header + 1;
             if (!amdgpu_packet_rewind_is_valid(rewind)) {
                 GameWaitBegin();
                 while (!amdgpu_packet_rewind_is_valid(rewind)) {
@@ -1228,8 +1221,8 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         case PM4ItOpcode::SetShReg: {
             amdgpu_packet_set_shader(regs.reg_array, track_reg_writes ? &reg_writes : nullptr,
                                      &mapped_queues[vqid + 1].cs_state,
-                                     reinterpret_cast<const u32*>(header + 1),
-                                     header->type3.NumWords());
+                                     header + 1,
+                                     AMDGPU_PACKET3_BODY_WORDS(*header));
             break;
         }
         case PM4ItOpcode::SetQueueReg: {
@@ -1254,7 +1247,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 break;
             }
             const bool runs = amdgpu_packet_dispatch_direct(
-                GetCsRegs().words, reinterpret_cast<const u32*>(header + 1));
+                GetCsRegs().words, header + 1);
             if (!rasterizer || !runs) {
                 break;
             }
@@ -1265,7 +1258,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         case PM4ItOpcode::DispatchIndirect: {
             const VAddr ib_address = amdgpu_packet_dispatch_indirect_address(
-                reinterpret_cast<const u32*>(header + 1));
+                header + 1);
             const size_t size = AMDGPU_DISPATCH_ARGS_BYTES;
             if (!rasterizer || !amdgpu_dispatch_runs(GetCsRegs().words)) {
                 break;
@@ -1277,18 +1270,18 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         case PM4ItOpcode::WriteData: {
             amdgpu_write_data_t write;
-            amdgpu_packet_write_data(it_body, header->type3.NumWords(), &write);
+            amdgpu_packet_write_data(it_body, AMDGPU_PACKET3_BODY_WORDS(*header), &write);
             ASSERT(write.dst_select == 2 || write.dst_select == 5);
             if (write.is_one_address) {
                 UNREACHABLE();
             }
-            InOrder(WriteDataInOrder, header, header->type3.NumWords() + 1, write.address,
+            InOrder(WriteDataInOrder, header, AMDGPU_PACKET3_BODY_WORDS(*header) + 1, write.address,
                     write.words * 4u);
             NoteWriteDataLabels(rasterizer, &write);
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
-            const u32* const semaphore = reinterpret_cast<const u32*>(header + 1);
+            const u32* const semaphore = header + 1;
             if (amdgpu_packet_semaphore_is_signal(semaphore)) {
                 InOrder(SemaphoreSignalInOrder, header, 1 + AMDGPU_SEMAPHORE_BODY_WORDS,
                         amdgpu_packet_semaphore_address(semaphore), sizeof(u64));
@@ -1310,7 +1303,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         case PM4ItOpcode::WaitRegMem: {
             amdgpu_wait_t wait;
-            amdgpu_packet_wait(reinterpret_cast<const u32*>(header + 1), &wait);
+            amdgpu_packet_wait(header + 1, &wait);
             ASSERT(wait.is_of_pfp == 0);
             if (!WaitMet(&wait, regs.reg_array) && !PendingLabelMeets(rasterizer, &wait)) {
                 GameWaitBegin();
@@ -1343,7 +1336,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
         }
         default:
             UNREACHABLE_MSG("Unknown PM4 type 3 opcode 0x%x with count %u",
-                            static_cast<u32>(opcode), header->type3.NumWords());
+                            static_cast<u32>(opcode), AMDGPU_PACKET3_BODY_WORDS(*header));
         }
 
         acb = NextPacket(acb, next_dw_off);

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "video_core/amdgpu/draw_packets.h"
+#include "video_core/amdgpu/packet_header.h"
 #include "video_core/amdgpu/registers.h"
 
 static int failures;
@@ -317,6 +318,59 @@ int main(void) {
         check(amdgpu_packet_dispatch_indirect_address(packet + 1) ==
                   (((uint64_t)0x5566u << 32) | 0x11223344u),
               "where a compute queue's dispatch has its groups");
+    }
+
+    /* A packet's first word */
+    {
+        /* Type 3, opcode 0x2D, a count of 4 (five words follow); the two low bits are of the
+         * shader's kind and a predicate */
+        const uint32_t draw = 0xC0042D03u;
+        /* Type 0 from register 0xA123 on, a count of 2 */
+        const uint32_t write = 0x0002A123u;
+        check(AMDGPU_PACKET_TYPE(draw) == 3 && AMDGPU_PACKET3_OPCODE(draw) == 0x2Du &&
+                  AMDGPU_PACKET_COUNT(draw) == 4 && AMDGPU_PACKET3_BODY_WORDS(draw) == 5,
+              "a packet with an opcode");
+        check(AMDGPU_PACKET3_BODY_WORDS(0xFFFF1000u) == 0 &&
+                  AMDGPU_PACKET_COUNT(0xFFFF1000u) == 0x3FFFu,
+              "a count of all ones is a packet of its header alone");
+        check(AMDGPU_PACKET_TYPE(write) == 0 && AMDGPU_PACKET0_BASE(write) == 0xA123u &&
+                  AMDGPU_PACKET0_BODY_WORDS(write) == 3,
+              "a packet that writes registers from a base on");
+        check(AMDGPU_PACKET0_BODY_WORDS(0x3FFF0000u) == 0x4000u, "the most it can write");
+        check(AMDGPU_PACKET_TYPE(0x80000000u) == 2, "a word of padding");
+
+        /* Such a packet's words into the registers */
+        {
+            static uint32_t values[0x4000];
+            uint32_t i;
+            for (i = 0; i < 0x4000u; i++) {
+                values[i] = 0x51000000u + i;
+            }
+            memcpy(others, regs, sizeof(regs));
+            reg_blocks_clear(&writes);
+            amdgpu_packet_type0(regs, &writes, write, values, 100);
+            check(regs[0xA123] == 0x51000000u && regs[0xA125] == 0x51000002u &&
+                      regs[0xA126] != 0x51000003u,
+                  "as many registers as the header says");
+            handed("which are marked");
+            amdgpu_packet_type0(regs, &writes, 0x00FF2000u, values, 2);
+            check(regs[0x2001] == 0x51000001u && regs[0x2002] != 0x51000002u,
+                  "no more than there are words for");
+            handed("and no more marked");
+            /* From near the end of the file on, more than it has */
+            amdgpu_packet_type0(regs, &writes, 0x3FFF0000u | (AMDGPU_REGS_COUNT - 2u), values,
+                                0x4000);
+            check(regs[AMDGPU_REGS_COUNT - 2u] == 0x51000000u &&
+                      regs[AMDGPU_REGS_COUNT - 1u] == 0x51000001u,
+                  "those inside the register file are written");
+            handed("and marked");
+            amdgpu_packet_type0(regs, &writes, 0x0003FFFFu, values, 4);
+            handed("one from past its end writes nothing");
+            amdgpu_packet_type0(regs, NULL, 0x00002005u, values + 7, 1);
+            check(regs[0x2005] == 0x51000007u, "and without marks it is written all the same");
+            memcpy(others, regs, sizeof(regs));
+            reg_blocks_clear(&writes);
+        }
     }
 
     /* Without marks: written all the same */
