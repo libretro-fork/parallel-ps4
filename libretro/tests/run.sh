@@ -1830,6 +1830,13 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/draw_packets_test.c src/video_core/amdgpu/draw_packets.c \
     src/video_core/amdgpu/reg_blocks.c -o "$OUT/draw_packets_test"
 "$OUT/draw_packets_test"
+# What the packets that copy memory, wait on it and count in it say
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include \
+    -D_DEFAULT_SOURCE libretro/tests/memory_packets_test.c \
+    src/video_core/amdgpu/memory_packets.c \
+    -o "$OUT/memory_packets_test"
+"$OUT/memory_packets_test"
 # The frames drawn into, kept by the target's address, for the draw pipe's first thread
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/target_addrs_test.c src/common/target_addrs.c -o "$OUT/target_addrs_test"

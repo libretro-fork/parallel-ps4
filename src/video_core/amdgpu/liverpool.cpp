@@ -20,6 +20,7 @@
 #include "core/memory.h"
 #include "core/platform.h"
 #include "video_core/amdgpu/draw_packets.h"
+#include "video_core/amdgpu/memory_packets.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/lod_stats.h"
@@ -97,27 +98,43 @@ struct StallWatch {
     }
 };
 
-void TellWaitRegMem(const char* queue, u32 id, const AmdGpu::PM4CmdWaitRegMem* w,
-                    const u32* regs) {
-    const bool memory = w->mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory;
-    const u32 value = memory ? *w->Address<u32*>() : regs[w->Reg()];
+void TellWaitRegMem(const char* queue, u32 id, const amdgpu_wait_t* w, const u32* regs) {
     LOG_WARNING(Render, "%s %u waits 5 s of the game's time and on: WAIT_REG_MEM %s 0x%" PRIx64
                         ", function %u, reference 0x%x, mask 0x%x, now 0x%x (said once a wait)",
-                queue, id, memory ? "at" : "on register",
-                memory ? static_cast<u64>(w->Address<VAddr>()) : static_cast<u64>(w->Reg()),
-                static_cast<u32>(w->function.Value()), w->ref, w->mask, value);
+                queue, id, w->is_memory ? "at" : "on register", w->place, w->function,
+                w->reference, w->mask, amdgpu_wait_value(w, regs, AMDGPU_REGS_COUNT));
 }
 
 /// A WAIT_REG_MEM on memory met by a label the draw pipe's stage B has yet to write
 /// (gpu_rasterizer_pipe_label): what follows the wait runs there after the write, in stream order
-bool PendingLabelMeets(const gpu_rasterizer* rasterizer, const AmdGpu::PM4CmdWaitRegMem* w) {
-    if (!rasterizer ||
-        w->mem_space.Value() != AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory) {
+bool PendingLabelMeets(const gpu_rasterizer* rasterizer, const amdgpu_wait_t* w) {
+    if (!rasterizer || !w->is_memory) {
         return false;
     }
     u32 value;
-    return gpu_rasterizer_pipe_label(rasterizer, w->Address<VAddr>(), &value) &&
-           w->TestValue(value);
+    return gpu_rasterizer_pipe_label(rasterizer, w->place, &value) &&
+           amdgpu_wait_meets(w, value);
+}
+
+/// Whether a WAIT_REG_MEM is met by what is there now
+bool WaitMet(const amdgpu_wait_t* w, const u32* regs) {
+    return amdgpu_wait_meets(w, amdgpu_wait_value(w, regs, AMDGPU_REGS_COUNT));
+}
+
+/// IT_DMA_DATA but for a copy from memory to memory, which a compute queue looks at first.
+/// Returns whether the packet was of a kind that is done.
+bool DmaFillOrCopy(gpu_rasterizer* rasterizer, int kind, const amdgpu_dma_t* dma) {
+    if (kind == AMDGPU_DMA_FILL) {
+        gpu_rasterizer_fill_buffer(rasterizer, dma->dst, dma->bytes, dma->value,
+                                   dma->dst_is_gds != 0);
+        return true;
+    }
+    if (kind == AMDGPU_DMA_COPY) {
+        gpu_rasterizer_copy_buffer(rasterizer, dma->dst, dma->src, dma->bytes,
+                                   dma->dst_is_gds != 0, dma->src_is_gds != 0);
+        return true;
+    }
+    return false;
 }
 
 /// Stage A's note of a WRITE_DATA sent to stage B: its words, any of which may be a label
@@ -149,10 +166,10 @@ void NoteFenceLabel(gpu_rasterizer* rasterizer, VAddr addr, AmdGpu::DataSelect s
     }
 }
 
-void TellSemaphore(const char* queue, u32 id, const AmdGpu::PM4CmdMemSemaphore* m) {
+void TellSemaphore(const char* queue, u32 id, const u32* body) {
     LOG_WARNING(Render, "%s %u waits 5 s of the game's time and on: MEM_SEMAPHORE at 0x%" PRIx64
                         " (said once a wait)",
-                queue, id, static_cast<u64>(m->Address<VAddr>()));
+                queue, id, amdgpu_packet_semaphore_address(body));
 }
 
 } // namespace
@@ -864,41 +881,15 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DmaData: {
-                const AmdGpu::PM4DmaData* dma_data = reinterpret_cast<const PM4DmaData*>(header);
-                if (dma_data->dst_addr_lo == 0x3022C || !rasterizer) {
+                amdgpu_dma_t dma;
+                const int kind = amdgpu_packet_dma(body, &dma);
+                if (dma.dst_low == 0x3022C || !rasterizer) {
                     break;
                 }
-                ASSERT(dma_data->command.das == 0);
-                if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
-                    gpu_rasterizer_fill_buffer(rasterizer, dma_data->dst_addr_lo,
-                                               dma_data->NumBytes(), dma_data->data, true);
-                } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
-                            dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
-                           dma_data->dst_sel == DmaDataDst::Gds) {
-                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->dst_addr_lo,
-                                               dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
-                                               true, false);
-                } else if (dma_data->src_sel == DmaDataSrc::Data &&
-                           (dma_data->dst_sel == DmaDataDst::Memory ||
-                            dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    gpu_rasterizer_fill_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
-                                               dma_data->NumBytes(), dma_data->data, false);
-                } else if (dma_data->src_sel == DmaDataSrc::Gds &&
-                           (dma_data->dst_sel == DmaDataDst::Memory ||
-                            dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
-                                               dma_data->src_addr_lo, dma_data->NumBytes(), false,
-                                               true);
-                } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
-                            dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
-                           (dma_data->dst_sel == DmaDataDst::Memory ||
-                            dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                    gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
-                                               dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
-                                               false, false);
-                } else {
-                    UNREACHABLE_MSG("WriteData src_sel = %u, dst_sel = %u", u32(dma_data->src_sel),
-                                    u32(dma_data->dst_sel));
+                ASSERT(dma.dst_is_register == 0);
+                if (!DmaFillOrCopy(rasterizer, kind, &dma)) {
+                    UNREACHABLE_MSG("DmaData src_sel = %u, dst_sel = %u", u32(dma.src_select),
+                                    u32(dma.dst_select));
                 }
                 break;
             }
@@ -926,25 +917,22 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::MemSemaphore: {
-                const AmdGpu::PM4CmdMemSemaphore* mem_semaphore =
-                    reinterpret_cast<const PM4CmdMemSemaphore*>(header);
-                if (mem_semaphore->IsSignaling()) {
-                    InOrder(SemaphoreSignalInOrder, header,
-                            sizeof(PM4CmdMemSemaphore) / sizeof(u32),
-                            mem_semaphore->Address<VAddr>(), sizeof(u64));
+                if (amdgpu_packet_semaphore_is_signal(body)) {
+                    InOrder(SemaphoreSignalInOrder, header, 1 + AMDGPU_SEMAPHORE_BODY_WORDS,
+                            amdgpu_packet_semaphore_address(body), sizeof(u64));
                 } else {
-                    if (!mem_semaphore->Signaled()) {
+                    if (!amdgpu_packet_semaphore_is_signaled(body)) {
                         GameWaitBegin();
                         StallWatch watch;
-                        while (!mem_semaphore->Signaled()) {
+                        while (!amdgpu_packet_semaphore_is_signaled(body)) {
                             if (watch.Long()) {
-                                TellSemaphore("GFX", 0, mem_semaphore);
+                                TellSemaphore("GFX", 0, body);
                             }
                             YIELD_GFX();
                         }
                         GameWaitEnd();
                     }
-                    mem_semaphore->Decrement();
+                    amdgpu_packet_semaphore_take(body);
                 }
                 break;
             }
@@ -956,10 +944,9 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 if (!rasterizer) {
                     break;
                 }
-                const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
-                if (!rewind->Valid()) {
+                if (!amdgpu_packet_rewind_is_valid(body)) {
                     GameWaitBegin();
-                    while (!rewind->Valid()) {
+                    while (!amdgpu_packet_rewind_is_valid(body)) {
                         YIELD_GFX();
                     }
                     GameWaitEnd();
@@ -967,14 +954,14 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::WaitRegMem: {
-                const AmdGpu::PM4CmdWaitRegMem* wait_reg_mem =
-                    reinterpret_cast<const PM4CmdWaitRegMem*>(header);
-                // ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+                amdgpu_wait_t wait;
+                amdgpu_packet_wait(body, &wait);
                 // Optimization: VO label waits are special because the emulator
                 // will write to the label when presentation is finished. So if
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
-                const u64* wait_addr = wait_reg_mem->Address<u64*>();
+                const u64* wait_addr = reinterpret_cast<const u64*>(
+                    wait.is_memory ? static_cast<uintptr_t>(wait.place) : 0);
                 if (videoout_port_is_vo_label(vo_port, wait_addr) && [this] {
                         // Everything submitted so far is in the GFX queue
                         TaskQueue& gfx_submits = mapped_queues[GfxQueueId].submits;
@@ -983,27 +970,26 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                                gfx_submits.size;
                     }()) {
                     struct LabelWait {
-                        const PM4CmdWaitRegMem* wait_reg_mem;
+                        const amdgpu_wait_t* wait;
                         const u32* reg_array;
-                    } label_wait{wait_reg_mem, regs.reg_array};
+                    } label_wait{&wait, regs.reg_array};
                     GameWaitBegin();
                     videoout_port_wait_vo_label(
                         vo_port,
                         [](void* ctx) -> int {
                             const auto* w = static_cast<const LabelWait*>(ctx);
-                            return w->wait_reg_mem->Test(w->reg_array) ? 1 : 0;
+                            return WaitMet(w->wait, w->reg_array) ? 1 : 0;
                         },
                         &label_wait);
                     GameWaitEnd();
                     break;
                 }
-                if (!wait_reg_mem->Test(regs.reg_array) &&
-                    !PendingLabelMeets(rasterizer, wait_reg_mem)) {
+                if (!WaitMet(&wait, regs.reg_array) && !PendingLabelMeets(rasterizer, &wait)) {
                     GameWaitBegin();
                     StallWatch watch;
-                    while (!wait_reg_mem->Test(regs.reg_array)) {
+                    while (!WaitMet(&wait, regs.reg_array)) {
                         if (watch.Long()) {
-                            TellWaitRegMem("GFX", 0, wait_reg_mem, regs.reg_array);
+                            TellWaitRegMem("GFX", 0, &wait, regs.reg_array);
                         }
                         YIELD_GFX();
                     }
@@ -1070,18 +1056,19 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::CondExec: {
-                const AmdGpu::PM4CmdCondExec* cond_exec =
-                    reinterpret_cast<const PM4CmdCondExec*>(header);
-                if (cond_exec->command.Value() != 0) {
+                amdgpu_cond_exec_t cond;
+                amdgpu_packet_cond_exec(body, &cond);
+                if (cond.is_reserved) {
                     LOG_WARNING(Render, "IT_COND_EXEC used a reserved command");
                 }
                 if (rasterizer) {
                     gpu_rasterizer_before_memory_read(rasterizer);
                 }
-                const bool skip = *cond_exec->Address() == false;
+                const bool skip =
+                    *reinterpret_cast<const u8*>(static_cast<uintptr_t>(cond.address)) == 0;
                 if (skip) {
                     dcb = NextPacket(dcb,
-                                     header->type3.NumWords() + 1 + cond_exec->exec_count.Value());
+                                     header->type3.NumWords() + 1 + cond.skip_words);
                     continue;
                 }
                 break;
@@ -1187,51 +1174,27 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::DmaData: {
-            const AmdGpu::PM4DmaData* dma_data = reinterpret_cast<const PM4DmaData*>(header);
-            if (dma_data->dst_addr_lo == 0x3022C || !rasterizer) {
+            amdgpu_dma_t dma;
+            const int kind = amdgpu_packet_dma(reinterpret_cast<const u32*>(header + 1), &dma);
+            if (dma.dst_low == 0x3022C || !rasterizer) {
                 break;
             }
-            ASSERT(dma_data->command.das == 0);
-            if (dma_data->src_sel == DmaDataSrc::Data && dma_data->dst_sel == DmaDataDst::Gds) {
-                gpu_rasterizer_fill_buffer(rasterizer, dma_data->dst_addr_lo, dma_data->NumBytes(),
-                                           dma_data->data, true);
-            } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
-                        dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
-                       dma_data->dst_sel == DmaDataDst::Gds) {
-                gpu_rasterizer_copy_buffer(rasterizer, dma_data->dst_addr_lo,
-                                           dma_data->SrcAddress<VAddr>(), dma_data->NumBytes(),
-                                           true, false);
-            } else if (dma_data->src_sel == DmaDataSrc::Data &&
-                       (dma_data->dst_sel == DmaDataDst::Memory ||
-                        dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                gpu_rasterizer_fill_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
-                                           dma_data->NumBytes(), dma_data->data, false);
-            } else if (dma_data->src_sel == DmaDataSrc::Gds &&
-                       (dma_data->dst_sel == DmaDataDst::Memory ||
-                        dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                gpu_rasterizer_copy_buffer(rasterizer, dma_data->DstAddress<VAddr>(),
-                                           dma_data->src_addr_lo, dma_data->NumBytes(), false,
-                                           true);
-            } else if ((dma_data->src_sel == DmaDataSrc::Memory ||
-                        dma_data->src_sel == DmaDataSrc::MemoryUsingL2) &&
-                       (dma_data->dst_sel == DmaDataDst::Memory ||
-                        dma_data->dst_sel == DmaDataDst::MemoryUsingL2)) {
-                const u32 num_bytes = dma_data->NumBytes();
-                const VAddr src_addr = dma_data->SrcAddress<VAddr>();
-                const VAddr dst_addr = dma_data->DstAddress<VAddr>();
-                const PM4Header* header =
-                    reinterpret_cast<const PM4Header*>(dst_addr - sizeof(PM4Header));
-                if (dst_addr >= base_addr && dst_addr < base_addr + acb_size &&
-                    num_bytes == AMDGPU_DISPATCH_ARGS_BYTES &&
-                    header->type == 3 && header->type3.opcode == PM4ItOpcode::DispatchDirect) {
-                    indirect_patches.emplace_back(header, src_addr);
-                } else {
-                    gpu_rasterizer_copy_buffer(rasterizer, dst_addr, src_addr, num_bytes, false,
-                                               false);
+            ASSERT(dma.dst_is_register == 0);
+            if (kind == AMDGPU_DMA_COPY && !dma.dst_is_gds && !dma.src_is_gds) {
+                // The groups of the dispatch after it, copied into its packet: it is dispatched
+                // from where they are instead
+                const PM4Header* patched =
+                    reinterpret_cast<const PM4Header*>(dma.dst - sizeof(PM4Header));
+                if (dma.dst >= base_addr && dma.dst < base_addr + acb_size &&
+                    dma.bytes == AMDGPU_DISPATCH_ARGS_BYTES && patched->type == 3 &&
+                    patched->type3.opcode == PM4ItOpcode::DispatchDirect) {
+                    indirect_patches.emplace_back(patched, dma.src);
+                    break;
                 }
-            } else {
-                UNREACHABLE_MSG("WriteData src_sel = %u, dst_sel = %u", u32(dma_data->src_sel),
-                                u32(dma_data->dst_sel));
+            }
+            if (!DmaFillOrCopy(rasterizer, kind, &dma)) {
+                UNREACHABLE_MSG("DmaData src_sel = %u, dst_sel = %u", u32(dma.src_select),
+                                u32(dma.dst_select));
             }
             break;
         }
@@ -1242,10 +1205,10 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             if (!rasterizer) {
                 break;
             }
-            const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
-            if (!rewind->Valid()) {
+            const u32* const rewind = reinterpret_cast<const u32*>(header + 1);
+            if (!amdgpu_packet_rewind_is_valid(rewind)) {
                 GameWaitBegin();
-                while (!rewind->Valid()) {
+                while (!amdgpu_packet_rewind_is_valid(rewind)) {
                     YIELD_ASC(vqid);
                 }
                 GameWaitEnd();
@@ -1314,38 +1277,36 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::MemSemaphore: {
-            const AmdGpu::PM4CmdMemSemaphore* mem_semaphore =
-                reinterpret_cast<const PM4CmdMemSemaphore*>(header);
-            if (mem_semaphore->IsSignaling()) {
-                InOrder(SemaphoreSignalInOrder, header, sizeof(PM4CmdMemSemaphore) / sizeof(u32),
-                        mem_semaphore->Address<VAddr>(), sizeof(u64));
+            const u32* const semaphore = reinterpret_cast<const u32*>(header + 1);
+            if (amdgpu_packet_semaphore_is_signal(semaphore)) {
+                InOrder(SemaphoreSignalInOrder, header, 1 + AMDGPU_SEMAPHORE_BODY_WORDS,
+                        amdgpu_packet_semaphore_address(semaphore), sizeof(u64));
             } else {
-                if (!mem_semaphore->Signaled()) {
+                if (!amdgpu_packet_semaphore_is_signaled(semaphore)) {
                     GameWaitBegin();
                     StallWatch watch;
-                    while (!mem_semaphore->Signaled()) {
+                    while (!amdgpu_packet_semaphore_is_signaled(semaphore)) {
                         if (watch.Long()) {
-                            TellSemaphore("ASC", vqid, mem_semaphore);
+                            TellSemaphore("ASC", vqid, semaphore);
                         }
                         YIELD_ASC(vqid);
                     }
                     GameWaitEnd();
                 }
-                mem_semaphore->Decrement();
+                amdgpu_packet_semaphore_take(semaphore);
             }
             break;
         }
         case PM4ItOpcode::WaitRegMem: {
-            const AmdGpu::PM4CmdWaitRegMem* wait_reg_mem =
-                reinterpret_cast<const PM4CmdWaitRegMem*>(header);
-            ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
-            if (!wait_reg_mem->Test(regs.reg_array) &&
-                !PendingLabelMeets(rasterizer, wait_reg_mem)) {
+            amdgpu_wait_t wait;
+            amdgpu_packet_wait(reinterpret_cast<const u32*>(header + 1), &wait);
+            ASSERT(wait.is_of_pfp == 0);
+            if (!WaitMet(&wait, regs.reg_array) && !PendingLabelMeets(rasterizer, &wait)) {
                 GameWaitBegin();
                 StallWatch watch;
-                while (!wait_reg_mem->Test(regs.reg_array)) {
+                while (!WaitMet(&wait, regs.reg_array)) {
                     if (watch.Long()) {
-                        TellWaitRegMem("ASC", vqid, wait_reg_mem, regs.reg_array);
+                        TellWaitRegMem("ASC", vqid, &wait, regs.reg_array);
                     }
                     YIELD_ASC(vqid);
                 }
@@ -1431,7 +1392,7 @@ void Liverpool::WriteDataInOrder(void* ctx, const u32* data, u32) {
 }
 
 void Liverpool::SemaphoreSignalInOrder(void*, const u32* data, u32) {
-    reinterpret_cast<const PM4CmdMemSemaphore*>(data)->Signal();
+    amdgpu_packet_semaphore_signal(data + 1);
 }
 
 void Liverpool::LodStatsInOrder(void*, const u32* data, u32) {
