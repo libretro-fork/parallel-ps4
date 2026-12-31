@@ -1819,6 +1819,11 @@ build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isr
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/reg_blocks_test.c src/video_core/amdgpu/reg_blocks.c -o "$OUT/reg_blocks_test"
 "$OUT/reg_blocks_test"
+# The registers a console starts with
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/registers_test.c src/video_core/amdgpu/registers.c -o "$OUT/registers_test"
+"$OUT/registers_test"
 # What the packets that draw write into the registers, and that it is marked
 build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
     -fsanitize=address,undefined -Isrc -I$L/include \

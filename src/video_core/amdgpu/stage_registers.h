@@ -72,6 +72,8 @@ int amdgpu_stage_plan(const uint32_t* regs, int has_geometry, int has_tessellati
 /* Where that is in the code at @code: after it where the code begins by saying how long it is,
  * else the first place it is found in. NULL where it is not within 0x4000 words. */
 const uint8_t* amdgpu_shader_binary_find(const uint32_t* code);
+/* Whether the AMDGPU_SHADER_BINARY_BYTES at @binary are such a header: they start as one does */
+int amdgpu_shader_binary_is(const uint8_t* binary);
 uint32_t amdgpu_shader_binary_length(const uint8_t* binary); /* of the code, in bytes */
 uint64_t amdgpu_shader_binary_hash(const uint8_t* binary);
 uint32_t amdgpu_shader_binary_crc(const uint8_t* binary);

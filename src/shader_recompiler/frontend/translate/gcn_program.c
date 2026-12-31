@@ -356,7 +356,7 @@ static void start_domain(filler_t* filler) {
     add_vector(filler, given_word(translator, IR_ATTRIBUTE_PRIMITIVE_ID, 0));
 }
 
-/* How many vertices the primitives of a type have: AmdGpu::PrimitiveType */
+/* How many vertices the primitives of a type have: liverpool_primitive_type (liverpool_values.h) */
 static uint32_t vertices_of(uint32_t primitive_type) {
     static const uint8_t counts[18] = {1, 1, 2, 2, 3, 1, 3, 1, 1, 1, 4, 4, 6, 6, 1, 1, 1, 3};
 

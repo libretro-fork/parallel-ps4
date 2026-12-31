@@ -51,11 +51,11 @@ typedef struct gcn_tess_control_info {
     uint32_t hs_output_cp_stride;
     uint32_t num_input_control_points;
     uint32_t num_threads;
-    uint32_t tess_type; /* AmdGpu::TessellationType */
+    uint32_t tess_type; /* liverpool_tess_type (liverpool_values.h) */
     uint32_t offchip_lds_enable;
     uint32_t ls_stride;
     uint32_t hs_output_base;
-    /* AmdGpu::TessellationTopology and TessellationPartitioning: only for a host whose hull
+    /* liverpool_tess_topology and liverpool_tess_partitioning: only for a host whose hull
      * shader says them (Direct3D), and nought for another's */
     uint32_t tess_topology;
     uint32_t tess_partitioning;
@@ -110,9 +110,9 @@ typedef struct gcn_geometry_info {
     uint32_t output_vertices;
     uint32_t in_vertex_data_size;
     uint32_t out_vertex_data_size;
-    uint32_t in_primitive;                        /* AmdGpu::PrimitiveType */
-    uint32_t out_primitive[GCN_GEOMETRY_STREAMS]; /* AmdGpu::GsOutputPrimitiveType */
-    uint32_t gs_scenario;                         /* AmdGpu::GsScenario */
+    uint32_t in_primitive; /* liverpool_primitive_type (liverpool_values.h) */
+    uint32_t out_primitive[GCN_GEOMETRY_STREAMS]; /* liverpool_gs_output (liverpool_values.h) */
+    uint32_t gs_scenario;                         /* liverpool_gs_scenario (liverpool_values.h) */
     /* For a renderer that wants what a stage reads written by the one before it
      * (ShaderFrontDevice::stages_meet), a bit for each parameter: those the stage before does not
      * write, and those the pixel shader reads. gcn_runtime_meet leaves of the first those the
@@ -133,7 +133,7 @@ typedef struct gcn_target_info {
     uint32_t data_format : 6;       /* AmdGpu::DataFormat */
     uint32_t number_format : 4;     /* AmdGpu::NumberFormat */
     uint32_t number_conversion : 3; /* AmdGpu::NumberConversion */
-    uint32_t export_format : 4;     /* AmdGpu::ShaderExportFormat */
+    uint32_t export_format : 4;     /* liverpool_export_format (liverpool_values.h) */
     uint32_t blend_self_scale : 1;
     uint32_t target_unused : 14;
     uint8_t selectors[4]; /* AmdGpu::CompSwizzle */
@@ -149,7 +149,7 @@ typedef struct gcn_pixel_info {
     uint32_t num_inputs;
     uint16_t inputs[GCN_RUNTIME_INPUTS];
     gcn_target_info_t color_buffers[GCN_RUNTIME_TARGETS];
-    uint8_t z_export_format; /* AmdGpu::ShaderExportFormat */
+    uint8_t z_export_format; /* liverpool_export_format (liverpool_values.h) */
     uint8_t num_samples;
     uint8_t mrtz_mask;
     uint8_t front_face_all_bits;
@@ -170,9 +170,9 @@ typedef struct gcn_compute_info {
 /* --- */
 
 typedef struct gcn_stage_props {
-    uint8_t fp_denorm_mode32; /* AmdGpu::FpDenormMode */
+    uint8_t fp_denorm_mode32; /* liverpool_fp_denorm (liverpool_values.h) */
     uint8_t fp_denorm_mode16_64;
-    uint8_t fp_round_mode32; /* AmdGpu::FpRoundMode */
+    uint8_t fp_round_mode32; /* liverpool_fp_round (liverpool_values.h) */
     uint8_t fp_round_mode16_64;
     uint8_t num_allocated_vgprs;
     uint8_t num_user_data;

@@ -70,7 +70,8 @@ typedef struct spirv_shader {
     uint32_t first_binding; /* those before are other stages' */
     uint32_t first_buffer;
 
-    /* AmdGpu::FpDenormMode and FpRoundMode, of floats of 32 bits and of the others */
+    /* liverpool_fp_denorm and liverpool_fp_round (liverpool_values.h), of floats of 32 bits and of
+     * the others */
     uint8_t denorm_modes[2];
     uint8_t round_modes[2];
 
@@ -99,10 +100,10 @@ typedef struct spirv_shader {
     uint32_t vertex_outputs; /* and each that goes out */
     uint32_t point_count;    /* control points, or the most vertices one run gives */
     int is_one_thread;       /* a hull shader the console runs once for all its points */
-    uint8_t tess_type;       /* AmdGpu::TessellationType, Partitioning, Topology */
+    uint8_t tess_type;       /* liverpool_tess_type, _partitioning, _topology */
     uint8_t tess_partitioning;
     uint8_t tess_topology;
-    uint8_t input_primitive; /* AmdGpu::PrimitiveType */
+    uint8_t input_primitive; /* liverpool_primitive_type (liverpool_values.h) */
     uint8_t output_primitive;
     uint32_t run_count; /* a geometry shader's for each primitive */
 

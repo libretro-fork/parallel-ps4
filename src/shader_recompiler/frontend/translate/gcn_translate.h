@@ -31,7 +31,7 @@ enum gcn_qualifier {
 
 /* A render target as a pixel shader's exports are made for it */
 typedef struct gcn_color_target {
-    uint8_t export_format;     /* AmdGpu::ShaderExportFormat */
+    uint8_t export_format;     /* liverpool_export_format (liverpool_values.h) */
     uint8_t number_conversion; /* AmdGpu::NumberConversion */
     uint8_t rounds_up;         /* the host does, where it should round to the nearest */
     uint8_t component_from[4]; /* the export's component each of the target's is */
@@ -43,7 +43,7 @@ typedef struct gcn_color_target {
 /* What the translation of a pixel shader goes by */
 typedef struct gcn_pixel_stage {
     gcn_color_target_t targets[GCN_COLOR_TARGETS];
-    uint32_t depth_format;  /* AmdGpu::ShaderExportFormat */
+    uint32_t depth_format;  /* liverpool_export_format (liverpool_values.h) */
     uint32_t depth_mask;    /* the components of a depth export that are looked at */
     int has_dual_source;    /* target 1 is target 0's second source */
     int reads_vertices;     /* the host gives an input's value at each of the three vertices */
@@ -162,7 +162,8 @@ typedef struct gcn_start {
     int front_is_bits; /* a pixel's side is all bits or none, and not 1.0 or -1.0 */
 
     int has_off_chip;           /* hull */
-    uint32_t primitive_type;    /* geometry: AmdGpu::PrimitiveType of what comes in */
+    uint32_t primitive_type;    /* geometry: liverpool_primitive_type (liverpool_values.h) of what
+                                   comes in */
     uint8_t group_registers[3]; /* compute: whether each of the workgroup's numbers has one */
 } gcn_start_t;
 

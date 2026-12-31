@@ -17,7 +17,7 @@
 #define EXPORT_IS_COMPRESSED(inst) ((inst)->control >> 10 & 1u)
 #define EXPORT_HAS_LANES(inst) ((inst)->control >> 12 & 1u) /* EXEC says which lanes are left */
 
-/* AmdGpu::ShaderExportFormat */
+/* liverpool_export_format (liverpool_values.h) */
 enum export_format {
     EXPORT_ZERO,
     EXPORT_R_32,

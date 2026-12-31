@@ -6,48 +6,13 @@
 #include <string.h>
 
 #include "video_core/amdgpu/pixel_format.h"
-#include "video_core/amdgpu/regs_color.h"
-#include "video_core/amdgpu/regs_depth.h"
-#include "video_core/amdgpu/regs_primitive.h"
-#include "video_core/amdgpu/regs_vertex.h"
+#include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 /// liverpool_vk.h for the registers' own types
 namespace Vulkan::LiverpoolToVK {
-
-inline VkStencilOp StencilOp(AmdGpu::StencilFunc op) {
-    return liverpool_vk_stencil_op(static_cast<u32>(op));
-}
-
-inline VkCompareOp CompareOp(AmdGpu::CompareFunc func) {
-    return liverpool_vk_compare(static_cast<u32>(func));
-}
-
-inline bool IsPrimitiveCulled(AmdGpu::PrimitiveType type) {
-    return liverpool_vk_primitive_culled(static_cast<u32>(type));
-}
-
-inline VkPrimitiveTopology PrimitiveType(AmdGpu::PrimitiveType type) {
-    return liverpool_vk_topology(static_cast<u32>(type));
-}
-
-inline VkCullModeFlags CullMode(AmdGpu::CullMode mode) {
-    return liverpool_vk_cull_mode(static_cast<u32>(mode));
-}
-
-inline VkFrontFace FrontFace(AmdGpu::FrontFace face) {
-    return liverpool_vk_front_face(static_cast<u32>(face));
-}
-
-inline VkBlendFactor BlendFactor(AmdGpu::BlendControl::BlendFactor factor) {
-    return liverpool_vk_blend_factor(static_cast<u32>(factor));
-}
-
-inline VkBlendOp BlendOp(AmdGpu::BlendControl::BlendFunc func) {
-    return liverpool_vk_blend_op(static_cast<u32>(func));
-}
 
 inline VkFormat SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat number_format) {
     return liverpool_vk_surface_format_or_near(static_cast<u32>(data_format),

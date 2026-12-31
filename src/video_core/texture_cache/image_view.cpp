@@ -5,7 +5,7 @@
 
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
-#include "video_core/amdgpu/regs_color.h"
+#include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"

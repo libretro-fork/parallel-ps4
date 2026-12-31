@@ -114,8 +114,8 @@ static uint32_t flat_position(int wide_depth, int window_places, int turn_y) {
            (window_places ? DXIL_IR_POSITION_WINDOW : 0u) | (turn_y ? DXIL_IR_POSITION_TURN_Y : 0u);
 }
 
-/* The primitives, the same the SPIR-V back end's execution modes say. AmdGpu::PrimitiveType and
- * GsOutputPrimitiveType's numbers. */
+/* The primitives, the same the SPIR-V back end's execution modes say. liverpool_primitive_type
+ * (liverpool_values.h) and GsOutputPrimitiveType's numbers. */
 static void flat_geometry(dxil_ir_program_t* flat, const gcn_geometry_info_t* gs) {
     switch (gs->in_primitive) {
     case 1: /* points */

@@ -215,6 +215,81 @@ enum liverpool_number_format {
     LIVERPOOL_NUMBER_COUNT = 16
 };
 
+/* VGT_INDEX_TYPE's size of an index */
+enum liverpool_index_type { LIVERPOOL_INDEX_16 = 0, LIVERPOOL_INDEX_32 = 1 };
+
+/* PA_CL_CLIP_CNTL's clip space: z from -w to w, or from 0 to w */
+enum liverpool_clip_space {
+    LIVERPOOL_CLIP_SPACE_MINUS_W_TO_W = 0,
+    LIVERPOOL_CLIP_SPACE_ZERO_TO_W = 1
+};
+
+/* What a geometry shader puts out (VGT_GS_OUT_PRIM_TYPE) */
+enum liverpool_gs_output {
+    LIVERPOOL_GS_OUTPUT_POINT_LIST = 0,
+    LIVERPOOL_GS_OUTPUT_LINE_STRIP = 1,
+    LIVERPOOL_GS_OUTPUT_TRIANGLE_STRIP = 2
+};
+
+/* How a geometry shader's rings are arranged (VGT_GS_MODE's mode) */
+enum liverpool_gs_scenario {
+    LIVERPOOL_GS_SCENARIO_OFF = 0,
+    LIVERPOOL_GS_SCENARIO_A = 1,
+    LIVERPOOL_GS_SCENARIO_B = 2,
+    LIVERPOOL_GS_SCENARIO_G = 3,
+    LIVERPOOL_GS_SCENARIO_C = 4
+};
+
+/* VGT_TF_PARAM: the domain, how its edges are divided, and what comes out */
+enum liverpool_tess_type {
+    LIVERPOOL_TESS_ISOLINE = 0,
+    LIVERPOOL_TESS_TRIANGLE = 1,
+    LIVERPOOL_TESS_QUAD = 2
+};
+
+enum liverpool_tess_partitioning {
+    LIVERPOOL_TESS_PARTITIONING_INTEGER = 0,
+    LIVERPOOL_TESS_PARTITIONING_POW2 = 1,
+    LIVERPOOL_TESS_PARTITIONING_FRAC_ODD = 2,
+    LIVERPOOL_TESS_PARTITIONING_FRAC_EVEN = 3
+};
+
+enum liverpool_tess_topology {
+    LIVERPOOL_TESS_TOPOLOGY_POINT = 0,
+    LIVERPOOL_TESS_TOPOLOGY_LINE = 1,
+    LIVERPOOL_TESS_TOPOLOGY_TRIANGLE_CW = 2,
+    LIVERPOOL_TESS_TOPOLOGY_TRIANGLE_CCW = 3
+};
+
+/* A program's settings: how floats are rounded, and what becomes of denormals going in and out */
+enum liverpool_fp_round {
+    LIVERPOOL_FP_ROUND_NEAREST_EVEN = 0,
+    LIVERPOOL_FP_ROUND_PLUS_INF = 1,
+    LIVERPOOL_FP_ROUND_MINUS_INF = 2,
+    LIVERPOOL_FP_ROUND_TO_ZERO = 3
+};
+
+enum liverpool_fp_denorm {
+    LIVERPOOL_FP_DENORM_IN_OUT_FLUSH = 0,
+    LIVERPOOL_FP_DENORM_IN_ALLOW_OUT_FLUSH = 1,
+    LIVERPOOL_FP_DENORM_IN_FLUSH_OUT_ALLOW = 2,
+    LIVERPOOL_FP_DENORM_IN_OUT_ALLOW = 3
+};
+
+/* What a pixel shader exports to a target (SPI_SHADER_COL_FORMAT, SPI_SHADER_Z_FORMAT) */
+enum liverpool_export_format {
+    LIVERPOOL_EXPORT_ZERO = 0,
+    LIVERPOOL_EXPORT_R_32 = 1,
+    LIVERPOOL_EXPORT_GR_32 = 2,
+    LIVERPOOL_EXPORT_AR_32 = 3,
+    LIVERPOOL_EXPORT_ABGR_FP16 = 4,
+    LIVERPOOL_EXPORT_ABGR_UNORM16 = 5,
+    LIVERPOOL_EXPORT_ABGR_SNORM16 = 6,
+    LIVERPOOL_EXPORT_ABGR_UINT16 = 7,
+    LIVERPOOL_EXPORT_ABGR_SINT16 = 8,
+    LIVERPOOL_EXPORT_ABGR_32 = 9
+};
+
 enum liverpool_z_format { LIVERPOOL_Z_INVALID = 0, LIVERPOOL_Z_16 = 1, LIVERPOOL_Z_32_FLOAT = 3 };
 
 enum liverpool_stencil_format {

@@ -9,9 +9,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "video_core/amdgpu/graphics_key.h"
 #include "video_core/amdgpu/liverpool_values.h"
-#include "video_core/amdgpu/regs_color.h"
-#include "video_core/amdgpu/regs_depth.h"
-#include "video_core/amdgpu/regs_primitive.h"
+#include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
 
 namespace VideoCore {

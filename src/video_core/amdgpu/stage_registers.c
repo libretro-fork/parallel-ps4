@@ -237,17 +237,24 @@ static void stage_domain(const uint32_t* regs, const amdgpu_stage_host_t* host,
     }
 }
 
+/* What a shader's header starts with: OrbShdr */
+static const uint8_t stage_binary_says[7] = {0x4f, 0x72, 0x62, 0x53, 0x68, 0x64, 0x72};
+
+int amdgpu_shader_binary_is(const uint8_t* binary) {
+    return memcmp(binary, stage_binary_says, sizeof(stage_binary_says)) == 0;
+}
+
 const uint8_t* amdgpu_shader_binary_find(const uint32_t* code) {
-    static const uint8_t says[7] = {0x4f, 0x72, 0x62, 0x53, 0x68, 0x64, 0x72}; /* OrbShdr */
+    const uint8_t* const says = stage_binary_says;
     uint32_t i;
     if (code[0] == 0xBEEB03FFu) { /* s_mov_b32 vcc_hi, the words of code to come */
         const uint8_t* const after = (const uint8_t*)(code + ((size_t)code[1] + 1u) * 2u);
-        if (memcmp(after, says, sizeof(says)) == 0) {
+        if (memcmp(after, says, sizeof(stage_binary_says)) == 0) {
             return after;
         }
     }
     for (i = 0; i < 0x4000u; i++) {
-        if (memcmp(code + i, says, sizeof(says)) == 0) {
+        if (memcmp(code + i, says, sizeof(stage_binary_says)) == 0) {
             return (const uint8_t*)(code + i);
         }
     }

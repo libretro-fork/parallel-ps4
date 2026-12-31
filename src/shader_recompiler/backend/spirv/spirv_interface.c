@@ -272,7 +272,7 @@ static void define_pixel_inputs(spirv_writer_t* writer) {
     }
 }
 
-/* How many vertices the primitives of a type have: AmdGpu::PrimitiveType */
+/* How many vertices the primitives of a type have: liverpool_primitive_type (liverpool_values.h) */
 static uint32_t vertices_of(uint32_t primitive_type) {
     static const uint8_t counts[18] = {0, 1, 2, 2, 3, 0, 3, 0, 0, 0, 4, 4, 6, 6, 0, 0, 0, 3};
     const uint32_t count = primitive_type < 18 ? counts[primitive_type] : 0;

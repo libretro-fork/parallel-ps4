@@ -92,7 +92,9 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     SetObjectName(vk_device, pipeline_layout, "Graphics PipelineLayout %s", debug_str);
 
     const gcn_pixel_info_t& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
-    const AmdGpu::PsInput addressed = std::bit_cast<AmdGpu::PsInput>(fs_info.addressed_registers);
+    // (SPI_PS_INPUT_ADDR's bits 0 and 4: what is interpolated at each sample, in perspective
+    // and without)
+    const bool shades_samples = (fs_info.addressed_registers & 0x11u) != 0;
     if (!preloading) {
         VertexInputs<AmdGpu::Buffer> guest_buffers;
         if (!instance.IsVertexInputDynamicState()) {
@@ -163,13 +165,13 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
             .rasterizationSamples = static_cast<VkSampleCountFlagBits>(
                 liverpool_vk_samples(key.num_samples, instance.GetColorSampleCounts() &
                                                           instance.GetDepthSampleCounts())),
-            .sampleShadingEnable = addressed.persp_sample_ena || addressed.linear_sample_ena,
+            .sampleShadingEnable = shades_samples,
         };
     }
 
     const VkPipelineViewportDepthClipControlCreateInfoEXT clip_control = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT,
-        .negativeOneToOne = key.clip_space == u32(AmdGpu::ClipSpace::MinusWToW),
+        .negativeOneToOne = key.clip_space == LIVERPOOL_CLIP_SPACE_MINUS_W_TO_W,
     };
 
     const VkPipelineViewportStateCreateInfo viewport_info = {

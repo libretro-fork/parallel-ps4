@@ -7,8 +7,7 @@
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "shader_recompiler/gcn_runtime_info.h"
 #include "video_core/amdgpu/pixel_format.h"
-#include "video_core/amdgpu/regs_shader.h"
-#include "video_core/amdgpu/regs_vertex.h"
+#include "video_core/amdgpu/regs.h"
 
 namespace Shader {
 
@@ -60,18 +59,7 @@ inline const char* NameOf(HwStage stage) {
     return gcn_stage_name(stage);
 }
 
-// The C code has the numbers of these
-static_assert(u32(AmdGpu::PrimitiveType::PointList) == 1 &&
-              u32(AmdGpu::PrimitiveType::LineStrip) == 3 &&
-              u32(AmdGpu::PrimitiveType::TriangleStrip) == 6 &&
-              u32(AmdGpu::PrimitiveType::AdjLineList) == 10 &&
-              u32(AmdGpu::PrimitiveType::AdjTriangleList) == 12 &&
-              u32(AmdGpu::PrimitiveType::AdjTriangleStrip) == 13 &&
-              u32(AmdGpu::PrimitiveType::RectList) == 17 &&
-              u32(AmdGpu::GsOutputPrimitiveType::TriangleStrip) == 2 &&
-              u32(AmdGpu::TessellationType::Isoline) == 0 &&
-              u32(AmdGpu::TessellationType::Quad) == 2);
-static_assert(sizeof(AmdGpu::PsInput) == sizeof(u32) && GCN_COLOR_TARGETS == GCN_RUNTIME_TARGETS);
+static_assert(GCN_COLOR_TARGETS == GCN_RUNTIME_TARGETS);
 
 /**
  * Stores information relevant to shader compilation sourced from liverpool registers.

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "video_core/amdgpu/regs_depth.h"
+#include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/types.h"

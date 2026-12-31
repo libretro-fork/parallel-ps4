@@ -442,7 +442,7 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
                 draw->front_face = static_cast<u8>(state.front_face);
                 draw->restart = state.restarts_primitives;
                 draw->clip_minus_w_to_w = instance.IsDepthClipControlSupported() &&
-                                          key.clip_space == u32(AmdGpu::ClipSpace::MinusWToW);
+                                          key.clip_space == LIVERPOOL_CLIP_SPACE_MINUS_W_TO_W;
                 // As the game's pipeline has them (GraphicsPipeline)
                 draw->depth_clip = key.depth_clip_enable;
                 draw->depth_clamp =

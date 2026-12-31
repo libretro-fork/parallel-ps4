@@ -166,7 +166,7 @@ static void ask_for_all(spirv_writer_t* writer) {
 
 /* --- What the shader is --- */
 
-/* The primitives a geometry shader is given, by AmdGpu::PrimitiveType */
+/* The primitives a geometry shader is given, by liverpool_primitive_type (liverpool_values.h) */
 static uint32_t input_mode_of(uint32_t primitive_type) {
     switch (primitive_type) {
     case 1:
@@ -259,7 +259,7 @@ static uint32_t set_modes(const spirv_writer_t* writer, uint32_t function) {
 
 enum { WIDTH_16, WIDTH_32, WIDTH_64, WIDTHS };
 
-/* AmdGpu::FpDenormMode and FpRoundMode */
+/* liverpool_fp_denorm and liverpool_fp_round (liverpool_values.h) */
 #define DENORMS_FLUSHED 0
 #define DENORMS_KEPT 3
 #define ROUND_NEAREST 0

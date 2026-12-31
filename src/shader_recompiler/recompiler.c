@@ -15,7 +15,7 @@
 #include "shader_recompiler/ir/passes/ssa.h"
 #include "shader_recompiler/ir/passes/stages.h"
 
-/* AmdGpu::TessellationType's numbers */
+/* liverpool_tess_type's numbers (liverpool_values.h) */
 #define TESS_ISOLINE 0u
 #define TESS_QUAD 2u
 

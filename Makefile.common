@@ -166,7 +166,7 @@ CORE_SOURCES_CXX += $(addprefix src/core/net/,guest_net.cpp host_net.cpp net_ser
 	p2p_codec.cpp p2p_crypto.cpp p2p_tcp.cpp p2p_transport.cpp)
 CORE_SOURCES_CXX += $(addprefix src/,emulator.cpp)
 CORE_SOURCES_CXX += $(addprefix src/shadnet/,client.cpp server_probe.cpp)
-CORE_SOURCES_CXX += $(addprefix src/video_core/amdgpu/,liverpool.cpp regs.cpp)
+CORE_SOURCES_CXX += src/video_core/amdgpu/liverpool.cpp
 CORE_SOURCES_CXX += $(addprefix src/video_core/buffer_cache/,buffer.cpp buffer_cache.cpp \
 	fault_manager.cpp)
 CORE_SOURCES_CXX += $(addprefix src/video_core/,cache_storage.cpp page_manager.cpp)
@@ -273,7 +273,7 @@ CORE_SOURCES_C += $(addprefix src/video_core/overlay/,ovl_commerce.c ovl_draw.c 
 CORE_SOURCES_C += $(addprefix src/video_core/renderer_vulkan/,vk_heap.c buffer_uses.c early_use.c vk_helpers.c vk_motion.c vk_draw_state.c vk_pass.c vk_device_fault.c frame_notes.c pipeline_cache_blob.c \
 	vk_format_traits.c)
 CORE_SOURCES_C += src/video_core/blob_pack.c
-CORE_SOURCES_C += src/video_core/amdgpu/stage_registers.c src/video_core/amdgpu/draw_packets.c src/video_core/amdgpu/graphics_key.c src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_copy_ring.c \
+CORE_SOURCES_C += src/video_core/amdgpu/stage_registers.c src/video_core/amdgpu/registers.c src/video_core/amdgpu/draw_packets.c src/video_core/amdgpu/graphics_key.c src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_copy_ring.c \
 	src/video_core/amdgpu/lod_stats.c src/video_core/amdgpu/viewports.c src/video_core/amdgpu/vertex_ranges.c src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/depth_stencil.c src/video_core/amdgpu/blend.c \
 	src/video_core/amdgpu/draw_match.c src/video_core/amdgpu/depth_pick.c \
 	src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \

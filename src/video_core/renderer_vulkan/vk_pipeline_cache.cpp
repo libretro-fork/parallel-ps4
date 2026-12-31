@@ -887,10 +887,10 @@ bool PipelineCache::CodeUnchanged(const CompileJob& job) {
     if (job.code_static) {
         return true;
     }
-    AmdGpu::BinaryInfo now{};
-    Core::Memory::Instance()->CopySparseMemory(job.code_info, reinterpret_cast<u8*>(&now),
-                                               sizeof(now));
-    return now.Valid() && now.shader_hash == job.code_hash && now.crc32 == job.code_crc;
+    u8 now[AMDGPU_SHADER_BINARY_BYTES]{};
+    Core::Memory::Instance()->CopySparseMemory(job.code_info, now, sizeof(now));
+    return amdgpu_shader_binary_is(now) && amdgpu_shader_binary_hash(now) == job.code_hash &&
+           amdgpu_shader_binary_crc(now) == job.code_crc;
 }
 
 void PipelineCache::CaptureSnapshot(CompileJob& job, const Shader::Info& info) {

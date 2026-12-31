@@ -9,6 +9,23 @@
 
 #include <stdint.h>
 
+/* (by hand, not RETRO_BEGIN_DECLS: tests take this header with nothing else beside it) */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The file: how many words it is of, and where its parts start. A packet that sets registers
+ * names one by its place in a part. */
+#define AMDGPU_REGS_COUNT 0xD000u
+#define AMDGPU_REGS_CONFIG 0x2000u
+#define AMDGPU_REGS_SHADER 0x2C00u
+#define AMDGPU_REGS_CONTEXT 0xA000u
+#define AMDGPU_REGS_USER_CONFIG 0xC000u
+
+/* The registers as a console that has just started has them: all of @regs (AMDGPU_REGS_COUNT
+ * words) is written */
+void amdgpu_registers_set_defaults(uint32_t* regs);
+
 /* A stage's program: its address in two words, its settings (SPI_SHADER_PGM_RSRC1 and 2), and
  * what the game puts in its first registers */
 enum amdgpu_program_words {
@@ -129,5 +146,9 @@ enum amdgpu_register {
 #define AMDGPU_STAGES_LS_HS 0x45u
 #define AMDGPU_STAGES_LS_HS_ES_GS 0xADu
 #define AMDGPU_STAGES_ES_GS 0xB0u
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
