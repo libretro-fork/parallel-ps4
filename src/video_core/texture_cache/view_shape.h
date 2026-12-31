@@ -96,6 +96,12 @@ typedef struct sampler_shape_ask {
 int sampler_shape_ask(const uint32_t words[4], const float* borders, int is_depth, float more_bias,
                       const sampler_shape_limits_t* limits, sampler_shape_ask_t* ask);
 
+/* Whether a sampler is asked for from an S#: not from one whose anisotropy, way of filtering or
+ * filter between levels is a number there is none of, nor from one with a border colour of the
+ * game's own where the game has no table of them (@has_borders is 0). The renderer binds the
+ * S# of all zeroes in place of such a one. */
+int sampler_shape_is_usable(const uint32_t words[4], int has_borders);
+
 RETRO_END_DECLS
 
 #endif

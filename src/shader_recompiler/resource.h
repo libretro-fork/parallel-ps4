@@ -25,11 +25,11 @@ struct BufferResource : gcn_buffer_resource_t {
         return buffer_kind != GCN_BUFFER_GUEST;
     }
 
-    AmdGpu::Buffer GetSharp(const auto& info) const noexcept {
-        std::array<u32, 4> words;
+    gcn_vsharp_t GetSharp(const auto& info) const noexcept {
+        gcn_vsharp_t sharp;
         gcn_buffer_sharp(this, info.FlatBuf(), fixup == IR_FIXUP_PROGRAM_BASE ? info.PgmBase() : 0,
-                         words.data());
-        return std::bit_cast<AmdGpu::Buffer>(words);
+                         sharp.words);
+        return sharp;
     }
 };
 
@@ -58,12 +58,9 @@ struct ImageResource : gcn_image_resource_t {
 };
 
 struct SamplerResource : gcn_sampler_resource_t {
-    AmdGpu::Sampler GetSharp(const auto& info) const noexcept {
-        std::array<u32, 4> words;
-        gcn_sampler_sharp(this, info.FlatBuf(), words.data());
-        AmdGpu::Sampler sampler;
-        std::memcpy(static_cast<void*>(&sampler), words.data(), sizeof(sampler));
-        return sampler;
+    /// The S#, into its four words
+    void GetSharp(const auto& info, u32* words) const noexcept {
+        gcn_sampler_sharp(this, info.FlatBuf(), words);
     }
 };
 
@@ -71,8 +68,7 @@ struct SamplerResource : gcn_sampler_resource_t {
 static_assert(sizeof(BufferResource) == sizeof(gcn_buffer_resource_t) &&
               sizeof(ImageResource) == sizeof(gcn_image_resource_t) &&
               sizeof(SamplerResource) == sizeof(gcn_sampler_resource_t));
-static_assert(sizeof(AmdGpu::Buffer) == 16 && sizeof(AmdGpu::Image) == 32 &&
-              sizeof(AmdGpu::Sampler) == 16);
+static_assert(sizeof(gcn_vsharp_t) == 16 && sizeof(AmdGpu::Image) == 32);
 
 struct PushData {
     static constexpr u32 XOffsetIndex = 0;

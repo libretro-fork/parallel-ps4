@@ -96,7 +96,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     // and without)
     const bool shades_samples = (fs_info.addressed_registers & 0x11u) != 0;
     if (!preloading) {
-        VertexInputs<AmdGpu::Buffer> guest_buffers;
+        VertexInputs<gcn_vsharp_t> guest_buffers;
         if (!instance.IsVertexInputDynamicState()) {
             const gcn_vertex_info_t& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
             GetVertexInputs(sdata.vertex_attributes, sdata.vertex_bindings, sdata.divisors,
@@ -384,7 +384,7 @@ template <typename Attribute, typename Binding>
 void GraphicsPipeline::GetVertexInputs(
     VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const {
+    VertexInputs<gcn_vsharp_t>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     // The dynamic state's structs carry a structure type, the pipeline's do not
     constexpr bool is_dynamic = Common::IsSame<Binding, VkVertexInputBindingDescription2EXT>;
@@ -395,16 +395,18 @@ void GraphicsPipeline::GetVertexInputs(
     for (u32 semantic = 0; semantic < fetch_shader.num_attributes; ++semantic) {
         const Shader::Gcn::VertexAttribute& attrib = fetch_shader.Attributes()[semantic];
         const InstanceIdType step_rate = attrib.GetStepRate();
-        const AmdGpu::Buffer buffer = attrib.GetSharp(vs_info);
+        const gcn_vsharp_t buffer = attrib.GetSharp(vs_info);
         Attribute attribute{};
         attribute.location = semantic;
         attribute.binding = semantic;
-        attribute.format = static_cast<VkFormat>(
-            LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()));
+        attribute.format = static_cast<VkFormat>(liverpool_vk_surface_format_or_near(
+            gcn_map_data_format(GCN_BUFFER_DATA_FORMAT(buffer.words)),
+            gcn_map_number_format(GCN_BUFFER_NUMBER_FORMAT(buffer.words),
+                                  GCN_BUFFER_DATA_FORMAT(buffer.words))));
         attribute.offset = 0;
         Binding binding{};
         binding.binding = semantic;
-        binding.stride = buffer.GetStride();
+        binding.stride = GCN_BUFFER_STRIDE(buffer.words);
         binding.inputRate = step_rate == InstanceIdType::None ? VK_VERTEX_INPUT_RATE_VERTEX
                                                               : VK_VERTEX_INPUT_RATE_INSTANCE;
         const u32 divisor = step_rate == InstanceIdType::OverStepRate0
@@ -431,12 +433,12 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<VkVertexInputAttributeDescription>& attributes,
     VertexInputs<VkVertexInputBindingDescription>& bindings,
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
+    VertexInputs<gcn_vsharp_t>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<VkVertexInputAttributeDescription2EXT>& attributes,
     VertexInputs<VkVertexInputBindingDescription2EXT>& bindings,
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
+    VertexInputs<gcn_vsharp_t>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     Common::SmallVector<VkDescriptorSetLayoutBinding, 32> bindings;

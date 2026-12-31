@@ -254,10 +254,10 @@ public:
     /// Reuploads image contents.
     void RefreshImage(Image& image);
 
-    /// Retrieves the sampler that matches the provided S# descriptor, @more_bias added to its
-    /// own bias.
-    [[nodiscard]] VkSampler GetSampler(const AmdGpu::Sampler& sampler, VAddr border_color_base,
-                                       bool is_depth, float more_bias);
+    /// Retrieves the sampler that matches the provided S# descriptor (its four words),
+    /// @more_bias added to its own bias.
+    [[nodiscard]] VkSampler GetSampler(const u32* sampler, VAddr border_color_base, bool is_depth,
+                                       float more_bias);
 
     /// Retrieves the image with the specified id.
     [[nodiscard]] Image& GetImage(ImageId id) {

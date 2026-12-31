@@ -190,6 +190,16 @@ static void test_sharps(void) {
     flat[3] = 0x00024FACu;
     gcn_buffer_sharp(buffer, flat, 0, words);
     check(!memcmp(words, flat, 16) && GCN_BUFFER_STRIDE(words) == 0x50, "a V#", 0);
+    {
+        /* Where a V# is and how much of it there is */
+        static const uint32_t striding[4] = {0x89ABCDE0u, 0x0010FF12u, 100, 0};
+        static const uint32_t of_bytes[4] = {0x1000, 0xC0000000u, 77, 0};
+        check(GCN_BUFFER_ADDRESS(striding) == (((uint64_t)0x12u << 32) | 0x89ABCDE0u),
+              "a V#'s address, of forty bits", 0);
+        check(GCN_BUFFER_STRIDE(striding) == 16 && gcn_buffer_bytes(striding) == 1600,
+              "its records, a stride long each", 0);
+        check(gcn_buffer_bytes(of_bytes) == 77, "with no stride they are bytes", 0);
+    }
     buffer->fixup = IR_FIXUP_OR_WORD_1;
     buffer->fixup_number = 0x80000000u;
     gcn_buffer_sharp(buffer, flat, 0, words);

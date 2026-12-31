@@ -206,6 +206,32 @@ static void test_samplers(void) {
               !ask.create.anisotropyEnable && ask.create.maxAnisotropy == 1.0f &&
               ask.create.mipLodBias == -4.0f && !ask.create.compareEnable,
           "what a device has not");
+
+    /* The S#s a sampler is not asked for from */
+    {
+        uint32_t s[4] = {0, 0, 0, 0};
+        uint32_t n;
+        check(sampler_shape_is_usable(s, 0), "the S# of all zeroes is one");
+        for (n = 0; n < 8; n++) {
+            s[0] = n << 9 | 0x1FFu | 7u << 12;
+            check(sampler_shape_is_usable(s, 0) == (n <= 4), "anisotropy of up to sixteen");
+        }
+        for (n = 0; n < 4; n++) {
+            s[0] = n << 29;
+            check(sampler_shape_is_usable(s, 0) == (n <= 2), "the ways of filtering there are");
+        }
+        s[0] = 0;
+        for (n = 0; n < 4; n++) {
+            s[2] = n << 26 | 0x03FFFFFFu;
+            check(sampler_shape_is_usable(s, 0) == (n <= 2), "the filters between levels");
+        }
+        s[2] = 0;
+        for (n = 0; n < 4; n++) {
+            s[3] = n << 30 | 0xFFFu;
+            check(sampler_shape_is_usable(s, 0) == (n != 3) && sampler_shape_is_usable(s, 1),
+                  "a border colour of the game's own needs its table");
+        }
+    }
 }
 
 /* Many: as when they were compared */

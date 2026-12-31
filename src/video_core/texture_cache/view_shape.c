@@ -248,3 +248,12 @@ int sampler_shape_ask(const uint32_t words[4], const float* borders, int is_dept
     }
     return is_as_asked;
 }
+
+int sampler_shape_is_usable(const uint32_t words[4], int has_borders) {
+    /* Anisotropy of up to sixteen (2 to the 4th), blending or the least or the most, and no
+     * filter between levels or the nearest or both */
+    if ((words[0] >> 9 & 7u) > 4u || (words[0] >> 29 & 3u) > 2u || (words[2] >> 26 & 3u) > 2u) {
+        return 0;
+    }
+    return has_borders || words[3] >> 30 != 3u;
+}

@@ -16,8 +16,9 @@ namespace VideoCore {
 
 class Sampler : public Common::LRUNode<> {
 public:
-    explicit Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
-                     VAddr border_color_base, bool is_depth, float more_bias);
+    /// @sampler: the four words of an S#
+    explicit Sampler(const Vulkan::Instance& instance, const u32* sampler, VAddr border_color_base,
+                     bool is_depth, float more_bias);
     ~Sampler();
 
     Sampler(const Sampler&) = delete;

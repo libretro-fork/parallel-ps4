@@ -786,12 +786,15 @@ bool PipelineCache::RefreshGraphicsStages() {
         // Stride will still be handled outside the pipeline using dynamic state.
         u32 vertex_binding = 0;
         for (const Shader::Gcn::VertexAttribute& attrib : fetch_shader->Attributes()) {
-            const AmdGpu::Buffer buffer = attrib.GetSharp(*vs_info);
+            const gcn_vsharp_t buffer = attrib.GetSharp(*vs_info);
             ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
                        "Vertex attribute binding count exceeded limit: %u >= %u", vertex_binding,
                        MaxVertexBufferCount);
-            key.vertex_buffer_formats[vertex_binding++] = static_cast<VkFormat>(
-                Vulkan::LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()));
+            key.vertex_buffer_formats[vertex_binding++] =
+                static_cast<VkFormat>(liverpool_vk_surface_format_or_near(
+                    gcn_map_data_format(GCN_BUFFER_DATA_FORMAT(buffer.words)),
+                    gcn_map_number_format(GCN_BUFFER_NUMBER_FORMAT(buffer.words),
+                                          GCN_BUFFER_DATA_FORMAT(buffer.words))));
         }
     }
 

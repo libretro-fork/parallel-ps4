@@ -29,10 +29,10 @@ struct VertexAttribute : gcn_fetch_attribute_t {
         return static_cast<InstanceIdType>(instance_data);
     }
 
-    AmdGpu::Buffer GetSharp(const Shader::Info& info) const noexcept {
-        std::array<u32, 4> words;
-        gcn_info_attribute_sharp(&info, info.UserData(), this, words.data());
-        return std::bit_cast<AmdGpu::Buffer>(words);
+    gcn_vsharp_t GetSharp(const Shader::Info& info) const noexcept {
+        gcn_vsharp_t sharp;
+        gcn_info_attribute_sharp(&info, info.UserData(), this, sharp.words);
+        return sharp;
     }
 };
 static_assert(sizeof(VertexAttribute) == sizeof(gcn_fetch_attribute_t));

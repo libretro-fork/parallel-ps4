@@ -399,9 +399,10 @@ void Rasterizer::StorePositions(const GraphicsPipeline* pipeline, bool is_indexe
         const u64 wanted = SPV_POSITIONS_PLACES(vertices, instances);
         const Shader::Info& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
         const Shader::Gcn::FetchShaderData& fetch = pipeline->GetFetchShader();
-        const u64 vertex_buffer = fetch.num_attributes == 0
-                                      ? 0
-                                      : u64(fetch.Attributes()[0].GetSharp(vs_info).base_address);
+        const u64 vertex_buffer =
+            fetch.num_attributes == 0
+                ? 0
+                : GCN_BUFFER_ADDRESS(fetch.Attributes()[0].GetSharp(vs_info).words);
         // Which mesh it is: its buffers and where in them it starts
         const u64 mesh = draw_match_signature(vertex_buffer, index_address,
                                               u64(vertex_offset) << 32 | lowest, vertices, 0);
@@ -1286,7 +1287,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     VertexInputs<VkVertexInputAttributeDescription2EXT> attributes;
     VertexInputs<VkVertexInputBindingDescription2EXT> bindings;
     VertexInputs<VkVertexInputBindingDivisorDescriptionEXT> divisors;
-    VertexInputs<AmdGpu::Buffer> guest_buffers;
+    VertexInputs<gcn_vsharp_t> guest_buffers;
     pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
                               regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_0],
                               regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_1]);
@@ -1310,8 +1311,8 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     u64 addresses[MaxVertexBufferCount];
     u32 sizes[MaxVertexBufferCount];
     for (u32 i = 0; i < num_buffers; ++i) {
-        addresses[i] = guest_buffers[i].base_address;
-        sizes[i] = guest_buffers[i].GetSize();
+        addresses[i] = GCN_BUFFER_ADDRESS(guest_buffers[i].words);
+        sizes[i] = gcn_buffer_bytes(guest_buffers[i].words);
     }
     static_assert(MaxVertexBufferCount <= VERTEX_RANGES_MAX);
     vertex_ranges_t ranges;
@@ -1337,7 +1338,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     VkDeviceSize host_strides[MaxVertexBufferCount];
     for (u32 i = 0; i < num_buffers; ++i) {
         const u32 range = ranges.range_of[i];
-        host_strides[i] = guest_buffers[i].GetStride();
+        host_strides[i] = GCN_BUFFER_STRIDE(guest_buffers[i].words);
         if (range == VERTEX_RANGES_NONE) {
             host_buffers[i] = VK_NULL_HANDLE;
             host_offsets[i] = 0;
@@ -1357,19 +1358,22 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
         // game's memory and as the GPU is given them (vk_vertex_capture.h)
         VertexInputs<VertexCapture::Binding> captured;
         for (u32 i = 0; i < guest_buffers.size(); ++i) {
-            const AmdGpu::Buffer& buffer = guest_buffers[i];
-            const bool present = buffer.base_address != 0 && buffer.GetSize() > 0;
+            const gcn_vsharp_t& buffer = guest_buffers[i];
+            const bool present =
+                GCN_BUFFER_ADDRESS(buffer.words) != 0 && gcn_buffer_bytes(buffer.words) > 0;
             u32 flags = bindings[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE
                             ? VertexCapture::BindingPerInstance
                             : 0;
-            if (present && buffer_cache.IsRangeGpuWritten(buffer.base_address, buffer.GetSize())) {
+            if (present && buffer_cache.IsRangeGpuWritten(GCN_BUFFER_ADDRESS(buffer.words),
+                                                          gcn_buffer_bytes(buffer.words))) {
                 flags |= VertexCapture::BindingGpuWritten;
             }
             if (present && host_buffers[i] == buffer_cache.GetStreamBuffer().Handle()) {
                 flags |= VertexCapture::BindingStreamBuffer;
             }
             captured.push_back({attributes[i].location, static_cast<u32>(attributes[i].format),
-                                buffer.GetStride(), flags, buffer.base_address, buffer.GetSize()});
+                                GCN_BUFFER_STRIDE(buffer.words), flags,
+                                GCN_BUFFER_ADDRESS(buffer.words), gcn_buffer_bytes(buffer.words)});
         }
         const u32 draw = VertexCapture::Draw(regs.reg_array[AMDGPU_REG_PRIMITIVE_TYPE],
                                              regs.reg_array[AMDGPU_REG_INDEX_COUNT],
@@ -1533,8 +1537,8 @@ bool Rasterizer::RunKnown(const Shader::Info& info, bool is_indirect) {
     for (const Shader::BufferResource& desc : info.Buffers()) {
         u32 words[4]{};
         if (!desc.IsSpecial()) {
-            const AmdGpu::Buffer sharp = desc.GetSharp(info);
-            memcpy(words, &sharp, sizeof(words));
+            const gcn_vsharp_t sharp = desc.GetSharp(info);
+            memcpy(words, sharp.words, sizeof(words));
         }
         amdgpu_known_add_buffer(&known, &desc, words);
     }
@@ -1804,22 +1808,25 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                 UNREACHABLE_MSG("Unexpected buffer type %u", u32(desc.buffer_kind));
             }
         } else {
-            const AmdGpu::Buffer vsharp = desc.GetSharp(stage);
-            if (vsharp.base_address == 0 ||
-                memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()) == 0) {
+            const gcn_vsharp_t vsharp = desc.GetSharp(stage);
+            if (GCN_BUFFER_ADDRESS(vsharp.words) == 0 ||
+                memory->ClampRangeSize(GCN_BUFFER_ADDRESS(vsharp.words),
+                                       gcn_buffer_bytes(vsharp.words)) == 0) {
                 buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
             } else if (const_offset != ~0u) {
                 // Copied as the draw was picked, as the buffer cache would copy it now
-                const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
+                const u64 size = memory->ClampRangeSize(GCN_BUFFER_ADDRESS(vsharp.words),
+                                                        gcn_buffer_bytes(vsharp.words));
                 push_data.AddOffset(binding.buffer, 0);
                 buffer_infos.emplace_back(pipe_consts_buffer->Handle(), const_offset, size);
                 if (vk_device_fault_sinking()) {
-                    NoteBufferWords(stage, buffer_index - 1, vsharp.base_address, size,
+                    NoteBufferWords(stage, buffer_index - 1, GCN_BUFFER_ADDRESS(vsharp.words), size,
                                     pipe_consts_buffer->mapped_data + const_offset, true);
                 }
             } else {
-                const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
-                if (size != vsharp.GetSize()) {
+                const u64 size = memory->ClampRangeSize(GCN_BUFFER_ADDRESS(vsharp.words),
+                                                        gcn_buffer_bytes(vsharp.words));
+                if (size != gcn_buffer_bytes(vsharp.words)) {
                     // Said a few times, not at every bind: a game that binds "all of memory"
                     // does it thousands of times a frame, and each line is written at once
                     static retro_atomic_int_t said{0};
@@ -1827,7 +1834,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                         retro_atomic_fetch_add_int(&said, 1) < 16) {
                         LOG_ERROR(Render,
                                   "Clamped size from %u to %" PRIu64 " for stage 0x%" PRIx64,
-                                  vsharp.GetSize(), size, stage.pgm_hash);
+                                  gcn_buffer_bytes(vsharp.words), size, stage.pgm_hash);
                     }
                 }
                 VideoCore::ObtainBufferFlags flags = {};
@@ -1838,15 +1845,16 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                     flags |= VideoCore::ObtainBufferFlags::IsTexelBuffer;
                 }
                 u64 offset = 0;
-                const VideoCore::Buffer* buffer =
-                    buffer_cache.ObtainBuffer(vsharp.base_address, size, &offset, flags);
+                const VideoCore::Buffer* buffer = buffer_cache.ObtainBuffer(
+                    GCN_BUFFER_ADDRESS(vsharp.words), size, &offset, flags);
                 if (vk_device_fault_sinking() && !desc.is_written && size <= 16_KB) {
                     // What the game's memory holds now; the GPU's copy is this unless the
                     // GPU wrote the buffer itself
                     u8 now[96 * sizeof(u32)]{};
-                    memory->CopySparseMemory(vsharp.base_address, now,
+                    memory->CopySparseMemory(GCN_BUFFER_ADDRESS(vsharp.words), now,
                                              size < sizeof(now) ? size : sizeof(now));
-                    NoteBufferWords(stage, buffer_index - 1, vsharp.base_address, size, now, false);
+                    NoteBufferWords(stage, buffer_index - 1, GCN_BUFFER_ADDRESS(vsharp.words), size,
+                                    now, false);
                 }
                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
                 const u64 adjust = offset - offset_aligned;
@@ -1860,7 +1868,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
                 bound_buffers.emplace_back(buffer, offset, size, src_access);
                 if (desc.is_written) {
                     // Raw storage-buffer writes can also make an aliased cached image stale.
-                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                    texture_cache.InvalidateMemoryFromGPU(GCN_BUFFER_ADDRESS(vsharp.words), size);
                 }
                 needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
             }
@@ -2095,18 +2103,15 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
     const u32* const border_words = &Regs().reg_array[AMDGPU_REG_BORDER_COLORS];
     const VAddr border_colours = (u64(border_words[0]) | u64(border_words[1] & 0xFFu) << 32) << 8;
     for (const Shader::SamplerResource& sampler : stage.Samplers()) {
-        AmdGpu::Sampler ssharp = sampler.GetSharp(stage);
-        if (!ssharp.Valid() || (ssharp.border_color_type.Value() == AmdGpu::BorderColor::Custom &&
-                                border_colours == 0)) {
+        u32 ssharp[4];
+        sampler.GetSharp(stage, ssharp);
+        if (!sampler_shape_is_usable(ssharp, border_colours != 0)) {
             LOG_WARNING(Render_Vulkan,
                         "Rejecting invalid S# max_aniso=%u, filter_mode=%u, mip_filter=%u, "
                         "border_color_type=%u, border_color_base=0x%llx",
-                        static_cast<u32>(ssharp.max_aniso.Value()),
-                        static_cast<u32>(ssharp.filter_mode.Value()),
-                        static_cast<u32>(ssharp.mip_filter.Value()),
-                        static_cast<u32>(ssharp.border_color_type.Value()),
-                        static_cast<unsigned long long>(border_colours));
-            ssharp = AmdGpu::Sampler{};
+                        ssharp[0] >> 9 & 7u, ssharp[0] >> 29 & 3u, ssharp[2] >> 26 & 3u,
+                        ssharp[3] >> 30, static_cast<unsigned long long>(border_colours));
+            memset(ssharp, 0, sizeof(ssharp));
         }
         VkSampler_T* const vk_sampler =
             texture_cache.GetSampler(ssharp, border_colours, sampler.is_depth,
@@ -3641,16 +3646,17 @@ void Rasterizer::PipeWork(PipeWorkKind kind, bool is_indexed, u32 index_offset, 
             if (!desc.is_written || desc.IsSpecial()) {
                 continue;
             }
-            const AmdGpu::Buffer vsharp = desc.GetSharp(*stages[i]);
-            if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+            const gcn_vsharp_t vsharp = desc.GetSharp(*stages[i]);
+            if (GCN_BUFFER_ADDRESS(vsharp.words) == 0 || gcn_buffer_bytes(vsharp.words) == 0) {
                 continue;
             }
             if (num_written == PipeMaxWritten) {
                 consts = false;
                 break;
             }
-            written[num_written * 2] = vsharp.base_address;
-            written[num_written * 2 + 1] = vsharp.base_address + vsharp.GetSize();
+            written[num_written * 2] = GCN_BUFFER_ADDRESS(vsharp.words);
+            written[num_written * 2 + 1] =
+                GCN_BUFFER_ADDRESS(vsharp.words) + gcn_buffer_bytes(vsharp.words);
             ++num_written;
         }
     }
@@ -3765,15 +3771,16 @@ void Rasterizer::PipeCopyConstants(const Shader::Info& info, u32* offsets, const
         if (desc.is_written || desc.IsSpecial()) {
             continue;
         }
-        const AmdGpu::Buffer vsharp = desc.GetSharp(info);
-        if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+        const gcn_vsharp_t vsharp = desc.GetSharp(info);
+        if (GCN_BUFFER_ADDRESS(vsharp.words) == 0 || gcn_buffer_bytes(vsharp.words) == 0) {
             continue;
         }
-        const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
+        const u64 size = memory->ClampRangeSize(GCN_BUFFER_ADDRESS(vsharp.words),
+                                                gcn_buffer_bytes(vsharp.words));
         if (size == 0 || size > PipeConstMax) {
             continue;
         }
-        const VAddr addr = vsharp.base_address;
+        const VAddr addr = GCN_BUFFER_ADDRESS(vsharp.words);
         bool overlaps = false;
         for (u32 i = 0; i < num_written && !overlaps; ++i) {
             overlaps = addr < written[i * 2 + 1] && addr + size > written[i * 2];

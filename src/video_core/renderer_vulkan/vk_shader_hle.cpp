@@ -20,11 +20,11 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_
     VideoCore::BufferCache& buffer_cache = rasterizer.GetBufferCache();
 
     // Copy shader defines three formatted buffers as inputs: control, source, and destination.
-    const AmdGpu::Buffer ctl_buf_sharp = info.Buffers()[0].GetSharp(info);
-    const AmdGpu::Buffer src_buf_sharp = info.Buffers()[1].GetSharp(info);
-    const AmdGpu::Buffer dst_buf_sharp = info.Buffers()[2].GetSharp(info);
-    const u32 buf_stride = src_buf_sharp.GetStride();
-    ASSERT(buf_stride == dst_buf_sharp.GetStride());
+    const gcn_vsharp_t ctl_buf_sharp = info.Buffers()[0].GetSharp(info);
+    const gcn_vsharp_t src_buf_sharp = info.Buffers()[1].GetSharp(info);
+    const gcn_vsharp_t dst_buf_sharp = info.Buffers()[2].GetSharp(info);
+    const u32 buf_stride = GCN_BUFFER_STRIDE(src_buf_sharp.words);
+    ASSERT(buf_stride == GCN_BUFFER_STRIDE(dst_buf_sharp.words));
 
     struct CopyShaderControl {
         u32 dst_idx;
@@ -32,9 +32,9 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_
         u32 end;
     };
     static_assert(sizeof(CopyShaderControl) == 12);
-    ASSERT(ctl_buf_sharp.GetStride() == sizeof(CopyShaderControl));
+    ASSERT(GCN_BUFFER_STRIDE(ctl_buf_sharp.words) == sizeof(CopyShaderControl));
     const CopyShaderControl* const ctl_buf =
-        reinterpret_cast<const CopyShaderControl*>(ctl_buf_sharp.base_address);
+        reinterpret_cast<const CopyShaderControl*>(GCN_BUFFER_ADDRESS(ctl_buf_sharp.words));
 
     // Kept from call to call: grown only by a dispatch with more copies than any before
     static Common::SmallVector<VkBufferCopy, 64> copies;
@@ -94,12 +94,13 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_
         // Obtain buffers for the total source and destination ranges.
         u64 src_buf_offset = 0;
         const VideoCore::Buffer* src_buf =
-            buffer_cache.ObtainBuffer(src_buf_sharp.base_address + src_offset_min,
+            buffer_cache.ObtainBuffer(GCN_BUFFER_ADDRESS(src_buf_sharp.words) + src_offset_min,
                                       src_offset_max - src_offset_min, &src_buf_offset);
         u64 dst_buf_offset = 0;
-        const VideoCore::Buffer* dst_buf = buffer_cache.ObtainBuffer(
-            dst_buf_sharp.base_address + dst_offset_min, dst_offset_max - dst_offset_min,
-            &dst_buf_offset, VideoCore::ObtainBufferFlags::IgnoreStreamBuffer);
+        const VideoCore::Buffer* dst_buf =
+            buffer_cache.ObtainBuffer(GCN_BUFFER_ADDRESS(dst_buf_sharp.words) + dst_offset_min,
+                                      dst_offset_max - dst_offset_min, &dst_buf_offset,
+                                      VideoCore::ObtainBufferFlags::IgnoreStreamBuffer);
 
         // Apply found buffer base.
         VkBufferCopy* const vk_copies = copies.data() + batch_start;
@@ -127,7 +128,8 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_
     static Common::SmallVector<Range, 64> ranges;
     ranges.clear();
     for (u32 i = 0; i < AMDGPU_COMPUTE_GROUPS(&cs_program, 0); i++) {
-        const VAddr dst_addr = dst_buf_sharp.base_address + (ctl_buf[i].dst_idx * buf_stride);
+        const VAddr dst_addr =
+            GCN_BUFFER_ADDRESS(dst_buf_sharp.words) + (ctl_buf[i].dst_idx * buf_stride);
         const u32 size = (ctl_buf[i].end + 1) * buf_stride;
         ranges.push_back(Range{dst_addr, dst_addr + size});
     }

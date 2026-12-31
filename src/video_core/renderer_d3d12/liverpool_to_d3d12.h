@@ -146,7 +146,7 @@ uint32_t liverpool_d3d12_texel_bits(DXGI_FORMAT format);
  * (@supported_mask: bit n set for 1 << n samples): the most that is no more than asked. */
 uint32_t liverpool_d3d12_sample_count(uint32_t num_samples, uint32_t supported_mask);
 
-/* A sampler, from its two words (AmdGpu::Sampler). @custom_border: the four floats its
+/* A sampler, from the two 64-bit words of its S#. @custom_border: the four floats its
  * border colour index names in the game's table, read only for a custom border (NULL:
  * black). @is_depth: the shader compares with it. The min and max reduction modes are
  * left out, as the Vulkan renderer leaves them. */

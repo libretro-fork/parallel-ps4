@@ -95,7 +95,7 @@ public:
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
                          VertexInputs<VkVertexInputBindingDivisorDescriptionEXT>& divisors,
-                         VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
+                         VertexInputs<gcn_vsharp_t>& guest_buffers, u32 step_rate_0,
                          u32 step_rate_1) const;
 
 private:

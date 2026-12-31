@@ -6,7 +6,7 @@
 
 /* The console's descriptors (V#, T#, S#: "sharps") as a shader's resources have them: where their
  * words are in the flat buffer, and what those say. In C++ they are BufferResource, ImageResource,
- * SamplerResource and FMaskResource (resource.h), and the words AmdGpu::Buffer, Image and
+ * SamplerResource and FMaskResource (resource.h), and the words of a V#, AmdGpu::Image and
  * Sampler. All of it is done for each draw: hence in line. */
 
 #include <stdint.h>
@@ -325,6 +325,13 @@ static INLINE void gcn_buffer_sharp(const gcn_buffer_resource_t* buffer, const u
     words[1] = words[2] = words[3] = 0;
 }
 
+/* A V# as its four words, where one is kept or handed on */
+typedef struct gcn_vsharp {
+    uint32_t words[4];
+} gcn_vsharp_t;
+
+/* Where its memory is: forty bits */
+#define GCN_BUFFER_ADDRESS(words) ((uint64_t)(words)[0] | (uint64_t)((words)[1] & 0xFFu) << 32)
 #define GCN_BUFFER_STRIDE(words) ((words)[1] >> 16 & 0x3FFFu)
 #define GCN_BUFFER_IS_SWIZZLED(words) ((words)[1] >> 31)
 #define GCN_BUFFER_RECORDS(words) ((words)[2])
@@ -335,6 +342,13 @@ static INLINE void gcn_buffer_sharp(const gcn_buffer_resource_t* buffer, const u
 #define GCN_BUFFER_INDEX_STRIDE(words) ((words)[3] >> 21 & 3u) /* 8 indices, 16, 32 or 64 */
 #define GCN_BUFFER_ADDS_THREAD(words) ((words)[3] >> 23 & 1u)
 #define GCN_BUFFER_MEMORY_TYPE(words) ((words)[3] >> 27 & 7u)
+/* How many bytes it is of: its records, each a stride long; with no stride the records are
+ * bytes */
+static INLINE uint32_t gcn_buffer_bytes(const uint32_t* words) {
+    const uint32_t stride = GCN_BUFFER_STRIDE(words);
+    return stride ? stride * GCN_BUFFER_RECORDS(words) : GCN_BUFFER_RECORDS(words);
+}
+
 /* What all threads see at once what others write to */
 #define GCN_MEMORY_SHARED 3u
 
