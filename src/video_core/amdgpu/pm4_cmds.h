@@ -95,82 +95,18 @@ constexpr u32* WritePacket(u32* cmdbuf, PM4ShaderType type, Args... data) {
     return cmdbuf;
 }
 
-union ContextControlEnable {
-    u32 raw;
-    BitField<0, 1, u32> enable_single_cntx_config_reg; ///< single context config reg
-    BitField<1, 1, u32> enable_multi_cntx_render_reg;  ///< multi context render state reg
-    BitField<15, 1, u32> enable_user_config_reg__CI;   ///< User Config Reg on CI(reserved for SI)
-    BitField<16, 1, u32> enable_gfx_sh_reg;            ///< Gfx SH Registers
-    BitField<24, 1, u32> enable_cs_sh_reg;             ///< CS SH Registers
-    BitField<31, 1, u32> enable_dw;                    ///< DW enable
-};
-
-struct PM4CmdContextControl {
-    PM4Type3Header header;
-    ContextControlEnable load_control;  ///< Enable bits for loading
-    ContextControlEnable shadow_enable; ///< Enable bits for shadowing
-};
-
-union LoadAddressHigh {
-    u32 raw;
-    BitField<0, 16, u32>
-        addr_hi; ///< bits for the block in Memory from where the CP will fetch the state
-    BitField<31, 1, u32>
-        wait_idle; ///< if set the CP will wait for the graphics pipe to be idle by writing
-                   ///< to the GRBM Wait Until register with "Wait for 3D idle"
-};
-
 /**
  * PM4CMDLOADDATA can be used with the following opcodes
  * - IT_LOAD_CONFIG_REG
  * - IT_LOAD_CONTEXT_REG
  * - IT_LOAD_SH_REG
  */
-struct PM4CmdLoadData {
-    PM4Type3Header header;
-    u32 addr_lo; ///< low 32 address bits for the block in memory from where the CP will fetch the
-                 ///< state
-    LoadAddressHigh addr_hi;
-    u32 reg_offset; ///< offset in DWords from the register base address
-    u32 num_dwords; ///< number of DWords that the CP will fetch and write into the chip. A value of
-                    ///< zero will fetch nothing
-};
-
-enum class LoadDataIndex : u32 {
-    DirectAddress = 0, /// ADDR_LO is direct address
-    Offset = 1,        /// ARRD_LO is ignored and memory offset is in addrOffset
-};
-
-enum class LoadDataFormat : u32 {
-    OffsetAndSize = 0, /// Data is consecutive DWORDs
-    OffsetAndData = 1, /// Register offset and data is interleaved
-};
-
-union LoadAddressLow {
-    u32 raw;
-    BitField<0, 1, LoadDataIndex> index;
-    BitField<2, 30, u32> addr_lo; ///< bits for the block in Memory from where the CP will fetch the
-                                  ///< state. DWORD aligned
-};
 
 /**
  * PM4CMDLOADDATAINDEX can be used with the following opcodes (VI+)
  * - IT_LOAD_CONTEXT_REG_INDEX
  * - IT_LOAD_SH_REG_INDEX
  */
-struct PM4CmdLoadDataIndex {
-    PM4Type3Header header;
-    LoadAddressLow addr_lo; ///< low 32 address bits for the block in memory from where the CP will
-                            ///< fetch the state
-    u32 addr_offset;        ///< addrLo.index = 1 Indexed mode
-    union {
-        BitField<0, 16, u32> reg_offset; ///< offset in DWords from the register base address
-        BitField<31, 1, LoadDataFormat> data_format;
-        u32 raw;
-    };
-    u32 num_dwords; ///< Number of DWords that the CP will fetch and write
-                    ///< into the chip. A value of zero will fetch nothing
-};
 
 /**
  * PM4CMDSETDATA can be used with the following opcodes:
@@ -285,55 +221,6 @@ struct PM4CmdStrmoutBufferUpdate {
         ASSERT(source_select.Value() == SourceSelect::SrcAddress);
         return reinterpret_cast<T>(src_address_lo.Value() | u64(src_address_hi & 0xFFFF) << 32);
     }
-};
-
-struct PM4CmdDrawIndexOffset2 {
-    PM4Type3Header header;
-    u32 max_size;       ///< Maximum number of indices
-    u32 index_offset;   ///< Zero based starting index number in the index buffer
-    u32 index_count;    ///< number of indices in the Index Buffer
-    u32 draw_initiator; ///< draw Initiator Register
-};
-
-struct PM4CmdDrawIndex2 {
-    PM4Type3Header header;
-    u32 max_size;       ///< maximum number of indices
-    u32 index_base_lo;  ///< base Address Lo [31:1] of Index Buffer
-                        ///< (Word-Aligned). Written to the VGT_DMA_BASE register.
-    u32 index_base_hi;  ///< base Address Hi [39:32] of Index Buffer.
-                        ///< Written to the VGT_DMA_BASE_HI register
-    u32 index_count;    ///< number of indices in the Index Buffer.
-                        ///< Written to the VGT_NUM_INDICES register.
-    u32 draw_initiator; ///< written to the VGT_DRAW_INITIATOR register
-};
-
-/// As sceGnmDrawIndexMultiInstanced writes it (gnmdriver.c): an indexed draw with its own
-/// number of instances and index buffer
-struct PM4CmdDrawIndexMultiInst {
-    PM4Type3Header header;
-    u32 instance_count;
-    u32 object_id_lo; ///< the address of an object ID an instance; not used
-    u32 object_id_hi;
-    u32 max_size;
-    u32 index_base_lo;
-    u32 index_base_hi;
-    u32 index_count;
-    u32 draw_initiator;
-};
-
-struct PM4CmdDrawIndexType {
-    PM4Type3Header header;
-    union {
-        u32 raw;
-        BitField<0, 2, u32> index_type; ///< Select 16 Vs 32bit index
-        BitField<2, 2, u32> swap_mode;  ///< DMA swap mode
-    };
-};
-
-struct PM4CmdDrawIndexAuto {
-    PM4Type3Header header;
-    u32 index_count;
-    u32 draw_initiator;
 };
 
 enum class DataSelect : u32 {
@@ -524,16 +411,6 @@ struct PM4CmdEventWriteEop {
         }
         }
     }
-};
-
-struct PM4CmdAcquireMem {
-    PM4Type3Header header;
-    u32 cp_coher_cntl;
-    u32 cp_coher_size_lo;
-    u32 cp_coher_size_hi;
-    u32 cp_coher_base_lo;
-    u32 cp_coher_base_hi;
-    u32 poll_interval;
 };
 
 enum class DmaDataDst : u32 {
@@ -878,25 +755,6 @@ struct PM4DumpConstRam {
     [[nodiscard]] u32 Size() const {
         return num_dw.Value() << 2u;
     }
-};
-
-struct PM4CmdDispatchDirect {
-    PM4Type3Header header;
-    u32 dim_x;              ///< X dimensions of the array of thread groups to be dispatched
-    u32 dim_y;              ///< Y dimensions of the array of thread groups to be dispatched
-    u32 dim_z;              ///< Z dimensions of the array of thread groups to be dispatched
-    u32 dispatch_initiator; ///< Dispatch Initiator Register
-};
-
-struct PM4CmdDrawNumInstances {
-    PM4Type3Header header;
-    u32 num_instances;
-};
-
-struct PM4CmdDrawIndexBase {
-    PM4Type3Header header;
-    u32 addr_lo;
-    u32 addr_hi;
 };
 
 struct PM4CmdDrawIndexBufferSize {

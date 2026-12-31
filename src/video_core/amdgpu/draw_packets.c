@@ -4,6 +4,7 @@
 #include "video_core/amdgpu/draw_packets.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "video_core/amdgpu/registers.h"
 
@@ -22,6 +23,91 @@ static void draw_packets_set_base(uint32_t* regs, reg_blocks_t* writes, uint32_t
     if (writes) {
         reg_blocks_mark(writes, AMDGPU_REG_INDEX_BASE, 2);
     }
+}
+
+uint32_t amdgpu_packet_set(uint32_t* regs, reg_blocks_t* writes, uint32_t part,
+                           const uint32_t* body, uint32_t body_words) {
+    const uint32_t first = part + (body[0] & 0xFFFFu);
+    uint32_t count = body_words ? body_words - 1u : 0u;
+    if (first >= AMDGPU_REGS_COUNT) {
+        return first;
+    }
+    if (count > AMDGPU_REGS_COUNT - first) {
+        count = AMDGPU_REGS_COUNT - first;
+    }
+    memcpy(&regs[first], body + 1, count * sizeof(regs[0]));
+    if (writes && count) {
+        reg_blocks_mark(writes, first, count);
+    }
+    return first;
+}
+
+/* Where in the shader part the compute program's registers are */
+#define DRAW_PACKETS_COMPUTE 0x200u
+
+void amdgpu_packet_set_shader(uint32_t* regs, reg_blocks_t* writes, amdgpu_compute_regs_t* compute,
+                              const uint32_t* body, uint32_t body_words) {
+    const uint32_t offset = body[0] & 0xFFFFu;
+    if (offset >= DRAW_PACKETS_COMPUTE && offset < DRAW_PACKETS_COMPUTE + AMDGPU_COMPUTE_WORDS) {
+        const uint32_t at = offset - DRAW_PACKETS_COMPUTE;
+        uint32_t count = body_words ? body_words - 1u : 0u;
+        if (count > AMDGPU_COMPUTE_WORDS - at) {
+            count = AMDGPU_COMPUTE_WORDS - at;
+        }
+        memcpy(&compute->words[at], body + 1, count * sizeof(compute->words[0]));
+        return;
+    }
+    (void)amdgpu_packet_set(regs, writes, AMDGPU_REGS_SHADER, body, body_words);
+}
+
+/* The header of a NOP packet of one word, which the size follows */
+#define DRAW_PACKETS_HINT_NOP 0xC0001000u
+/* A colour target's registers: fifteen words, the first its base and the eighth its CMASK */
+#define DRAW_PACKETS_COLOUR_WORDS 15u
+#define DRAW_PACKETS_COLOUR_CMASK 7u
+
+int amdgpu_packet_extent_hint(uint32_t first, const uint32_t* body, uint32_t body_words,
+                              uint32_t* target, uint32_t* extent) {
+    /* How many values the packet has: the NOP is right after them */
+    const uint32_t values = body_words ? body_words - 1u : 0u;
+    *target = 0;
+    *extent = 0;
+    if (first == AMDGPU_REG_DEPTH_BUFFER) {
+        /* Eight values, and the NOP after two more packets: 21 words from the first value */
+        if (values != 8u) {
+            return AMDGPU_EXTENT_DEPTH;
+        }
+        if (body[21] != DRAW_PACKETS_HINT_NOP) {
+            return AMDGPU_EXTENT_MISSING;
+        }
+        *extent = body[22];
+        return AMDGPU_EXTENT_DEPTH;
+    }
+    if (first < AMDGPU_REG_COLOR_BUFFERS ||
+        first >= AMDGPU_REG_COLOR_BUFFERS + 8u * DRAW_PACKETS_COLOUR_WORDS) {
+        return AMDGPU_EXTENT_NONE;
+    }
+    *target = (first - AMDGPU_REG_COLOR_BUFFERS) / DRAW_PACKETS_COLOUR_WORDS;
+    switch ((first - AMDGPU_REG_COLOR_BUFFERS) % DRAW_PACKETS_COLOUR_WORDS) {
+    case 0:
+        /* From its base on: all fifteen, all but the last, or all but the last four */
+        if (values != 0x0Eu && values != 0x0Du && values != 0x0Bu) {
+            return AMDGPU_EXTENT_COLOUR;
+        }
+        break;
+    case DRAW_PACKETS_COLOUR_CMASK:
+        if (values != 0x04u) {
+            return AMDGPU_EXTENT_NONE;
+        }
+        break;
+    default:
+        return AMDGPU_EXTENT_NONE;
+    }
+    if (body[body_words] != DRAW_PACKETS_HINT_NOP) {
+        return AMDGPU_EXTENT_MISSING;
+    }
+    *extent = body[body_words + 1u];
+    return AMDGPU_EXTENT_COLOUR;
 }
 
 void amdgpu_packet_index_type(uint32_t* regs, reg_blocks_t* writes, const uint32_t* body) {

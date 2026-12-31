@@ -15,8 +15,38 @@
 #include <stdint.h>
 
 #include "video_core/amdgpu/reg_blocks.h"
+#include "video_core/amdgpu/registers.h"
 
 RETRO_BEGIN_DECLS
+
+/* IT_SET_CONFIG_REG, IT_SET_CONTEXT_REG, IT_SET_UCONFIG_REG: the packet's @body_words words are
+ * where in the part at @part (registers.h's AMDGPU_REGS_*) the first register is, in the low half
+ * of the first, and then a value for it and each after it. Returns the first register's number.
+ * Nothing past the end of the file is written, whatever the packet says. */
+uint32_t amdgpu_packet_set(uint32_t* regs, reg_blocks_t* writes, uint32_t part,
+                           const uint32_t* body, uint32_t body_words);
+
+/* IT_SET_SH_REG: the same in the shader part, but for the compute program's registers, which are
+ * the queue's own (@compute) and are not marked: 0x200 into the part and AMDGPU_COMPUTE_WORDS
+ * long. Nothing past the end of either is written. */
+void amdgpu_packet_set_shader(uint32_t* regs, reg_blocks_t* writes, amdgpu_compute_regs_t* compute,
+                              const uint32_t* body, uint32_t body_words);
+
+/* What a packet that set context registers from @first on says of a target's true size. The
+ * registers of a target have its size only in whole tiles; the console's library follows them
+ * with a NOP packet that has the size, and where that is depends on which registers were set.
+ * AMDGPU_EXTENT_COLOUR: of colour target *@target it is *@extent (0: this packet says there is
+ * none). AMDGPU_EXTENT_DEPTH: the same of the depth target. AMDGPU_EXTENT_MISSING: the NOP should
+ * be there and is not. AMDGPU_EXTENT_NONE: the packet says nothing of it.
+ * Reads up to 23 words from @body, past the packet's own: they are the packets after it. */
+enum amdgpu_extent_hint {
+    AMDGPU_EXTENT_NONE = 0,
+    AMDGPU_EXTENT_COLOUR,
+    AMDGPU_EXTENT_DEPTH,
+    AMDGPU_EXTENT_MISSING
+};
+int amdgpu_packet_extent_hint(uint32_t first, const uint32_t* body, uint32_t body_words,
+                              uint32_t* target, uint32_t* extent);
 
 /* IT_INDEX_TYPE: one word, the size of an index and how its bytes are swapped */
 void amdgpu_packet_index_type(uint32_t* regs, reg_blocks_t* writes, const uint32_t* body);

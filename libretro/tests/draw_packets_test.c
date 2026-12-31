@@ -159,6 +159,116 @@ int main(void) {
               "one whose initiator has the compute shader off");
     }
 
+    /* Packets that set registers by their place in a part */
+    {
+        amdgpu_compute_regs_t compute;
+        uint32_t set[32];
+        uint32_t target = 9;
+        uint32_t extent = 9;
+        uint32_t i;
+        memset(&compute, 0, sizeof(compute));
+        memcpy(others, regs, sizeof(regs));
+        set[0] = 0x10u | 0xF0000000u; /* (bits above the place are not it) */
+        set[1] = 0x11111111u;
+        set[2] = 0x22222222u;
+        check(amdgpu_packet_set(regs, &writes, AMDGPU_REGS_CONTEXT, set, 3) ==
+                      AMDGPU_REGS_CONTEXT + 0x10u &&
+                  regs[AMDGPU_REGS_CONTEXT + 0x10] == 0x11111111u &&
+                  regs[AMDGPU_REGS_CONTEXT + 0x11] == 0x22222222u,
+              "context registers set from a place on");
+        handed("which are marked");
+        /* One that says more than the file has: what fits is written, and no more */
+        set[0] = 0xFFFu;
+        for (i = 1; i < 32; i++) {
+            set[i] = 0xABCD0000u + i;
+        }
+        check(amdgpu_packet_set(regs, &writes, AMDGPU_REGS_USER_CONFIG, set, 32) ==
+                      AMDGPU_REGS_COUNT - 1u &&
+                  regs[AMDGPU_REGS_COUNT - 1u] == 0xABCD0001u,
+              "a packet past the end of the file writes what fits");
+        handed("and marks that");
+        set[0] = 0xFFFFu;
+        check(amdgpu_packet_set(regs, &writes, AMDGPU_REGS_USER_CONFIG, set, 4) >=
+                  AMDGPU_REGS_COUNT,
+              "one that starts past the end writes nothing");
+        handed("and marks nothing");
+
+        /* The shader part: the compute program's registers are the queue's own */
+        set[0] = 0x200u + 1u;
+        set[1] = 16;
+        set[2] = 8;
+        check((amdgpu_packet_set_shader(regs, &writes, &compute, set, 3), 1) &&
+                  compute.words[AMDGPU_COMPUTE_GROUPS_X] == 16 &&
+                  compute.words[AMDGPU_COMPUTE_GROUPS_X + 1] == 8 &&
+                  regs[AMDGPU_REGS_SHADER + 0x201] == 0,
+              "a compute program's registers go to the queue's own");
+        handed("and none of the file's is marked for them");
+        set[0] = 0x200u + AMDGPU_COMPUTE_WORDS - 1u;
+        amdgpu_packet_set_shader(regs, &writes, &compute, set, 4);
+        check(compute.words[AMDGPU_COMPUTE_WORDS - 1u] == 16,
+              "no more of them than the program has is written");
+        set[0] = 0x200u + AMDGPU_COMPUTE_WORDS;
+        set[1] = 0x77u;
+        amdgpu_packet_set_shader(regs, &writes, &compute, set, 2);
+        check(regs[AMDGPU_REGS_SHADER + 0x200 + AMDGPU_COMPUTE_WORDS] == 0x77u,
+              "the register after them is the file's");
+        handed("and marked");
+        set[0] = 0x8u;
+        set[1] = 0x1234u;
+        amdgpu_packet_set_shader(regs, &writes, &compute, set, 2);
+        check(regs[AMDGPU_REG_PS_PROGRAM] == 0x1234u, "a pixel program's is the file's too");
+        handed("and marked");
+
+        /* The size a target's setup is followed by: fifteen words of the third colour target,
+         * a NOP, the size */
+        memset(set, 0, sizeof(set));
+        set[15] = 0xC0001000u;
+        set[16] = 0x04380780u;
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 30u, set, 15, &target,
+                                        &extent) == AMDGPU_EXTENT_COLOUR &&
+                  target == 2 && extent == 0x04380780u,
+              "a colour target's size after its registers");
+        set[15] = 0;
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 30u, set, 15, &target,
+                                        &extent) == AMDGPU_EXTENT_MISSING,
+              "the NOP that should be there and is not");
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 30u, set, 4, &target, &extent) ==
+                      AMDGPU_EXTENT_COLOUR &&
+                  target == 2 && extent == 0,
+              "a base set by a packet of another length: no size");
+        set[5] = 0xC0001000u;
+        set[6] = 0x00100010u;
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 7u, set, 5, &target, &extent) ==
+                      AMDGPU_EXTENT_COLOUR &&
+                  target == 0 && extent == 0x00100010u,
+              "the size after a CMASK set by four values");
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 7u, set, 3, &target, &extent) ==
+                      AMDGPU_EXTENT_NONE &&
+                  amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 3u, set, 5, &target,
+                                            &extent) == AMDGPU_EXTENT_NONE &&
+                  amdgpu_packet_extent_hint(AMDGPU_REG_COLOR_BUFFERS + 120u, set, 5, &target,
+                                            &extent) == AMDGPU_EXTENT_NONE &&
+                  amdgpu_packet_extent_hint(AMDGPU_REG_BLEND_CONSTANTS, set, 5, &target, &extent) ==
+                      AMDGPU_EXTENT_NONE,
+              "packets that say nothing of a size");
+        set[21] = 0xC0001000u;
+        set[22] = 0x02D00500u;
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_DEPTH_BUFFER, set, 9, &target, &extent) ==
+                      AMDGPU_EXTENT_DEPTH &&
+                  extent == 0x02D00500u,
+              "the depth target's size, two packets after its eight registers");
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_DEPTH_BUFFER, set, 3, &target, &extent) ==
+                      AMDGPU_EXTENT_DEPTH &&
+                  extent == 0,
+              "depth registers set another way: no size");
+        set[21] = 0;
+        check(amdgpu_packet_extent_hint(AMDGPU_REG_DEPTH_BUFFER, set, 9, &target, &extent) ==
+                  AMDGPU_EXTENT_MISSING,
+              "and its NOP missing");
+        memcpy(others, regs, sizeof(regs));
+        reg_blocks_clear(&writes);
+    }
+
     /* Without marks: written all the same */
     body[0] = 2;
     amdgpu_packet_index_type(regs, NULL, body);

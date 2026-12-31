@@ -42,26 +42,6 @@ struct Liverpool {
     static constexpr u32 NumTotalQueues = NumGfxRings + NumComputeRings;
     static_assert(NumTotalQueues < 64u); // need to fit into u64 bitmap for ffs
 
-    enum ContextRegs : u32 {
-        DbZInfo = 0xA010,
-        CbColor0Base = 0xA318,
-        CbColor1Base = 0xA327,
-        CbColor2Base = 0xA336,
-        CbColor3Base = 0xA345,
-        CbColor4Base = 0xA354,
-        CbColor5Base = 0xA363,
-        CbColor6Base = 0xA372,
-        CbColor7Base = 0xA381,
-        CbColor0Cmask = 0xA31F,
-        CbColor1Cmask = 0xA32E,
-        CbColor2Cmask = 0xA33D,
-        CbColor3Cmask = 0xA34C,
-        CbColor4Cmask = 0xA35B,
-        CbColor5Cmask = 0xA36A,
-        CbColor6Cmask = 0xA379,
-        CbColor7Cmask = 0xA388,
-    };
-
     Regs regs{};
     u32 index_buffer_num_indices{};
     CbDbExtent last_cb_extent[NUM_COLOR_BUFFERS]{};

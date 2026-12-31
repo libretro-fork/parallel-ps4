@@ -637,115 +637,43 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::SetConfigReg: {
-                const AmdGpu::PM4CmdSetData* set_data =
-                    reinterpret_cast<const PM4CmdSetData*>(header);
-                const unsigned int reg_addr = Regs::ConfigRegWordOffset + set_data->reg_offset;
-                const u32* payload = reinterpret_cast<const u32*>(header + 2);
-                memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
-                MarkRegs(reg_addr, count - 1);
+                amdgpu_packet_set(regs.reg_array, written, AMDGPU_REGS_CONFIG, body, count);
                 break;
             }
             case PM4ItOpcode::SetContextReg: {
-                const AmdGpu::PM4CmdSetData* set_data =
-                    reinterpret_cast<const PM4CmdSetData*>(header);
-                const unsigned int reg_addr = Regs::ContextRegWordOffset + set_data->reg_offset;
-                const u32* payload = reinterpret_cast<const u32*>(header + 2);
-
-                memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
-                MarkRegs(reg_addr, count - 1);
-
+                const u32 first =
+                    amdgpu_packet_set(regs.reg_array, written, AMDGPU_REGS_CONTEXT, body, count);
                 // In the case of HW, render target memory has alignment as color block operates on
                 // tiles. There is no information of actual resource extents stored in CB context
                 // regs, so any deduction of it from slices/pitch will lead to a larger surface
                 // created. The same applies to the depth targets. Fortunately, the guest always
                 // sends a trailing NOP packet right after the context regs setup, so we can use the
-                // heuristic below and extract the hint to determine actual resource dims.
-
-                switch (reg_addr) {
-                case ContextRegs::CbColor0Base:
-                case ContextRegs::CbColor1Base:
-                case ContextRegs::CbColor2Base:
-                case ContextRegs::CbColor3Base:
-                case ContextRegs::CbColor4Base:
-                case ContextRegs::CbColor5Base:
-                case ContextRegs::CbColor6Base:
-                case ContextRegs::CbColor7Base: {
-                    const unsigned int col_buf_id =
-                        (reg_addr - ContextRegs::CbColor0Base) /
-                        (ContextRegs::CbColor1Base - ContextRegs::CbColor0Base);
-                    ASSERT(col_buf_id < NUM_COLOR_BUFFERS);
-
-                    const BitField<16, 14, unsigned int> nop_offset = header->type3.count;
-                    if (nop_offset == 0x0e || nop_offset == 0x0d || nop_offset == 0x0b) {
-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
-                                   "NOP hint is missing in CB setup sequence");
-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
-                    } else {
-                        last_cb_extent[col_buf_id].raw = 0;
-                    }
+                // heuristic (amdgpu_packet_extent_hint) and extract the hint to determine actual
+                // resource dims.
+                u32 target;
+                u32 extent;
+                switch (amdgpu_packet_extent_hint(first, body, count, &target, &extent)) {
+                case AMDGPU_EXTENT_COLOUR:
+                    last_cb_extent[target].raw = extent;
                     break;
-                }
-                case ContextRegs::CbColor0Cmask:
-                case ContextRegs::CbColor1Cmask:
-                case ContextRegs::CbColor2Cmask:
-                case ContextRegs::CbColor3Cmask:
-                case ContextRegs::CbColor4Cmask:
-                case ContextRegs::CbColor5Cmask:
-                case ContextRegs::CbColor6Cmask:
-                case ContextRegs::CbColor7Cmask: {
-                    const unsigned int col_buf_id =
-                        (reg_addr - ContextRegs::CbColor0Cmask) /
-                        (ContextRegs::CbColor1Cmask - ContextRegs::CbColor0Cmask);
-                    ASSERT(col_buf_id < NUM_COLOR_BUFFERS);
-
-                    const BitField<16, 14, unsigned int> nop_offset = header->type3.count;
-                    if (nop_offset == 0x04) {
-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
-                                   "NOP hint is missing in CB setup sequence");
-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
-                    }
+                case AMDGPU_EXTENT_DEPTH:
+                    last_db_extent.raw = extent;
                     break;
-                }
-                case ContextRegs::DbZInfo: {
-                    if (header->type3.count == 8) {
-                        ASSERT_MSG(payload[20] == 0xc0001000,
-                                   "NOP hint is missing in DB setup sequence");
-                        last_db_extent.raw = payload[21];
-                    } else {
-                        last_db_extent.raw = 0;
-                    }
+                case AMDGPU_EXTENT_MISSING:
+                    ASSERT_MSG(false, "NOP hint is missing in a target's setup sequence");
                     break;
-                }
                 default:
                     break;
                 }
                 break;
             }
             case PM4ItOpcode::SetShReg: {
-                const AmdGpu::PM4CmdSetData* set_data =
-                    reinterpret_cast<const PM4CmdSetData*>(header);
-                const size_t set_size = (count - 1) * sizeof(u32);
-
-                if (set_data->reg_offset >= 0x200 &&
-                    set_data->reg_offset <= (0x200 + AMDGPU_COMPUTE_WORDS)) {
-                    ASSERT(set_size <= sizeof(amdgpu_compute_regs_t));
-                    u32* addr = mapped_queues[GfxQueueId].cs_state.words +
-                                (set_data->reg_offset - 0x200);
-                    memcpy(addr, header + 2, set_size);
-                } else {
-                    memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
-                           header + 2, set_size);
-                    MarkRegs(Regs::ShRegWordOffset + set_data->reg_offset,
-                             static_cast<u32>(set_size / sizeof(u32)));
-                }
+                amdgpu_packet_set_shader(regs.reg_array, written,
+                                         &mapped_queues[GfxQueueId].cs_state, body, count);
                 break;
             }
             case PM4ItOpcode::SetUconfigReg: {
-                const AmdGpu::PM4CmdSetData* set_data =
-                    reinterpret_cast<const PM4CmdSetData*>(header);
-                memcpy(&regs.reg_array[Regs::UconfigRegWordOffset + set_data->reg_offset],
-                       header + 2, (count - 1) * sizeof(u32));
-                MarkRegs(Regs::UconfigRegWordOffset + set_data->reg_offset, count - 1);
+                amdgpu_packet_set(regs.reg_array, written, AMDGPU_REGS_USER_CONFIG, body, count);
                 break;
             }
             case PM4ItOpcode::SetPredication: {
@@ -1392,21 +1320,10 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::SetShReg: {
-            const AmdGpu::PM4CmdSetData* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-            const size_t set_size = (header->type3.NumWords() - 1) * sizeof(u32);
-
-            if (set_data->reg_offset >= 0x200 &&
-                set_data->reg_offset <= (0x200 + AMDGPU_COMPUTE_WORDS)) {
-                ASSERT(set_size <= sizeof(amdgpu_compute_regs_t));
-                u32* addr = mapped_queues[vqid + 1].cs_state.words +
-                            (set_data->reg_offset - 0x200);
-                memcpy(addr, header + 2, set_size);
-            } else {
-                memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset], header + 2,
-                       set_size);
-                MarkRegs(Regs::ShRegWordOffset + set_data->reg_offset,
-                         static_cast<u32>(set_size / sizeof(u32)));
-            }
+            amdgpu_packet_set_shader(regs.reg_array, track_reg_writes ? &reg_writes : nullptr,
+                                     &mapped_queues[vqid + 1].cs_state,
+                                     reinterpret_cast<const u32*>(header + 1),
+                                     header->type3.NumWords());
             break;
         }
         case PM4ItOpcode::SetQueueReg: {

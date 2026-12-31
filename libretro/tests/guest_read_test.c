@@ -197,7 +197,9 @@ static void contended(void) {
     int i;
     stopped = 0;
     pthread_create(&thread, NULL, gpu_thread, NULL);
-    for (i = 0; i < 800; ++i) {
+    /* 800 reads, and more while the other thread has not yet been given the CPU often enough to
+     * stop one (seen on a loaded machine of two CPUs): the reads are the wait */
+    for (i = 0; i < 800 || (stopped == 0 && i < 200000); ++i) {
         const size_t at = rnd() % (20u * PAGE);
         const uint64_t offset = rnd() % (8u * PAGE);
         one(at, 1 + rnd() % (110u * PAGE), offset, 1, i & 1);
