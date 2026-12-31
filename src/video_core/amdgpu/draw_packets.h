@@ -87,6 +87,42 @@ int amdgpu_packet_dispatch_direct(uint32_t* compute, const uint32_t* body);
 /* Whether the compute program's initiator has a dispatch run: of one whose groups are in memory */
 int amdgpu_dispatch_runs(const uint32_t* compute);
 
+/* The bytes of what a draw, an indexed draw and a dispatch read from memory for one of them:
+ * four words (vertices, instances, first vertex, first instance), five (indices, instances,
+ * first index, base vertex, first instance), three (groups each way) */
+#define AMDGPU_DRAW_ARGS_BYTES 16u
+#define AMDGPU_DRAW_INDEXED_ARGS_BYTES 20u
+#define AMDGPU_DISPATCH_ARGS_BYTES 12u
+
+/* The packets of a draw whose numbers are in memory */
+enum amdgpu_indirect_packet {
+    AMDGPU_INDIRECT_ONE = 0,    /* IT_DRAW_INDIRECT, IT_DRAW_INDEX_INDIRECT */
+    AMDGPU_INDIRECT_MULTI,      /* ..._MULTI: so many of them, a stride apart */
+    AMDGPU_INDIRECT_COUNT_MULTI /* ..._COUNT_MULTI: and how many may itself be in memory */
+};
+
+typedef struct amdgpu_indirect_draw {
+    uint64_t count_address;  /* where how many there are is read from; 0: @count is it */
+    uint32_t offset;         /* of the first one's numbers from the base IT_SET_BASE gave */
+    uint32_t stride;         /* bytes from one to the next */
+    uint32_t count;          /* how many, at most */
+    uint32_t vertex_place;   /* the shader's register the base vertex goes to */
+    uint32_t instance_place; /* and the one the first instance goes to */
+} amdgpu_indirect_draw_t;
+
+/* What the body of a packet of @kind (enum amdgpu_indirect_packet) says; @is_indexed: of the
+ * indexed ones */
+void amdgpu_packet_draw_indirect(const uint32_t* body, int kind, int is_indexed,
+                                 amdgpu_indirect_draw_t* draw);
+
+/* IT_SET_BASE: which base in the low four bits of the first word, then its address in 48 bits.
+ * Returns the address; *@is_of_draws: it is the one indirect draws and dispatches go by (the
+ * only one that is used). */
+uint64_t amdgpu_packet_set_base(const uint32_t* body, int* is_of_draws);
+
+/* IT_DISPATCH_INDIRECT as a compute queue has it: the address of the groups, in 48 bits */
+uint64_t amdgpu_packet_dispatch_indirect_address(const uint32_t* body);
+
 /* The indices of the draw the registers at @regs describe */
 typedef struct amdgpu_draw_indices {
     uint64_t base;       /* where the game's indices start; 0: it has none */

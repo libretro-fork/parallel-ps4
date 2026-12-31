@@ -269,6 +269,56 @@ int main(void) {
         reg_blocks_clear(&writes);
     }
 
+    /* Draws whose numbers are in memory */
+    {
+        amdgpu_indirect_draw_t draw;
+        uint32_t packet[9];
+        int is_of_draws = 0;
+        packet[0] = 0x40u;       /* where the numbers are */
+        packet[1] = 0xABCD0003u; /* the base vertex's register (16 bits) */
+        packet[2] = 0x12340004u; /* the first instance's */
+        packet[3] = 0x7u;        /* MULTI: how many; COUNT_MULTI: flags */
+        packet[4] = 0x30u;       /* MULTI: stride; COUNT_MULTI: how many */
+        packet[5] = 0x89ABCDE0u; /* COUNT_MULTI: where how many is, */
+        packet[6] = 0x00000012u; /* in two words */
+        packet[7] = 0x28u;       /* COUNT_MULTI: stride */
+        packet[8] = 0;
+        amdgpu_packet_draw_indirect(packet, AMDGPU_INDIRECT_ONE, 0, &draw);
+        check(draw.offset == 0x40u && draw.vertex_place == 3 && draw.instance_place == 4 &&
+                  draw.count == 1 && draw.stride == AMDGPU_DRAW_ARGS_BYTES &&
+                  draw.count_address == 0,
+              "one draw from memory");
+        amdgpu_packet_draw_indirect(packet, AMDGPU_INDIRECT_ONE, 1, &draw);
+        check(draw.count == 1 && draw.stride == AMDGPU_DRAW_INDEXED_ARGS_BYTES,
+              "one indexed draw: five words");
+        amdgpu_packet_draw_indirect(packet, AMDGPU_INDIRECT_MULTI, 1, &draw);
+        check(draw.count == 7 && draw.stride == 0x30u && draw.count_address == 0 &&
+                  draw.offset == 0x40u && draw.vertex_place == 3 && draw.instance_place == 4,
+              "several, the packet's stride apart");
+        amdgpu_packet_draw_indirect(packet, AMDGPU_INDIRECT_COUNT_MULTI, 0, &draw);
+        check(draw.count == 0x30u && draw.stride == 0x28u && draw.count_address == 0,
+              "how many in the packet when it does not say it is in memory");
+        packet[3] = 0x40000007u;
+        amdgpu_packet_draw_indirect(packet, AMDGPU_INDIRECT_COUNT_MULTI, 1, &draw);
+        check(draw.count == 0x30u && draw.stride == 0x28u &&
+                  draw.count_address == (((uint64_t)0x12u << 32) | 0x89ABCDE0u),
+              "and where it is when it does");
+
+        packet[0] = 0xFFFFFFF1u;
+        packet[1] = 0x11223344u;
+        packet[2] = 0xFFFF5566u;
+        check(amdgpu_packet_set_base(packet, &is_of_draws) ==
+                      (((uint64_t)0x5566u << 32) | 0x11223344u) &&
+                  is_of_draws,
+              "the base indirect draws go by, in 48 bits");
+        packet[0] = 0x2u;
+        check((amdgpu_packet_set_base(packet, &is_of_draws), !is_of_draws),
+              "another base is not it");
+        check(amdgpu_packet_dispatch_indirect_address(packet + 1) ==
+                  (((uint64_t)0x5566u << 32) | 0x11223344u),
+              "where a compute queue's dispatch has its groups");
+    }
+
     /* Without marks: written all the same */
     body[0] = 2;
     amdgpu_packet_index_type(regs, NULL, body);

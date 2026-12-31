@@ -68,7 +68,7 @@
 #define PM4_NOP_PREPARE_FLIP_INTERRUPT 0x68750780u
 #define PM4_NOP_PREPARE_FLIP_INTERRUPT_LABEL 0x68750781u
 
-/* The sizes of AmdGpu::DrawIndirectArgs and DrawIndexedIndirectArgs */
+/* The sizes of what a draw and an indexed draw read from memory (draw_packets.h has the same) */
 #define DRAW_INDIRECT_ARGS_SIZE 0x10u
 #define DRAW_INDEXED_INDIRECT_ARGS_SIZE 0x14u
 

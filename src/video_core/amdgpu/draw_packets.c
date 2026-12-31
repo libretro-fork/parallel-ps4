@@ -182,6 +182,42 @@ int amdgpu_packet_dispatch_direct(uint32_t* compute, const uint32_t* body) {
     return amdgpu_dispatch_runs(compute);
 }
 
+void amdgpu_packet_draw_indirect(const uint32_t* body, int kind, int is_indexed,
+                                 amdgpu_indirect_draw_t* draw) {
+    draw->count_address = 0;
+    draw->offset = body[0];
+    draw->vertex_place = body[1] & 0xFFFFu;
+    draw->instance_place = body[2] & 0xFFFFu;
+    draw->stride = is_indexed ? AMDGPU_DRAW_INDEXED_ARGS_BYTES : AMDGPU_DRAW_ARGS_BYTES;
+    draw->count = 1;
+    switch (kind) {
+    case AMDGPU_INDIRECT_MULTI:
+        draw->count = body[3];
+        draw->stride = body[4];
+        break;
+    case AMDGPU_INDIRECT_COUNT_MULTI:
+        /* body[3]: where the draw's number goes (not done) and, in bit 30, whether how many
+         * there are is in memory */
+        draw->count = body[4];
+        if (body[3] & (1u << 30)) {
+            draw->count_address = (uint64_t)body[5] | ((uint64_t)body[6] << 32);
+        }
+        draw->stride = body[7];
+        break;
+    default:
+        break;
+    }
+}
+
+uint64_t amdgpu_packet_set_base(const uint32_t* body, int* is_of_draws) {
+    *is_of_draws = (body[0] & 0xFu) == 1u;
+    return (uint64_t)body[1] | ((uint64_t)(body[2] & 0xFFFFu) << 32);
+}
+
+uint64_t amdgpu_packet_dispatch_indirect_address(const uint32_t* body) {
+    return (uint64_t)body[0] | ((uint64_t)(body[1] & 0xFFFFu) << 32);
+}
+
 int amdgpu_dispatch_runs(const uint32_t* compute) {
     /* (the initiator's lowest bit: the compute shader is on) */
     return (int)(compute[0] & 1u);

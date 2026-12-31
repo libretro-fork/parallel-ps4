@@ -733,106 +733,43 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                             [&] { gpu_rasterizer_draw(rasterizer, false, 0); });
                 break;
             }
-            case PM4ItOpcode::DrawIndirect: {
-                const AmdGpu::PM4CmdDrawIndirect* draw_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndirect*>(header);
-                const u32 offset = draw_indirect->data_offset;
-                const size_t stride = sizeof(DrawIndirectArgs);
-                if (!rasterizer) {
-                    break;
-                }
-                const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirect", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(rasterizer, false, indirect_args_addr, offset,
-                                                 stride, 1, 0, draw_indirect->base_vtx_loc,
-                                                 draw_indirect->start_inst_loc);
-                });
-                break;
-            }
-            case PM4ItOpcode::DrawIndirectCountMulti: {
-                const AmdGpu::PM4CmdDrawIndirectCountMulti* draw_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndirectCountMulti*>(header);
-                const u32 offset = draw_indirect->data_offset;
-                const size_t stride = sizeof(DrawIndirectArgs);
-                if (!rasterizer) {
-                    break;
-                }
-                const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirectCountMulti", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(
-                        rasterizer, false, indirect_args_addr, offset, draw_indirect->stride,
-                        draw_indirect->count, draw_indirect->count_addr,
-                        draw_indirect->base_vtx_loc, draw_indirect->start_inst_loc);
-                });
-                break;
-            }
-            case PM4ItOpcode::DrawIndirectMulti: {
-                const AmdGpu::PM4CmdDrawIndirectMulti* draw_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header);
-                const u32 offset = draw_indirect->data_offset;
-                if (!rasterizer) {
-                    break;
-                }
-                const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndirectMulti", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(rasterizer, false, indirect_args_addr, offset,
-                                                 draw_indirect->stride, draw_indirect->count, 0,
-                                                 draw_indirect->base_vtx_loc,
-                                                 draw_indirect->start_inst_loc);
-                });
-                break;
-            }
-            case PM4ItOpcode::DrawIndexIndirect: {
-                const AmdGpu::PM4CmdDrawIndexIndirect* draw_index_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndexIndirect*>(header);
-                const u32 offset = draw_index_indirect->data_offset;
-                const size_t stride = sizeof(DrawIndexedIndirectArgs);
-                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
-                if (!rasterizer) {
-                    break;
-                }
-                const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirect", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(rasterizer, true, indirect_args_addr, offset,
-                                                 stride, 1, 0, draw_index_indirect->base_vtx_loc,
-                                                 draw_index_indirect->start_inst_loc);
-                });
-                break;
-            }
-            case PM4ItOpcode::DrawIndexIndirectMulti: {
-                const AmdGpu::PM4CmdDrawIndexIndirectMulti* draw_index_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndexIndirectMulti*>(header);
-                const u32 offset = draw_index_indirect->data_offset;
-                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
-                if (!rasterizer) {
-                    break;
-                }
-                const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirectMulti", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(
-                        rasterizer, true, indirect_args_addr, offset, draw_index_indirect->stride,
-                        draw_index_indirect->count, 0, draw_index_indirect->base_vtx_loc,
-                        draw_index_indirect->start_inst_loc);
-                });
-                break;
-            }
+            case PM4ItOpcode::DrawIndirect:
+            case PM4ItOpcode::DrawIndirectMulti:
+            case PM4ItOpcode::DrawIndirectCountMulti:
+            case PM4ItOpcode::DrawIndexIndirect:
+            case PM4ItOpcode::DrawIndexIndirectMulti:
             case PM4ItOpcode::DrawIndexIndirectCountMulti: {
-                const AmdGpu::PM4CmdDrawIndexIndirectCountMulti* draw_index_indirect =
-                    reinterpret_cast<const PM4CmdDrawIndexIndirectCountMulti*>(header);
-                const u32 offset = draw_index_indirect->data_offset;
-                amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
+                const bool is_indexed = opcode == PM4ItOpcode::DrawIndexIndirect ||
+                                        opcode == PM4ItOpcode::DrawIndexIndirectMulti ||
+                                        opcode == PM4ItOpcode::DrawIndexIndirectCountMulti;
+                int kind = AMDGPU_INDIRECT_ONE;
+                const char* marker =
+                    is_indexed ? "gfx:0x%llx:DrawIndexIndirect" : "gfx:0x%llx:DrawIndirect";
+                amdgpu_indirect_draw_t draw;
+                if (opcode == PM4ItOpcode::DrawIndirectMulti ||
+                    opcode == PM4ItOpcode::DrawIndexIndirectMulti) {
+                    kind = AMDGPU_INDIRECT_MULTI;
+                    marker = is_indexed ? "gfx:0x%llx:DrawIndexIndirectMulti"
+                                        : "gfx:0x%llx:DrawIndirectMulti";
+                } else if (opcode == PM4ItOpcode::DrawIndirectCountMulti ||
+                           opcode == PM4ItOpcode::DrawIndexIndirectCountMulti) {
+                    kind = AMDGPU_INDIRECT_COUNT_MULTI;
+                    marker = is_indexed ? "gfx:0x%llx:DrawIndexIndirectCountMulti"
+                                        : "gfx:0x%llx:DrawIndirectCountMulti";
+                }
+                if (is_indexed) {
+                    amdgpu_packet_index_most(regs.reg_array, written, index_buffer_num_indices);
+                }
                 if (!rasterizer) {
                     break;
                 }
+                amdgpu_packet_draw_indirect(body, kind, is_indexed, &draw);
                 const void* const cmd_address = reinterpret_cast<const void*>(header);
-                ScopeMarker(rasterizer, "gfx:0x%llx:DrawIndexIndirectCountMulti", cmd_address, [&] {
-                    gpu_rasterizer_draw_indirect(
-                        rasterizer, true, indirect_args_addr, offset, draw_index_indirect->stride,
-                        draw_index_indirect->count,
-                        draw_index_indirect->count_indirect_enable.Value()
-                            ? draw_index_indirect->count_addr
-                            : 0,
-                        draw_index_indirect->base_vtx_loc, draw_index_indirect->start_inst_loc);
+                ScopeMarker(rasterizer, marker, cmd_address, [&] {
+                    gpu_rasterizer_draw_indirect(rasterizer, is_indexed, indirect_args_addr,
+                                                 draw.offset, draw.stride, draw.count,
+                                                 draw.count_address, draw.vertex_place,
+                                                 draw.instance_place);
                 });
                 break;
             }
@@ -848,10 +785,8 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DispatchIndirect: {
-                const AmdGpu::PM4CmdDispatchIndirect* dispatch_indirect =
-                    reinterpret_cast<const PM4CmdDispatchIndirect*>(header);
-                const u32 offset = dispatch_indirect->data_offset;
-                const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
+                const u32 offset = body[0];
+                const size_t size = AMDGPU_DISPATCH_ARGS_BYTES;
                 if (!rasterizer ||
                     !amdgpu_dispatch_runs(GetCsRegs().words)) {
                     break;
@@ -871,16 +806,14 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::IndexBufferSize: {
-                const AmdGpu::PM4CmdDrawIndexBufferSize* index_size =
-                    reinterpret_cast<const PM4CmdDrawIndexBufferSize*>(header);
-                index_buffer_num_indices = index_size->num_indices;
+                index_buffer_num_indices = body[0];
                 break;
             }
             case PM4ItOpcode::SetBase: {
-                const AmdGpu::PM4CmdSetBase* set_base =
-                    reinterpret_cast<const PM4CmdSetBase*>(header);
-                ASSERT(set_base->base_index == PM4CmdSetBase::BaseIndex::DrawIndexIndirPatchTable);
-                indirect_args_addr = set_base->Address<u64>();
+                int is_of_draws;
+                const u64 base = amdgpu_packet_set_base(body, &is_of_draws);
+                ASSERT(is_of_draws);
+                indirect_args_addr = base;
                 break;
             }
             case PM4ItOpcode::EventWrite: {
@@ -1289,7 +1222,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 const PM4Header* header =
                     reinterpret_cast<const PM4Header*>(dst_addr - sizeof(PM4Header));
                 if (dst_addr >= base_addr && dst_addr < base_addr + acb_size &&
-                    num_bytes == sizeof(PM4CmdDispatchIndirect::GroupDimensions) &&
+                    num_bytes == AMDGPU_DISPATCH_ARGS_BYTES &&
                     header->type == 3 && header->type3.opcode == PM4ItOpcode::DispatchDirect) {
                     indirect_patches.emplace_back(header, src_addr);
                 } else {
@@ -1342,7 +1275,7 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
                 }
             }
             if (patch) {
-                const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
+                const size_t size = AMDGPU_DISPATCH_ARGS_BYTES;
                 gpu_rasterizer_dispatch_indirect(rasterizer, patch->indirect_addr, 0, size);
                 break;
             }
@@ -1357,10 +1290,9 @@ Liverpool::Task Liverpool::ProcessCompute(Common::Span<const u32> acb, u32 vqid)
             break;
         }
         case PM4ItOpcode::DispatchIndirect: {
-            const AmdGpu::PM4CmdDispatchIndirectMec* dispatch_indirect =
-                reinterpret_cast<const PM4CmdDispatchIndirectMec*>(header);
-            const VAddr ib_address = dispatch_indirect->Address<VAddr>();
-            const size_t size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
+            const VAddr ib_address = amdgpu_packet_dispatch_indirect_address(
+                reinterpret_cast<const u32*>(header + 1));
+            const size_t size = AMDGPU_DISPATCH_ARGS_BYTES;
             if (!rasterizer || !amdgpu_dispatch_runs(GetCsRegs().words)) {
                 break;
             }
