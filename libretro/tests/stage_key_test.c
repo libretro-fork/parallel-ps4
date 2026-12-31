@@ -200,6 +200,27 @@ static void test_sharps(void) {
               "its records, a stride long each", 0);
         check(gcn_buffer_bytes(of_bytes) == 77, "with no stride they are bytes", 0);
     }
+    {
+        /* What a T# says that the renderer asks of it */
+        static const uint32_t tsharp[8] = {
+            0x89ABCDEFu,         /* its address, in units of 256 bytes, */
+            0xFFFFFFC0u | 0x2Au, /* of which these are the top six bits */
+            0,
+            0x9u << 28 | 13u << 20 | 0xFFFFFu, /* a 2D image, tiling 13 */
+            0x1234u << 13 | 0x1FFFu,           /* its pitch less one */
+            0,
+            1u << 20 | 0xA5u << 12 | 0xFFFu, /* levels counted, into bank 0xA5 */
+            0};
+        static const uint32_t plain[8] = {0, 0, 0, 0, 0, 0, ~(1u << 20), 0};
+        check(GCN_IMAGE_ADDRESS(tsharp) == ((((uint64_t)0x2Au << 32) | 0x89ABCDEFu) << 8),
+              "a T#'s address, of 38 bits of 256 bytes", 0);
+        check(GCN_IMAGE_TILING(tsharp) == 13 && GCN_IMAGE_TYPE(tsharp) == 9, "its tiling", 0);
+        check(GCN_IMAGE_PITCH_LESS_ONE(tsharp) == 0x1234u, "its pitch", 0);
+        check(GCN_IMAGE_COUNTS_LEVELS(tsharp) == 1 && GCN_IMAGE_COUNTER_BANK(tsharp) == 0xA5u,
+              "the bank its levels are counted into", 0);
+        check(GCN_IMAGE_COUNTS_LEVELS(plain) == 0 && GCN_IMAGE_ADDRESS(plain) == 0,
+              "one that is not counted, and is nowhere", 0);
+    }
     buffer->fixup = IR_FIXUP_OR_WORD_1;
     buffer->fixup_number = 0x80000000u;
     gcn_buffer_sharp(buffer, flat, 0, words);

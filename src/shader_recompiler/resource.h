@@ -36,15 +36,14 @@ struct BufferResource : gcn_buffer_resource_t {
 struct ImageResource : gcn_image_resource_t {
     /// The host has the bits of the texels of @image, this one's T#, as whole numbers, in the view
     /// it binds (ImageViewInfo) as in the shader
-    bool IsRaw(const AmdGpu::Image& image) const noexcept {
-        const auto words = std::bit_cast<std::array<u32, 8>>(image);
-        return gcn_image_is_raw(this, words.data()) != 0;
+    bool IsRaw(const gcn_tsharp_t& image) const noexcept {
+        return gcn_image_is_raw(this, image.words) != 0;
     }
 
-    AmdGpu::Image GetSharp(const auto& info) const noexcept {
-        std::array<u32, 8> words;
-        gcn_image_sharp(this, info.FlatBuf(), words.data());
-        return std::bit_cast<AmdGpu::Image>(words);
+    gcn_tsharp_t GetSharp(const auto& info) const noexcept {
+        gcn_tsharp_t sharp;
+        gcn_image_sharp(this, info.FlatBuf(), sharp.words);
+        return sharp;
     }
 
     u32 NumBindings(const auto& info) const {
@@ -68,7 +67,7 @@ struct SamplerResource : gcn_sampler_resource_t {
 static_assert(sizeof(BufferResource) == sizeof(gcn_buffer_resource_t) &&
               sizeof(ImageResource) == sizeof(gcn_image_resource_t) &&
               sizeof(SamplerResource) == sizeof(gcn_sampler_resource_t));
-static_assert(sizeof(gcn_vsharp_t) == 16 && sizeof(AmdGpu::Image) == 32);
+static_assert(sizeof(gcn_vsharp_t) == 16 && sizeof(gcn_tsharp_t) == 32);
 
 struct PushData {
     static constexpr u32 XOffsetIndex = 0;

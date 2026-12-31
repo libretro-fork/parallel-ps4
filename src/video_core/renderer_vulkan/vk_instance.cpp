@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/types.h"
 #include "core/emulator_settings.h"

@@ -14,11 +14,9 @@
 
 namespace VideoCore {
 
-ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image,
+ImageViewInfo::ImageViewInfo(const gcn_tsharp_t& image,
                              const Shader::ImageResource& desc) noexcept {
-    u32 words[sizeof(image) / sizeof(u32)];
-    memcpy(words, &image, sizeof(words));
-    view_shape_of_texture(this, words, &desc);
+    view_shape_of_texture(this, image.words, &desc);
 }
 
 ImageViewInfo::ImageViewInfo(const u32* colour_words) noexcept {

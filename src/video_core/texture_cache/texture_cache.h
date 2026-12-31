@@ -65,7 +65,7 @@ public:
         view_shape_base_t found_at{};
 
         ImageDesc() = default;
-        ImageDesc(const AmdGpu::Image& image, const Shader::ImageResource& desc)
+        ImageDesc(const gcn_tsharp_t& image, const Shader::ImageResource& desc)
             : info{image, desc}, view_info{image, desc},
               type{desc.is_written ? BindingType::Storage : BindingType::Texture} {}
         /// The colour target @cb of the register file @regs
@@ -197,7 +197,7 @@ public:
     /// The description of a texture bound by @sharp as @res, as ImageDesc(sharp, res): its
     /// image's (ImageInfo) is the one worked out before for the same T#, when there is one
     /// (info_memo), and is lent, not copied. One thread: the GPU's.
-    void MakeTextureDesc(TextureDesc& desc, const AmdGpu::Image& sharp,
+    void MakeTextureDesc(TextureDesc& desc, const gcn_tsharp_t& sharp,
                          const Shader::ImageResource& res);
 
     /// Changes whenever an image is registered or unregistered: the images found for a

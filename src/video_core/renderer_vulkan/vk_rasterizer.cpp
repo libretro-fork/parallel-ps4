@@ -1886,10 +1886,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, gcn_bindings_t& binding,
 }
 
 bool Rasterizer::BindTexturesFromMemo(const TextureSetMemo& m, const Shader::Info& stage,
-                                      const AmdGpu::Image* sharps, u32 num_resources) {
+                                      const gcn_tsharp_t* sharps, u32 num_resources) {
     if (!m.valid || m.stage != &stage || m.pgm_hash != stage.pgm_hash ||
         m.num_resources != num_resources || m.generation != texture_cache.ImageGeneration() ||
-        memcmp(m.sharps, sharps, num_resources * sizeof(AmdGpu::Image)) != 0) {
+        memcmp(m.sharps, sharps, num_resources * sizeof(gcn_tsharp_t)) != 0) {
         return false;
     }
     // Each image still the one its T# found, before anything is done
@@ -1938,8 +1938,8 @@ bool Rasterizer::BindTexturesFromMemo(const TextureSetMemo& m, const Shader::Inf
 }
 
 void Rasterizer::DescribeTexture(VideoCore::TextureCache::TextureDesc& desc,
-                                 const AmdGpu::Image& sharp,
-                                 const Shader::ImageResource& image_desc, u32 entry) {
+                                 const gcn_tsharp_t& sharp, const Shader::ImageResource& image_desc,
+                                 u32 entry) {
     texture_cache.MakeTextureDesc(desc, sharp, image_desc);
     if (image_desc.level_binding == GCN_LEVEL_CONSTANT) {
         desc.view_info.range.base.level += image_desc.constant_level;
@@ -1973,18 +1973,18 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
     // Kept unless a T# is rejected, an image is written (storage) or one is found again
     found.is_kept = memo != nullptr;
     if (memo) {
-        AmdGpu::Image sharps[TextureSetMemo::MaxResources];
+        gcn_tsharp_t sharps[TextureSetMemo::MaxResources];
         for (u32 r = 0; r < num_resources; ++r) {
             sharps[r] = stage.Images()[r].GetSharp(stage);
-            if (sharps[r].lod_hw_cnt_en) {
+            if (GCN_IMAGE_COUNTS_LEVELS(sharps[r].words)) {
                 // Counted for the game's texture streaming (IT_GET_LOD_STATS)
-                lod_stats_mark(static_cast<unsigned>(sharps[r].counter_bank_id));
+                lod_stats_mark(GCN_IMAGE_COUNTER_BANK(sharps[r].words));
             }
         }
         found.is_from_memo = BindTexturesFromMemo(*memo, stage, sharps, num_resources);
         if (!found.is_from_memo) {
             memo->valid = false;
-            memcpy(memo->sharps, sharps, num_resources * sizeof(AmdGpu::Image));
+            memcpy(memo->sharps, sharps, num_resources * sizeof(gcn_tsharp_t));
         }
     }
 
@@ -1994,25 +1994,26 @@ void Rasterizer::BindTextures(const Shader::Info& stage, gcn_bindings_t& binding
             break;
         }
         const u32 resource = resource_index++;
-        const AmdGpu::Image tsharp = memo ? memo->sharps[resource] : image_desc.GetSharp(stage);
-        if (!memo && tsharp.lod_hw_cnt_en) {
+        const gcn_tsharp_t tsharp = memo ? memo->sharps[resource] : image_desc.GetSharp(stage);
+        if (!memo && GCN_IMAGE_COUNTS_LEVELS(tsharp.words)) {
             // Counted for the game's texture streaming (IT_GET_LOD_STATS)
-            lod_stats_mark(static_cast<unsigned>(tsharp.counter_bank_id));
+            lod_stats_mark(GCN_IMAGE_COUNTER_BANK(tsharp.words));
         }
         found.is_kept &= !image_desc.is_written;
-        const AmdGpu::DataFormat data_fmt = tsharp.GetDataFmt();
-        const AmdGpu::NumberFormat num_fmt = tsharp.GetNumberFmt();
-        bool is_there = tsharp.Address() != 0 && data_fmt != AmdGpu::DataFormat::FormatInvalid;
+        const VAddr tsharp_address = GCN_IMAGE_ADDRESS(tsharp.words);
+        const u32 data_fmt = gcn_map_data_format(GCN_IMAGE_DATA_FORMAT(tsharp.words));
+        const u32 num_fmt = gcn_map_number_format(GCN_IMAGE_NUMBER_FORMAT(tsharp.words),
+                                                  GCN_IMAGE_DATA_FORMAT(tsharp.words));
+        bool is_there = tsharp_address != 0 && data_fmt != IR_FORMAT_INVALID;
         if (is_there &&
-            (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
+            (!memory->IsValidGpuMapping(tsharp_address, 0) ||
              !enum_name_exists(&enum_names_AmdGpu_DataFormat, static_cast<s64>(data_fmt)) ||
              !enum_name_exists(&enum_names_AmdGpu_NumberFormat, static_cast<s64>(num_fmt)))) {
             LOG_WARNING(Render_Vulkan,
-                        "Rejecting invalid T# address=0x%" PRIxPTR ", pitch=%llu, width=%llu, "
+                        "Rejecting invalid T# address=0x%" PRIxPTR ", pitch=%u, width=%u, "
                         "data_format=%u, num_format=%u",
-                        tsharp.Address(), static_cast<unsigned long long>(tsharp.pitch),
-                        static_cast<unsigned long long>(tsharp.width), static_cast<u32>(data_fmt),
-                        static_cast<u32>(num_fmt));
+                        tsharp_address, GCN_IMAGE_PITCH_LESS_ONE(tsharp.words),
+                        GCN_IMAGE_WIDTH(tsharp.words), data_fmt, num_fmt);
             found.is_kept = false;
             is_there = false;
         }

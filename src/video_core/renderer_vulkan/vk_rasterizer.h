@@ -287,7 +287,7 @@ private:
     /// dispatch has it for (image_uses.h)
     void SettleTextures();
     /// What the game asks for with @sharp, the @entry-th of those it is bound as
-    void DescribeTexture(VideoCore::TextureCache::TextureDesc& desc, const AmdGpu::Image& sharp,
+    void DescribeTexture(VideoCore::TextureCache::TextureDesc& desc, const gcn_tsharp_t& sharp,
                          const Shader::ImageResource& image_desc, u32 entry);
     /// Whether what is seen of @image, a target of the draw's, is drawn into by it too
     bool MeetsTarget(VideoCore::ImageId image_id, const VideoCore::Image& image,
@@ -324,7 +324,7 @@ private:
         u32 num_resources;
         u32 num_images;
         bool valid;
-        AmdGpu::Image sharps[MaxResources];
+        gcn_tsharp_t sharps[MaxResources];
         Binding bindings[MaxBindings];
     };
     static constexpr u32 TextureSetSlots = 256;
@@ -336,7 +336,7 @@ private:
     /// BindTextures' finding of the textures from @memo; false, with nothing done, when the
     /// memo is not this stage's or no longer holds
     bool BindTexturesFromMemo(const TextureSetMemo& memo, const Shader::Info& stage,
-                              const AmdGpu::Image* sharps, u32 num_resources);
+                              const gcn_tsharp_t* sharps, u32 num_resources);
     void BindResources(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);

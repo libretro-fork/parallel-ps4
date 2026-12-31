@@ -41,7 +41,7 @@ struct ImageInfo : image_shape_t {
     /// Of the depth target, from its registers' words
     ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address, AmdGpu::CbDbExtent hint,
               bool write_buffer) noexcept;
-    ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept;
+    ImageInfo(const gcn_tsharp_t& sharp, const Shader::ImageResource& desc) noexcept;
 
     bool IsTiled() const {
         return tile_mode != AMDGPU_TILE_DISPLAY_LINEAR_ALIGNED;

@@ -27,7 +27,7 @@ struct ImageViewInfo : view_shape_t {
     ImageViewInfo() noexcept {
         view_shape_init(this);
     }
-    ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageResource& desc) noexcept;
+    ImageViewInfo(const gcn_tsharp_t& image, const Shader::ImageResource& desc) noexcept;
     /// Of a colour target, from its registers' words (targets.h)
     explicit ImageViewInfo(const u32* colour_words) noexcept;
     /// Of the depth target, from its registers' words and DB_DEPTH_VIEW's

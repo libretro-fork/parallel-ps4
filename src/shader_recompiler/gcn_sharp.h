@@ -6,8 +6,8 @@
 
 /* The console's descriptors (V#, T#, S#: "sharps") as a shader's resources have them: where their
  * words are in the flat buffer, and what those say. In C++ they are BufferResource, ImageResource,
- * SamplerResource and FMaskResource (resource.h), and the words of a V#, AmdGpu::Image and
- * Sampler. All of it is done for each draw: hence in line. */
+ * SamplerResource and FMaskResource (resource.h), and the words of a V#, a T# and an
+ * S#. All of it is done for each draw: hence in line. */
 
 #include <stdint.h>
 #include <string.h>
@@ -354,6 +354,14 @@ static INLINE uint32_t gcn_buffer_bytes(const uint32_t* words) {
 
 /* --- Images --- */
 
+/* A T# as its eight words, where one is kept or handed on */
+typedef struct gcn_tsharp {
+    uint32_t words[8];
+} gcn_tsharp_t;
+
+/* Where its memory is: 38 bits of units of 256 bytes */
+#define GCN_IMAGE_ADDRESS(words)                                                                   \
+    (((uint64_t)(words)[0] | (uint64_t)((words)[1] & 0x3Fu) << 32) << 8)
 #define GCN_IMAGE_DATA_FORMAT(words) ((words)[1] >> 20 & 0x3Fu)
 #define GCN_IMAGE_NUMBER_FORMAT(words) ((words)[1] >> 26 & 15u)
 #define GCN_IMAGE_WIDTH(words) ((words)[2] & 0x3FFFu)
@@ -361,7 +369,14 @@ static INLINE uint32_t gcn_buffer_bytes(const uint32_t* words) {
 #define GCN_IMAGE_SELECTORS(words) ((words)[3] & 0xFFFu)
 #define GCN_IMAGE_FIRST_LEVEL(words) ((words)[3] >> 12 & 15u)
 #define GCN_IMAGE_LAST_LEVEL(words) ((words)[3] >> 16 & 15u)
+#define GCN_IMAGE_TILING(words) ((words)[3] >> 20 & 31u) /* tiling.h's AMDGPU_TILE_* */
 #define GCN_IMAGE_TYPE(words) ((words)[3] >> 28)
+/* One less than how many texels a row has in memory */
+#define GCN_IMAGE_PITCH_LESS_ONE(words) ((words)[4] >> 13 & 0x3FFFu)
+/* Whether the hardware counts which of its levels are read (IT_GET_LOD_STATS), and into which
+ * of its banks */
+#define GCN_IMAGE_COUNTS_LEVELS(words) ((words)[6] >> 20 & 1u)
+#define GCN_IMAGE_COUNTER_BANK(words) ((words)[6] >> 12 & 0xFFu)
 /* (there is something at its address) */
 #define GCN_IMAGE_IS_THERE(words) (((words)[0] | ((words)[1] & 0x3Fu)) != 0)
 

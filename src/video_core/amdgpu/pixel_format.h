@@ -3,13 +3,15 @@
 
 #pragma once
 
-#include "common/assert.h"
 #include "common/types.h"
 #include "shader_recompiler/gcn_sharp.h"
 #include "video_core/amdgpu/data_format.h"
 
 namespace AmdGpu {
 
+// The console's formats, whose names are printed (common/enum_names.c, written by
+// gen_enum_names.py). The C code has their numbers (gcn_sharp.h, resources.h) and what they
+// are of (data_format.h).
 // Table 8.13 Data and Image Formats [Sea Islands Series Instruction Set Architecture]
 enum class DataFormat : u32 {
     FormatInvalid = 0,
@@ -84,146 +86,6 @@ enum class NumberFormat : u32 {
 };
 constexpr u32 NUM_NUMBER_FMTS = static_cast<u32>(NumberFormat::Ubscaled) + 1;
 
-enum class NumberClass : u8 {
-    Float = 0,
-    Sint = 1,
-    Uint = 2,
-};
-
-enum class CompSwizzle : u8 {
-    Zero = 0,
-    One = 1,
-    Red = 4,
-    Green = 5,
-    Blue = 6,
-    Alpha = 7,
-};
-
-enum class NumberConversion : u32 {
-    None = 0,
-    UintToUscaled = 1,
-    SintToSscaled = 2,
-    UnormToUbnorm = 3,
-    Sint8ToSnormNz = 4,
-    Sint16ToSnormNz = 5,
-    Uint32ToUnorm = 6,
-    SrgbToNorm = 7,
-};
-
-union CompMapping {
-    struct {
-        CompSwizzle r;
-        CompSwizzle g;
-        CompSwizzle b;
-        CompSwizzle a;
-    };
-    CompSwizzle array[4];
-
-    bool operator==(const CompMapping& other) const {
-        return r == other.r && g == other.g && b == other.b && a == other.a;
-    }
-
-    /// The four components of @data swizzled, in place
-    template <typename T>
-    void Apply(T (&data)[4]) const {
-        const T in[4] = {data[0], data[1], data[2], data[3]};
-        data[0] = ApplySingle(in, r);
-        data[1] = ApplySingle(in, g);
-        data[2] = ApplySingle(in, b);
-        data[3] = ApplySingle(in, a);
-    }
-
-    /// Which components of a target whose components are these of the shader's are written, where
-    /// @mask says which of the shader's are
-    [[nodiscard]] u32 ApplyMask(u32 mask) const {
-        u32 swizzled_mask{};
-        for (u32 i = 0; i < 4; ++i) {
-            swizzled_mask |= ((mask >> Map(i)) & 1) << i;
-        }
-        return swizzled_mask;
-    }
-
-    [[nodiscard]] CompMapping Inverse() const {
-        CompMapping result{};
-        InverseSingle(result.r, CompSwizzle::Red);
-        InverseSingle(result.g, CompSwizzle::Green);
-        InverseSingle(result.b, CompSwizzle::Blue);
-        InverseSingle(result.a, CompSwizzle::Alpha);
-        return result;
-    }
-
-    [[nodiscard]] u32 Map(u32 comp) const {
-        const u32 swizzled_comp = u32(array[comp]);
-        constexpr u32 min_comp = u32(AmdGpu::CompSwizzle::Red);
-        return swizzled_comp >= min_comp ? swizzled_comp - min_comp : comp;
-    }
-
-private:
-    template <typename T>
-    T ApplySingle(const T* data, const CompSwizzle swizzle) const {
-        switch (swizzle) {
-        case CompSwizzle::Zero:
-            return T(0);
-        case CompSwizzle::One:
-            return T(1);
-        case CompSwizzle::Red:
-            return data[0];
-        case CompSwizzle::Green:
-            return data[1];
-        case CompSwizzle::Blue:
-            return data[2];
-        case CompSwizzle::Alpha:
-            return data[3];
-        default:
-            UNREACHABLE();
-        }
-    }
-
-    void InverseSingle(CompSwizzle& dst, const CompSwizzle target) const {
-        if (r == target) {
-            dst = CompSwizzle::Red;
-        } else if (g == target) {
-            dst = CompSwizzle::Green;
-        } else if (b == target) {
-            dst = CompSwizzle::Blue;
-        } else if (a == target) {
-            dst = CompSwizzle::Alpha;
-        } else {
-            dst = CompSwizzle::Zero;
-        }
-    }
-};
-
-// The host's formats for the console's: gcn_sharp.h has them
-
-inline DataFormat RemapDataFormat(const DataFormat format) {
-    return static_cast<DataFormat>(gcn_map_data_format(static_cast<u32>(format)));
-}
-
-inline NumberFormat RemapNumberFormat(const NumberFormat format, const DataFormat data_format) {
-    return static_cast<NumberFormat>(
-        gcn_map_number_format(static_cast<u32>(format), static_cast<u32>(data_format)));
-}
-
-inline CompMapping RemapSwizzle(const DataFormat format, const CompMapping swizzle) {
-    const u32 selectors =
-        gcn_map_selectors(static_cast<u32>(format),
-                          static_cast<u32>(swizzle.r) | static_cast<u32>(swizzle.g) << 3 |
-                              static_cast<u32>(swizzle.b) << 6 | static_cast<u32>(swizzle.a) << 9);
-    CompMapping result;
-    result.r = static_cast<CompSwizzle>(selectors & 7);
-    result.g = static_cast<CompSwizzle>(selectors >> 3 & 7);
-    result.b = static_cast<CompSwizzle>(selectors >> 6 & 7);
-    result.a = static_cast<CompSwizzle>(selectors >> 9 & 7);
-    return result;
-}
-
-/// What the shader has to make of a number, as the host has no such format
-inline NumberConversion MapNumberConversion(const NumberFormat num_fmt, const DataFormat data_fmt) {
-    return static_cast<NumberConversion>(
-        gcn_map_conversion(static_cast<u32>(num_fmt), static_cast<u32>(data_fmt)));
-}
-
 // gcn_sharp.h and resources.h have the numbers of these
 static_assert(u32(DataFormat::Format2_10_10_10) == IR_FORMAT_2_10_10_10 &&
               u32(DataFormat::Format32_32_32_32) == IR_FORMAT_32_32_32_32 &&
@@ -242,55 +104,4 @@ static_assert(u32(NumberFormat::Uscaled) == GCN_NUMBER_USCALED &&
               u32(NumberFormat::Float) == IR_NUMBER_FLOAT &&
               u32(NumberFormat::Srgb) == GCN_NUMBER_SRGB &&
               u32(NumberFormat::Ubnorm) == GCN_NUMBER_UBNORM);
-static_assert(u32(NumberConversion::UintToUscaled) == IR_CONVERT_UINT_TO_USCALED &&
-              u32(NumberConversion::SrgbToNorm) == IR_CONVERT_SRGB_TO_NORM);
-
-constexpr NumberClass GetNumberClass(const NumberFormat nfmt) {
-    switch (nfmt) {
-    case NumberFormat::Sint:
-        return NumberClass::Sint;
-    case NumberFormat::Uint:
-        return NumberClass::Uint;
-    default:
-        return NumberClass::Float;
-    }
-}
-
-constexpr bool IsRgb(CompSwizzle swizzle) {
-    return swizzle == CompSwizzle::Red || swizzle == CompSwizzle::Green ||
-           swizzle == CompSwizzle::Blue;
-}
-
-constexpr bool IsInteger(const NumberFormat nfmt) {
-    return nfmt == NumberFormat::Sint || nfmt == NumberFormat::Uint;
-}
-
-constexpr bool IsBlockCoded(DataFormat format) {
-    return format >= DataFormat::FormatBc1 && format <= DataFormat::FormatBc7;
-}
-
-constexpr bool IsFmask(DataFormat format) {
-    return format >= DataFormat::FormatFmask8_S2_F1 && format <= DataFormat::FormatFmask64_S16_F8;
-}
-
-inline const char* NameOf(DataFormat format) {
-    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].name;
-}
-
-inline const char* NameOf(NumberFormat format) {
-    return amdgpu_number_format_names[u32(format) % AMDGPU_NUMBER_FORMATS];
-}
-
-inline u32 NumComponents(DataFormat format) noexcept {
-    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].components;
-}
-
-inline u32 NumBitsPerBlock(DataFormat format) noexcept {
-    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].block_bits;
-}
-
-inline u32 NumBitsPerElement(DataFormat format) noexcept {
-    return amdgpu_data_formats[u32(format) % AMDGPU_DATA_FORMATS].texel_bits;
-}
-
 } // namespace AmdGpu

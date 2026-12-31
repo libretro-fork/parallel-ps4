@@ -52,12 +52,11 @@ ImageInfo::ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address
     image_shape_of_depth(this, depth_words, num_slices, htile_address, hint.raw, write_buffer);
 }
 
-ImageInfo::ImageInfo(const AmdGpu::Image& sharp, const Shader::ImageResource& desc) noexcept {
-    ASSERT_MSG(sharp.GetTileMode() != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL,
+ImageInfo::ImageInfo(const gcn_tsharp_t& sharp, const Shader::ImageResource& desc) noexcept {
+    ASSERT_MSG(GCN_IMAGE_TILING(sharp.words) != AMDGPU_TILE_DISPLAY_LINEAR_GENERAL,
                "Unhandled array mode: ArrayLinearGeneral");
-    u32 words[sizeof(sharp) / sizeof(u32)];
-    memcpy(words, &sharp, sizeof(words));
-    image_shape_of_texture(this, words, desc.is_depth, Libraries::Kernel::sceKernelIsNeoMode());
+    image_shape_of_texture(this, sharp.words, desc.is_depth,
+                           Libraries::Kernel::sceKernelIsNeoMode());
 }
 
 } // namespace VideoCore

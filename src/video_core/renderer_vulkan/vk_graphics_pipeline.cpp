@@ -289,8 +289,8 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
     VkFormat color_formats[GCN_COLOR_TARGETS];
     for (u32 i = 0; i < key.num_color_attachments; ++i) {
         const gcn_target_info_t& target = key.color_buffers[i];
-        const VkFormat format = LiverpoolToVK::SurfaceFormat(
-            AmdGpu::DataFormat{target.data_format}, AmdGpu::NumberFormat{target.number_format});
+        const VkFormat format =
+            liverpool_vk_surface_format_or_near(target.data_format, target.number_format);
         const VkFormat color_format =
             instance.GetSupportedFormat(format, VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT);
         if (!instance.IsFormatSupported(color_format, VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)) {

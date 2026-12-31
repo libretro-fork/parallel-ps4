@@ -707,14 +707,13 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
     return {};
 }
 
-void TextureCache::MakeTextureDesc(TextureDesc& desc, const AmdGpu::Image& sharp,
+void TextureCache::MakeTextureDesc(TextureDesc& desc, const gcn_tsharp_t& sharp,
                                    const Shader::ImageResource& res) {
     // What ImageInfo(sharp, res) reads: the T# and whether it is read as depth (and whether
     // the console is a Pro, the same all the way)
-    static_assert(sizeof(AmdGpu::Image) == 8 * sizeof(u32));
     static_assert(INFO_MEMO_SPARES >= Shader::NUM_IMAGES);
     u32 key[INFO_MEMO_KEY_WORDS];
-    memcpy(key, &sharp, sizeof(AmdGpu::Image));
+    memcpy(key, sharp.words, sizeof(sharp.words));
     key[8] = res.is_depth ? 1u : 0u;
     unsigned slot = 0;
     if (!info_memo_find(&info_memo, key, &slot)) {

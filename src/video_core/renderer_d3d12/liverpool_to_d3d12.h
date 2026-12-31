@@ -104,7 +104,7 @@ D3D12_TEXTURE_ADDRESS_MODE liverpool_d3d12_address_mode(uint32_t clamp_mode);
 UINT liverpool_d3d12_component_mapping(const uint8_t* comp_swizzle, const uint8_t* view_order);
 
 /* A data and number format pair, after the emulated GPU's own remapping
- * (RemapDataFormat, RemapNumberFormat), as a DXGI format. */
+ * (gcn_map_data_format, gcn_map_number_format), as a DXGI format. */
 typedef struct liverpool_d3d12_format {
     DXGI_FORMAT format; /* DXGI_FORMAT_UNKNOWN: Direct3D 12 has none with these bits */
     /* A texel is the game's with its lowest bit, the alpha, moved above the others: 5_5_5_1 as
