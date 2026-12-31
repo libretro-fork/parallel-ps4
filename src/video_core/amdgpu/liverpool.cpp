@@ -662,7 +662,7 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::ClearState: {
-                regs.SetDefaults();
+                amdgpu_registers_set_defaults(regs.reg_array);
                 MarkAllRegs();
                 break;
             }
@@ -684,10 +684,10 @@ Liverpool::Task Liverpool::ProcessGraphics(Common::Span<const u32> dcb) {
                 u32 extent;
                 switch (amdgpu_packet_extent_hint(first, body, count, &target, &extent)) {
                 case AMDGPU_EXTENT_COLOUR:
-                    last_cb_extent[target].raw = extent;
+                    last_cb_extent[target] = extent;
                     break;
                 case AMDGPU_EXTENT_DEPTH:
-                    last_db_extent.raw = extent;
+                    last_db_extent = extent;
                     break;
                 case AMDGPU_EXTENT_MISSING:
                     ASSERT_MSG(false, "NOP hint is missing in a target's setup sequence");
@@ -1878,8 +1878,8 @@ static d3d12_describe_from_t D3D12DescribeFrom() {
     static_assert(sizeof(gpu.last_cb_extent[0]) == sizeof(u32));
     return {
         .regs = gpu.regs.reg_array,
-        .color_extents = &gpu.last_cb_extent[0].raw,
-        .depth_extent = gpu.last_db_extent.raw,
+        .color_extents = gpu.last_cb_extent,
+        .depth_extent = gpu.last_db_extent,
         // The detail of the size shown
         .more_bias = Libretro::UpscalerLodBias(),
         .is_pro = Libraries::Kernel::sceKernelIsNeoMode(),

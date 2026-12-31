@@ -147,7 +147,7 @@ static bool ExecuteCopyShaderHLE(const Shader::Info& info, const amdgpu_compute_
     return true;
 }
 
-bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
+bool ExecuteShaderHLE(const Shader::Info& info, const amdgpu_regs_t& regs,
                       const amdgpu_compute_regs_t& cs_program, Rasterizer& rasterizer) {
     switch (info.pgm_hash) {
     case COPY_SHADER_HASH:

@@ -96,7 +96,7 @@ struct ShaderFrontDevice {
 };
 
 /// The blend of colour target @cb (amdgpu_blend_of), whose draw has it as @target; 0 for none
-u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const gcn_target_info_t& target);
+u32 TargetBlend(const amdgpu_regs_t& regs, u32 cb, const gcn_target_info_t& target);
 
 struct Program {
     struct Module {

@@ -7,7 +7,7 @@
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/videoout/buffer.h"
 #include "shader_recompiler/resource.h"
-#include "video_core/amdgpu/regs.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/texture_cache/image_info.h"
@@ -43,13 +43,13 @@ ImageInfo::ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexc
         attrib.tiling_mode == VIDEO_OUT_TILING_MODE_TILE, Libraries::Kernel::sceKernelIsNeoMode());
 }
 
-ImageInfo::ImageInfo(const u32* colour_words, AmdGpu::CbDbExtent hint) noexcept {
-    image_shape_of_colour(this, colour_words, hint.raw, Libraries::Kernel::sceKernelIsNeoMode());
+ImageInfo::ImageInfo(const u32* colour_words, u32 hint) noexcept {
+    image_shape_of_colour(this, colour_words, hint, Libraries::Kernel::sceKernelIsNeoMode());
 }
 
-ImageInfo::ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address,
-                     AmdGpu::CbDbExtent hint, bool write_buffer) noexcept {
-    image_shape_of_depth(this, depth_words, num_slices, htile_address, hint.raw, write_buffer);
+ImageInfo::ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address, u32 hint,
+                     bool write_buffer) noexcept {
+    image_shape_of_depth(this, depth_words, num_slices, htile_address, hint, write_buffer);
 }
 
 ImageInfo::ImageInfo(const gcn_tsharp_t& sharp, const Shader::ImageResource& desc) noexcept {

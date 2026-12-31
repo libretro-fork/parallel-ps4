@@ -38,7 +38,7 @@
 
 #define ROUNDS 15
 
-/* Regs (src/video_core/amdgpu/regs.h) */
+/* The register file (src/video_core/amdgpu/registers.h) */
 #define NUM_REGS 0xD000u
 #define UCONFIG_OFS 0xC000u
 #define CONTEXT_OFS 0xA000u

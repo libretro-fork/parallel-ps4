@@ -50,7 +50,7 @@ typedef struct amdgpu_viewport_regs {
     int16_t own_offset_y;
     uint8_t viewport_control;         /* AMDGPU_VIEWPORT_* */
     uint8_t viewport_scissors_on;     /* ModeControl's vport_scissor_enable */
-    uint8_t clip_disabled;            /* Regs::IsClipDisabled */
+    uint8_t clip_disabled;            /* PA_CL_CLIP_CNTL says so */
     uint8_t clip_minus_w_to_w;        /* the clip space is -w to w */
     uint8_t depth_range_unrestricted; /* the device takes depths outside nought to one */
     uint8_t reserved[3];

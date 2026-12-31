@@ -15,7 +15,7 @@
 #include "common/node_pool.h"
 #include "common/stop_thread.h"
 #include "common/unique_function.h"
-#include "video_core/amdgpu/regs.h"
+#include "video_core/amdgpu/registers.h"
 #include "video_core/renderer_vulkan/vk_draw_state.h"
 #include "video_core/renderer_vulkan/vk_pass.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"

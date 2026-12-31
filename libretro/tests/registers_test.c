@@ -11,6 +11,11 @@
 
 static uint32_t regs[AMDGPU_REGS_COUNT];
 
+/* The file is its words and no more: the thread that records draws copies blocks of it by
+ * their number */
+typedef char registers_test_file_is_words
+    [sizeof(amdgpu_regs_t) == AMDGPU_REGS_COUNT * sizeof(uint32_t) ? 1 : -1];
+
 int main(void) {
     uint32_t sum = 0;
     uint32_t set = 0;

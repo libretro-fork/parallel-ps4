@@ -301,8 +301,8 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         color_formats[i] = static_cast<VkFormat>(color_format);
     }
 
-    VkSampleCountFlagBits color_samples[AmdGpu::NUM_COLOR_BUFFERS];
-    for (u32 i = 0; i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+    VkSampleCountFlagBits color_samples[AMDGPU_COLOR_BUFFERS];
+    for (u32 i = 0; i < AMDGPU_COLOR_BUFFERS; ++i) {
         const u8 num_samples = key.color_samples[i];
         color_samples[i] = num_samples ? static_cast<VkSampleCountFlagBits>(liverpool_vk_samples(
                                              num_samples, instance.GetColorSampleCounts()))
@@ -328,7 +328,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
                                        : VK_FORMAT_UNDEFINED,
     };
 
-    VkPipelineColorBlendAttachmentState attachments[AmdGpu::NUM_COLOR_BUFFERS];
+    VkPipelineColorBlendAttachmentState attachments[AMDGPU_COLOR_BUFFERS];
     for (u32 i = 0; i < key.num_color_attachments; i++) {
         const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;

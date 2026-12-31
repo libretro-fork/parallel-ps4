@@ -7,7 +7,7 @@
 #include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "shader_recompiler/gcn_runtime_info.h"
 #include "video_core/amdgpu/pixel_format.h"
-#include "video_core/amdgpu/regs.h"
+#include "video_core/amdgpu/registers.h"
 
 namespace Shader {
 

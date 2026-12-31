@@ -35,8 +35,6 @@
 
 namespace AmdGpu {
 struct Liverpool;
-union Regs;
-union CbDbExtent;
 }
 
 namespace Core {
@@ -186,13 +184,13 @@ private:
     /// The registers the draw or dispatch being recorded reads: Liverpool's, through pointers
     /// so that a copy of them can stand in for them (the size hints of the colour and depth
     /// targets with them; the compute program of the queue running, or a copy of it)
-    const AmdGpu::Regs& Regs() const {
+    const amdgpu_regs_t& Regs() const {
         return *regs_view;
     }
-    const AmdGpu::CbDbExtent* CbExtent() const {
+    const u32* CbExtent() const {
         return cb_extent_view;
     }
-    const AmdGpu::CbDbExtent& DbExtent() const {
+    u32 DbExtent() const {
         return *db_extent_view;
     }
     const amdgpu_compute_regs_t& CsRegs() const;
@@ -399,7 +397,7 @@ private:
     };
     StageTextures stage_textures[MaxShaderStages];
     u32 num_stage_textures{};
-    ImageBinding cb_descs[AmdGpu::NUM_COLOR_BUFFERS];
+    ImageBinding cb_descs[AMDGPU_COLOR_BUFFERS];
     ImageBinding db_desc;
 
     Common::StaticVector<VkDescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
@@ -437,9 +435,9 @@ private:
 
     /// What the draw being put together samples of what it draws into (image_uses_loop)
     VkImageAspectFlags attachment_feedback_loop{};
-    const AmdGpu::Regs* regs_view{};
-    const AmdGpu::CbDbExtent* cb_extent_view{};
-    const AmdGpu::CbDbExtent* db_extent_view{};
+    const amdgpu_regs_t* regs_view{};
+    const u32* cb_extent_view{};
+    const u32* db_extent_view{};
     // Null: the running queue's (Liverpool::GetCsRegs)
     const amdgpu_compute_regs_t* cs_regs_view{};
 
@@ -473,12 +471,12 @@ private:
     /// (one per buffer, ~0u where not); @written the ranges the draw writes
     void PipeCopyConstants(const Shader::Info& info, u32* offsets, const VAddr* written,
                            u32 num_written);
-    AmdGpu::Regs* pipe_regs{};
+    amdgpu_regs_t* pipe_regs{};
     target_addrs_t* pipe_targets{};
     /// Stage A's count of the game's frames is gpu.pipe_frame (target_addrs.h): a flip sent
     /// counts one
     /// The targets stage A marked last, and in which frame: marked again only when they change
-    u64 pipe_marked[AmdGpu::NUM_COLOR_BUFFERS + 1]{}; // (AMDGPU_TARGETS_WRITTEN of them)
+    u64 pipe_marked[AMDGPU_COLOR_BUFFERS + 1]{}; // (AMDGPU_TARGETS_WRITTEN of them)
     u32 pipe_marked_frame{};
     const Pipeline* pipe_picked{};
     bool pipe_has_picked{};
@@ -491,13 +489,13 @@ private:
     /// same backing in the same layout, and not fast cleared since. Any draw that does not
     /// use it forgets it.
     struct TargetKey {
-        u32 color_buffers[AmdGpu::NUM_COLOR_BUFFERS][AMDGPU_COLOUR_WORDS];
-        AmdGpu::CbDbExtent cb_extent[AmdGpu::NUM_COLOR_BUFFERS];
+        u32 color_buffers[AMDGPU_COLOR_BUFFERS][AMDGPU_COLOUR_WORDS];
+        u32 cb_extent[AMDGPU_COLOR_BUFFERS];
         u32 depth_buffer[AMDGPU_DEPTH_WORDS];
         u32 depth_view;
         u32 depth_control;
         u32 depth_render_control;
-        AmdGpu::CbDbExtent db_extent;
+        u32 db_extent;
         u64 htile_address;
         u32 aa_sample_locs[16];
         u32 color_control;
@@ -505,7 +503,7 @@ private:
         u32 stencil_clear;
         u32 depth_clear;
         u32 mrt_mask;
-        u8 color_samples[AmdGpu::NUM_COLOR_BUFFERS];
+        u8 color_samples[AMDGPU_COLOR_BUFFERS];
         u8 num_samples;
         u8 sample_locations;
     };
@@ -513,13 +511,13 @@ private:
         bool valid;
         u64 generation;
         TargetKey key;
-        VideoCore::ImageId cb_ids[AmdGpu::NUM_COLOR_BUFFERS];
+        VideoCore::ImageId cb_ids[AMDGPU_COLOR_BUFFERS];
         VideoCore::ImageId db_id;
-        const void* backings[AmdGpu::NUM_COLOR_BUFFERS + 1];
-        u32 layouts[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        const void* backings[AMDGPU_COLOR_BUFFERS + 1];
+        u32 layouts[AMDGPU_COLOR_BUFFERS + 1];
         // Each target's fast clear metadata (CMASK, HTILE) and the slice drawn into
-        VAddr metas[AmdGpu::NUM_COLOR_BUFFERS + 1];
-        u16 slices[AmdGpu::NUM_COLOR_BUFFERS + 1];
+        VAddr metas[AMDGPU_COLOR_BUFFERS + 1];
+        u16 slices[AMDGPU_COLOR_BUFFERS + 1];
         u32 scale_num;
         u32 scale_den;
         vk_pass_t state;

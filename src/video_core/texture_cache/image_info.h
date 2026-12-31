@@ -4,7 +4,6 @@
 #pragma once
 
 #include "common/types.h"
-#include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/image_layout.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -37,9 +36,9 @@ struct ImageInfo : image_shape_t {
     }
     ImageInfo(const BufferAttributeGroup& group, VAddr cpu_address) noexcept;
     /// Of a colour target, from its registers' words (targets.h)
-    ImageInfo(const u32* colour_words, AmdGpu::CbDbExtent hint) noexcept;
+    ImageInfo(const u32* colour_words, u32 hint) noexcept;
     /// Of the depth target, from its registers' words
-    ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address, AmdGpu::CbDbExtent hint,
+    ImageInfo(const u32* depth_words, u32 num_slices, VAddr htile_address, u32 hint,
               bool write_buffer) noexcept;
     ImageInfo(const gcn_tsharp_t& sharp, const Shader::ImageResource& desc) noexcept;
 

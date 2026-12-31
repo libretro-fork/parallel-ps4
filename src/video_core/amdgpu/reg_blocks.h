@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/* Words in the register file (AmdGpu::Regs::NumRegs) */
+/* Words in the register file (registers.h's AMDGPU_REGS_COUNT) */
 #define REG_BLOCKS_NUM_REGS 0xD000u
 #define REG_BLOCK_WORDS 32u
 #define REG_BLOCKS_COUNT (REG_BLOCKS_NUM_REGS / REG_BLOCK_WORDS)

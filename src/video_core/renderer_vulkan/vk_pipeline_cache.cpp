@@ -210,7 +210,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         amdgpu_compute_runtime(liverpool->GetCsRegs().words, knows_scale, &info);
         return info;
     }
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     const amdgpu_stage_host_t host = {
         .has_depth_clip_control = front.depth_clip_control,
         .has_viewport_y_up = front.viewport_y_up,
@@ -520,7 +520,7 @@ GraphicsPipeline* PipelineCache::FindGraphicsPipeline(const GraphicsPipelineKey&
 }
 
 void PipelineCache::NoteSkipped() const {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     instance->Note("draw left out: reason (1 skipped while its pipeline is made), vertex shader|"
                    "pixel shader<<32",
                    1,
@@ -570,7 +570,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             }
             if (!stage_pending) {
                 // Its stages are ones the core does not draw with: say which, for frame notes
-                const AmdGpu::Regs& regs = liverpool->regs;
+                const amdgpu_regs_t& regs = liverpool->regs;
                 instance->Note("draw left out: reason (2 stages refused), stage enable, gs onchip|"
                                "streamout config<<32, geometry supported|tessellation supported<<1",
                                2, regs.reg_array[AMDGPU_REG_STAGE_ENABLE],
@@ -692,7 +692,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
 }
 
 /// Said for the first few: these targets take the least or most of what is scaled
-static void SayInexactBlends(const AmdGpu::Regs& regs, u32 targets) {
+static void SayInexactBlends(const amdgpu_regs_t& regs, u32 targets) {
     static retro_atomic_int_t said{0};
     for (u32 cb = 0; targets != 0; ++cb, targets >>= 1) {
         if ((targets & 1) != 0 && retro_atomic_load_relaxed_int(&said) < 4 &&
@@ -705,7 +705,7 @@ static void SayInexactBlends(const AmdGpu::Regs& regs, u32 targets) {
     }
 }
 
-u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const gcn_target_info_t& target) {
+u32 TargetBlend(const amdgpu_regs_t& regs, u32 cb, const gcn_target_info_t& target) {
     int is_exact;
     const u32 blend = amdgpu_target_blend(regs.reg_array, cb, &target, &is_exact);
     if (!is_exact) [[unlikely]] {
@@ -715,7 +715,7 @@ u32 TargetBlend(const AmdGpu::Regs& regs, u32 cb, const gcn_target_info_t& targe
 }
 
 bool PipelineCache::RefreshGraphicsKey() {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     // What the shaders are made for of it, then those, then what is left by what they write
     amdgpu_graphics_key_begin(regs.reg_array, &graphics_key);
     if (!RefreshGraphicsStages()) {
@@ -737,7 +737,7 @@ bool PipelineCache::RefreshGraphicsKey() {
 }
 
 bool PipelineCache::RefreshGraphicsStages() {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     GraphicsPipelineKey& key = graphics_key;
     fetch_shader = nullptr;
 
@@ -1495,7 +1495,7 @@ void PipelineCache::ReplaceCachedPermutation(CompileJob& job) {
 // game keeps and does not draw again, so a draw that writes is never left out. Each stage's
 // code is looked at once (Program::writes_memory)
 bool PipelineCache::StagesWriteMemory() {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     for (u32 stage = 0; stage <= static_cast<u32>(Shader::HwStage::Local); ++stage) {
         amdgpu_stage_program_t code;
         if (!amdgpu_stage_program(regs.reg_array, stage, &code)) {
@@ -1528,7 +1528,7 @@ bool PipelineCache::SkipUnready(int& skip, MaySkip may_skip, void* ctx) {
 }
 
 bool PipelineCache::BindStage(gcn_bindings_t& binding, HwStage stage_in, SwStage stage_out) {
-    const AmdGpu::Regs& regs = liverpool->regs;
+    const amdgpu_regs_t& regs = liverpool->regs;
     GraphicsPipelineKey& key = graphics_key;
     const u32 stage_out_idx = static_cast<u32>(stage_out);
     amdgpu_stage_program_t program;

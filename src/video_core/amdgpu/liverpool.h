@@ -20,10 +20,9 @@
 #include "common/stop_thread.h"
 #include "common/types.h"
 #include "common/unique_function.h"
-#include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/cmd_copy_ring.h"
 #include "video_core/amdgpu/reg_blocks.h"
-#include "video_core/amdgpu/regs.h"
+#include "video_core/amdgpu/registers.h"
 
 struct gpu_rasterizer;
 
@@ -40,17 +39,19 @@ struct Liverpool {
     static constexpr u32 NumTotalQueues = NumGfxRings + NumComputeRings;
     static_assert(NumTotalQueues < 64u); // need to fit into u64 bitmap for ffs
 
-    Regs regs{};
+    amdgpu_regs_t regs{};
     u32 index_buffer_num_indices{};
-    CbDbExtent last_cb_extent[NUM_COLOR_BUFFERS]{};
-    CbDbExtent last_db_extent{};
+    /// The true size of each target, which the console's library sends after its registers
+    /// (amdgpu_packet_extent_hint): the width in the low half, the height in the high; 0: none
+    u32 last_cb_extent[AMDGPU_COLOR_BUFFERS]{};
+    u32 last_db_extent{};
     // The register blocks written since the draw pipe last took them (docs/draw_pipe.md);
     // marked only while it runs (track_reg_writes)
     reg_blocks_t reg_writes{};
     bool track_reg_writes{};
     /// The game's thread wrote the GS ring sizes (sceGnmSetGsRingSizes) into the registers
     retro_atomic_int_t gs_rings_written{};
-    static_assert(Regs::NumRegs == REG_BLOCKS_NUM_REGS);
+    static_assert(AMDGPU_REGS_COUNT == REG_BLOCKS_NUM_REGS);
 
     /// The @words registers from @first on were written
     void MarkRegs(u32 first, u32 words) {

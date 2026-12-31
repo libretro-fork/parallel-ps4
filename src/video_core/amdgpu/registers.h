@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* Where the GPU's registers are in the file of them (AmdGpu::Regs::reg_array): each one's number,
+/* Where the GPU's registers are in the file of them (amdgpu_regs_t's reg_array): each one's number,
  * which is all that says where it is. */
 
 #ifndef SHADPS4_VIDEO_CORE_AMDGPU_REGISTERS_H
@@ -17,6 +17,16 @@ extern "C" {
 /* The file: how many words it is of, and where its parts start. A packet that sets registers
  * names one by its place in a part. */
 #define AMDGPU_REGS_COUNT 0xD000u
+
+/* The register file: its words, which this header has the numbers of */
+typedef struct amdgpu_regs {
+    uint32_t reg_array[AMDGPU_REGS_COUNT];
+} amdgpu_regs_t;
+
+/* How many colour targets and user clip planes the registers are of (viewports.h has how many
+ * viewports) */
+#define AMDGPU_COLOR_BUFFERS 8u
+#define AMDGPU_CLIP_PLANES 6u
 #define AMDGPU_REGS_CONFIG 0x2000u
 #define AMDGPU_REGS_SHADER 0x2C00u
 #define AMDGPU_REGS_CONTEXT 0xA000u

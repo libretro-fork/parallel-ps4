@@ -69,7 +69,7 @@ public:
             : info{image, desc}, view_info{image, desc},
               type{desc.is_written ? BindingType::Storage : BindingType::Texture} {}
         /// The colour target @cb of the register file @regs
-        ImageDesc(const u32* regs, u32 cb, AmdGpu::CbDbExtent hint)
+        ImageDesc(const u32* regs, u32 cb, u32 hint)
             : info{regs + AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS, hint},
               view_info{regs + AMDGPU_REG_COLOR_BUFFERS + cb * AMDGPU_COLOUR_WORDS},
               type{BindingType::RenderTarget} {}
@@ -77,7 +77,7 @@ public:
         struct OfDepth {
             bool write_buffer;
         };
-        ImageDesc(const u32* regs, AmdGpu::CbDbExtent hint, OfDepth depth)
+        ImageDesc(const u32* regs, u32 hint, OfDepth depth)
             : info{regs + AMDGPU_REG_DEPTH_BUFFER,
                    // (DB_DEPTH_VIEW's last slice, and one)
                    (regs[AMDGPU_REG_DEPTH_VIEW] >> 13 & 0x7FFu) + 1u,
