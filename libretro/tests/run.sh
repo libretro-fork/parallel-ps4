@@ -1843,6 +1843,12 @@ build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement 
     libretro/tests/event_packets_test.c src/video_core/amdgpu/event_packets.c \
     -o "$OUT/event_packets_test"
 "$OUT/event_packets_test"
+# The copies a game's copy shader does, in batches, and the ranges they write
+build $CC -std=c89 -pedantic -O1 -g -Wall -Wextra -Wdeclaration-after-statement -Wno-long-long \
+    -fsanitize=address,undefined -Isrc -I$L/include \
+    libretro/tests/copy_dispatch_test.c src/video_core/amdgpu/copy_dispatch.c \
+    -o "$OUT/copy_dispatch_test"
+"$OUT/copy_dispatch_test"
 # The frames drawn into, kept by the target's address, for the draw pipe's first thread
 build $CC -std=c89 -O1 -g -Wall -Wno-long-long -fsanitize=address,undefined -Isrc -I$L/include \
     libretro/tests/target_addrs_test.c src/common/target_addrs.c -o "$OUT/target_addrs_test"
