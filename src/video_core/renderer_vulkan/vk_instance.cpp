@@ -15,6 +15,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 #include "video_core/renderer_vulkan/vk_device_make.h"
+#include "video_core/renderer_vulkan/vk_device_pick.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_memory.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -37,62 +38,6 @@ VkPhysicalDevice* EnumeratePhysicalDevices(VkInstance instance, u32* out_count) 
                "Failed to enumerate physical devices: %s", ResultName(result));
     *out_count = count;
     return devices;
-}
-
-/// The device-local memory of the biggest such heap of @physical
-VkDeviceSize LargestLocalHeap(VkPhysicalDevice physical) {
-    VkPhysicalDeviceMemoryProperties mem;
-    vkGetPhysicalDeviceMemoryProperties(physical, &mem);
-    VkDeviceSize max = 0;
-    for (u32 i = 0; i < mem.memoryHeapCount; i++) {
-        const VkMemoryHeap& heap = mem.memoryHeaps[i];
-        if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && heap.size > max) {
-            max = heap.size;
-        }
-    }
-    return max;
-}
-
-/// Whether @left is a better device to run on than @right: the Vulkan version wanted, then a
-/// discrete GPU, then real hardware, then the most memory
-bool BetterDevice(VkPhysicalDevice left, VkPhysicalDevice right) {
-    VkPhysicalDeviceProperties left_prop;
-    VkPhysicalDeviceProperties right_prop;
-    vkGetPhysicalDeviceProperties(left, &left_prop);
-    vkGetPhysicalDeviceProperties(right, &right_prop);
-    const bool left_supports_api = left_prop.apiVersion >= TargetVulkanApiVersion;
-    const bool right_supports_api = right_prop.apiVersion >= TargetVulkanApiVersion;
-    if (left_supports_api != right_supports_api) {
-        return left_supports_api;
-    }
-    const bool left_is_discrete = left_prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    const bool right_is_discrete = right_prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    if (left_is_discrete != right_is_discrete) {
-        return left_is_discrete;
-    }
-    // Software renderers advertise system memory as device local, so they
-    // would win the memory comparison below against real hardware.
-    const bool left_is_cpu = left_prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-    const bool right_is_cpu = right_prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-    if (left_is_cpu != right_is_cpu) {
-        return right_is_cpu;
-    }
-    return LargestLocalHeap(left) > LargestLocalHeap(right);
-}
-
-/// The driver's version as people know it, into @out
-void DriverVersionName(VkDriverId driver_id, u32 version, char* out, size_t size) {
-    // Extracted from
-    // https://github.com/SaschaWillems/vulkan.gpuinfo.org/blob/5dddea46ea1120b0df14eef8f15ff8e318e35462/functions.php#L308-L314
-    if (driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY) {
-        snprintf(out, size, "%u.%u.%u.%u", (version >> 22) & 0x3ff, (version >> 14) & 0x0ff,
-                 (version >> 6) & 0x0ff, version & 0x003f);
-    } else if (driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) {
-        snprintf(out, size, "%u.%u", version >> 14, version & 0x3fff);
-    } else {
-        snprintf(out, size, "%u.%u.%u", VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
-                 VK_VERSION_PATCH(version));
-    }
 }
 
 } // Anonymous namespace
@@ -164,42 +109,27 @@ void Instance::PickPhysicalDevice(s32 physical_device_index) {
 
     // With the picture handed to the frontend on the GPU, the frontend's GPU: an image's
     // memory cannot be handed from one GPU to another (libretro/gpu_frames.cpp).
-    // A Direct3D 12 frontend says it by the adapter's LUID.
+    // A Direct3D 12 frontend says it by the adapter's LUID. Else the one asked for, or the
+    // best there is (vk_device_pick.h)
     u8 frontend_gpu[VK_UUID_SIZE]{};
     const bool by_luid = Libretro::GpuFramesWantedDirect3D12();
-    if (by_luid ? Libretro::FrontendAdapter(frontend_gpu) : Libretro::FrontendGpu(frontend_gpu)) {
-        for (u32 i = 0; i < num_physical_devices; ++i) {
-            VkPhysicalDeviceIDProperties ids = {
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
-            };
-            VkPhysicalDeviceProperties2 props = {
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                .pNext = &ids,
-            };
-            vkGetPhysicalDeviceProperties2(physical_devices[i], &props);
-            if (by_luid
-                    ? ids.deviceLUIDValid && memcmp(ids.deviceLUID, frontend_gpu, VK_LUID_SIZE) == 0
-                    : memcmp(ids.deviceUUID, frontend_gpu, VK_UUID_SIZE) == 0) {
-                physical_device = physical_devices[i];
-                break;
-            }
-        }
-    }
-    if (physical_device != VK_NULL_HANDLE) {
+    const bool has_frontend_gpu =
+        by_luid ? Libretro::FrontendAdapter(frontend_gpu) : Libretro::FrontendGpu(frontend_gpu);
+    const vk_device_pick_fns_t fns = {
+        vkGetPhysicalDeviceProperties,
+        vkGetPhysicalDeviceProperties2,
+        vkGetPhysicalDeviceMemoryProperties,
+    };
+    u32 picked = 0;
+    const int how = vk_device_pick(&fns, physical_devices, num_physical_devices,
+                                   has_frontend_gpu ? frontend_gpu : nullptr, by_luid,
+                                   physical_device_index, TargetVulkanApiVersion, &picked);
+    ASSERT_MSG(how != VK_DEVICE_PICK_NONE,
+               "Invalid physical device index %d provided when only %u devices exist",
+               physical_device_index, num_physical_devices);
+    physical_device = physical_devices[picked];
+    if (how == VK_DEVICE_PICK_FRONTEND) {
         LOG_INFO(Render_Vulkan, "Using the frontend's GPU");
-    } else if (physical_device_index < 0) {
-        // The best there is; the first of equals, as before
-        physical_device = physical_devices[0];
-        for (u32 i = 1; i < num_physical_devices; ++i) {
-            if (BetterDevice(physical_devices[i], physical_device)) {
-                physical_device = physical_devices[i];
-            }
-        }
-    } else {
-        ASSERT_MSG(static_cast<u32>(physical_device_index) < num_physical_devices,
-                   "Invalid physical device index %d provided when only %u devices exist",
-                   physical_device_index, num_physical_devices);
-        physical_device = physical_devices[physical_device_index];
     }
     free(physical_devices);
 }
@@ -404,8 +334,9 @@ void Instance::CollectDeviceParameters() {
     memcpy(vendor_name, driver.driverName, sizeof(vendor_name));
     vendor_name[sizeof(vendor_name) - 1] = '\0';
 
-    char driver_version[32];
-    DriverVersionName(driver_id, properties.driverVersion, driver_version, sizeof(driver_version));
+    char driver_version[VK_DEVICE_VERSION_CHARS];
+    vk_device_driver_version(static_cast<u32>(driver_id), properties.driverVersion, driver_version,
+                             sizeof(driver_version));
 
     LOG_INFO(Render_Vulkan, "GPU_Vendor: %s", vendor_name);
     LOG_INFO(Render_Vulkan, "GPU_Model: %s", properties.deviceName);
