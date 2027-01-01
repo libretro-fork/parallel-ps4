@@ -8,6 +8,7 @@
 #include <queues/mpsc_stack.h>
 #include <retro_atomic.h>
 #include "common/lru_cache.h"
+#include "common/node_pool.h"
 #include "common/slot_vector.h"
 #include "common/u64_map.h"
 #include "shader_recompiler/resource.h"
@@ -469,10 +470,18 @@ private:
     /// What UnmapMemory leaves for the thread that draws
     struct UnmappedRange {
         mpsc_stack_node_t node; // first
+        node_pool_node_t free_link;
         VAddr addr;
         size_t size;
+        bool is_kept; // one of unmapped_ranges
     };
     mpsc_stack_t unmapped;
+    /// Those not in use: a game unmaps memory as it plays, and nothing is allocated for it.
+    /// Should all be in use at once, one more is made, and let go when it is done with.
+    static constexpr u32 UnmappedRanges = 64;
+    UnmappedRange unmapped_ranges[UnmappedRanges];
+    node_pool_t unmapped_free;
+    void GiveUnmappedRange(UnmappedRange* range);
     Common::SlotVector<Image> slot_images;
     // The size of the game's video out buffers, which render_width scales targets of
     Extent3D frame_extent{};

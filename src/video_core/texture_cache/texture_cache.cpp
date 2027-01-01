@@ -75,6 +75,11 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     info_memo_init(&info_memo);
     image_asked_init(&images_asked);
     mpsc_stack_init(&unmapped);
+    node_pool_init(&unmapped_free);
+    for (UnmappedRange& range : unmapped_ranges) {
+        range.is_kept = true;
+        node_pool_push(&unmapped_free, &range.free_link);
+    }
     const bool has_places = image_places_init(&image_places) != 0;
     ASSERT_MSG(has_places, "Out of memory for the places of images");
 
@@ -100,7 +105,7 @@ TextureCache::~TextureCache() {
     image_places_free(&image_places);
     for (mpsc_stack_node_t* node = mpsc_stack_drain(&unmapped); node;) {
         mpsc_stack_node_t* const next = node->next;
-        delete reinterpret_cast<UnmappedRange*>(node);
+        GiveUnmappedRange(reinterpret_cast<UnmappedRange*>(node));
         node = next;
     }
 }
@@ -308,7 +313,14 @@ void TextureCache::NoteMemory(Image& image) {
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     // Left for the thread that draws, as all it has of its images is its own. First, so that it
     // does not watch the pages again (TrackImage)
-    mpsc_stack_push(&unmapped, &(new UnmappedRange{{}, cpu_addr, size})->node);
+    node_pool_node_t* const link = node_pool_pop(&unmapped_free);
+    UnmappedRange* const range =
+        link ? reinterpret_cast<UnmappedRange*>(reinterpret_cast<u8*>(link) -
+                                                offsetof(UnmappedRange, free_link))
+             : new UnmappedRange{};
+    range->addr = cpu_addr;
+    range->size = size;
+    mpsc_stack_push(&unmapped, &range->node);
     ForEachImageInRegion(
         cpu_addr, size, [&](ImageId, Image& image) { image_watch_end(&image.watch, &watch_host); });
 }
@@ -320,6 +332,14 @@ void TextureCache::DropUnmappedNow() {
         // TODO: Download image data back to host.
         ForEachImageInRegion(range->addr, range->size,
                              [&](ImageId image_id, Image&) { FreeImage(image_id); });
+        GiveUnmappedRange(range);
+    }
+}
+
+void TextureCache::GiveUnmappedRange(UnmappedRange* range) {
+    if (range->is_kept) {
+        node_pool_push(&unmapped_free, &range->free_link);
+    } else {
         delete range;
     }
 }
