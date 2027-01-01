@@ -450,6 +450,22 @@ ImageId TextureCache::ResolveOverlap(const ImageInfo& asked, BindingType binding
             SayImage("new", asked);
         }
     }
+    if (binding == BindingType::Texture && !found_id && result.step == IMAGE_FIND_LEAVE &&
+        kept.is_drawn && !kept.is_written) {
+        // What the GPU drew there in the last frames is in no memory of the game's, and the
+        // texture asked for is neither it nor a part of it: it is made of that memory. Said for
+        // the first few, so a log shows what a picture gone wrong was read from
+        static retro_atomic_int_t said_apart{0};
+        if (retro_atomic_fetch_add_int(&said_apart, 1) < 16) {
+            LOG_WARNING(Render_Vulkan,
+                        "A texture at 0x%" PRIxPTR " is read from the game's memory, beside what "
+                        "was drawn at 0x%" PRIxPTR " %u frames ago (overlap %u)",
+                        asked.guest_address, kept_image.info.guest_address, kept.idle_frames,
+                        static_cast<u32>(result.overlap));
+            SayImage("drawn", kept_image.info);
+            SayImage("asked", asked);
+        }
+    }
 
     switch (result.step) {
     case IMAGE_FIND_LEAVE:
