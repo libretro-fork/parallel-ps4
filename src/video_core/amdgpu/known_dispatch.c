@@ -41,6 +41,7 @@ void amdgpu_known_add_buffer(amdgpu_known_dispatch_t* known, const gcn_buffer_re
     stride = words[1] >> 16 & 0x3fffu;
     added->address = words[0] | (uint64_t)(words[1] & 0xffu) << 32;
     added->size = stride ? (uint64_t)stride * words[2] : words[2];
+    added->stride = (uint16_t)stride;
     added->is_written = buffer->is_written != 0;
     added->is_formatted = buffer->is_formatted != 0;
     added->number_format = (uint8_t)(words[3] >> 12 & 7u);

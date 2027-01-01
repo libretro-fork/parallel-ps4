@@ -584,7 +584,7 @@ for san in address,undefined thread; do
                 dxil_host.c dxil_rect.c dxil_shader.c dxil_parts.c dxil_module.c dxil_container.c \
                 dxil_bitstream.c) \
             src/video_core/amdgpu/index_range.c src/video_core/amdgpu/detile.c \
-            src/video_core/amdgpu/viewports.c src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/data_format.c src/video_core/amdgpu/draw_match.c \
+            src/video_core/amdgpu/viewports.c src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/copy_dispatch.c src/video_core/amdgpu/data_format.c src/video_core/amdgpu/draw_match.c \
             src/video_core/amdgpu/depth_pick.c src/video_core/amdgpu/occlusion_book.c src/video_core/buffer_cache/hot_windows.c \
             src/common/mpsc_ring.c src/common/u64_map.c src/common/stop_thread.c \
             $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c \

@@ -3,6 +3,8 @@
 
 #include "video_core/renderer_d3d12/d3d12_describe.h"
 
+#include "video_core/amdgpu/copy_dispatch.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -633,6 +635,7 @@ void d3d12_describe_groups(const uint32_t* program, const gcn_info_t* info, cons
         dispatch->groups[i] = program[AMDGPU_COMPUTE_GROUPS_X + i];
     }
     amdgpu_known_init(&dispatch->known, dispatch->groups, threads, info->has_bitwise_xor);
+    dispatch->known.is_copy = info->pgm_hash == AMDGPU_COPY_DISPATCH_HASH;
     for (i = 0; i < info->buffer_count; i++) {
         uint32_t words[4] = {0, 0, 0, 0};
         if (info->buffers[i].buffer_kind == GCN_BUFFER_GUEST) {

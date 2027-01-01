@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "core/libraries/videoout/buffer.h"
+#include "video_core/amdgpu/copy_dispatch.h"
 #include "video_core/gpu_backend.h"
 #include "video_core/renderer_d3d12/d3d12_commands.h"
 #include "video_core/renderer_d3d12/d3d12_device.h"
@@ -244,6 +245,55 @@ static int d3d12_presenter_known(d3d12_presenter_t* presenter,
     return 0;
 }
 
+/* The dispatch of the shader games copy buffers with, done as the copies it is of
+ * (copy_dispatch.h): the shader would have the whole of both buffers the GPU's, tens of MiB
+ * for copies of a few KiB each. Each copy is one of the emulated GPU's own: between buffers
+ * the GPU has, or in memory where it has neither. Returns 0 for a dispatch that is not that,
+ * or whose control the GPU wrote: it is dispatched as any other. */
+static int d3d12_presenter_copies(d3d12_presenter_t* presenter,
+                                  const amdgpu_known_dispatch_t* known) {
+    const amdgpu_known_buffer_t* const control = &known->buffers[0];
+    const amdgpu_known_buffer_t* const source = &known->buffers[1];
+    const amdgpu_known_buffer_t* const target = &known->buffers[2];
+    const uint32_t groups = known->groups[0];
+    amdgpu_copy_dispatch_batch_t batch;
+    uint32_t at;
+    uint32_t i;
+    if (!known->is_copy || !known->has_groups || known->buffer_count != 3 || known->has_more ||
+        known->has_others || known->has_images ||
+        control->stride != AMDGPU_COPY_DISPATCH_CONTROL_WORDS * 4u || source->stride == 0 ||
+        source->stride != target->stride || (uint64_t)groups * control->stride > control->size) {
+        return 0;
+    }
+    if (presenter->draws && d3d12_buffers_gpu_wrote(&presenter->draws->buffers, control->address,
+                                                    (uint64_t)groups * control->stride)) {
+        return 0;
+    }
+    for (at = 0; at < groups;) {
+        at = amdgpu_copy_dispatch_take((const uint32_t*)(uintptr_t)control->address, at, groups,
+                                       source->stride, &batch);
+        for (i = 0; i < batch.count; i++) {
+            const amdgpu_copy_dispatch_copy_t* const copy = &batch.copies[i];
+            void* const to = (void*)(uintptr_t)(target->address + copy->dst);
+            const void* const from = (const void*)(uintptr_t)(source->address + copy->src);
+            /* The shader reads nothing past a buffer's end and writes nothing there */
+            if (copy->bytes == 0 || copy->src + copy->bytes > source->size ||
+                copy->dst + copy->bytes > target->size) {
+                continue;
+            }
+            if (presenter->draws) {
+                presenter->drew = 1;
+                if (!d3d12_draws_copy(presenter->draws, (uint64_t)(uintptr_t)to,
+                                      (uint64_t)(uintptr_t)from, (uint32_t)copy->bytes)) {
+                    continue; /* it is the GPU's: what memory has there is older */
+                }
+            }
+            memmove(to, from, (size_t)copy->bytes);
+        }
+    }
+    return 1;
+}
+
 /* The dispatch of the registers; its groups are at @groups_address, if that is not 0 */
 static void d3d12_presenter_dispatch(d3d12_presenter_t* presenter, uint64_t groups_address) {
     d3d12_dispatch_t* const dispatch = &presenter->dispatch;
@@ -251,7 +301,8 @@ static void d3d12_presenter_dispatch(d3d12_presenter_t* presenter, uint64_t grou
     memset(dispatch, 0, sizeof(*dispatch));
     result = presenter->host->describe_dispatch(dispatch);
     dispatch->known.has_groups = groups_address == 0;
-    if (d3d12_presenter_known(presenter, &dispatch->known)) {
+    if (d3d12_presenter_copies(presenter, &dispatch->known) ||
+        d3d12_presenter_known(presenter, &dispatch->known)) {
         return;
     }
     if (result != D3D12_DRAWN) {

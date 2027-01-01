@@ -576,9 +576,70 @@ static int host_describe_draw(struct d3d12_draw* draw, int is_indexed, uint32_t 
     return D3D12_DRAWN;
 }
 
+/* The shader games copy buffers with: three groups, records of eight bytes. The second group's
+ * copy runs past the source's end and the third's past the destination's. */
+static int copy_dispatch_on;
+static uint32_t copy_control[9];
+static uint32_t copy_source[16];
+static uint32_t copy_target[16];
+
+static void copy_dispatch_set(void) {
+    uint32_t i;
+    for (i = 0; i < 16; i++) {
+        copy_source[i] = 0xC0DE0000u + i;
+        copy_target[i] = 0x11110000u + i;
+    }
+    /* The record in the destination, the one in the source, one less than how many */
+    copy_control[0] = 1;
+    copy_control[1] = 4;
+    copy_control[2] = 1;
+    copy_control[3] = 5;
+    copy_control[4] = 7;
+    copy_control[5] = 1;
+    copy_control[6] = 7;
+    copy_control[7] = 0;
+    copy_control[8] = 1;
+}
+
+static int copy_dispatch_describe(d3d12_dispatch_t* dispatch) {
+    static const uint32_t groups[3] = {3, 1, 1};
+    static const uint32_t threads[3] = {1, 1, 1};
+    amdgpu_known_dispatch_t* const known = &dispatch->known;
+    amdgpu_known_init(known, groups, threads, 0);
+    known->is_copy = 1;
+    known->buffer_count = 3;
+    known->buffers[0].address = (uint64_t)(uintptr_t)copy_control;
+    known->buffers[0].size = sizeof(copy_control);
+    known->buffers[0].stride = 12;
+    known->buffers[1].address = (uint64_t)(uintptr_t)copy_source;
+    known->buffers[1].size = sizeof(copy_source);
+    known->buffers[1].stride = 8;
+    known->buffers[2].address = (uint64_t)(uintptr_t)copy_target;
+    known->buffers[2].size = sizeof(copy_target);
+    known->buffers[2].stride = 8;
+    known->buffers[2].is_written = 1;
+    /* (it is not run: were it taken for any other dispatch, nothing would be copied) */
+    return D3D12_DRAW_SHADER_REFUSED;
+}
+
+/* What the three copies leave: the first is done, the other two are past an end */
+static int copy_dispatch_done(void) {
+    uint32_t i;
+    for (i = 0; i < 16; i++) {
+        const uint32_t was = 0x11110000u + i;
+        if (copy_target[i] != (i >= 2 && i < 6 ? 0xC0DE0000u + i + 6 : was)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int host_describe_dispatch(d3d12_dispatch_t* dispatch) {
     /* One that fills what describes a target's tiles, and cannot be run */
     static const uint32_t one[3] = {1, 1, 1};
+    if (copy_dispatch_on) {
+        return copy_dispatch_describe(dispatch);
+    }
     amdgpu_known_init(&dispatch->known, one, one, 0);
     dispatch->known.buffer_count = 1;
     dispatch->known.buffers[0].address = DRAWN_META;
@@ -1072,6 +1133,16 @@ static void run_drawing(void) {
     /* A dispatch that writes where the tiles are described clears it at the next draw; a draw
      * left out draws nothing, and is counted */
     gpu_rasterizer_dispatch_direct(rasterizer);
+    /* The shader games copy buffers with, with the renderer there: memory the GPU has none
+     * of is copied in memory */
+    copy_dispatch_on = 1;
+    copy_dispatch_set();
+    gpu_rasterizer_dispatch_direct(rasterizer);
+    check(copy_dispatch_done(), "a dispatch of the copy shader copies, and not past a buffer");
+    copy_dispatch_set();
+    gpu_rasterizer_dispatch_indirect(rasterizer, (uint64_t)(uintptr_t)copy_source, 0, 12);
+    check(copy_target[2] == 0x11110002u, "one whose groups are in memory is not taken for it");
+    copy_dispatch_on = 0;
     describe_result = D3D12_DRAW_SPECIAL;
     gpu_rasterizer_draw(rasterizer, 0, 0);
     describe_result = D3D12_DRAWN;

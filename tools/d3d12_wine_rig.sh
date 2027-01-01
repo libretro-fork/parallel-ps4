@@ -51,7 +51,7 @@ renderer="$R/d3d12_image.c $R/d3d12_stream_buffer.c $R/d3d12_descriptors.c $R/d3
     $R/liverpool_to_d3d12.c
     $R/d3d12_pipeline_maker.c $R/d3d12_draws.c $R/d3d12_buffers.c $R/d3d12_textures.c $R/d3d12_untile.c $R/d3d12_kernel.c $R/d3d12_remake.c $R/d3d12_layers.c $R/d3d12_stage_tables.c $R/d3d12_lookup.c $R/d3d12_planes.c $R/d3d12_results.c $R/d3d12_counting.c src/video_core/amdgpu/occlusion_book.c $R/d3d12_landing.c $R/d3d12_kept.c $R/d3d12_passes.c $R/d3d12_still.c
     src/video_core/amdgpu/detile.c src/video_core/buffer_cache/hot_windows.c src/common/mpsc_ring.c
-    $R/d3d12_guids.c src/video_core/amdgpu/viewports.c src/video_core/amdgpu/known_dispatch.c
+    $R/d3d12_guids.c src/video_core/amdgpu/viewports.c src/video_core/amdgpu/known_dispatch.c src/video_core/amdgpu/copy_dispatch.c
     src/video_core/amdgpu/data_format.c src/video_core/amdgpu/index_range.c
     $R/d3d12_motion.c src/video_core/amdgpu/draw_match.c src/video_core/amdgpu/depth_pick.c
     src/common/stop_thread.c $L/rthreads/rthreads.c $L/rthreads/retro_eventcount.c

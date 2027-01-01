@@ -26,6 +26,7 @@ typedef struct amdgpu_known_buffer {
     uint8_t data_format;
     uint8_t number_format;
     uint8_t texel_bytes; /* 0: of no format */
+    uint16_t stride;     /* the bytes of one of its records; 0: they are bytes */
 } amdgpu_known_buffer_t;
 
 typedef struct amdgpu_known_dispatch {
@@ -37,6 +38,7 @@ typedef struct amdgpu_known_dispatch {
     uint8_t has_others;    /* a buffer of the emulator's own beside its user data */
     uint8_t writes_others; /* an image, or one of those */
     uint8_t has_more;      /* buffers than fit here */
+    uint8_t is_copy;       /* the shader is the one games copy buffers with (copy_dispatch.h) */
     uint32_t buffer_count; /* the game's */
     amdgpu_known_buffer_t buffers[AMDGPU_KNOWN_BUFFERS];
 } amdgpu_known_dispatch_t;
