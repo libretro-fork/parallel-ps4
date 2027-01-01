@@ -23,13 +23,6 @@ namespace Vulkan {
 
 namespace {
 
-/// Appends @link to the pNext chain whose last next pointer *@tail is, and moves @tail on to it
-template <typename T>
-void Chain(void**& tail, T& link) {
-    *tail = &link;
-    tail = &link.pNext;
-}
-
 /// The physical devices of @instance (malloc'd), how many into *@out_count
 VkPhysicalDevice* EnumeratePhysicalDevices(VkInstance instance, u32* out_count) {
     u32 count = 0;
@@ -221,85 +214,22 @@ bool Instance::HasExtension(const char* name) const {
 }
 
 bool Instance::CreateDevice() {
-    // What the device has, every feature struct asked for at once
-    VkPhysicalDeviceShaderClockFeaturesKHR query_shader_clock = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR,
+    // The asking, the choosing and the making are vk_device_make.h's; what is kept of them and
+    // what is said of them is here
+    const vk_device_fns_t fns = {
+        vkGetPhysicalDeviceFeatures2,
+        vkGetPhysicalDeviceProperties2,
+        vkGetPhysicalDeviceMultisamplePropertiesEXT,
+        vkGetPhysicalDeviceQueueFamilyProperties,
+        vkCreateDevice,
     };
-    VkPhysicalDeviceImage2DViewOf3DFeaturesEXT query_2d_view_of_3d = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT,
-    };
-    VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR query_workgroup_layout = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_FEATURES_KHR,
-    };
-    VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT query_atomic_float2 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT,
-    };
-    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT query_list_restart = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT,
-    };
-    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT query_dynamic_state_3 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
-    };
-    VkPhysicalDeviceRobustness2FeaturesEXT robustness2_features = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-    };
-    VkPhysicalDeviceVulkan13Features query_vk13 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-    };
-    VkPhysicalDeviceVulkan12Features query_vk12 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-    };
-    VkPhysicalDeviceVulkan11Features vk11_features = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-    };
-    VkPhysicalDeviceFeatures2 query_features = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    };
-    {
-        void** tail = &query_features.pNext;
-        Chain(tail, vk11_features);
-        Chain(tail, query_vk12);
-        Chain(tail, query_vk13);
-        Chain(tail, robustness2_features);
-        Chain(tail, query_dynamic_state_3);
-        Chain(tail, query_list_restart);
-        Chain(tail, query_atomic_float2);
-        Chain(tail, query_workgroup_layout);
-        Chain(tail, query_2d_view_of_3d);
-        Chain(tail, query_shader_clock);
-    }
-    vkGetPhysicalDeviceFeatures2(physical_device, &query_features);
-    features = query_features.features;
-
-    VkPhysicalDevicePushDescriptorPropertiesKHR query_push_descriptor = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR,
-    };
-    VkPhysicalDeviceVulkan13Properties query_vk13_props = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
-        .pNext = &query_push_descriptor,
-    };
-    VkPhysicalDeviceVulkan12Properties query_vk12_props = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
-        .pNext = &query_vk13_props,
-    };
-    VkPhysicalDeviceVulkan11Properties query_vk11_props = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
-        .pNext = &query_vk12_props,
-    };
-    VkPhysicalDeviceProperties2 query_properties = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-        .pNext = &query_vk11_props,
-    };
-    vkGetPhysicalDeviceProperties2(physical_device, &query_properties);
-    // Kept without the chain they were asked through
-    vk11_props = query_vk11_props;
-    vk11_props.pNext = nullptr;
-    vk12_props = query_vk12_props;
-    vk12_props.pNext = nullptr;
-    vk13_props = query_vk13_props;
-    vk13_props.pNext = nullptr;
-    push_descriptor_props = query_push_descriptor;
-    push_descriptor_props.pNext = nullptr;
+    vk_device_asked_t asked;
+    vk_device_ask(&fns, physical_device, &asked);
+    features = asked.has.features;
+    vk11_props = asked.vk11_props;
+    vk12_props = asked.vk12_props;
+    vk13_props = asked.vk13_props;
+    push_descriptor_props = asked.push_descriptor_props;
     LOG_INFO(Render_Vulkan, "Physical device subgroup size %u", vk11_props.subgroupSize);
 
     if (num_available_extensions == 0) {
@@ -307,7 +237,6 @@ bool Instance::CreateDevice() {
         return false;
     }
 
-    // Which of them the device is made with (vk_device_make.h)
     vk_device_exts_t exts;
     const bool has_required =
         vk_device_exts_choose(available_extensions, num_available_extensions,
@@ -329,11 +258,11 @@ bool Instance::CreateDevice() {
     ASSERT(has_required);
     const auto enabled = [&exts](u32 ext) { return VK_DEVICE_EXT_IS(&exts, ext); };
 
-    ASSERT_MSG(robustness2_features.robustBufferAccess2,
+    ASSERT_MSG(asked.robustness2.robustBufferAccess2,
                "Required Vulkan feature unavailable: robustBufferAccess2");
-    ASSERT_MSG(robustness2_features.robustImageAccess2,
+    ASSERT_MSG(asked.robustness2.robustImageAccess2,
                "Required Vulkan feature unavailable: robustImageAccess2");
-    ASSERT_MSG(robustness2_features.nullDescriptor,
+    ASSERT_MSG(asked.robustness2.nullDescriptor,
                "Required Vulkan feature unavailable: nullDescriptor");
 
     maintenance_5 = enabled(VK_DEVICE_EXT_MAINTENANCE_5);
@@ -343,7 +272,7 @@ bool Instance::CreateDevice() {
     depth_range_unrestricted = enabled(VK_DEVICE_EXT_DEPTH_RANGE_UNRESTRICTED);
     dynamic_state_3 = enabled(VK_DEVICE_EXT_DYNAMIC_STATE_3);
     if (dynamic_state_3) {
-        dynamic_state_3_features = query_dynamic_state_3;
+        dynamic_state_3_features = asked.has.dynamic_state_3;
         LOG_INFO(Render_Vulkan, "- extendedDynamicState3ColorWriteMask: %u",
                  dynamic_state_3_features.extendedDynamicState3ColorWriteMask);
     }
@@ -353,7 +282,7 @@ bool Instance::CreateDevice() {
     vertex_input_dynamic_state = enabled(VK_DEVICE_EXT_VERTEX_INPUT_DYNAMIC_STATE);
     list_restart = enabled(VK_DEVICE_EXT_LIST_RESTART);
     if (list_restart) {
-        list_restart_features = query_list_restart;
+        list_restart_features = asked.has.list_restart;
         LOG_INFO(Render_Vulkan, "- primitiveTopologyListRestart: %u",
                  list_restart_features.primitiveTopologyListRestart);
         LOG_INFO(Render_Vulkan, "- primitiveTopologyPatchListRestart: %u",
@@ -368,32 +297,9 @@ bool Instance::CreateDevice() {
     amd_shader_trinary_minmax = enabled(VK_DEVICE_EXT_AMD_TRINARY_MINMAX);
     nv_framebuffer_mixed_samples = enabled(VK_DEVICE_EXT_NV_FRAMEBUFFER_MIXED_SAMPLES);
     if (enabled(VK_DEVICE_EXT_SAMPLE_LOCATIONS)) {
-        VkPhysicalDeviceSampleLocationsPropertiesEXT props = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT,
-        };
-        VkPhysicalDeviceProperties2 props2 = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &props,
-        };
-        vkGetPhysicalDeviceProperties2(physical_device, &props2);
-        // Sixteenths of a pixel, anywhere in the pixel, is what the game's registers hold
-        if (props.sampleLocationSubPixelBits >= 4 &&
-            props.sampleLocationCoordinateRange[0] <= 0.0f &&
-            props.sampleLocationCoordinateRange[1] >= 0.9375f) {
-            // The block of pixels the positions can vary over, for 2, 4 and 8 samples
-            for (u32 i = 1; i < sizeof(sample_location_grids) / sizeof(u32); ++i) {
-                const VkSampleCountFlagBits count = static_cast<VkSampleCountFlagBits>(1u << i);
-                if (!(props.sampleLocationSampleCounts & count)) {
-                    continue;
-                }
-                VkMultisamplePropertiesEXT multisample = {
-                    .sType = VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT,
-                };
-                vkGetPhysicalDeviceMultisamplePropertiesEXT(physical_device, count, &multisample);
-                const VkExtent2D grid = multisample.maxSampleLocationGridSize;
-                sample_location_grids[i] = Common::Min(Common::Min(grid.width, grid.height), 2u);
-            }
-        }
+        static_assert(sizeof(sample_location_grids) / sizeof(u32) == VK_DEVICE_SAMPLE_GRIDS);
+        VkPhysicalDeviceSampleLocationsPropertiesEXT props;
+        vk_device_ask_sample_locations(&fns, physical_device, sample_location_grids, &props);
         LOG_INFO(Render_Vulkan, "Sample locations: counts 0x%x, grid %ux%u, %u sub-pixel bits",
                  static_cast<u32>(props.sampleLocationSampleCounts),
                  props.maxSampleLocationGridSize.width, props.maxSampleLocationGridSize.height,
@@ -403,7 +309,7 @@ bool Instance::CreateDevice() {
     shader_atomic_float = enabled(VK_DEVICE_EXT_SHADER_ATOMIC_FLOAT);
     shader_atomic_float2 = enabled(VK_DEVICE_EXT_SHADER_ATOMIC_FLOAT_2);
     if (shader_atomic_float2) {
-        shader_atomic_float2_features = query_atomic_float2;
+        shader_atomic_float2_features = asked.has.atomic_float2;
         LOG_INFO(Render_Vulkan, "- shaderBufferFloat32AtomicMinMax: %u",
                  shader_atomic_float2_features.shaderBufferFloat32AtomicMinMax);
         LOG_INFO(Render_Vulkan, "- shaderImageFloat32AtomicMinMax: %u",
@@ -411,7 +317,7 @@ bool Instance::CreateDevice() {
     }
     workgroup_memory_explicit_layout = enabled(VK_DEVICE_EXT_WORKGROUP_MEMORY_EXPLICIT_LAYOUT);
     if (workgroup_memory_explicit_layout) {
-        workgroup_memory_explicit_layout_features = query_workgroup_layout;
+        workgroup_memory_explicit_layout_features = asked.has.workgroup_layout;
         LOG_INFO(Render_Vulkan, "- workgroupMemoryExplicitLayout: %u",
                  workgroup_memory_explicit_layout_features.workgroupMemoryExplicitLayout);
         LOG_INFO(Render_Vulkan, "- workgroupMemoryExplicitLayoutScalarBlockLayout: %u",
@@ -423,7 +329,7 @@ bool Instance::CreateDevice() {
     }
     image_2d_view_of_3d = enabled(VK_DEVICE_EXT_IMAGE_2D_VIEW_OF_3D);
     if (image_2d_view_of_3d) {
-        image_2d_view_of_3d_features = query_2d_view_of_3d;
+        image_2d_view_of_3d_features = asked.has.view_2d_of_3d;
         LOG_INFO(Render_Vulkan, "- image2DViewOf3D: %u",
                  image_2d_view_of_3d_features.image2DViewOf3D);
         LOG_INFO(Render_Vulkan, "- sampler2DViewOf3D: %u",
@@ -440,86 +346,31 @@ bool Instance::CreateDevice() {
     // Game memory the GPU writes a readback straight into (buffer_cache/guest_import.h)
     external_memory_host = enabled(VK_DEVICE_EXT_EXTERNAL_MEMORY_HOST);
     if (external_memory_host) {
-        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
-        };
-        VkPhysicalDeviceProperties2 props2 = {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &host_props,
-        };
-        vkGetPhysicalDeviceProperties2(physical_device, &props2);
-        min_imported_host_pointer_alignment = host_props.minImportedHostPointerAlignment;
+        min_imported_host_pointer_alignment = vk_device_ask_host_alignment(&fns, physical_device);
     }
     shader_clock = enabled(VK_DEVICE_EXT_SHADER_CLOCK);
     if (shader_clock) {
-        shader_clock_features = query_shader_clock;
+        shader_clock_features = asked.has.shader_clock;
         LOG_INFO(Render_Vulkan, "- shaderSubgroupClock: %u",
                  shader_clock_features.shaderSubgroupClock);
     }
 
-    u32 num_families = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &num_families, nullptr);
+    const int num_families = vk_device_queue_family(&fns, physical_device, &queue_family_index);
     if (num_families == 0) {
         LOG_CRITICAL(Render_Vulkan, "Physical device reported no queues.");
         return false;
     }
-    VkQueueFamilyProperties* const family_properties = static_cast<VkQueueFamilyProperties*>(
-        malloc(num_families * sizeof(VkQueueFamilyProperties)));
-    ASSERT_MSG(family_properties, "Out of memory querying queue families");
-    vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &num_families, family_properties);
-    bool graphics_queue_found = false;
-    for (u32 i = 0; i < num_families; i++) {
-        if (family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            queue_family_index = i;
-            graphics_queue_found = true;
-        }
-    }
-    free(family_properties);
-
-    if (!graphics_queue_found) {
+    if (num_families < 0) {
         LOG_CRITICAL(Render_Vulkan, "Unable to find graphics and/or present queues.");
         return false;
     }
 
-    static constexpr float queue_priority = 1.0f;
-    const VkDeviceQueueCreateInfo queue_info = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = queue_family_index,
-        .queueCount = 1,
-        .pQueuePriorities = &queue_priority,
-    };
+    storage_buffer_16bit_access = asked.has.vk11.storageBuffer16BitAccess;
+    vk12_features = asked.has.vk12;
+    vk13_features = asked.has.vk13;
 
-    storage_buffer_16bit_access = vk11_features.storageBuffer16BitAccess;
-    vk12_features = query_vk12;
-    vk12_features.pNext = nullptr;
-    vk13_features = query_vk13;
-    vk13_features.pNext = nullptr;
-
-    // What is enabled: each extension's features linked only where the extension is
-    // (vk_device_make.h)
-    vk_device_has_t device_has{};
-    device_has.features = features;
-    device_has.vk11 = vk11_features;
-    device_has.vk12 = vk12_features;
-    device_has.vk13 = vk13_features;
-    device_has.dynamic_state_3 = query_dynamic_state_3;
-    device_has.list_restart = query_list_restart;
-    device_has.atomic_float2 = query_atomic_float2;
-    device_has.workgroup_layout = query_workgroup_layout;
-    device_has.view_2d_of_3d = query_2d_view_of_3d;
-    device_has.shader_clock = query_shader_clock;
-    vk_device_enables_t enables;
-    vk_device_enables_link(&enables, &device_has, &exts);
-    const VkDeviceCreateInfo device_ci = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &enables.features,
-        .queueCreateInfoCount = 1u,
-        .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = exts.name_count,
-        .ppEnabledExtensionNames = exts.names,
-    };
-
-    const VkResult device_result = vkCreateDevice(physical_device, &device_ci, nullptr, &device);
+    const VkResult device_result =
+        vk_device_create(&fns, physical_device, &asked.has, &exts, queue_family_index, &device);
     if (device_result != VK_SUCCESS) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: %s", ResultName(device_result));
         device = VK_NULL_HANDLE;

@@ -218,10 +218,241 @@ static void test_links(void) {
     CHECK(enables.provoking.provokingVertexLast == VK_TRUE);
 }
 
+/* A made-up physical device */
+static uint32_t made_up_asks;
+static uint32_t made_up_family_count;
+static VkQueueFlags made_up_family_flags[40];
+static uint32_t made_up_family_calls;
+static VkDeviceCreateInfo made_up_info;
+static uint32_t made_up_info_links;
+static uint32_t made_up_info_family;
+static int made_up_device;
+
+static void VKAPI_CALL made_up_features2(VkPhysicalDevice device, VkPhysicalDeviceFeatures2* out) {
+    VkBaseOutStructure* link = (VkBaseOutStructure*)out->pNext;
+
+    (void)device;
+    CHECK(out->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+    out->features.geometryShader = VK_TRUE;
+    while (link) {
+        made_up_asks++;
+        if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
+            ((VkPhysicalDeviceRobustness2FeaturesEXT*)link)->nullDescriptor = VK_TRUE;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) {
+            ((VkPhysicalDeviceVulkan11Features*)link)->storageBuffer16BitAccess = VK_TRUE;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+            ((VkPhysicalDeviceVulkan12Features*)link)->bufferDeviceAddress = VK_TRUE;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+            ((VkPhysicalDeviceVulkan13Features*)link)->dynamicRendering = VK_TRUE;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR) {
+            ((VkPhysicalDeviceShaderClockFeaturesKHR*)link)->shaderSubgroupClock = VK_TRUE;
+        } else if (link->sType ==
+                   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT) {
+            ((VkPhysicalDeviceImage2DViewOf3DFeaturesEXT*)link)->sampler2DViewOf3D = VK_TRUE;
+        }
+        link = link->pNext;
+    }
+}
+
+static float made_up_range_end = 0.9375f;
+
+static void VKAPI_CALL made_up_properties2(VkPhysicalDevice device,
+                                           VkPhysicalDeviceProperties2* out) {
+    VkBaseOutStructure* link = (VkBaseOutStructure*)out->pNext;
+
+    (void)device;
+    CHECK(out->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+    while (link) {
+        made_up_asks++;
+        if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES) {
+            ((VkPhysicalDeviceVulkan11Properties*)link)->subgroupSize = 4;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES) {
+            ((VkPhysicalDeviceVulkan12Properties*)link)->maxTimelineSemaphoreValueDifference = 7;
+        } else if (link->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES) {
+            ((VkPhysicalDeviceVulkan13Properties*)link)->maxSubgroupSize = 64;
+        } else if (link->sType ==
+                   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR) {
+            ((VkPhysicalDevicePushDescriptorPropertiesKHR*)link)->maxPushDescriptors = 32;
+        } else if (link->sType ==
+                   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT) {
+            VkPhysicalDeviceSampleLocationsPropertiesEXT* const places =
+                (VkPhysicalDeviceSampleLocationsPropertiesEXT*)link;
+            places->sampleLocationSampleCounts = VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
+            places->sampleLocationSubPixelBits = 4;
+            places->sampleLocationCoordinateRange[0] = 0.0f;
+            places->sampleLocationCoordinateRange[1] = made_up_range_end;
+        } else if (link->sType ==
+                   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT) {
+            ((VkPhysicalDeviceExternalMemoryHostPropertiesEXT*)link)
+                ->minImportedHostPointerAlignment = 4096;
+        }
+        link = link->pNext;
+    }
+}
+
+static void VKAPI_CALL made_up_multisample(VkPhysicalDevice device, VkSampleCountFlagBits samples,
+                                           VkMultisamplePropertiesEXT* out) {
+    (void)device;
+    CHECK(out->sType == VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT);
+    CHECK(samples == VK_SAMPLE_COUNT_2_BIT || samples == VK_SAMPLE_COUNT_4_BIT);
+    out->maxSampleLocationGridSize.width = samples == VK_SAMPLE_COUNT_2_BIT ? 4 : 8;
+    out->maxSampleLocationGridSize.height = samples == VK_SAMPLE_COUNT_2_BIT ? 1 : 8;
+}
+
+static void VKAPI_CALL made_up_families(VkPhysicalDevice device, uint32_t* count,
+                                        VkQueueFamilyProperties* out) {
+    uint32_t i;
+
+    (void)device;
+    made_up_family_calls++;
+    if (!out) {
+        *count = made_up_family_count;
+        return;
+    }
+    CHECK(*count <= made_up_family_count);
+    CHECK(*count <= VK_DEVICE_QUEUE_FAMILIES);
+    for (i = 0; i < *count; i++) {
+        out[i].queueFlags = made_up_family_flags[i];
+        out[i].queueCount = 1;
+    }
+}
+
+static VkResult VKAPI_CALL made_up_create(VkPhysicalDevice physical_device,
+                                          const VkDeviceCreateInfo* info,
+                                          const VkAllocationCallbacks* allocator,
+                                          VkDevice* device) {
+    const VkBaseInStructure* link = (const VkBaseInStructure*)info->pNext;
+
+    (void)physical_device;
+    CHECK(allocator == 0);
+    made_up_info = *info;
+    made_up_info_links = 0;
+    while (link) {
+        made_up_info_links++;
+        link = link->pNext;
+    }
+    CHECK(info->queueCreateInfoCount == 1);
+    CHECK(info->pQueueCreateInfos[0].sType == VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
+    CHECK(info->pQueueCreateInfos[0].queueCount == 1);
+    CHECK(info->pQueueCreateInfos[0].pQueuePriorities[0] == 1.0f);
+    made_up_info_family = info->pQueueCreateInfos[0].queueFamilyIndex;
+    if (info->enabledExtensionCount == 4) {
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    *device = (VkDevice)&made_up_device;
+    return VK_SUCCESS;
+}
+
+static void test_asking(void) {
+    vk_device_fns_t fns;
+    vk_device_asked_t asked;
+    vk_device_exts_t exts;
+    VkPhysicalDeviceSampleLocationsPropertiesEXT places;
+    uint32_t grids[VK_DEVICE_SAMPLE_GRIDS];
+    uint32_t family = 99;
+    uint32_t count;
+    VkDevice device = 0;
+
+    fns.features2 = made_up_features2;
+    fns.properties2 = made_up_properties2;
+    fns.multisample = made_up_multisample;
+    fns.queue_families = made_up_families;
+    fns.create_device = made_up_create;
+
+    /* Every structure in one ask each, and none left linked */
+    memset(&asked, 0xa5, sizeof(asked));
+    made_up_asks = 0;
+    vk_device_ask(&fns, 0, &asked);
+    CHECK(made_up_asks == 10 + 4);
+    CHECK(asked.has.features.geometryShader == VK_TRUE);
+    CHECK(asked.has.features.tessellationShader == VK_FALSE);
+    CHECK(asked.has.vk11.storageBuffer16BitAccess == VK_TRUE);
+    CHECK(asked.has.vk12.bufferDeviceAddress == VK_TRUE);
+    CHECK(asked.has.vk13.dynamicRendering == VK_TRUE);
+    CHECK(asked.has.shader_clock.shaderSubgroupClock == VK_TRUE);
+    CHECK(asked.has.view_2d_of_3d.sampler2DViewOf3D == VK_TRUE);
+    CHECK(asked.has.view_2d_of_3d.image2DViewOf3D == VK_FALSE);
+    CHECK(asked.robustness2.nullDescriptor == VK_TRUE);
+    CHECK(asked.robustness2.robustBufferAccess2 == VK_FALSE);
+    CHECK(asked.vk11_props.subgroupSize == 4);
+    CHECK(asked.vk12_props.maxTimelineSemaphoreValueDifference == 7);
+    CHECK(asked.vk13_props.maxSubgroupSize == 64);
+    CHECK(asked.push_descriptor_props.maxPushDescriptors == 32);
+    CHECK(asked.has.vk11.pNext == 0 && asked.has.vk12.pNext == 0 && asked.has.vk13.pNext == 0);
+    CHECK(asked.robustness2.pNext == 0 && asked.has.shader_clock.pNext == 0);
+    CHECK(asked.has.dynamic_state_3.pNext == 0 && asked.has.list_restart.pNext == 0);
+    CHECK(asked.has.atomic_float2.pNext == 0 && asked.has.workgroup_layout.pNext == 0);
+    CHECK(asked.has.view_2d_of_3d.pNext == 0);
+    CHECK(asked.vk11_props.pNext == 0 && asked.vk12_props.pNext == 0);
+    CHECK(asked.vk13_props.pNext == 0 && asked.push_descriptor_props.pNext == 0);
+
+    /* Where samples can be put: the smaller side, two at most, and nothing for eight */
+    grids[0] = 9;
+    grids[1] = grids[2] = grids[3] = 0;
+    vk_device_ask_sample_locations(&fns, 0, grids, &places);
+    CHECK(grids[0] == 9 && grids[1] == 1 && grids[2] == 2 && grids[3] == 0);
+    CHECK(places.sampleLocationSubPixelBits == 4 && places.pNext == 0);
+    /* Not anywhere in the pixel: none */
+    made_up_range_end = 0.5f;
+    grids[1] = grids[2] = grids[3] = 0;
+    vk_device_ask_sample_locations(&fns, 0, grids, &places);
+    CHECK(grids[1] == 0 && grids[2] == 0 && grids[3] == 0);
+    made_up_range_end = 0.9375f;
+
+    CHECK(vk_device_ask_host_alignment(&fns, 0) == 4096);
+
+    /* The last family that draws */
+    made_up_family_count = 0;
+    CHECK(vk_device_queue_family(&fns, 0, &family) == 0);
+    CHECK(family == 99);
+    made_up_family_count = 3;
+    made_up_family_flags[0] = VK_QUEUE_COMPUTE_BIT;
+    made_up_family_flags[1] = VK_QUEUE_TRANSFER_BIT;
+    made_up_family_flags[2] = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+    CHECK(vk_device_queue_family(&fns, 0, &family) == -1);
+    CHECK(family == 99);
+    made_up_family_flags[0] |= VK_QUEUE_GRAPHICS_BIT;
+    CHECK(vk_device_queue_family(&fns, 0, &family) == 3);
+    CHECK(family == 0);
+    made_up_family_flags[1] |= VK_QUEUE_GRAPHICS_BIT;
+    CHECK(vk_device_queue_family(&fns, 0, &family) == 3);
+    CHECK(family == 1);
+    /* More families than are looked at: the rest left out, and nothing written past the room */
+    made_up_family_count = 40;
+    made_up_family_flags[39] = VK_QUEUE_GRAPHICS_BIT;
+    CHECK(vk_device_queue_family(&fns, 0, &family) == 40);
+    CHECK(family == 1);
+
+    /* The making: what was chosen and linked is what the device is asked for */
+    count = device_without(VK_DEVICE_EXT_MAINTENANCE_6, -1);
+    CHECK(vk_device_exts_choose(made_up, count, 0, 1, &exts));
+    CHECK(vk_device_create(&fns, 0, &asked.has, &exts, 1, &device) == VK_SUCCESS);
+    CHECK(device == (VkDevice)&made_up_device);
+    CHECK(made_up_info.sType == VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+    CHECK(made_up_info.enabledExtensionCount == exts.name_count);
+    CHECK(made_up_info.ppEnabledExtensionNames == exts.names);
+    CHECK(made_up_info.pEnabledFeatures == 0);
+    CHECK(made_up_info_links == 1 + 22);
+    CHECK(made_up_info_family == 1);
+    /* A driver that refuses */
+    count = 0;
+    memset(made_up, 0, sizeof(made_up));
+    strcpy(made_up[count++].extensionName, "VK_KHR_swapchain");
+    strcpy(made_up[count++].extensionName, "VK_KHR_push_descriptor");
+    strcpy(made_up[count++].extensionName, "VK_EXT_vertex_attribute_divisor");
+    strcpy(made_up[count++].extensionName, "VK_EXT_robustness2");
+    CHECK(vk_device_exts_choose(made_up, count, 0, 1, &exts));
+    device = 0;
+    CHECK(vk_device_create(&fns, 0, &asked.has, &exts, 0, &device) == VK_ERROR_FEATURE_NOT_PRESENT);
+    CHECK(device == 0);
+    CHECK(made_up_info_links == 1 + 5);
+}
+
 int main(void) {
     test_all();
     test_rules();
     test_links();
+    test_asking();
     if (failures) {
         printf("vk_device_make_test: %d did not pass\n", failures);
         return 1;

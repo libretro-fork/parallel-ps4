@@ -6,8 +6,10 @@
 
 /* What a device is made with: the extensions that are enabled of those it
  * has, in one table, and the features that are enabled of those it says it
- * has, each extension's features linked only where the extension is. Nothing
- * here asks the device anything or makes it: the caller does both. */
+ * has, each extension's features linked only where the extension is. Then
+ * the asking and the making themselves, through the functions the caller
+ * hands over (vk_device_fns_t), so that a test can do both with a device of
+ * its own. */
 
 #include <stdint.h>
 
@@ -144,6 +146,67 @@ typedef struct vk_device_enables {
  * linked behind the first. */
 uint32_t vk_device_enables_link(vk_device_enables_t* enables, const vk_device_has_t* has,
                                 const vk_device_exts_t* exts);
+
+/* Vulkan's functions for asking a physical device and making a device of it.
+ * @multisample may be null where VK_EXT_sample_locations is not enabled. */
+typedef struct vk_device_fns {
+    PFN_vkGetPhysicalDeviceFeatures2 features2;
+    PFN_vkGetPhysicalDeviceProperties2 properties2;
+    PFN_vkGetPhysicalDeviceMultisamplePropertiesEXT multisample;
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties queue_families;
+    PFN_vkCreateDevice create_device;
+} vk_device_fns_t;
+
+/* What a physical device answered, each structure without the chain it was
+ * asked through */
+typedef struct vk_device_asked {
+    vk_device_has_t has;
+    /* (all three of its features have to be there) */
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness2;
+    VkPhysicalDeviceVulkan11Properties vk11_props;
+    VkPhysicalDeviceVulkan12Properties vk12_props;
+    VkPhysicalDeviceVulkan13Properties vk13_props;
+    VkPhysicalDevicePushDescriptorPropertiesKHR push_descriptor_props;
+} vk_device_asked_t;
+
+/* Asks @physical_device for its features and properties, every structure at
+ * once */
+void vk_device_ask(const vk_device_fns_t* fns, VkPhysicalDevice physical_device,
+                   vk_device_asked_t* asked);
+
+/* The sample counts a grid is kept for: 1, 2, 4 and 8, at the count's bit */
+#define VK_DEVICE_SAMPLE_GRIDS 4
+
+/* Asks a device with VK_EXT_sample_locations where samples can be put. The
+ * game's registers hold sixteenths of a pixel, anywhere in the pixel: for a
+ * device that takes those, @grids gets the side of the block of pixels the
+ * positions can vary over for 2, 4 and 8 samples (2 at most, and nought for a
+ * count the device takes no positions for); @grids[0] and the grids of a
+ * device that does not take them are left as they are. @props is what the
+ * device said. */
+void vk_device_ask_sample_locations(const vk_device_fns_t* fns, VkPhysicalDevice physical_device,
+                                    uint32_t* grids,
+                                    VkPhysicalDeviceSampleLocationsPropertiesEXT* props);
+
+/* What memory of the host's has to be aligned to for a device with
+ * VK_EXT_external_memory_host to import it */
+VkDeviceSize vk_device_ask_host_alignment(const vk_device_fns_t* fns,
+                                          VkPhysicalDevice physical_device);
+
+/* The queue families looked at: one with more has the rest left out */
+#define VK_DEVICE_QUEUE_FAMILIES 32
+
+/* The queue family that draws, into *@family: the last one that does.
+ * Returns how many families the device has when one draws, 0 when it has
+ * none, and -1 when it has some and none draws. */
+int vk_device_queue_family(const vk_device_fns_t* fns, VkPhysicalDevice physical_device,
+                           uint32_t* family);
+
+/* Makes the device: one queue of @family, the extensions of @exts and what
+ * vk_device_enables_link enables of @has. */
+VkResult vk_device_create(const vk_device_fns_t* fns, VkPhysicalDevice physical_device,
+                          const vk_device_has_t* has, const vk_device_exts_t* exts, uint32_t family,
+                          VkDevice* device);
 
 #ifdef __cplusplus
 }
