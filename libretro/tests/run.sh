@@ -134,6 +134,13 @@ for san in address,undefined thread; do
         -I$L/include libretro/tests/vk_device_fault_test.c \
         src/video_core/renderer_vulkan/vk_device_fault.c -o "$OUT/$name"
     "$OUT/$name"
+    # Which extensions and features a device is made with, against made-up devices
+    name=vk_device_make_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \
+        libretro/tests/vk_device_make_test.c src/video_core/renderer_vulkan/vk_device_make.c \
+        -o "$OUT/$name"
+    "$OUT/$name"
     name=vk_heap_test-$(echo $san | tr , -)
     build $CC -std=c89 -pedantic -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
         -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \

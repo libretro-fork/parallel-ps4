@@ -14,6 +14,7 @@
 #include "video_core/overlay/vk_overlay.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_device_fault.h"
+#include "video_core/renderer_vulkan/vk_device_make.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_memory.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -306,40 +307,27 @@ bool Instance::CreateDevice() {
         return false;
     }
 
-    // Room for the one the libretro core adds below.
-    const char* enabled_extensions[48];
-    u32 num_enabled_extensions = 0;
-    /// Enables an extension the device has; false for one it has not
-    struct ExtensionAdder {
-        const Instance& self;
-        const char** list;
-        u32& count;
-        u32 capacity;
-        bool operator()(const char* extension) const {
-            if (self.HasExtension(extension)) {
-                LOG_INFO(Render_Vulkan, "Enabling extension: %s", extension);
-                ASSERT(count < capacity);
-                list[count++] = extension;
-                return true;
-            }
+    // Which of them the device is made with (vk_device_make.h)
+    vk_device_exts_t exts;
+    const bool has_required =
+        vk_device_exts_choose(available_extensions, num_available_extensions,
+                              static_cast<u32>(driver_id), emu_settings_get_sample_positions(),
+                              &exts) != 0;
+    for (u32 ext = 0; ext < VK_DEVICE_EXT_COUNT; ++ext) {
+        const char* const extension = vk_device_ext_name(ext);
+        if (exts.outcomes[ext] == VK_DEVICE_EXT_ENABLED) {
+            LOG_INFO(Render_Vulkan, "Enabling extension: %s", extension);
+        } else if (exts.outcomes[ext] == VK_DEVICE_EXT_MISSING) {
+            ASSERT_MSG(ext >= VK_DEVICE_EXT_REQUIRED, "Required Vulkan extension unavailable: %s",
+                       extension);
             LOG_WARNING(Render_Vulkan, "Extension %s unavailable.", extension);
-            return false;
+        } else if (exts.outcomes[ext] == VK_DEVICE_EXT_ALONE) {
+            LOG_INFO(Render_Vulkan, "Extension %s left: the one it goes with is unavailable.",
+                     extension);
         }
-    };
-    const ExtensionAdder add_extension{
-        *this, enabled_extensions, num_enabled_extensions,
-        static_cast<u32>(sizeof(enabled_extensions) / sizeof(enabled_extensions[0]))};
-
-    // Required
-    ASSERT_MSG(add_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME),
-               "Required Vulkan extension unavailable: %s", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    ASSERT_MSG(add_extension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME),
-               "Required Vulkan extension unavailable: %s", VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-    ASSERT_MSG(add_extension(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME),
-               "Required Vulkan extension unavailable: %s",
-               VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
-    ASSERT_MSG(add_extension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME),
-               "Required Vulkan extension unavailable: %s", VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    }
+    ASSERT(has_required);
+    const auto enabled = [&exts](u32 ext) { return VK_DEVICE_EXT_IS(&exts, ext); };
 
     ASSERT_MSG(robustness2_features.robustBufferAccess2,
                "Required Vulkan feature unavailable: robustBufferAccess2");
@@ -348,34 +336,22 @@ bool Instance::CreateDevice() {
     ASSERT_MSG(robustness2_features.nullDescriptor,
                "Required Vulkan feature unavailable: nullDescriptor");
 
-    // Optional
-    maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-    maintenance_6 = add_extension(VK_KHR_MAINTENANCE_6_EXTENSION_NAME);
-    maintenance_8 = add_extension(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
-    attachment_feedback_loop = add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
-    if (attachment_feedback_loop) {
-        attachment_feedback_loop =
-            add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
-        if (!attachment_feedback_loop) {
-            // We want both extensions so remove the first if the second isn't available
-            --num_enabled_extensions;
-        }
-    }
-    depth_range_unrestricted = add_extension(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
-    dynamic_state_3 = add_extension(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+    maintenance_5 = enabled(VK_DEVICE_EXT_MAINTENANCE_5);
+    maintenance_6 = enabled(VK_DEVICE_EXT_MAINTENANCE_6);
+    maintenance_8 = enabled(VK_DEVICE_EXT_MAINTENANCE_8);
+    attachment_feedback_loop = enabled(VK_DEVICE_EXT_FEEDBACK_LOOP_LAYOUT);
+    depth_range_unrestricted = enabled(VK_DEVICE_EXT_DEPTH_RANGE_UNRESTRICTED);
+    dynamic_state_3 = enabled(VK_DEVICE_EXT_DYNAMIC_STATE_3);
     if (dynamic_state_3) {
         dynamic_state_3_features = query_dynamic_state_3;
         LOG_INFO(Render_Vulkan, "- extendedDynamicState3ColorWriteMask: %u",
                  dynamic_state_3_features.extendedDynamicState3ColorWriteMask);
     }
-    custom_border_color = add_extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-    depth_clip_control = add_extension(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
-    depth_clip_enable = add_extension(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
-    vertex_input_dynamic_state = add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
-    // Games excessively leave restart enabled with lists when it isn't actually needed, and it
-    // slows down KosmicKrisp due to unrolling. Revisit if KosmicKrisp moves this to mesh shaders.
-    list_restart = driver_id != VK_DRIVER_ID_MESA_KOSMICKRISP &&
-                   add_extension(VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
+    custom_border_color = enabled(VK_DEVICE_EXT_CUSTOM_BORDER_COLOR);
+    depth_clip_control = enabled(VK_DEVICE_EXT_DEPTH_CLIP_CONTROL);
+    depth_clip_enable = enabled(VK_DEVICE_EXT_DEPTH_CLIP_ENABLE);
+    vertex_input_dynamic_state = enabled(VK_DEVICE_EXT_VERTEX_INPUT_DYNAMIC_STATE);
+    list_restart = enabled(VK_DEVICE_EXT_LIST_RESTART);
     if (list_restart) {
         list_restart_features = query_list_restart;
         LOG_INFO(Render_Vulkan, "- primitiveTopologyListRestart: %u",
@@ -383,20 +359,15 @@ bool Instance::CreateDevice() {
         LOG_INFO(Render_Vulkan, "- primitiveTopologyPatchListRestart: %u",
                  list_restart_features.primitiveTopologyPatchListRestart);
     }
-    amd_shader_explicit_vertex_parameter =
-        add_extension(VK_AMD_SHADER_EXPLICIT_VERTEX_PARAMETER_EXTENSION_NAME);
-    if (!amd_shader_explicit_vertex_parameter) {
-        fragment_shader_barycentric =
-            add_extension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
-    }
-    provoking_vertex = add_extension(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
-    shader_stencil_export = add_extension(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
-    image_load_store_lod = add_extension(VK_AMD_SHADER_IMAGE_LOAD_STORE_LOD_EXTENSION_NAME);
-    amd_gcn_shader = add_extension(VK_AMD_GCN_SHADER_EXTENSION_NAME);
-    amd_shader_trinary_minmax = add_extension(VK_AMD_SHADER_TRINARY_MINMAX_EXTENSION_NAME);
-    nv_framebuffer_mixed_samples = add_extension(VK_NV_FRAMEBUFFER_MIXED_SAMPLES_EXTENSION_NAME);
-    if (emu_settings_get_sample_positions() &&
-        add_extension(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME)) {
+    amd_shader_explicit_vertex_parameter = enabled(VK_DEVICE_EXT_AMD_EXPLICIT_VERTEX_PARAMETER);
+    fragment_shader_barycentric = enabled(VK_DEVICE_EXT_FRAGMENT_SHADER_BARYCENTRIC);
+    provoking_vertex = enabled(VK_DEVICE_EXT_PROVOKING_VERTEX);
+    shader_stencil_export = enabled(VK_DEVICE_EXT_SHADER_STENCIL_EXPORT);
+    image_load_store_lod = enabled(VK_DEVICE_EXT_AMD_IMAGE_LOAD_STORE_LOD);
+    amd_gcn_shader = enabled(VK_DEVICE_EXT_AMD_GCN_SHADER);
+    amd_shader_trinary_minmax = enabled(VK_DEVICE_EXT_AMD_TRINARY_MINMAX);
+    nv_framebuffer_mixed_samples = enabled(VK_DEVICE_EXT_NV_FRAMEBUFFER_MIXED_SAMPLES);
+    if (enabled(VK_DEVICE_EXT_SAMPLE_LOCATIONS)) {
         VkPhysicalDeviceSampleLocationsPropertiesEXT props = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT,
         };
@@ -428,9 +399,9 @@ bool Instance::CreateDevice() {
                  props.maxSampleLocationGridSize.width, props.maxSampleLocationGridSize.height,
                  props.sampleLocationSubPixelBits);
     }
-    amd_mixed_attachment_samples = add_extension(VK_AMD_MIXED_ATTACHMENT_SAMPLES_EXTENSION_NAME);
-    shader_atomic_float = add_extension(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-    shader_atomic_float2 = add_extension(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
+    amd_mixed_attachment_samples = enabled(VK_DEVICE_EXT_AMD_MIXED_ATTACHMENT_SAMPLES);
+    shader_atomic_float = enabled(VK_DEVICE_EXT_SHADER_ATOMIC_FLOAT);
+    shader_atomic_float2 = enabled(VK_DEVICE_EXT_SHADER_ATOMIC_FLOAT_2);
     if (shader_atomic_float2) {
         shader_atomic_float2_features = query_atomic_float2;
         LOG_INFO(Render_Vulkan, "- shaderBufferFloat32AtomicMinMax: %u",
@@ -438,8 +409,7 @@ bool Instance::CreateDevice() {
         LOG_INFO(Render_Vulkan, "- shaderImageFloat32AtomicMinMax: %u",
                  shader_atomic_float2_features.shaderImageFloat32AtomicMinMax);
     }
-    workgroup_memory_explicit_layout =
-        add_extension(VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME);
+    workgroup_memory_explicit_layout = enabled(VK_DEVICE_EXT_WORKGROUP_MEMORY_EXPLICIT_LAYOUT);
     if (workgroup_memory_explicit_layout) {
         workgroup_memory_explicit_layout_features = query_workgroup_layout;
         LOG_INFO(Render_Vulkan, "- workgroupMemoryExplicitLayout: %u",
@@ -451,7 +421,7 @@ bool Instance::CreateDevice() {
             Render_Vulkan, "- workgroupMemoryExplicitLayout16BitAccess: %u",
             workgroup_memory_explicit_layout_features.workgroupMemoryExplicitLayout16BitAccess);
     }
-    image_2d_view_of_3d = add_extension(VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME);
+    image_2d_view_of_3d = enabled(VK_DEVICE_EXT_IMAGE_2D_VIEW_OF_3D);
     if (image_2d_view_of_3d) {
         image_2d_view_of_3d_features = query_2d_view_of_3d;
         LOG_INFO(Render_Vulkan, "- image2DViewOf3D: %u",
@@ -459,21 +429,16 @@ bool Instance::CreateDevice() {
         LOG_INFO(Render_Vulkan, "- sampler2DViewOf3D: %u",
                  image_2d_view_of_3d_features.sampler2DViewOf3D);
     }
-    image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
-    supports_memory_budget = add_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    image_view_min_lod = enabled(VK_DEVICE_EXT_IMAGE_VIEW_MIN_LOD);
+    supports_memory_budget = enabled(VK_DEVICE_EXT_MEMORY_BUDGET);
     // What the driver has to say of a device it loses (ReportDeviceLost)
-    device_fault = add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    device_fault = enabled(VK_DEVICE_EXT_DEVICE_FAULT);
     // And how far the GPU had got (Mark)
-    device_checkpoints = add_extension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-#if defined(__linux__)
-    // The picture handed to the frontend on the GPU (libretro/gpu_frames.h).
-    external_memory_export = add_extension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
-#elif defined(_WIN32)
-    // The same, by NT handle. Spelled out: its macro comes with Vulkan's Win32 declarations.
-    external_memory_export = add_extension("VK_KHR_external_memory_win32");
-#endif
+    device_checkpoints = enabled(VK_DEVICE_EXT_NV_DEVICE_CHECKPOINTS);
+    // The picture handed to the frontend on the GPU (libretro/gpu_frames.h)
+    external_memory_export = enabled(VK_DEVICE_EXT_EXTERNAL_MEMORY_EXPORT);
     // Game memory the GPU writes a readback straight into (buffer_cache/guest_import.h)
-    external_memory_host = add_extension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    external_memory_host = enabled(VK_DEVICE_EXT_EXTERNAL_MEMORY_HOST);
     if (external_memory_host) {
         VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
@@ -485,7 +450,7 @@ bool Instance::CreateDevice() {
         vkGetPhysicalDeviceProperties2(physical_device, &props2);
         min_imported_host_pointer_alignment = host_props.minImportedHostPointerAlignment;
     }
-    shader_clock = add_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
+    shader_clock = enabled(VK_DEVICE_EXT_SHADER_CLOCK);
     if (shader_clock) {
         shader_clock_features = query_shader_clock;
         LOG_INFO(Render_Vulkan, "- shaderSubgroupClock: %u",
@@ -530,246 +495,28 @@ bool Instance::CreateDevice() {
     vk13_features = query_vk13;
     vk13_features.pNext = nullptr;
 
-    // What is enabled: each struct linked only where its extension is
-    VkPhysicalDeviceFeatures2 enable_features = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .features{
-            .robustBufferAccess = features.robustBufferAccess,
-            .imageCubeArray = features.imageCubeArray,
-            .independentBlend = features.independentBlend,
-            .geometryShader = features.geometryShader,
-            .tessellationShader = features.tessellationShader,
-            .sampleRateShading = features.sampleRateShading,
-            .dualSrcBlend = features.dualSrcBlend,
-            .logicOp = features.logicOp,
-            .multiDrawIndirect = features.multiDrawIndirect,
-            .depthClamp = features.depthClamp,
-            .depthBiasClamp = features.depthBiasClamp,
-            .fillModeNonSolid = features.fillModeNonSolid,
-            .depthBounds = features.depthBounds,
-            .wideLines = features.wideLines,
-            .multiViewport = features.multiViewport,
-            .samplerAnisotropy = features.samplerAnisotropy,
-            .occlusionQueryPrecise = features.occlusionQueryPrecise,
-            .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
-            .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
-            .shaderImageGatherExtended = features.shaderImageGatherExtended,
-            .shaderStorageImageExtendedFormats = features.shaderStorageImageExtendedFormats,
-            .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
-            .shaderClipDistance = features.shaderClipDistance,
-            .shaderFloat64 = features.shaderFloat64,
-            .shaderInt64 = features.shaderInt64,
-            .shaderInt16 = features.shaderInt16,
-            .sparseBinding = features.sparseBinding,
-            .sparseResidencyBuffer = features.sparseResidencyBuffer,
-        },
-    };
-    VkPhysicalDeviceVulkan11Features enable_vk11 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-        .storageBuffer16BitAccess = vk11_features.storageBuffer16BitAccess,
-        .shaderDrawParameters = vk11_features.shaderDrawParameters,
-    };
-    VkPhysicalDeviceVulkan12Features enable_vk12 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        .samplerMirrorClampToEdge = vk12_features.samplerMirrorClampToEdge,
-        .drawIndirectCount = vk12_features.drawIndirectCount,
-        .storageBuffer8BitAccess = vk12_features.storageBuffer8BitAccess,
-        .shaderBufferInt64Atomics = vk12_features.shaderBufferInt64Atomics,
-        .shaderSharedInt64Atomics = vk12_features.shaderSharedInt64Atomics,
-        .shaderFloat16 = vk12_features.shaderFloat16,
-        .shaderInt8 = vk12_features.shaderInt8,
-        .scalarBlockLayout = vk12_features.scalarBlockLayout,
-        .uniformBufferStandardLayout = vk12_features.uniformBufferStandardLayout,
-        .separateDepthStencilLayouts = vk12_features.separateDepthStencilLayouts,
-        .hostQueryReset = vk12_features.hostQueryReset,
-        .timelineSemaphore = vk12_features.timelineSemaphore,
-        .bufferDeviceAddress = vk12_features.bufferDeviceAddress,
-        .shaderOutputLayer = vk12_features.shaderOutputLayer,
-    };
-    VkPhysicalDeviceVulkan13Features enable_vk13 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-        .robustImageAccess = vk13_features.robustImageAccess,
-        .shaderDemoteToHelperInvocation = vk13_features.shaderDemoteToHelperInvocation,
-        .subgroupSizeControl = vk13_features.subgroupSizeControl,
-        .synchronization2 = vk13_features.synchronization2,
-        .dynamicRendering = vk13_features.dynamicRendering,
-        .maintenance4 = vk13_features.maintenance4,
-    };
-    VkPhysicalDeviceCustomBorderColorFeaturesEXT enable_border_color = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
-        .customBorderColors = VK_TRUE,
-        .customBorderColorWithoutFormat = VK_TRUE,
-    };
-    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT enable_dynamic_state_3 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
-        .extendedDynamicState3ColorBlendEnable =
-            dynamic_state_3_features.extendedDynamicState3ColorBlendEnable,
-        .extendedDynamicState3ColorBlendEquation =
-            dynamic_state_3_features.extendedDynamicState3ColorBlendEquation,
-        .extendedDynamicState3ColorWriteMask =
-            dynamic_state_3_features.extendedDynamicState3ColorWriteMask,
-    };
-    VkPhysicalDeviceDepthClipControlFeaturesEXT enable_clip_control = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT,
-        .depthClipControl = VK_TRUE,
-    };
-    VkPhysicalDeviceDepthClipEnableFeaturesEXT enable_clip_enable = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
-        .depthClipEnable = VK_TRUE,
-    };
-    VkPhysicalDeviceRobustness2FeaturesEXT enable_robustness2 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-        .robustBufferAccess2 = VK_TRUE,
-        .robustImageAccess2 = VK_TRUE,
-        .nullDescriptor = VK_TRUE,
-    };
-    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT enable_vertex_input = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT,
-        .vertexInputDynamicState = VK_TRUE,
-    };
-    VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT enable_list_restart = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT,
-        .primitiveTopologyListRestart = list_restart_features.primitiveTopologyListRestart,
-        .primitiveTopologyPatchListRestart =
-            list_restart_features.primitiveTopologyPatchListRestart,
-    };
-    VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR enable_barycentric = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
-        .fragmentShaderBarycentric = VK_TRUE,
-    };
-    VkPhysicalDeviceProvokingVertexFeaturesEXT enable_provoking = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
-        .provokingVertexLast = VK_TRUE,
-    };
-    VkPhysicalDeviceVertexAttributeDivisorFeatures enable_divisor = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES,
-        .vertexAttributeInstanceRateDivisor = VK_TRUE,
-    };
-    VkPhysicalDeviceMaintenance5FeaturesKHR enable_maintenance5 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
-        .maintenance5 = VK_TRUE,
-    };
-    VkPhysicalDeviceMaintenance6FeaturesKHR enable_maintenance6 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR,
-        .maintenance6 = VK_TRUE,
-    };
-    VkPhysicalDeviceMaintenance8FeaturesKHR enable_maintenance8 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR,
-        .maintenance8 = VK_TRUE,
-    };
-    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT enable_feedback_layout = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
-        .attachmentFeedbackLoopLayout = VK_TRUE,
-    };
-    VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT enable_feedback_dynamic = {
-        .sType =
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_FEATURES_EXT,
-        .attachmentFeedbackLoopDynamicState = VK_TRUE,
-    };
-    VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT enable_atomic_float2 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT,
-        .shaderBufferFloat32AtomicMinMax =
-            shader_atomic_float2_features.shaderBufferFloat32AtomicMinMax,
-        .shaderImageFloat32AtomicMinMax =
-            shader_atomic_float2_features.shaderImageFloat32AtomicMinMax,
-    };
-    VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR enable_workgroup_layout = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_FEATURES_KHR,
-        .workgroupMemoryExplicitLayout =
-            workgroup_memory_explicit_layout_features.workgroupMemoryExplicitLayout,
-        .workgroupMemoryExplicitLayoutScalarBlockLayout =
-            workgroup_memory_explicit_layout_features
-                .workgroupMemoryExplicitLayoutScalarBlockLayout,
-        .workgroupMemoryExplicitLayout16BitAccess =
-            workgroup_memory_explicit_layout_features.workgroupMemoryExplicitLayout16BitAccess,
-    };
-    VkPhysicalDeviceImage2DViewOf3DFeaturesEXT enable_2d_view_of_3d = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_2D_VIEW_OF_3D_FEATURES_EXT,
-        .image2DViewOf3D = image_2d_view_of_3d_features.image2DViewOf3D,
-        .sampler2DViewOf3D = image_2d_view_of_3d_features.sampler2DViewOf3D,
-    };
-    VkPhysicalDeviceImageViewMinLodFeaturesEXT enable_min_lod = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT,
-        .minLod = VK_TRUE,
-    };
-    VkPhysicalDeviceFaultFeaturesEXT enable_fault = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT,
-        .deviceFault = VK_TRUE,
-    };
-    VkPhysicalDeviceShaderClockFeaturesKHR enable_shader_clock = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR,
-        .shaderSubgroupClock = shader_clock_features.shaderSubgroupClock,
-    };
-    {
-        void** tail = &enable_features.pNext;
-        Chain(tail, enable_vk11);
-        Chain(tail, enable_vk12);
-        Chain(tail, enable_vk13);
-        if (custom_border_color) {
-            Chain(tail, enable_border_color);
-        }
-        if (dynamic_state_3) {
-            Chain(tail, enable_dynamic_state_3);
-        }
-        if (depth_clip_control) {
-            Chain(tail, enable_clip_control);
-        }
-        if (depth_clip_enable) {
-            Chain(tail, enable_clip_enable);
-        }
-        Chain(tail, enable_robustness2);
-        if (vertex_input_dynamic_state) {
-            Chain(tail, enable_vertex_input);
-        }
-        if (list_restart) {
-            Chain(tail, enable_list_restart);
-        }
-        if (fragment_shader_barycentric) {
-            Chain(tail, enable_barycentric);
-        }
-        if (provoking_vertex) {
-            Chain(tail, enable_provoking);
-        }
-        Chain(tail, enable_divisor);
-        if (maintenance_5) {
-            Chain(tail, enable_maintenance5);
-        }
-        if (maintenance_6) {
-            Chain(tail, enable_maintenance6);
-        }
-        if (maintenance_8) {
-            Chain(tail, enable_maintenance8);
-        }
-        if (attachment_feedback_loop) {
-            Chain(tail, enable_feedback_layout);
-            Chain(tail, enable_feedback_dynamic);
-        }
-        if (shader_atomic_float2) {
-            Chain(tail, enable_atomic_float2);
-        }
-        if (workgroup_memory_explicit_layout) {
-            Chain(tail, enable_workgroup_layout);
-        }
-        if (image_2d_view_of_3d) {
-            Chain(tail, enable_2d_view_of_3d);
-        }
-        if (image_view_min_lod) {
-            Chain(tail, enable_min_lod);
-        }
-        if (device_fault) {
-            Chain(tail, enable_fault);
-        }
-        if (shader_clock) {
-            Chain(tail, enable_shader_clock);
-        }
-    }
+    // What is enabled: each extension's features linked only where the extension is
+    // (vk_device_make.h)
+    vk_device_has_t device_has{};
+    device_has.features = features;
+    device_has.vk11 = vk11_features;
+    device_has.vk12 = vk12_features;
+    device_has.vk13 = vk13_features;
+    device_has.dynamic_state_3 = query_dynamic_state_3;
+    device_has.list_restart = query_list_restart;
+    device_has.atomic_float2 = query_atomic_float2;
+    device_has.workgroup_layout = query_workgroup_layout;
+    device_has.view_2d_of_3d = query_2d_view_of_3d;
+    device_has.shader_clock = query_shader_clock;
+    vk_device_enables_t enables;
+    vk_device_enables_link(&enables, &device_has, &exts);
     const VkDeviceCreateInfo device_ci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &enable_features,
+        .pNext = &enables.features,
         .queueCreateInfoCount = 1u,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = num_enabled_extensions,
-        .ppEnabledExtensionNames = enabled_extensions,
+        .enabledExtensionCount = exts.name_count,
+        .ppEnabledExtensionNames = exts.names,
     };
 
     const VkResult device_result = vkCreateDevice(physical_device, &device_ci, nullptr, &device);
