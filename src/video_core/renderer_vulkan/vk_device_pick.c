@@ -156,3 +156,55 @@ void vk_device_driver_version(uint32_t driver_id, uint32_t version, char* out, s
     }
     out[at] = '\0';
 }
+
+#define BUDGET_GIB ((uint64_t)1 << 30)
+
+void vk_device_budget(const VkPhysicalDeviceMemoryProperties* memory,
+                      const VkPhysicalDeviceMemoryBudgetPropertiesEXT* usage, int is_integrated,
+                      vk_device_budget_t* budget) {
+    uint64_t taken = 0;
+    uint32_t i;
+
+    budget->total = 0;
+    budget->heap_count = 0;
+    for (i = 0; i < memory->memoryHeapCount && i < VK_MAX_MEMORY_HEAPS; i++) {
+        const VkMemoryHeap* const heap = &memory->memoryHeaps[i];
+
+        if (!is_integrated && !(heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+            continue;
+        }
+        budget->heaps[budget->heap_count++] = i;
+        if (usage) {
+            taken += usage->heapUsage[i];
+            budget->total += usage->heapBudget[i];
+        } else {
+            budget->total += heap->size;
+        }
+    }
+    if (!is_integrated) {
+        const uint64_t eighth = budget->total / 8;
+
+        budget->total -= eighth < BUDGET_GIB ? eighth : BUDGET_GIB;
+    } else {
+        /* (what is taken can be more than the budget: the driver counts other programs) */
+        const uint64_t left = budget->total > taken ? budget->total - taken : 0;
+
+        budget->total = left > 10 * BUDGET_GIB ? left - 8 * BUDGET_GIB : 2 * BUDGET_GIB;
+    }
+}
+
+void vk_device_budget_now(const vk_device_budget_t* budget,
+                          const VkPhysicalDeviceMemoryBudgetPropertiesEXT* usage, uint64_t* total,
+                          uint64_t* taken) {
+    uint32_t i;
+
+    *total = 0;
+    *taken = 0;
+    for (i = 0; i < budget->heap_count; i++) {
+        *total += usage->heapBudget[budget->heaps[i]];
+        *taken += usage->heapUsage[budget->heaps[i]];
+    }
+    if (*total > budget->total) {
+        *total = budget->total;
+    }
+}

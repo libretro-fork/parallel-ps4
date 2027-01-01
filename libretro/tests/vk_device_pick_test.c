@@ -230,6 +230,81 @@ static void test_version(void) {
     CHECK(strcmp(text, "1.") == 0 && text[3] == '#');
 }
 
+static void test_budget(void) {
+    VkPhysicalDeviceMemoryProperties memory;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT usage;
+    vk_device_budget_t budget;
+    uint64_t total;
+    uint64_t taken;
+
+    memset(&memory, 0, sizeof(memory));
+    memset(&usage, 0, sizeof(usage));
+    memory.memoryHeapCount = 3;
+    memory.memoryHeaps[0].size = 32 * GIB;
+    memory.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+    memory.memoryHeaps[1].size = 64 * GIB;
+    memory.memoryHeaps[2].size = GIB / 4;
+    memory.memoryHeaps[2].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+    usage.heapBudget[0] = 30 * GIB;
+    usage.heapUsage[0] = 3 * GIB;
+    usage.heapBudget[1] = 60 * GIB;
+    usage.heapUsage[1] = 20 * GIB;
+    usage.heapBudget[2] = GIB / 4;
+
+    /* A discrete GPU: its own heaps, less a GiB for the system */
+    vk_device_budget(&memory, &usage, 0, &budget);
+    CHECK(budget.heap_count == 2 && budget.heaps[0] == 0 && budget.heaps[1] == 2);
+    CHECK(budget.total == 30 * GIB + GIB / 4 - GIB);
+    /* One that says nothing of its heaps: their sizes */
+    vk_device_budget(&memory, 0, 0, &budget);
+    CHECK(budget.heap_count == 2);
+    CHECK(budget.total == 32 * GIB + GIB / 4 - GIB);
+    /* A small one: less an eighth */
+    memory.memoryHeaps[0].size = 4 * GIB;
+    memory.memoryHeaps[2].size = 0;
+    vk_device_budget(&memory, 0, 0, &budget);
+    CHECK(budget.total == 4 * GIB - GIB / 2);
+    memory.memoryHeaps[0].size = 32 * GIB;
+    memory.memoryHeaps[2].size = GIB / 4;
+
+    /* An integrated one: every heap, less what is taken and 8 GiB */
+    vk_device_budget(&memory, &usage, 1, &budget);
+    CHECK(budget.heap_count == 3 && budget.heaps[1] == 1);
+    CHECK(budget.total == 90 * GIB + GIB / 4 - 23 * GIB - 8 * GIB);
+    vk_device_budget(&memory, 0, 1, &budget);
+    CHECK(budget.total == 96 * GIB + GIB / 4 - 8 * GIB);
+    /* With little left, and with more taken than there is: 2 GiB */
+    usage.heapUsage[1] = 58 * GIB;
+    usage.heapUsage[0] = 24 * GIB;
+    vk_device_budget(&memory, &usage, 1, &budget);
+    CHECK(budget.total == 2 * GIB);
+    usage.heapUsage[1] = 200 * GIB;
+    vk_device_budget(&memory, &usage, 1, &budget);
+    CHECK(budget.total == 2 * GIB);
+    usage.heapUsage[1] = 50 * GIB;
+    usage.heapUsage[0] = 20 * GIB;
+    vk_device_budget(&memory, &usage, 1, &budget);
+    CHECK(budget.total == 90 * GIB + GIB / 4 - 70 * GIB - 8 * GIB);
+
+    /* Now: what the driver says of the heaps that count, and never more than the budget */
+    usage.heapUsage[0] = 3 * GIB;
+    usage.heapUsage[1] = 20 * GIB;
+    vk_device_budget(&memory, &usage, 0, &budget);
+    usage.heapBudget[0] = 12 * GIB;
+    usage.heapUsage[0] = 5 * GIB;
+    usage.heapUsage[2] = GIB / 8;
+    vk_device_budget_now(&budget, &usage, &total, &taken);
+    CHECK(total == 12 * GIB + GIB / 4);
+    CHECK(taken == 5 * GIB + GIB / 8);
+    usage.heapBudget[0] = 31 * GIB;
+    vk_device_budget_now(&budget, &usage, &total, &taken);
+    CHECK(total == budget.total);
+    /* A device with more heaps than there are: the rest left out */
+    memory.memoryHeapCount = VK_MAX_MEMORY_HEAPS + 4;
+    vk_device_budget(&memory, 0, 1, &budget);
+    CHECK(budget.heap_count == VK_MAX_MEMORY_HEAPS);
+}
+
 int main(void) {
     fns.properties = made_up_properties;
     fns.properties2 = made_up_properties2;
@@ -237,6 +312,7 @@ int main(void) {
     test_worth();
     test_pick();
     test_version();
+    test_budget();
     if (failures) {
         printf("vk_device_pick_test: %d did not pass\n", failures);
         return 1;

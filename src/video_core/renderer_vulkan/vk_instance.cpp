@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_device_fault.h"
 #include "video_core/renderer_vulkan/vk_device_make.h"
 #include "video_core/renderer_vulkan/vk_device_pick.h"
+#include "video_core/renderer_vulkan/vk_format_traits.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_memory.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -419,38 +420,11 @@ void Instance::CollectPhysicalMemoryInfo() {
         .pNext = supports_memory_budget ? &budget : nullptr,
     };
     vkGetPhysicalDeviceMemoryProperties2(physical_device, &props);
-    const VkPhysicalDeviceMemoryProperties& memory_props = props.memoryProperties;
-    const u32 num_props = memory_props.memoryHeapCount;
-    total_memory_budget = 0;
-    u64 device_initial_usage = 0;
-    for (u32 i = 0; i < num_props; ++i) {
-        const bool is_device_local =
-            (memory_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
-        if (!IsIntegrated() && !is_device_local) {
-            // Ignore non-device local memory on discrete GPUs.
-            continue;
-        }
-        valid_heaps[num_valid_heaps++] = i;
-        if (supports_memory_budget) {
-            device_initial_usage += budget.heapUsage[i];
-            total_memory_budget += budget.heapBudget[i];
-            continue;
-        }
-        // If memory budget is not supported, use the size of the heap as the budget.
-        total_memory_budget += memory_props.memoryHeaps[i].size;
-    }
-    if (!IsIntegrated()) {
-        // We reserve some memory for the system.
-        const u64 system_memory = Common::Min<u64>(total_memory_budget / 8, 1_GB);
-        total_memory_budget -= system_memory;
-    } else {
-        // Leave at least 8 GB for the system on integrated GPUs.
-        const s64 available_memory = static_cast<s64>(total_memory_budget - device_initial_usage);
-        total_memory_budget =
-            static_cast<u64>(Common::Max<s64>(available_memory - 8_GB, static_cast<s64>(2_GB)));
-    }
+    // What of it the core may fill (vk_device_pick.h)
+    vk_device_budget(&props.memoryProperties, supports_memory_budget ? &budget : nullptr,
+                     IsIntegrated(), &memory_budget);
     LOG_INFO(Render_Vulkan, "GPU memory budget is %llu MiB",
-             static_cast<unsigned long long>(total_memory_budget / 1_MB));
+             static_cast<unsigned long long>(memory_budget.total / 1_MB));
 }
 
 void Instance::CollectImageFormatInfo() {
@@ -564,12 +538,10 @@ Instance::DeviceMemory Instance::GetDeviceMemory() const {
 
     // What there is can become less while the game runs: other programs take of it too
     DeviceMemory memory{};
-    for (u32 i = 0; i < num_valid_heaps; ++i) {
-        memory.total += memory_budget_props.heapBudget[valid_heaps[i]];
-        memory.taken += memory_budget_props.heapUsage[valid_heaps[i]];
-        memory.slack += allocator->Slack(valid_heaps[i]);
+    vk_device_budget_now(&memory_budget, &memory_budget_props, &memory.total, &memory.taken);
+    for (u32 i = 0; i < memory_budget.heap_count; ++i) {
+        memory.slack += allocator->Slack(memory_budget.heaps[i]);
     }
-    memory.total = Common::Min(memory.total, total_memory_budget);
     return memory;
 }
 
@@ -593,39 +565,13 @@ bool Instance::IsFormatSupported(const VkFormat format, const VkFormatFeatureFla
 VkFormat Instance::GetSupportedFormat(const VkFormat format,
                                       const VkFormatFeatureFlags2 flags) const {
     if (!IsFormatSupported(format, flags)) [[unlikely]] {
-        switch (format) {
-        case VK_FORMAT_D16_UNORM_S8_UINT:
-            if (IsFormatSupported(VK_FORMAT_D24_UNORM_S8_UINT, flags)) {
-                return VK_FORMAT_D24_UNORM_S8_UINT;
+        // The first that is there of those that can stand in for it (vk_format_traits.h)
+        VkFormat stand_ins[VK_FORMAT_STAND_INS];
+        const u32 count = vk_format_stand_ins(format, stand_ins);
+        for (u32 i = 0; i < count; ++i) {
+            if (IsFormatSupported(stand_ins[i], flags)) {
+                return stand_ins[i];
             }
-            if (IsFormatSupported(VK_FORMAT_D32_SFLOAT_S8_UINT, flags)) {
-                return VK_FORMAT_D32_SFLOAT_S8_UINT;
-            }
-            break;
-        case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
-            // (its colours in other places, where there is no better)
-            if (IsFormatSupported(VK_FORMAT_B4G4R4A4_UNORM_PACK16, flags)) {
-                return VK_FORMAT_B4G4R4A4_UNORM_PACK16;
-            }
-            break;
-        case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
-            // (each colour a bit off, where there is no better)
-            if (IsFormatSupported(VK_FORMAT_A1R5G5B5_UNORM_PACK16, flags)) {
-                return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
-            }
-            break;
-        case VK_FORMAT_R8_SRGB:
-            if (IsFormatSupported(VK_FORMAT_R8_UNORM, flags)) {
-                return VK_FORMAT_R8_UNORM;
-            }
-            break;
-        case VK_FORMAT_R8G8_SRGB:
-            if (IsFormatSupported(VK_FORMAT_R8G8_UNORM, flags)) {
-                return VK_FORMAT_R8G8_UNORM;
-            }
-            break;
-        default:
-            break;
         }
     }
     return format;

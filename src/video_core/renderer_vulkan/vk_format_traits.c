@@ -448,3 +448,26 @@ void vk_format_block_extent(VkFormat format, unsigned* width, unsigned* height, 
     *height = h;
     *depth = d;
 }
+
+unsigned vk_format_stand_ins(VkFormat format, VkFormat* stand_ins) {
+    switch (format) {
+    case VK_FORMAT_D16_UNORM_S8_UINT:
+        stand_ins[0] = VK_FORMAT_D24_UNORM_S8_UINT;
+        stand_ins[1] = VK_FORMAT_D32_SFLOAT_S8_UINT;
+        return 2;
+    case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+        stand_ins[0] = VK_FORMAT_B4G4R4A4_UNORM_PACK16;
+        return 1;
+    case VK_FORMAT_R5G5B5A1_UNORM_PACK16:
+        stand_ins[0] = VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+        return 1;
+    case VK_FORMAT_R8_SRGB:
+        stand_ins[0] = VK_FORMAT_R8_UNORM;
+        return 1;
+    case VK_FORMAT_R8G8_SRGB:
+        stand_ins[0] = VK_FORMAT_R8G8_UNORM;
+        return 1;
+    default:
+        return 0;
+    }
+}

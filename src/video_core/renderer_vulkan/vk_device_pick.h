@@ -64,6 +64,31 @@ int vk_device_pick(const vk_device_pick_fns_t* fns, const VkPhysicalDevice* devi
                    const uint8_t* frontend_id, int frontend_is_luid, int place,
                    uint32_t api_version, uint32_t* picked);
 
+/* The memory of a device the core may fill */
+typedef struct vk_device_budget {
+    uint64_t total;
+    /* The heaps that count toward it */
+    uint32_t heaps[VK_MAX_MEMORY_HEAPS];
+    uint32_t heap_count;
+} vk_device_budget_t;
+
+/* What of @memory the core may fill. A discrete GPU (@is_integrated zero) has
+ * its own heaps only, less an eighth for the system, a GiB at most. An
+ * integrated one has them all, less what is taken already and 8 GiB for the
+ * system, and 2 GiB at least. @usage is what the driver says of each heap
+ * (VK_EXT_memory_budget), or null for a device that says nothing: then a heap
+ * is its size, and nothing of it is taken. */
+void vk_device_budget(const VkPhysicalDeviceMemoryProperties* memory,
+                      const VkPhysicalDeviceMemoryBudgetPropertiesEXT* usage, int is_integrated,
+                      vk_device_budget_t* budget);
+
+/* What there is of @budget's heaps now, into *@total, and what is taken of
+ * them, into *@taken, as the driver says in @usage: other programs take of
+ * it too. Never more than the budget. */
+void vk_device_budget_now(const vk_device_budget_t* budget,
+                          const VkPhysicalDeviceMemoryBudgetPropertiesEXT* usage, uint64_t* total,
+                          uint64_t* taken);
+
 /* The room a driver's version needs as text */
 #define VK_DEVICE_VERSION_CHARS 48
 

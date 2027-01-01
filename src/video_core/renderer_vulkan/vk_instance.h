@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "video_core/renderer_vulkan/vk_device_pick.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 struct guest_import_info;
@@ -522,7 +523,7 @@ public:
 
     /// Returns the total memory budget available to the device.
     [[nodiscard]] u64 GetTotalMemoryBudget() const {
-        return total_memory_budget;
+        return memory_budget.total;
     }
 
     /// Determines if a format is supported for a set of feature flags.
@@ -629,10 +630,9 @@ private:
     bool external_memory_host{};
     VkDeviceSize min_imported_host_pointer_alignment{};
     bool supports_block_texel_view{};
-    u64 total_memory_budget{};
-    /// The heaps counted in the memory used (GetDeviceMemory)
-    u32 valid_heaps[VK_MAX_MEMORY_HEAPS]{};
-    u32 num_valid_heaps{};
+    /// What of the device's memory may be filled, and the heaps counted in the memory used
+    /// (GetDeviceMemory)
+    vk_device_budget_t memory_budget{};
 };
 
 } // namespace Vulkan
