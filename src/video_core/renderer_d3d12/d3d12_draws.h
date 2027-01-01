@@ -243,7 +243,27 @@ typedef struct d3d12_draws_batch_note {
     uint32_t dispatch_count;
     uint32_t slices_direct;  /* slices of volumes copied as they are */
     uint32_t slices_through; /* and through the scratch buffer */
+    uint32_t first_work;     /* the number of its first draw or dispatch (work_notes) */
 } d3d12_draws_batch_note_t;
+
+/* A draw or dispatch as the GPU was given it: the last of them are kept, each under its number
+ * (they are counted from the start), for a lost device to say what the batches it was not done
+ * with were of, and which of them a list stopped at */
+#define D3D12_DRAWS_WORK_NOTES 2048u
+#define D3D12_DRAWS_WORK_COMPUTE 1u
+#define D3D12_DRAWS_WORK_INDEXED 2u
+#define D3D12_DRAWS_WORK_ARGUMENTS 4u /* its numbers are in memory: amounts[2] draws at most */
+#define D3D12_DRAWS_WORK_REMADE 8u    /* and a shader made them anew first */
+typedef struct d3d12_draws_work_note {
+    uint64_t shaders[2]; /* vertex and pixel, or compute */
+    /* A draw's vertices or indices, its instances, and how many draws it is of; a dispatch's
+     * groups each way (0: they are in memory) */
+    uint32_t amounts[3];
+    uint16_t target_width;
+    uint16_t target_height;
+    uint8_t target_count;
+    uint8_t work_kind; /* D3D12_DRAWS_WORK_* */
+} d3d12_draws_work_note_t;
 
 #define D3D12_DRAWS_RESULT_NONE 0u
 #define D3D12_DRAWS_RESULT_WANTED 1u /* with this batch */
@@ -431,6 +451,14 @@ typedef struct d3d12_draws {
     d3d12_draws_batch_note_t batch_now;
     uint32_t batch_note_count;
     uint32_t lost_line;
+    /* (from 2 + 2 * D3D12_DRAWS_BATCH_NOTES on: the draws the lists stopped at, @lost_works) */
+    d3d12_draws_work_note_t work_notes[D3D12_DRAWS_WORK_NOTES];
+    uint32_t work_count;    /* since the start: the next one's number */
+    uint32_t lost_works[3]; /* the numbers a lost device's record has of them */
+    uint32_t lost_work_count;
+    /* The adapter's memory in use and the program's budget of it when the device was lost,
+     * said once; both 0: not known, or said */
+    uint64_t lost_memory[2];
     /* Draws by what became of them, since the start */
     uint32_t results[D3D12_DRAW_RESULTS];
     uint32_t dispatch_results[D3D12_DRAW_RESULTS];
@@ -490,7 +518,8 @@ int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size);
 /* Where the lists of a device that was lost were, once, for one that records it: 0 for nothing.
  * @size: 448 at least. */
 /* (one line a call, until it returns 0: where the lists were, where the device records that, then
- * each batch the GPU was not seen done with) */
+ * each batch the GPU was not seen done with and what the largest of its draws and dispatches
+ * were, then each draw a list stopped at, where the device records that) */
 int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size);
 /* What the system's checks say of what the device was asked (d3d12_device_said), one message a
  * call: 0 for nothing more. @size: 448 at least. */

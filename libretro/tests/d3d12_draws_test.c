@@ -5287,11 +5287,17 @@ int main(void) {
               "what became of the draws is said");
         /* A device that records where it is lost has each draw say what it is: drawn as ever.
          * And one that is not lost, or does not record, has nothing to say of where. */
-        check(!d3d12_device_lost_where(&draws.device, said, sizeof(said)),
-              "nothing of where a device was lost that does not record it");
-        draws.device.records_loss = 1;
-        (void)d3d12_device_lost_where(&draws.device, said, sizeof(said));
-        draws.device.records_loss = 0;
+        {
+            uint32_t numbers[3];
+            uint32_t number_count = 9;
+            check(!d3d12_device_lost_where(&draws.device, said, sizeof(said), numbers,
+                                           &number_count) &&
+                      number_count == 0,
+                  "nothing of where a device was lost that does not record it");
+            draws.device.records_loss = 1;
+            (void)d3d12_device_lost_where(&draws.device, said, sizeof(said), NULL, NULL);
+            draws.device.records_loss = 0;
+        }
         /* And nothing of the system's checks, which a device that does not record has not */
         check(!d3d12_draws_said(&draws, said, sizeof(said)),
               "no checks are told of by a device that does not record");
@@ -5303,19 +5309,59 @@ int main(void) {
         {
             const uint64_t seen = draws.device.fence_seen;
             uint32_t lines = 0;
+            uint32_t largest = 0;
+            uint32_t stopped = 0;
+            uint32_t memory_lines = 0;
             uint32_t slices = 0;
             uint32_t worked = 0;
             (void)d3d12_draws_submit(&draws);
             check(draws.batch_note_count >= D3D12_DRAWS_BATCH_NOTES, "(batches enough)");
+            check(draws.work_count != 0, "the draws and dispatches are numbered");
             draws.device.fence_seen = 0;
             draws.lost_line = 1;
+            /* (as a device's record would have it: the last one, and one no longer kept) */
+            draws.lost_works[0] = draws.work_count - 1u;
+            draws.lost_works[1] = draws.work_count - 1u - D3D12_DRAWS_WORK_NOTES;
+            draws.lost_work_count = 2;
+            draws.lost_memory[0] = (uint64_t)3000 << 20;
+            draws.lost_memory[1] = (uint64_t)30000 << 20;
             while (d3d12_draws_lost_where(&draws, said, sizeof(said))) {
-                check(strncmp(said, "The GPU was not seen done with a batch of frame ", 48) == 0,
-                      "a batch not seen done is said");
-                lines++;
+                check(strlen(said) < 448, "(a line fits)");
+                if (strncmp(said, "When it was lost the program had 3000 MiB", 41) == 0) {
+                    check(strstr(said, "30000 MiB") != NULL && draws.lost_memory[1] == 0,
+                          "the adapter's memory in use is said, once");
+                    memory_lines++;
+                } else if (strncmp(said, "The GPU was not seen done with a batch of frame ", 48) ==
+                           0) {
+                    lines++;
+                } else if (strncmp(said, "Of that batch of frame ", 23) == 0) {
+                    check(strstr(said, "the largest: ") != NULL &&
+                              (strstr(said, "a draw of ") != NULL ||
+                               strstr(said, "a dispatch of ") != NULL ||
+                               strstr(said, "numbers in memory") != NULL),
+                          "the largest of a batch's work is said");
+                    largest++;
+                } else {
+                    check(strncmp(said, "A list stopped at or after number ", 34) == 0 &&
+                              (strstr(said, "shaders 0x") != NULL ||
+                               strstr(said, "shader 0x") != NULL),
+                          "the draw a list stopped at is said");
+                    stopped++;
+                }
             }
             check(lines == D3D12_DRAWS_BATCH_NOTES && draws.lost_line == 0,
                   "each batch that is kept, once");
+            check(largest != 0 && largest <= lines, "and the largest of those that had work");
+            check(memory_lines == 1, "one line of the memory in use");
+            {
+                uint64_t used = 9;
+                uint64_t budget = 9;
+                const int known = d3d12_device_memory_in_use(&draws.device, &used, &budget);
+                check(known ? budget != 0 : (used == 0 && budget == 0),
+                      "the memory in use is asked of the adapter, or not known");
+            }
+            check(stopped == 1 && draws.lost_work_count == 0,
+                  "and the one draw of the record's that is still kept");
             draws.device.fence_seen = draws.device.fence_submitted;
             draws.lost_line = 1;
             check(!d3d12_draws_lost_where(&draws, said, sizeof(said)),

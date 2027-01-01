@@ -120,8 +120,9 @@ static void d3d12_device_read_caps(d3d12_device_t* device) {
 typedef HRESULT(WINAPI* d3d12_create_device_fn)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 typedef HRESULT(WINAPI* d3d12_create_factory_fn)(REFIID, void**);
 
-/* What the system leaves the program of the adapter's memory */
-static uint64_t d3d12_device_budget(IDXGIAdapter1* adapter) {
+/* What the system leaves the program of the adapter's memory, and how much of it the program
+ * has in use (@used may be NULL) */
+static uint64_t d3d12_device_budget(IDXGIAdapter1* adapter, uint64_t* used) {
     DXGI_QUERY_VIDEO_MEMORY_INFO info;
     IDXGIAdapter3* adapter3 = NULL;
     uint64_t budget = 0;
@@ -130,6 +131,9 @@ static uint64_t d3d12_device_budget(IDXGIAdapter1* adapter) {
         if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(adapter3, 0,
                                                          DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
             budget = info.Budget;
+            if (used) {
+                *used = info.CurrentUsage;
+            }
         }
         IDXGIAdapter3_Release(adapter3);
     }
@@ -244,7 +248,7 @@ static int d3d12_device_open(d3d12_device_t* device, const uint8_t* adapter_luid
             if (SUCCEEDED(hr)) {
                 memcpy(device->adapter_luid, &desc.AdapterLuid, 8);
                 d3d12_device_identity(adapter, &desc, device->adapter_identity);
-                device->memory_budget = d3d12_device_budget(adapter);
+                device->memory_budget = d3d12_device_budget(adapter, NULL);
                 if (device->records_loss) {
                     d3d12_device_begin_said(device);
                 }
@@ -430,24 +434,31 @@ void d3d12_device_record_loss(int records) {
     d3d12_device_records = records;
 }
 
+/* Where in a note its number is, in eight digits */
+#define D3D12_DEVICE_NOTE_NUMBER 2u
+
 void d3d12_device_note(const d3d12_device_t* device, ID3D12GraphicsCommandList* list,
-                       int is_compute, uint64_t first, uint64_t second) {
+                       int is_compute, uint32_t number, uint64_t first, uint64_t second) {
     static const char digits[] = "0123456789abcdef";
-    /* "d " or "c ", sixteen digits, a space, sixteen digits and the end: in the wide characters
-     * the record keeps (metadata 0) */
-    WCHAR text[2 + 16 + 1 + 16 + 1];
+    /* "d " or "c ", the number in eight digits, a space, sixteen digits, a space, sixteen
+     * digits and the end: in the wide characters the record keeps (metadata 0) */
+    WCHAR text[2 + 8 + 1 + 16 + 1 + 16 + 1];
     unsigned i;
     if (!device->records_loss) {
         return;
     }
     text[0] = is_compute ? L'c' : L'd';
     text[1] = L' ';
-    for (i = 0; i < 16; i++) {
-        text[2 + i] = (WCHAR)digits[first >> (60u - i * 4u) & 15u];
-        text[19 + i] = (WCHAR)digits[second >> (60u - i * 4u) & 15u];
+    for (i = 0; i < 8; i++) {
+        text[D3D12_DEVICE_NOTE_NUMBER + i] = (WCHAR)digits[number >> (28u - i * 4u) & 15u];
     }
-    text[18] = L' ';
-    text[35] = 0;
+    text[10] = L' ';
+    for (i = 0; i < 16; i++) {
+        text[11 + i] = (WCHAR)digits[first >> (60u - i * 4u) & 15u];
+        text[28 + i] = (WCHAR)digits[second >> (60u - i * 4u) & 15u];
+    }
+    text[27] = L' ';
+    text[44] = 0;
     ID3D12GraphicsCommandList_SetMarker(list, 0, text, (UINT)sizeof(text));
 }
 
@@ -465,7 +476,8 @@ static const char* d3d12_device_command(unsigned command) {
     return command < 16u ? names[command] : "command";
 }
 
-int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size) {
+int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size,
+                            uint32_t* numbers, uint32_t* number_count) {
 #ifdef _WIN32
     ID3D12DeviceRemovedExtendedData1* record = NULL;
     D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 lists;
@@ -473,6 +485,9 @@ int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t siz
     const D3D12_AUTO_BREADCRUMB_NODE1* node;
     size_t at = 0;
     unsigned told = 0;
+    if (number_count) {
+        *number_count = 0;
+    }
     if (size < 64u) {
         return 0;
     }
@@ -506,11 +521,22 @@ int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t siz
                                   (unsigned)node->pCommandHistory[done]);
             if (noted) {
                 at += (size_t)sprintf(text + at, ", after \"");
-                for (i = 0; noted[i] != 0 && i < 40u; i++) {
+                for (i = 0; noted[i] != 0 && i < 48u; i++) {
                     text[at++] = (char)noted[i];
                 }
                 text[at++] = '"';
                 text[at] = 0;
+                if (numbers && number_count && *number_count < 3u && i >= 10u) {
+                    /* (the number d3d12_device_note put in it) */
+                    uint32_t number = 0;
+                    unsigned digit;
+                    for (digit = 0; digit < 8u; digit++) {
+                        const WCHAR c = noted[D3D12_DEVICE_NOTE_NUMBER + digit];
+                        number =
+                            number << 4 | (uint32_t)(c >= L'a' ? c - L'a' + 10 : c - L'0') % 16u;
+                    }
+                    numbers[(*number_count)++] = number;
+                }
             }
             told++;
         }
@@ -532,8 +558,47 @@ int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t siz
     (void)device;
     (void)text;
     (void)size;
+    (void)numbers;
+    if (number_count) {
+        *number_count = 0;
+    }
     return 0;
 #endif
+}
+
+int d3d12_device_memory_in_use(const d3d12_device_t* device, uint64_t* used, uint64_t* budget) {
+    *used = 0;
+    *budget = 0;
+#ifdef _WIN32
+    {
+        /* The adapter is asked anew, by its number: it answers for a device that is lost too */
+        const d3d12_create_factory_fn create_factory =
+            device->dxgi_module ? (d3d12_create_factory_fn)(void*)GetProcAddress(
+                                      device->dxgi_module, "CreateDXGIFactory1")
+                                : NULL;
+        IDXGIFactory1* factory = NULL;
+        IDXGIAdapter1* adapter = NULL;
+        UINT i;
+        if (!create_factory || FAILED(create_factory(&IID_IDXGIFactory1, (void**)&factory)) ||
+            !factory) {
+            return 0;
+        }
+        for (i = 0; *budget == 0 && IDXGIFactory1_EnumAdapters1(factory, i, &adapter) == S_OK;
+             i++) {
+            DXGI_ADAPTER_DESC1 desc;
+            memset(&desc, 0, sizeof(desc));
+            IDXGIAdapter1_GetDesc1(adapter, &desc);
+            if (memcmp(&desc.AdapterLuid, device->adapter_luid, 8) == 0) {
+                *budget = d3d12_device_budget(adapter, used);
+            }
+            IDXGIAdapter1_Release(adapter);
+        }
+        IDXGIFactory1_Release(factory);
+    }
+#else
+    (void)device;
+#endif
+    return *budget != 0;
 }
 
 int d3d12_device_writes(const d3d12_device_t* device, uint32_t format) {

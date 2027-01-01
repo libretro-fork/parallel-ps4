@@ -564,6 +564,102 @@ int d3d12_draws_trouble(d3d12_draws_t* draws, char* text, size_t size) {
     return 1;
 }
 
+/* A draw or dispatch that was noted, as text at @text; returns how much */
+static size_t d3d12_draws_work_text(const d3d12_draws_work_note_t* note, char* text) {
+    if (note->work_kind & D3D12_DRAWS_WORK_COMPUTE) {
+        return (size_t)sprintf(text, "a dispatch of %ux%ux%u groups%s, shader 0x%016llx",
+                               (unsigned)note->amounts[0], (unsigned)note->amounts[1],
+                               (unsigned)note->amounts[2],
+                               note->work_kind & D3D12_DRAWS_WORK_ARGUMENTS ? " (in memory)" : "",
+                               (unsigned long long)note->shaders[0]);
+    }
+    if (note->work_kind & D3D12_DRAWS_WORK_ARGUMENTS) {
+        return (size_t)sprintf(
+            text,
+            "up to %u %sdraws with their numbers in memory%s, into %u targets of %ux%u, shaders "
+            "0x%016llx 0x%016llx",
+            (unsigned)note->amounts[2],
+            note->work_kind & D3D12_DRAWS_WORK_INDEXED ? "indexed " : "",
+            note->work_kind & D3D12_DRAWS_WORK_REMADE ? " (made anew)" : "",
+            (unsigned)note->target_count, (unsigned)note->target_width,
+            (unsigned)note->target_height, (unsigned long long)note->shaders[0],
+            (unsigned long long)note->shaders[1]);
+    }
+    return (size_t)sprintf(
+        text,
+        "a draw of %u %s by %u instances, into %u targets of %ux%u, shaders 0x%016llx 0x%016llx",
+        (unsigned)note->amounts[0],
+        note->work_kind & D3D12_DRAWS_WORK_INDEXED ? "indices" : "vertices",
+        (unsigned)note->amounts[1], (unsigned)note->target_count, (unsigned)note->target_width,
+        (unsigned)note->target_height, (unsigned long long)note->shaders[0],
+        (unsigned long long)note->shaders[1]);
+}
+
+/* The note of draw or dispatch @number, NULL when it is no longer kept */
+static const d3d12_draws_work_note_t* d3d12_draws_work_of(const d3d12_draws_t* draws,
+                                                          uint32_t number) {
+    if (draws->work_count - number - 1u >= D3D12_DRAWS_WORK_NOTES) {
+        return NULL;
+    }
+    return &draws->work_notes[number % D3D12_DRAWS_WORK_NOTES];
+}
+
+/* What the largest of a batch's draws and dispatches were, as text: 0 when none is kept */
+static int d3d12_draws_batch_largest(const d3d12_draws_t* draws,
+                                     const d3d12_draws_batch_note_t* batch, char* text) {
+    const d3d12_draws_work_note_t* draw = NULL;
+    const d3d12_draws_work_note_t* dispatch = NULL;
+    const d3d12_draws_work_note_t* arguments = NULL;
+    uint64_t draw_size = 0;
+    uint64_t dispatch_size = 0;
+    uint32_t arguments_count = 0;
+    size_t at;
+    uint32_t i;
+    for (i = 0; i < batch->work_count; i++) {
+        const d3d12_draws_work_note_t* const note =
+            d3d12_draws_work_of(draws, batch->first_work + i);
+        uint64_t size;
+        if (!note) {
+            continue;
+        }
+        if (note->work_kind & D3D12_DRAWS_WORK_COMPUTE) {
+            size = (uint64_t)note->amounts[0] * note->amounts[1] * note->amounts[2] + 1u;
+            if (size > dispatch_size) {
+                dispatch_size = size;
+                dispatch = note;
+            }
+        } else if (note->work_kind & D3D12_DRAWS_WORK_ARGUMENTS) {
+            arguments_count++;
+            if (!arguments || note->amounts[2] > arguments->amounts[2]) {
+                arguments = note;
+            }
+        } else {
+            size = (uint64_t)note->amounts[0] * note->amounts[1] + 1u;
+            if (size > draw_size) {
+                draw_size = size;
+                draw = note;
+            }
+        }
+    }
+    if (!draw && !dispatch && !arguments) {
+        return 0;
+    }
+    at = (size_t)sprintf(text, "Of that batch of frame %u, the largest: ", (unsigned)batch->frame);
+    if (draw) {
+        at += d3d12_draws_work_text(draw, text + at);
+    }
+    if (arguments) {
+        at += (size_t)sprintf(text + at, "%s%u with numbers in memory, the most ", draw ? "; " : "",
+                              (unsigned)arguments_count);
+        at += d3d12_draws_work_text(arguments, text + at);
+    }
+    if (dispatch) {
+        at += (size_t)sprintf(text + at, "%s", draw || arguments ? "; " : "");
+        at += d3d12_draws_work_text(dispatch, text + at);
+    }
+    return 1;
+}
+
 int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
     if (draws->lost_line == 0 || size < sizeof(draws->lost_where)) {
         return 0;
@@ -576,14 +672,29 @@ int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
             return 1;
         }
     }
+    if (draws->lost_memory[1] != 0) {
+        sprintf(text,
+                "When it was lost the program had %lu MiB of the adapter's memory in use, of the "
+                "%lu MiB the system leaves it",
+                (unsigned long)(draws->lost_memory[0] >> 20),
+                (unsigned long)(draws->lost_memory[1] >> 20));
+        draws->lost_memory[0] = draws->lost_memory[1] = 0;
+        return 1;
+    }
     /* The batches the GPU was not seen done with, the oldest first: it stopped in one of them,
-     * most likely the first */
-    while (draws->lost_line - 2u < D3D12_DRAWS_BATCH_NOTES) {
+     * most likely the first. Two lines each: what it was, and the largest of what was in it. */
+    while (draws->lost_line - 2u < 2u * D3D12_DRAWS_BATCH_NOTES) {
+        const uint32_t line = draws->lost_line - 2u;
         const d3d12_draws_batch_note_t* const note =
-            &draws->batch_notes[(draws->batch_note_count + draws->lost_line - 2u) %
-                                D3D12_DRAWS_BATCH_NOTES];
+            &draws->batch_notes[(draws->batch_note_count + line / 2u) % D3D12_DRAWS_BATCH_NOTES];
         draws->lost_line++;
         if (note->mark == 0 || note->mark <= draws->device.fence_seen) {
+            continue;
+        }
+        if (line & 1u) {
+            if (d3d12_draws_batch_largest(draws, note, text)) {
+                return 1;
+            }
             continue;
         }
         sprintf(
@@ -597,23 +708,41 @@ int d3d12_draws_lost_where(d3d12_draws_t* draws, char* text, size_t size) {
             (unsigned long long)note->last_shaders[0], (unsigned long long)note->last_shaders[1]);
         return 1;
     }
+    /* And what the device's record has the lists stopped at or just after */
+    while (draws->lost_line - 2u - 2u * D3D12_DRAWS_BATCH_NOTES < draws->lost_work_count) {
+        const uint32_t number =
+            draws->lost_works[draws->lost_line - 2u - 2u * D3D12_DRAWS_BATCH_NOTES];
+        const d3d12_draws_work_note_t* const note = d3d12_draws_work_of(draws, number);
+        draws->lost_line++;
+        if (note) {
+            const size_t at =
+                (size_t)sprintf(text, "A list stopped at or after number %u: ", (unsigned)number);
+            d3d12_draws_work_text(note, text + at);
+            return 1;
+        }
+    }
     draws->lost_line = 0;
+    draws->lost_work_count = 0;
     return 0;
 }
 
-/* A draw or dispatch goes into the batch being recorded */
-static void d3d12_draws_batch_work(d3d12_draws_t* draws, int is_compute, uint64_t first,
-                                   uint64_t second) {
+/* A draw or dispatch goes into the batch being recorded, and is kept under its number, which
+ * is returned */
+static uint32_t d3d12_draws_batch_work(d3d12_draws_t* draws, const d3d12_draws_work_note_t* work) {
     d3d12_draws_batch_note_t* const now = &draws->batch_now;
+    const uint32_t number = draws->work_count++;
     if (now->work_count == 0) {
-        now->first_shaders[0] = first;
-        now->first_shaders[1] = second;
+        now->first_shaders[0] = work->shaders[0];
+        now->first_shaders[1] = work->shaders[1];
         now->frame = draws->frame;
+        now->first_work = number;
     }
-    now->last_shaders[0] = first;
-    now->last_shaders[1] = second;
+    now->last_shaders[0] = work->shaders[0];
+    now->last_shaders[1] = work->shaders[1];
     now->work_count++;
-    now->dispatch_count += is_compute != 0;
+    now->dispatch_count += (work->work_kind & D3D12_DRAWS_WORK_COMPUTE) != 0;
+    draws->work_notes[number % D3D12_DRAWS_WORK_NOTES] = *work;
+    return number;
 }
 
 int d3d12_draws_said(d3d12_draws_t* draws, char* text, size_t size) {
@@ -645,10 +774,13 @@ static void d3d12_draws_check(d3d12_draws_t* draws, const d3d12_pipeline_key_t* 
             d3d12_draws_say(draws, "The device is lost", d3d12_device_lost_reason(&draws->device),
                             first, second);
             if (!d3d12_device_lost_where(&draws->device, draws->lost_where,
-                                         sizeof(draws->lost_where))) {
+                                         sizeof(draws->lost_where), draws->lost_works,
+                                         &draws->lost_work_count)) {
                 draws->lost_where[0] = 0;
             }
             draws->lost_line = 1;
+            (void)d3d12_device_memory_in_use(&draws->device, &draws->lost_memory[0],
+                                             &draws->lost_memory[1]);
         }
         return;
     }
@@ -4367,11 +4499,33 @@ static int d3d12_draws_record(d3d12_draws_t* draws, const d3d12_draw_t* draw,
     d3d12_draw_state_commit(&draws->state, draws->list);
     d3d12_draws_ready(draws);
     is_counted = d3d12_counting_begin(&draws->counting, draws->list, &counted_slot);
-    d3d12_device_note(&draws->device, draws->list, 0,
-                      draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
-                      draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
-    d3d12_draws_batch_work(draws, 0, draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX],
-                           draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL]);
+    {
+        d3d12_draws_work_note_t work;
+        const d3d12_draw_target_t* shown = &draw->depth;
+        memset(&work, 0, sizeof(work));
+        work.shaders[0] = draw->key.stage_hashes[D3D12_PIPELINE_STAGE_VERTEX];
+        work.shaders[1] = draw->key.stage_hashes[D3D12_PIPELINE_STAGE_PIXEL];
+        work.amounts[0] = vertices->index_count;
+        work.amounts[1] = draw->instance_count;
+        work.amounts[2] = vertices->arguments ? vertices->arguments->count : 1u;
+        work.work_kind = (uint8_t)((vertices->indexed ? D3D12_DRAWS_WORK_INDEXED : 0u) |
+                                   (vertices->arguments ? D3D12_DRAWS_WORK_ARGUMENTS : 0u) |
+                                   (vertices->arguments && vertices->arguments->remade_count != 0
+                                        ? D3D12_DRAWS_WORK_REMADE
+                                        : 0u));
+        for (i = 0; i < D3D12_PIPELINE_TARGETS; i++) {
+            if (draw->targets[i].address != 0) {
+                if (work.target_count == 0) {
+                    shown = &draw->targets[i];
+                }
+                work.target_count++;
+            }
+        }
+        work.target_width = (uint16_t)(shown->width < 0xFFFFu ? shown->width : 0xFFFFu);
+        work.target_height = (uint16_t)(shown->height < 0xFFFFu ? shown->height : 0xFFFFu);
+        d3d12_device_note(&draws->device, draws->list, 0, d3d12_draws_batch_work(draws, &work),
+                          work.shaders[0], work.shaders[1]);
+    }
     if (vertices->arguments) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list,
                                                   vertices->indexed ? draws->indexed_signature
@@ -5482,8 +5636,18 @@ static int d3d12_draws_record_dispatch(d3d12_draws_t* draws, const d3d12_dispatc
         return D3D12_DRAW_TOO_LARGE;
     }
     d3d12_draws_ready(draws);
-    d3d12_device_note(&draws->device, draws->list, 1, dispatch->shader_hash, 0);
-    d3d12_draws_batch_work(draws, 1, dispatch->shader_hash, 0);
+    {
+        d3d12_draws_work_note_t work;
+        memset(&work, 0, sizeof(work));
+        work.shaders[0] = dispatch->shader_hash;
+        work.work_kind =
+            (uint8_t)(D3D12_DRAWS_WORK_COMPUTE | (from_gpu ? D3D12_DRAWS_WORK_ARGUMENTS : 0u));
+        if (!from_gpu) {
+            memcpy(work.amounts, groups, sizeof(work.amounts));
+        }
+        d3d12_device_note(&draws->device, draws->list, 1, d3d12_draws_batch_work(draws, &work),
+                          work.shaders[0], 0);
+    }
     if (from_gpu) {
         ID3D12GraphicsCommandList_ExecuteIndirect(draws->list, draws->dispatch_signature, 1,
                                                   place.resource, place.offset, NULL, 0);

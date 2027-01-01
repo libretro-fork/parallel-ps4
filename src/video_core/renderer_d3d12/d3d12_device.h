@@ -89,16 +89,23 @@ typedef struct d3d12_device {
  * only for a run after one that lost its device. Nothing where the system has no such record. */
 void d3d12_device_record_loss(int records);
 
-/* What is drawn or dispatched next on @list, for that record: its shaders' hashes. Nothing
- * unless the device records. */
+/* What is drawn or dispatched next on @list, for that record: the caller's number for it and
+ * its shaders' hashes. Nothing unless the device records. */
 void d3d12_device_note(const d3d12_device_t* device, ID3D12GraphicsCommandList* list,
-                       int is_compute, uint64_t first, uint64_t second);
+                       int is_compute, uint32_t number, uint64_t first, uint64_t second);
 
 /* Where a lost device's lists were, as text: of each the GPU had begun and not ended, how many
  * commands it had done of how many, which command that was and what was noted last before it.
  * And the address the GPU could not read or write, where that is why. 0 where nothing is known:
  * the device does not record, or is not lost. */
-int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size);
+/* How many bytes of the adapter's own memory the program has in use now, and how many the system
+ * leaves it: for a lost device too. 0 where there is no telling. */
+int d3d12_device_memory_in_use(const d3d12_device_t* device, uint64_t* used, uint64_t* budget);
+
+/* @numbers, if not NULL: the numbers noted last before where each list was, *@number_count of
+ * them, three at most. */
+int d3d12_device_lost_where(const d3d12_device_t* device, char* text, size_t size,
+                            uint32_t* numbers, uint32_t* number_count);
 
 /* A device that records has the system's checks of what it is asked on as well (the debug layer,
  * where it is installed). What they found wrong since last asked, one message a call, into @text:
