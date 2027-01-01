@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include <dynamic/dylib.h>
@@ -11,12 +10,10 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
+#include "video_core/renderer_vulkan/vk_instance_make.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 namespace Vulkan {
-
-static const char* const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
-static const char* const CRASH_DIAGNOSTIC_LAYER_NAME = "VK_LAYER_LUNARG_crash_diagnostic";
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -44,57 +41,6 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
                 callback_data->pMessage ? callback_data->pMessage : "<null>");
 
     return VK_FALSE;
-}
-
-/// The most layers or instance extensions asked for
-static constexpr u32 MaxNames = 4;
-
-/// The names in @names that @layers offer or the loader does (@layer null), kept in place;
-/// how many are left. What @kind names is logged as missing at @level.
-static u32 KeepAvailable(const char** names, u32 count, const char* layer, bool layers,
-                         const char* kind) {
-    u32 num_props = 0;
-    VkResult result = layers ? vkEnumerateInstanceLayerProperties(&num_props, nullptr)
-                             : vkEnumerateInstanceExtensionProperties(layer, &num_props, nullptr);
-    if (result != VK_SUCCESS || num_props == 0) {
-        LOG_ERROR(Render_Vulkan, "Failed to query %s: %s", kind, ResultName(result));
-        return 0;
-    }
-    // Layer and extension properties are each a name and a little more
-    const size_t prop_size = layers ? sizeof(VkLayerProperties) : sizeof(VkExtensionProperties);
-    unsigned char* const props = static_cast<unsigned char*>(malloc(num_props * prop_size));
-    ASSERT_MSG(props, "Out of memory querying Vulkan %s", kind);
-    result = layers ? vkEnumerateInstanceLayerProperties(
-                          &num_props, reinterpret_cast<VkLayerProperties*>(props))
-                    : vkEnumerateInstanceExtensionProperties(
-                          layer, &num_props, reinterpret_cast<VkExtensionProperties*>(props));
-    u32 kept = 0;
-    for (u32 i = 0; i < count && result == VK_SUCCESS; ++i) {
-        bool found = false;
-        for (u32 p = 0; p < num_props && !found; ++p) {
-            const char* const name =
-                layers ? reinterpret_cast<VkLayerProperties*>(props)[p].layerName
-                       : reinterpret_cast<VkExtensionProperties*>(props)[p].extensionName;
-            found = strcmp(names[i], name) == 0;
-        }
-        if (found) {
-            names[kept++] = names[i];
-        } else {
-            LOG_INFO(Render_Vulkan, "Requested %s %s is not available", kind, names[i]);
-        }
-    }
-    free(props);
-    return kept;
-}
-
-/// Whether @layer offers the layer settings extension
-static bool LayerHasSettings(const char* layer) {
-    const char* name = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
-    if (KeepAvailable(&name, 1, layer, false, "layer extension") == 0) {
-        LOG_ERROR(Render_Vulkan, "Settings for layer %s not available.", layer);
-        return false;
-    }
-    return true;
 }
 
 /// Loads the Vulkan loader of the system, which the frontend's own Vulkan comes from
@@ -138,126 +84,55 @@ VkInstance CreateInstance(bool enable_validation, bool enable_crash_diagnostic,
     ASSERT_MSG(vulkan_symbol_wrapper_load_global_symbols(),
                "Failed to load Vulkan's global entry points");
 
-    u32 available_version = VK_API_VERSION_1_0;
-    if (vkEnumerateInstanceVersion) {
-        const VkResult result = vkEnumerateInstanceVersion(&available_version);
-        ASSERT_MSG(result == VK_SUCCESS, "Failed to query Vulkan API version: %s",
-                   ResultName(result));
-    }
-    ASSERT_MSG(available_version >= TargetVulkanApiVersion,
+    // The layers and extensions that are there of those wanted, and the instance
+    // (vk_instance_make.h)
+    const vk_instance_fns_t fns = {
+        vkEnumerateInstanceVersion,
+        vkEnumerateInstanceLayerProperties,
+        vkEnumerateInstanceExtensionProperties,
+        vkCreateInstance,
+    };
+    vk_instance_wishes_t wishes{};
+    wishes.api_version = TargetVulkanApiVersion;
+    wishes.wants_validation = enable_validation;
+    wishes.wants_crash_diagnostic = enable_crash_diagnostic;
+    wishes.validates_core = emu_settings_get_vkvalidation_core_enabled();
+    wishes.validates_sync = emu_settings_get_vkvalidation_sync_enabled();
+    wishes.validates_gpu = emu_settings_get_vkvalidation_gpu_enabled();
+    wishes.crash_path = Common::FS::GetUserPathUTF8(Common::FS::PathType::LogDir);
+    vk_instance_made_t made;
+    VkInstance instance = VK_NULL_HANDLE;
+    const int how = vk_instance_make(&fns, &wishes, &made, &instance);
+    ASSERT_MSG(how != VK_INSTANCE_NO_VERSION, "Failed to query Vulkan API version: %s",
+               ResultName(made.result));
+    ASSERT_MSG(how != VK_INSTANCE_TOO_OLD,
                "Vulkan %u.%u is required, but only %u.%u is supported by instance!",
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
-               VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
-
-    const char* layers[MaxNames];
-    u32 num_layers = 0;
-    if (enable_validation) {
-        layers[num_layers++] = VALIDATION_LAYER_NAME;
+               VK_VERSION_MAJOR(made.api_version), VK_VERSION_MINOR(made.api_version));
+    if (made.lists_unread & 1u) {
+        LOG_ERROR(Render_Vulkan, "Failed to query the instance's layers");
     }
-    if (enable_crash_diagnostic) {
-        layers[num_layers++] = CRASH_DIAGNOSTIC_LAYER_NAME;
+    if (made.lists_unread & 2u) {
+        LOG_ERROR(Render_Vulkan, "Failed to query the instance's extensions");
     }
-    if (num_layers != 0) {
-        num_layers = KeepAvailable(layers, num_layers, nullptr, true, "layer");
+    for (u32 layer = 0; layer < VK_INSTANCE_LAYERS; ++layer) {
+        if (made.layers_missing & (1u << layer)) {
+            LOG_INFO(Render_Vulkan, "Requested layer %s is not available",
+                     vk_instance_layer_name(layer));
+        }
+        if (made.layers_unsettable & (1u << layer)) {
+            LOG_ERROR(Render_Vulkan, "Settings for layer %s not available.",
+                      vk_instance_layer_name(layer));
+        }
     }
-
-    // No surface: the frontend presents the picture.
-    const char* extensions[MaxNames];
-    extensions[0] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
-    u32 num_extensions = KeepAvailable(extensions, 1, nullptr, false, "instance extension");
-    *out_debug_utils = num_extensions != 0;
-    bool any_settings = false;
-    for (u32 i = 0; i < num_layers; ++i) {
-        any_settings |= LayerHasSettings(layers[i]);
+    for (u32 i = 0; i < made.extension_count; ++i) {
+        LOG_INFO(Render_Vulkan, "Enabled instance extension: %s", made.extensions[i]);
     }
-    if (any_settings) {
-        extensions[num_extensions++] = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
+    for (u32 i = 0; i < made.layer_count; ++i) {
+        LOG_INFO(Render_Vulkan, "Enabled instance layer: %s", made.layers[i]);
     }
-
-    const VkApplicationInfo application_info = {
-        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "shadPS4",
-        .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
-        .pEngineName = "shadPS4 Vulkan",
-        .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = available_version,
-    };
-
-    for (u32 i = 0; i < num_extensions; ++i) {
-        LOG_INFO(Render_Vulkan, "Enabled instance extension: %s", extensions[i]);
-    }
-    for (u32 i = 0; i < num_layers; ++i) {
-        LOG_INFO(Render_Vulkan, "Enabled instance layer: %s", layers[i]);
-    }
-
-    // Validation settings
-    const VkBool32 enable_core = emu_settings_get_vkvalidation_core_enabled() ? VK_TRUE : VK_FALSE;
-    const VkBool32 enable_sync = emu_settings_get_vkvalidation_sync_enabled() ? VK_TRUE : VK_FALSE;
-    const VkBool32 enable_gpuav = emu_settings_get_vkvalidation_gpu_enabled() ? VK_TRUE : VK_FALSE;
-
-    // Crash diagnostics settings
-    const char* log_path = Common::FS::GetUserPathUTF8(Common::FS::PathType::LogDir);
-    const VkBool32 enable_force_barriers = VK_TRUE;
-
-    struct Setting {
-        const char* layer;
-        const char* name;
-        VkLayerSettingTypeEXT type;
-        const void* value;
-    };
-    const Setting settings[] = {
-        {VALIDATION_LAYER_NAME, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, &enable_core},
-        {VALIDATION_LAYER_NAME, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, &enable_sync},
-        {VALIDATION_LAYER_NAME, "syncval_submit_time_validation", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_sync},
-        {VALIDATION_LAYER_NAME, "gpuav_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_descriptor_checks", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_buffers_validation", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_indirect_draws_buffers", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_indirect_dispatches_buffers",
-         VK_LAYER_SETTING_TYPE_BOOL32_EXT, &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_indirect_trace_rays_buffers",
-         VK_LAYER_SETTING_TYPE_BOOL32_EXT, &enable_gpuav},
-        {VALIDATION_LAYER_NAME, "gpuav_buffer_copies", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_gpuav},
-        {"lunarg_crash_diagnostic", "output_path", VK_LAYER_SETTING_TYPE_STRING_EXT, &log_path},
-        {"lunarg_crash_diagnostic", "sync_after_commands", VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-         &enable_force_barriers},
-    };
-    static constexpr u32 NumSettings = sizeof(settings) / sizeof(settings[0]);
-    VkLayerSettingEXT layer_settings[NumSettings];
-    for (u32 i = 0; i < NumSettings; ++i) {
-        layer_settings[i] = VkLayerSettingEXT{
-            .pLayerName = settings[i].layer,
-            .pSettingName = settings[i].name,
-            .type = settings[i].type,
-            .valueCount = 1,
-            .pValues = settings[i].value,
-        };
-    }
-
-    const VkLayerSettingsCreateInfoEXT layer_settings_ci = {
-        .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
-        .settingCount = NumSettings,
-        .pSettings = layer_settings,
-    };
-    const VkInstanceCreateInfo instance_ci = {
-        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        .pNext = &layer_settings_ci,
-        .pApplicationInfo = &application_info,
-        .enabledLayerCount = num_layers,
-        .ppEnabledLayerNames = layers,
-        .enabledExtensionCount = num_extensions,
-        .ppEnabledExtensionNames = extensions,
-    };
-
-    VkInstance instance = VK_NULL_HANDLE;
-    const VkResult instance_result = vkCreateInstance(&instance_ci, nullptr, &instance);
-    ASSERT_MSG(instance_result == VK_SUCCESS, "Failed to create instance: %s",
-               ResultName(instance_result));
+    ASSERT_MSG(how == VK_INSTANCE_MADE, "Failed to create instance: %s", ResultName(made.result));
+    *out_debug_utils = made.has_debug_utils != 0;
 
     ASSERT_MSG(vulkan_symbol_wrapper_load_core_instance_symbols(instance),
                "Failed to load Vulkan's instance entry points");

@@ -148,6 +148,13 @@ for san in address,undefined thread; do
         libretro/tests/vk_device_pick_test.c src/video_core/renderer_vulkan/vk_device_pick.c \
         -o "$OUT/$name"
     "$OUT/$name"
+    # Making the Vulkan instance, with a loader made up for it
+    name=vk_instance_make_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \
+        libretro/tests/vk_instance_make_test.c \
+        src/video_core/renderer_vulkan/vk_instance_make.c -o "$OUT/$name"
+    "$OUT/$name"
     # The formats that stand in for one a device is without
     name=vk_format_stand_ins_test-$(echo $san | tr , -)
     build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
