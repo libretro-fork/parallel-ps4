@@ -20,29 +20,22 @@
 #include "video_core/renderer_vulkan/vk_pass.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
+#include "video_core/renderer_vulkan/vk_submit.h"
 
 namespace Vulkan {
 
 class Instance;
 
-struct SubmitInfo {
-    static constexpr u32 MaxSemaphores = 4;
-    VkSemaphore wait_semas[MaxSemaphores];
-    u64 wait_ticks[MaxSemaphores];
-    VkSemaphore signal_semas[MaxSemaphores];
-    u64 signal_ticks[MaxSemaphores];
-    VkFence fence;
-    u32 num_wait_semas;
-    u32 num_signal_semas;
+/// A submission's semaphores and fence (vk_submit.h)
+struct SubmitInfo : vk_submit_t {
+    static constexpr u32 MaxSemaphores = VK_SUBMIT_SEMAPHORES;
 
     void AddWait(VkSemaphore semaphore, u64 tick = 1) {
-        wait_semas[num_wait_semas] = semaphore;
-        wait_ticks[num_wait_semas++] = tick;
+        vk_submit_add_wait(this, semaphore, tick);
     }
 
     void AddSignal(VkSemaphore semaphore, u64 tick = 1) {
-        signal_semas[num_signal_semas] = semaphore;
-        signal_ticks[num_signal_semas++] = tick;
+        vk_submit_add_signal(this, semaphore, tick);
     }
 
     void AddSignal(VkFence fence_) {
@@ -115,7 +108,7 @@ public:
 
     /// Returns the current command buffer.
     VkCommandBuffer CommandBuffer() const {
-        return sessions[num_sessions - 1].primary;
+        return vk_sessions_current(&sessions)->primary;
     }
 
     /// Returns the current command buffer tick.
@@ -159,6 +152,9 @@ public:
 private:
     void EndSession();
 
+    /// Begins @cmdbuf for one submission
+    void Begin(VkCommandBuffer cmdbuf);
+
     void SubmitExecution(SubmitInfo& info);
 
     void PriorityPendingOpsThread();
@@ -171,17 +167,11 @@ private:
     vk_draw_states_t draw_states;
     SessionFunc on_session{};
     SubmitFunc on_submit{};
-    struct Session {
-        VkCommandBuffer upload{VK_NULL_HANDLE};
-        VkCommandBuffer primary{VK_NULL_HANDLE};
-    };
-    /// The sessions of the submission being recorded, the last the current one: room made up
-    /// front, doubled past it
-    Session* sessions{};
-    u32 num_sessions{};
-    u32 session_capacity{};
-    /// The command buffers of a submission, two a session, with the sessions' room
-    VkCommandBuffer* submit_buffers{};
+    /// The sessions of the submission being recorded, the last the current one, and the
+    /// command buffers they are handed in as (vk_submit.h)
+    vk_sessions_t sessions{};
+    /// Vulkan's functions, as vk_submit.h takes them
+    vk_submit_fns_t submit_fns{};
 
 public:
     /// Room for an operation's captures, kept in the operation itself

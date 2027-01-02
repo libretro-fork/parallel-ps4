@@ -38,14 +38,6 @@ OpPool& Pool() {
     return pool;
 }
 
-void BeginOneTime(VkCommandBuffer cmdbuf) {
-    VkCommandBufferBeginInfo begin_info{};
-    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    const VkResult result = vkBeginCommandBuffer(cmdbuf, &begin_info);
-    ASSERT_MSG(result == VK_SUCCESS, "Failed to begin a command buffer: %s", ResultName(result));
-}
-
 } // Anonymous namespace
 
 Scheduler::PendingOp* Scheduler::AcquireOp() {
@@ -70,11 +62,11 @@ Scheduler::Scheduler(const Instance& instance)
                         instance.IsAttachmentFeedbackLoopLayoutSupported());
     // Made here, not in play: the pool, and room for the sessions of a submission
     (void)Pool();
-    session_capacity = 64;
-    sessions = static_cast<Session*>(malloc(session_capacity * sizeof(Session)));
-    submit_buffers =
-        static_cast<VkCommandBuffer*>(malloc(session_capacity * 2 * sizeof(VkCommandBuffer)));
-    ASSERT_MSG(sessions && submit_buffers, "Out of memory making the scheduler");
+    submit_fns.begin = vkBeginCommandBuffer;
+    submit_fns.end = vkEndCommandBuffer;
+    submit_fns.submit = vkQueueSubmit;
+    const bool made = vk_sessions_init(&sessions, 64);
+    ASSERT_MSG(made, "Out of memory making the scheduler");
     BeginSession();
     stop_thread_start(
         &priority_pending_ops_thread,
@@ -87,8 +79,7 @@ Scheduler::~Scheduler() {
     retro_eventcount_notify(&priority_pending_ops_ec);
     stop_thread_join(&priority_pending_ops_thread);
     retro_eventcount_free(&priority_pending_ops_ec);
-    free(sessions);
-    free(submit_buffers);
+    vk_sessions_free(&sessions);
 }
 
 void Scheduler::BeginRendering(const vk_pass_t& pass) {
@@ -106,7 +97,7 @@ void Scheduler::BeginRendering(const vk_pass_t& pass) {
                   u64(pass.colour_count) | u64(pass.depth.has_depth) << 8 |
                       u64(pass.depth.has_stencil) << 9,
                   pass.layer_count);
-    vkCmdBeginRendering(sessions[num_sessions - 1].primary, &info.info);
+    vkCmdBeginRendering(vk_sessions_current(&sessions)->primary, &info.info);
     open_pass = pass;
     vk_pass_begun(&open_pass);
 }
@@ -116,16 +107,16 @@ void Scheduler::EndRendering() {
         return;
     }
     is_rendering = false;
-    vkCmdEndRendering(sessions[num_sessions - 1].primary);
+    vkCmdEndRendering(vk_sessions_current(&sessions)->primary);
 }
 
 VkCommandBuffer Scheduler::UploadCommandBuffer() {
-    VkCommandBuffer& upload_cmdbuf = sessions[num_sessions - 1].upload;
+    VkCommandBuffer& upload_cmdbuf = vk_sessions_current(&sessions)->upload;
     if (upload_cmdbuf) {
         return upload_cmdbuf;
     }
-    upload_cmdbuf = static_cast<VkCommandBuffer>(command_pool.Commit());
-    BeginOneTime(upload_cmdbuf);
+    upload_cmdbuf = command_pool.Commit();
+    Begin(upload_cmdbuf);
     return upload_cmdbuf;
 }
 
@@ -187,28 +178,18 @@ void Scheduler::RunPendingOperations() {
 void Scheduler::BeginSession() {
     EndSession();
 
-    if (num_sessions == session_capacity) {
-        session_capacity *= 2;
-        Session* const grown =
-            static_cast<Session*>(realloc(sessions, session_capacity * sizeof(Session)));
-        VkCommandBuffer* const grown_buffers = static_cast<VkCommandBuffer*>(
-            realloc(submit_buffers, session_capacity * 2 * sizeof(VkCommandBuffer)));
-        ASSERT_MSG(grown && grown_buffers, "Out of memory growing the scheduler's sessions");
-        sessions = grown;
-        submit_buffers = grown_buffers;
-    }
-    Session& session = sessions[num_sessions++];
-    session = {};
-
-    session.primary = static_cast<VkCommandBuffer>(command_pool.Commit());
-    BeginOneTime(session.primary);
+    vk_session_t* const session = vk_sessions_add(&sessions);
+    ASSERT_MSG(session, "Out of memory growing the scheduler's sessions");
+    session->primary = command_pool.Commit();
+    Begin(session->primary);
 
     // Nothing is set in the new command buffer
     vk_draw_states_forget(&draw_states);
 }
 
 void Scheduler::EndSession() {
-    if (num_sessions == 0) {
+    const vk_session_t* const session = vk_sessions_current(&sessions);
+    if (!session) {
         return;
     }
 
@@ -216,16 +197,14 @@ void Scheduler::EndSession() {
         on_session();
     }
 
-    const Session& session = sessions[num_sessions - 1];
-    if (session.upload) {
-        const VkResult upload_result = vkEndCommandBuffer(session.upload);
-        ASSERT_MSG(upload_result == VK_SUCCESS, "Failed to end a command buffer: %s",
-                   ResultName(upload_result));
-    }
-
     EndRendering();
-    const VkResult result = vkEndCommandBuffer(session.primary);
+    const VkResult result = vk_submit_end(&submit_fns, session);
     ASSERT_MSG(result == VK_SUCCESS, "Failed to end a command buffer: %s", ResultName(result));
+}
+
+void Scheduler::Begin(VkCommandBuffer cmdbuf) {
+    const VkResult result = vk_submit_begin(&submit_fns, cmdbuf);
+    ASSERT_MSG(result == VK_SUCCESS, "Failed to begin a command buffer: %s", ResultName(result));
 }
 
 void Scheduler::SubmitExecution(SubmitInfo& info) {
@@ -238,43 +217,13 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
         EndSession();
 
-        // Kept, so a submission does not allocate
-        u32 num_cmd_buffers = 0;
-        for (u32 i = 0; i < num_sessions; ++i) {
-            if (sessions[i].upload) {
-                submit_buffers[num_cmd_buffers++] = sessions[i].upload;
-            }
-            submit_buffers[num_cmd_buffers++] = sessions[i].primary;
-        }
-        num_sessions = 0;
+        // Into room kept for them, so a submission does not allocate
+        const u32 num_cmd_buffers = vk_sessions_gather(&sessions);
 
-        info.AddSignal(static_cast<VkSemaphore>(work_semaphore.Handle()), signal_value);
+        info.AddSignal(work_semaphore.Handle(), signal_value);
 
-        VkPipelineStageFlags wait_stage_masks[SubmitInfo::MaxSemaphores];
-        for (u32 i = 0; i < SubmitInfo::MaxSemaphores; ++i) {
-            wait_stage_masks[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        }
-
-        VkTimelineSemaphoreSubmitInfo timeline_si{};
-        timeline_si.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-        timeline_si.waitSemaphoreValueCount = info.num_wait_semas;
-        timeline_si.pWaitSemaphoreValues = info.wait_ticks;
-        timeline_si.signalSemaphoreValueCount = info.num_signal_semas;
-        timeline_si.pSignalSemaphoreValues = info.signal_ticks;
-
-        VkSubmitInfo submit_info{};
-        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submit_info.pNext = &timeline_si;
-        submit_info.waitSemaphoreCount = info.num_wait_semas;
-        submit_info.pWaitSemaphores = info.wait_semas;
-        submit_info.pWaitDstStageMask = wait_stage_masks;
-        submit_info.commandBufferCount = num_cmd_buffers;
-        submit_info.pCommandBuffers = submit_buffers;
-        submit_info.signalSemaphoreCount = info.num_signal_semas;
-        submit_info.pSignalSemaphores = info.signal_semas;
-
-        const VkResult submit_result =
-            vkQueueSubmit(instance.GetGraphicsQueue(), 1, &submit_info, info.fence);
+        const VkResult submit_result = vk_submit_queue(&submit_fns, instance.GetGraphicsQueue(),
+                                                       &info, sessions.buffers, num_cmd_buffers);
         if (submit_result == VK_ERROR_DEVICE_LOST) {
             instance.ReportDeviceLost();
         }

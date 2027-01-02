@@ -194,6 +194,13 @@ for san in address,undefined thread; do
         -fno-omit-frame-pointer -fsanitize=$san -Isrc libretro/tests/stream_ring_test.c \
         src/video_core/buffer_cache/stream_ring.c -o "$OUT/$name"
     "$OUT/$name"
+    # The sessions of a submission and the submission itself, with a queue made up
+    name=vk_submit_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \
+        -I$L/include libretro/tests/vk_submit_test.c \
+        src/video_core/renderer_vulkan/vk_submit.c -o "$OUT/$name"
+    "$OUT/$name"
     # The formats that stand in for one a device is without
     name=vk_format_stand_ins_test-$(echo $san | tr , -)
     build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
