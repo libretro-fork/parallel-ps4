@@ -16,15 +16,6 @@
 
 namespace Vulkan {
 
-static constexpr VkShaderStageFlagBits LogicalStageToStageBit[] = {
-    VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-    VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT,
-    VK_SHADER_STAGE_GEOMETRY_BIT,
-    VK_SHADER_STAGE_COMPUTE_BIT,
-};
-
 /// A stage of @module for @stage_bit, as the pipeline is made with it
 static VkPipelineShaderStageCreateInfo ShaderStage(VkShaderStageFlagBits stage_bit,
                                                    VkShaderModule module) {
@@ -322,37 +313,14 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
         if (!stage) {
             continue;
         }
-        const VkShaderStageFlags stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
         gcn_bindings_begin_stage(&start, stage->hw_stage, stage->sw_stage, stage->buffer_count);
         const u32 first = start.unified;
         u32 binding = first;
-        for (size_t i = 0; i < stage->buffer_count; ++i) {
-            bindings.push_back(VkDescriptorSetLayoutBinding{
-                .binding = binding++,
-                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .descriptorCount = 1,
-                .stageFlags = stage_bit,
-            });
-        }
-        for (const Shader::ImageResource& image : stage->Images()) {
-            const u32 num_bindings = image.NumBindings(*stage);
-            bindings.push_back(VkDescriptorSetLayoutBinding{
-                .binding = binding,
-                .descriptorType = image.is_written ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                                                   : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                .descriptorCount = num_bindings,
-                .stageFlags = stage_bit,
-            });
-            binding += num_bindings;
-        }
-        for (size_t i = 0; i < stage->sampler_count; ++i) {
-            bindings.push_back(VkDescriptorSetLayoutBinding{
-                .binding = binding++,
-                .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-                .descriptorCount = 1,
-                .stageFlags = stage_bit,
-            });
-        }
+        // The stage's own, into room made for just them (vk_pipeline_state.h)
+        const size_t before = bindings.size();
+        bindings.resize(before + vk_pipeline_stage_binding_count(stage));
+        vk_pipeline_stage_bindings(stage, stage->FlatBuf(), vk_pipeline_stage_bit(stage->sw_stage),
+                                   &binding, bindings.data() + before);
         start.unified = binding;
         start.buffer += stage->buffer_count;
         num_descriptors += binding - first;

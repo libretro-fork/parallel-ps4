@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_pipeline_state.h"
@@ -174,4 +175,66 @@ void vk_pipeline_state_fill(vk_pipeline_state_t* state, const amdgpu_graphics_ke
 const VkPipelineDepthStencilStateCreateInfo* vk_pipeline_state_depth_stencil(
     const vk_pipeline_state_t* state, const vk_pipeline_host_t* host) {
     return host->has_dynamic_state_3 ? 0 : &state->depth_stencil;
+}
+
+VkShaderStageFlagBits vk_pipeline_stage_bit(uint32_t sw_stage) {
+    switch (sw_stage) {
+    case GCN_STAGE_PIXEL:
+        return VK_SHADER_STAGE_FRAGMENT_BIT;
+    case GCN_STAGE_HULL:
+        return VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
+    case GCN_STAGE_DOMAIN:
+        return VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+    case GCN_STAGE_VERTEX:
+        return VK_SHADER_STAGE_VERTEX_BIT;
+    case GCN_STAGE_GEOMETRY:
+        return VK_SHADER_STAGE_GEOMETRY_BIT;
+    case GCN_STAGE_COMPUTE:
+        return VK_SHADER_STAGE_COMPUTE_BIT;
+    default:
+        return (VkShaderStageFlagBits)0;
+    }
+}
+
+static void pipeline_binding(VkDescriptorSetLayoutBinding* out, uint32_t binding,
+                             VkDescriptorType type, uint32_t count, VkShaderStageFlags stage_bits) {
+    out->binding = binding;
+    out->descriptorType = type;
+    out->descriptorCount = count;
+    out->stageFlags = stage_bits;
+    out->pImmutableSamplers = 0;
+}
+
+#define PIPELINE_AT_MOST(count, most) ((count) < (most) ? (count) : (most))
+
+uint32_t vk_pipeline_stage_binding_count(const gcn_info_t* info) {
+    return PIPELINE_AT_MOST(info->buffer_count, GCN_BUFFERS_MAX) +
+           PIPELINE_AT_MOST(info->image_count, GCN_IMAGES_MAX) +
+           PIPELINE_AT_MOST(info->sampler_count, GCN_SAMPLERS_MAX);
+}
+
+uint32_t vk_pipeline_stage_bindings(const gcn_info_t* info, const uint32_t* flat,
+                                    VkShaderStageFlags stage_bits, uint32_t* binding,
+                                    VkDescriptorSetLayoutBinding* bindings) {
+    uint32_t written = 0;
+    uint32_t i;
+
+    for (i = 0; i < info->buffer_count && i < GCN_BUFFERS_MAX; i++) {
+        pipeline_binding(&bindings[written++], (*binding)++, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+                         stage_bits);
+    }
+    for (i = 0; i < info->image_count && i < GCN_IMAGES_MAX; i++) {
+        const uint32_t count = gcn_info_image_bindings(info, i, flat);
+
+        pipeline_binding(&bindings[written++], *binding,
+                         info->images[i].is_written ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                                    : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                         count, stage_bits);
+        *binding += count;
+    }
+    for (i = 0; i < info->sampler_count && i < GCN_SAMPLERS_MAX; i++) {
+        pipeline_binding(&bindings[written++], (*binding)++, VK_DESCRIPTOR_TYPE_SAMPLER, 1,
+                         stage_bits);
+    }
+    return written;
 }

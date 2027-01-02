@@ -1,31 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/small_vector.h"
-
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_state.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
-
-namespace {
-
-using LayoutBindings = Common::SmallVector<VkDescriptorSetLayoutBinding, 32>;
-
-/// Adds the binding of @count descriptors of @type at *@binding, and moves *@binding past it
-void AddBinding(LayoutBindings& bindings, u32& binding, VkDescriptorType type, u32 count) {
-    VkDescriptorSetLayoutBinding layout_binding{};
-    layout_binding.binding = binding;
-    layout_binding.descriptorType = type;
-    layout_binding.descriptorCount = count;
-    layout_binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    bindings.push_back(layout_binding);
-    binding += count;
-}
-
-} // Anonymous namespace
 
 ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
                                  DescriptorHeap& desc_heap, const Shader::Profile& profile,
@@ -41,25 +23,16 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     char debug_str[DebugStringSize];
     GetDebugString(debug_str, sizeof(debug_str));
 
-    u32 binding{};
-    LayoutBindings bindings;
     // During deserialization the sharps are out of reach, and only the "is storage" flag (not
     // even effective yet) would come from them, so every buffer is a storage buffer
-    for (size_t i = 0; i < info->buffer_count; ++i) {
-        AddBinding(bindings, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);
-    }
-    for (const Shader::ImageResource& image : info->Images()) {
-        AddBinding(bindings, binding,
-                   image.is_written ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                                    : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                   image.NumBindings(*info));
-    }
-    for (size_t i = 0; i < info->sampler_count; ++i) {
-        AddBinding(bindings, binding, VK_DESCRIPTOR_TYPE_SAMPLER, 1);
-    }
+    // (vk_pipeline_state.h)
+    u32 binding{};
+    VkDescriptorSetLayoutBinding bindings[VK_PIPELINE_STAGE_BINDINGS];
+    const u32 num_bindings = vk_pipeline_stage_bindings(
+        info, info->FlatBuf(), VK_SHADER_STAGE_COMPUTE_BIT, &binding, bindings);
 
     uses_push_descriptors = binding < instance.MaxPushDescriptors();
-    CreateDescSetLayout(bindings.data(), static_cast<u32>(bindings.size()), "compute");
+    CreateDescSetLayout(bindings, num_bindings, "compute");
     CreatePipelineLayout(VK_SHADER_STAGE_COMPUTE_BIT, "compute");
     const VkDevice vk_device{device};
     SetObjectName(vk_device, pipeline_layout, "Compute PipelineLayout %s", debug_str);

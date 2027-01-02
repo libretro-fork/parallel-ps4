@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "shader_recompiler/frontend/translate/gcn_translate.h"
 #include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/renderer_vulkan/liverpool_vk.h"
 #include "video_core/renderer_vulkan/vk_pipeline_state.h"
@@ -241,7 +242,69 @@ static void test_patches(void) {
     CHECK(state.rendering.colorAttachmentCount == GCN_RUNTIME_TARGETS);
 }
 
+static void test_bindings(void) {
+    static gcn_info_t info;
+    static VkDescriptorSetLayoutBinding bindings[VK_PIPELINE_STAGE_BINDINGS + 1];
+    uint32_t binding = 64;
+    uint32_t i;
+
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_PIXEL) == VK_SHADER_STAGE_FRAGMENT_BIT);
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_HULL) == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT);
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_DOMAIN) == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_VERTEX) == VK_SHADER_STAGE_VERTEX_BIT);
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_GEOMETRY) == VK_SHADER_STAGE_GEOMETRY_BIT);
+    CHECK(vk_pipeline_stage_bit(GCN_STAGE_COMPUTE) == VK_SHADER_STAGE_COMPUTE_BIT);
+    CHECK(vk_pipeline_stage_bit(99) == 0);
+
+    /* A stage with nothing */
+    memset(&info, 0, sizeof(info));
+    CHECK(vk_pipeline_stage_binding_count(&info) == 0);
+    CHECK(vk_pipeline_stage_bindings(&info, 0, VK_SHADER_STAGE_VERTEX_BIT, &binding, bindings) ==
+          0);
+    CHECK(binding == 64);
+
+    /* Two buffers, three images of which the second is written, one sampler: in that order,
+     * numbered on from where the stage begins */
+    info.buffer_count = 2;
+    info.image_count = 3;
+    info.images[1].is_written = 1;
+    info.sampler_count = 1;
+    memset(bindings, 0xa5, sizeof(bindings));
+    CHECK(vk_pipeline_stage_binding_count(&info) == 6);
+    CHECK(vk_pipeline_stage_bindings(&info, 0, VK_SHADER_STAGE_FRAGMENT_BIT, &binding, bindings) ==
+          6);
+    CHECK(binding == 70);
+    for (i = 0; i < 6; i++) {
+        CHECK(bindings[i].binding == 64 + i);
+        CHECK(bindings[i].descriptorCount == 1);
+        CHECK(bindings[i].stageFlags == VK_SHADER_STAGE_FRAGMENT_BIT);
+        CHECK(bindings[i].pImmutableSamplers == 0);
+    }
+    CHECK(bindings[0].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    CHECK(bindings[1].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    CHECK(bindings[2].descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    CHECK(bindings[3].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    CHECK(bindings[4].descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    CHECK(bindings[5].descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER);
+    /* (nothing written past them) */
+    CHECK(bindings[6].binding == 0xa5a5a5a5u);
+
+    /* As many as a stage can have */
+    info.buffer_count = GCN_BUFFERS_MAX;
+    info.image_count = GCN_IMAGES_MAX;
+    info.sampler_count = GCN_SAMPLERS_MAX;
+    binding = 0;
+    memset(bindings, 0xa5, sizeof(bindings));
+    CHECK(vk_pipeline_stage_binding_count(&info) == VK_PIPELINE_STAGE_BINDINGS);
+    CHECK(vk_pipeline_stage_bindings(&info, 0, VK_SHADER_STAGE_COMPUTE_BIT, &binding, bindings) ==
+          VK_PIPELINE_STAGE_BINDINGS);
+    CHECK(binding == VK_PIPELINE_STAGE_BINDINGS);
+    CHECK(bindings[VK_PIPELINE_STAGE_BINDINGS - 1].descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER);
+    CHECK(bindings[VK_PIPELINE_STAGE_BINDINGS].binding == 0xa5a5a5a5u);
+}
+
 int main(void) {
+    test_bindings();
     test_plain();
     test_host();
     test_patches();

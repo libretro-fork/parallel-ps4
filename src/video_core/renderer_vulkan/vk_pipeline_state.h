@@ -87,6 +87,26 @@ void vk_pipeline_state_fill(vk_pipeline_state_t* state, const amdgpu_graphics_ke
 const VkPipelineDepthStencilStateCreateInfo* vk_pipeline_state_depth_stencil(
     const vk_pipeline_state_t* state, const vk_pipeline_host_t* host);
 
+/* The shader stage bit of what the shader is (@sw_stage, GCN_STAGE_*), 0 for none */
+VkShaderStageFlagBits vk_pipeline_stage_bit(uint32_t sw_stage);
+
+/* The most descriptor bindings one stage has */
+#define VK_PIPELINE_STAGE_BINDINGS (GCN_BUFFERS_MAX + GCN_IMAGES_MAX + GCN_SAMPLERS_MAX)
+
+/* How many descriptor set layout bindings the stage @info has */
+uint32_t vk_pipeline_stage_binding_count(const gcn_info_t* info);
+
+/* The descriptor set layout's bindings for the stage @info, for the shader
+ * stages @stage_bits, into @bindings, which has room for
+ * vk_pipeline_stage_binding_count of them: its buffers, every one a storage buffer, then
+ * its images, a written one a storage image, then its samplers, numbered
+ * from *@binding on, which is moved past them. @flat is the stage's flat
+ * buffer, which says how many levels an image bound level by level has.
+ * Returns how many bindings were written. */
+uint32_t vk_pipeline_stage_bindings(const gcn_info_t* info, const uint32_t* flat,
+                                    VkShaderStageFlags stage_bits, uint32_t* binding,
+                                    VkDescriptorSetLayoutBinding* bindings);
+
 #ifdef __cplusplus
 }
 #endif
