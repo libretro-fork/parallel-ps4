@@ -6,45 +6,10 @@
 
 namespace Vulkan {
 
-namespace {
-
-vk_heap_request_t RequestFor(MemoryUsage usage) {
-    vk_heap_request_t request{};
-    switch (usage) {
-    case MemoryUsage::DeviceLocal:
-        request.preferred = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        // Leaves the host visible device memory (the BAR) to what is mapped
-        request.not_preferred = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-        break;
-    case MemoryUsage::Stream:
-        request.flags = VK_HEAP_MAPPED;
-        request.preferred =
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        request.not_preferred = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-        break;
-    case MemoryUsage::Upload:
-        request.flags = VK_HEAP_MAPPED;
-        request.preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        request.not_preferred =
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-        break;
-    case MemoryUsage::Download:
-        request.flags = VK_HEAP_MAPPED;
-        request.preferred =
-            VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        request.not_preferred = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-        break;
-    }
-    return request;
-}
-
-} // Anonymous namespace
-
-MemoryAllocator::MemoryAllocator(VkPhysicalDevice physical_device, VkDevice device_,
+MemoryAllocator::MemoryAllocator(VkPhysicalDevice physical_device, VkDevice device,
                                  const VkPhysicalDeviceMemoryProperties& memory,
                                  const VkPhysicalDeviceLimits& limits, bool device_address,
-                                 bool memory_budget)
-    : device{device_} {
+                                 bool memory_budget) {
     vk_heap_info_t info{};
     info.physical_device = physical_device;
     info.device = device;
@@ -61,140 +26,21 @@ MemoryAllocator::MemoryAllocator(VkPhysicalDevice physical_device, VkDevice devi
     info.fns.invalidate_ranges = vkInvalidateMappedMemoryRanges;
     info.fns.get_memory_properties2 =
         memory_budget ? vkGetPhysicalDeviceMemoryProperties2 : nullptr;
-    heap = vk_heap_create(&info);
-    ASSERT_MSG(heap, "Failed to create the Vulkan memory heap");
+    vk_allocator_fns_t fns;
+    fns.create_image = vkCreateImage;
+    fns.destroy_image = vkDestroyImage;
+    fns.image_requirements = vkGetImageMemoryRequirements2;
+    fns.bind_image = vkBindImageMemory;
+    fns.create_buffer = vkCreateBuffer;
+    fns.destroy_buffer = vkDestroyBuffer;
+    fns.buffer_requirements = vkGetBufferMemoryRequirements2;
+    fns.bind_buffer = vkBindBufferMemory;
+    const int made = vk_allocator_init(&allocator, &info, &fns);
+    ASSERT_MSG(made, "Failed to create the Vulkan memory heap");
 }
 
 MemoryAllocator::~MemoryAllocator() {
-    vk_heap_destroy(heap);
-}
-
-VkResult MemoryAllocator::Allocate(const VkMemoryRequirements& requirements, bool driver_dedicated,
-                                   const vk_heap_request_t& request, MemoryAllocation& allocation) {
-    return combiner.Run([&] {
-        return vk_heap_alloc(heap, &requirements, driver_dedicated, &request, &allocation);
-    });
-}
-
-void MemoryAllocator::Free(MemoryAllocation allocation) {
-    if (allocation) {
-        combiner.Run([&] { vk_heap_free(heap, allocation); });
-    }
-}
-
-VkResult MemoryAllocator::CreateImage(const VkImageCreateInfo& image_ci, bool within_budget,
-                                      VkImage& image, MemoryAllocation& allocation) {
-    allocation = nullptr;
-    VkImage new_image = VK_NULL_HANDLE;
-    VkResult result = vkCreateImage(device, &image_ci, nullptr, &new_image);
-    if (result != VK_SUCCESS) {
-        return result;
-    }
-    VkImageMemoryRequirementsInfo2 requirements_info{};
-    requirements_info.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2;
-    requirements_info.image = new_image;
-    VkMemoryDedicatedRequirements dedicated{};
-    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
-    VkMemoryRequirements2 requirements2{};
-    requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
-    requirements2.pNext = &dedicated;
-    vkGetImageMemoryRequirements2(device, &requirements_info, &requirements2);
-    vk_heap_request_t request = RequestFor(MemoryUsage::DeviceLocal);
-    request.image = new_image;
-    if (image_ci.tiling == VK_IMAGE_TILING_LINEAR) {
-        request.flags |= VK_HEAP_LINEAR;
-    }
-    if (within_budget) {
-        request.flags |= VK_HEAP_WITHIN_BUDGET;
-    }
-    result = Allocate(requirements2.memoryRequirements,
-                      dedicated.requiresDedicatedAllocation || dedicated.prefersDedicatedAllocation,
-                      request, allocation);
-    if (result == VK_SUCCESS) {
-        result = vkBindImageMemory(device, new_image, allocation->memory, allocation->offset);
-    }
-    if (result != VK_SUCCESS) {
-        vkDestroyImage(device, new_image, nullptr);
-        Free(allocation);
-        allocation = nullptr;
-        return result;
-    }
-    image = new_image;
-    return VK_SUCCESS;
-}
-
-VkResult MemoryAllocator::CreateBuffer(const VkBufferCreateInfo& buffer_ci, MemoryUsage usage,
-                                       bool dedicated_, bool within_budget, VkBuffer& buffer,
-                                       MemoryAllocation& allocation) {
-    allocation = nullptr;
-    VkBuffer new_buffer = VK_NULL_HANDLE;
-    VkResult result = vkCreateBuffer(device, &buffer_ci, nullptr, &new_buffer);
-    if (result != VK_SUCCESS) {
-        return result;
-    }
-    VkBufferMemoryRequirementsInfo2 requirements_info{};
-    requirements_info.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
-    requirements_info.buffer = new_buffer;
-    VkMemoryDedicatedRequirements dedicated{};
-    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
-    VkMemoryRequirements2 requirements2{};
-    requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
-    requirements2.pNext = &dedicated;
-    vkGetBufferMemoryRequirements2(device, &requirements_info, &requirements2);
-    vk_heap_request_t request = RequestFor(usage);
-    request.buffer = new_buffer;
-    request.flags |= VK_HEAP_LINEAR;
-    if (dedicated_) {
-        request.flags |= VK_HEAP_DEDICATED;
-    }
-    if (within_budget) {
-        request.flags |= VK_HEAP_WITHIN_BUDGET;
-    }
-    result = Allocate(requirements2.memoryRequirements,
-                      dedicated.requiresDedicatedAllocation || dedicated.prefersDedicatedAllocation,
-                      request, allocation);
-    if (result == VK_SUCCESS) {
-        result = vkBindBufferMemory(device, new_buffer, allocation->memory, allocation->offset);
-    }
-    if (result != VK_SUCCESS) {
-        vkDestroyBuffer(device, new_buffer, nullptr);
-        Free(allocation);
-        allocation = nullptr;
-        return result;
-    }
-    buffer = new_buffer;
-    return VK_SUCCESS;
-}
-
-u64 MemoryAllocator::Slack(u32 heap_index) {
-    return combiner.Run([&]() -> u64 {
-        VkDeviceSize reserved = 0;
-        VkDeviceSize used = 0;
-        vk_heap_usage(heap, heap_index, &reserved, &used);
-        return reserved > used ? reserved - used : 0;
-    });
-}
-
-void MemoryAllocator::DestroyImage(VkImage image, MemoryAllocation allocation) {
-    if (image != VK_NULL_HANDLE) {
-        vkDestroyImage(device, image, nullptr);
-    }
-    Free(allocation);
-}
-
-void MemoryAllocator::DestroyBuffer(VkBuffer buffer, MemoryAllocation allocation) {
-    if (buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, buffer, nullptr);
-    }
-    Free(allocation);
-}
-
-void MemoryAllocator::Flush(MemoryAllocation allocation, u64 offset, u64 size) const {
-    vk_heap_flush(heap, allocation, offset, size);
-}
-
-void MemoryAllocator::Invalidate(MemoryAllocation allocation, u64 offset, u64 size) const {
-    vk_heap_invalidate(heap, allocation, offset, size);
+    vk_allocator_free(&allocator);
 }
 
 } // namespace Vulkan

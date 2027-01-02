@@ -179,6 +179,15 @@ for san in address,undefined thread; do
         -I$L/include libretro/tests/vk_pools_test.c src/video_core/renderer_vulkan/vk_pools.c \
         src/video_core/renderer_vulkan/vk_timeline.c src/common/u64_map.c -o "$OUT/$name"
     "$OUT/$name"
+    # Images and buffers with the heap's memory bound, from four threads at once
+    name=vk_allocator_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -DHAVE_THREADS \
+        -isystem externals/vulkan-headers/include -Isrc -I$L/include \
+        libretro/tests/vk_allocator_test.c src/video_core/renderer_vulkan/vk_allocator.c \
+        src/video_core/renderer_vulkan/vk_heap.c src/common/combine.c $COMMON \
+        -o "$OUT/$name" -lpthread
+    "$OUT/$name"
     # The formats that stand in for one a device is without
     name=vk_format_stand_ins_test-$(echo $san | tr , -)
     build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
