@@ -8,6 +8,7 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "video_core/buffer_cache/stream_ring.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 struct vk_heap_span;
@@ -163,7 +164,7 @@ struct StreamBuffer : public Buffer {
 
     /// Tick of the most recent commit into this buffer, 0 if never used.
     [[nodiscard]] u64 LastTick() const noexcept {
-        return last_tick;
+        return ring.last_tick;
     }
 
     /// Maps and commits a memory region with user provided data
@@ -177,40 +178,16 @@ struct StreamBuffer : public Buffer {
     }
 
 private:
-    struct Watch {
-        u64 tick{};
-        u64 upper_bound{};
-    };
-
-    /// Aligns, wraps if needed and waits for the GPU. On success mapped_size is set and the
-    /// region starts at offset.
+    /// Aligns, wraps if needed and waits for the GPU (stream_ring.h). On success the region is
+    /// ring.mapped_size bytes at ring.offset.
     bool PrepareMap(u64 size, u64 alignment, bool allow_wait);
 
-    /// Advances offset past the mapped region and records the current tick for it.
+    /// Advances past the mapped region and records the current tick for it.
     void AdvanceAndWatch();
-
-    /// Increases the amount of watches available.
-    static void ReserveWatches(Watch*& watches, size_t& count, size_t grow_size);
-
-    /// Waits pending watches until requested upper bound.
-    bool WaitPendingOperations(u64 requested_upper_bound, bool allow_wait);
 
 private:
     Vulkan::Scheduler& scheduler;
-    VkDeviceSize non_coherent_atom_size{};
-    u64 offset{};
-    u64 mapped_size{};
-    u64 last_tick{};
-    Watch* current_watches{};
-    size_t num_current_watches{};
-    size_t current_watch_cursor{};
-    /// Since the buffer last wrapped: the watches used before it, still to be waited on
-    bool has_invalidation_mark{};
-    size_t invalidation_mark{};
-    Watch* previous_watches{};
-    size_t num_previous_watches{};
-    size_t wait_cursor{};
-    u64 wait_bound{};
+    stream_ring_t ring{};
 };
 
 } // namespace VideoCore
