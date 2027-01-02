@@ -107,6 +107,36 @@ uint32_t vk_pipeline_stage_bindings(const gcn_info_t* info, const uint32_t* flat
                                     VkShaderStageFlags stage_bits, uint32_t* binding,
                                     VkDescriptorSetLayoutBinding* bindings);
 
+/* As many vertex inputs as a fetch shader has attributes */
+#define VK_PIPELINE_VERTEX_INPUTS GCN_FETCH_ATTRIBUTES_MAX
+
+/* The vertex inputs of the fetch shader @fetch, whose vertex shader is @info
+ * with the user data @user_data: one attribute and one binding for each of
+ * its attributes, numbered as they are, with the V#'s stride and format (the
+ * nearest the host has a name for). The instance step rates are @step_rate_0
+ * and @step_rate_1. All the arrays have room for VK_PIPELINE_VERTEX_INPUTS.
+ * Returns how many attributes, which is how many bindings, there are: none
+ * where there is no fetch shader.
+ *
+ * _fixed is for a pipeline made with them: a binding stepped by instance has
+ * its divisor in @divisors, *@divisor_count of them.
+ * _dynamic is for VK_EXT_vertex_input_dynamic_state, whose bindings have their
+ * divisor in them, and it gives each attribute's V# in @sharps too, which a
+ * draw binds its vertex buffers by. */
+uint32_t vk_pipeline_vertex_inputs_fixed(const gcn_info_t* info, const uint32_t* user_data,
+                                         const gcn_fetch_t* fetch, uint32_t step_rate_0,
+                                         uint32_t step_rate_1,
+                                         VkVertexInputAttributeDescription* attributes,
+                                         VkVertexInputBindingDescription* bindings,
+                                         VkVertexInputBindingDivisorDescriptionEXT* divisors,
+                                         uint32_t* divisor_count);
+uint32_t vk_pipeline_vertex_inputs_dynamic(const gcn_info_t* info, const uint32_t* user_data,
+                                           const gcn_fetch_t* fetch, uint32_t step_rate_0,
+                                           uint32_t step_rate_1,
+                                           VkVertexInputAttributeDescription2EXT* attributes,
+                                           VkVertexInputBindingDescription2EXT* bindings,
+                                           gcn_vsharp_t* sharps);
+
 #ifdef __cplusplus
 }
 #endif

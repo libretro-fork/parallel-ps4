@@ -303,7 +303,107 @@ static void test_bindings(void) {
     CHECK(bindings[VK_PIPELINE_STAGE_BINDINGS].binding == 0xa5a5a5a5u);
 }
 
+/* The V# is in the user data itself (GCN_NO_POINTER), so that none of the game's memory is
+ * read: 24 bytes a vertex, four bytes of 8 bits each, normalized */
+static void test_vertex_inputs(void) {
+    static gcn_info_t info;
+    static gcn_fetch_t fetch;
+    static uint32_t user_data[16];
+    VkVertexInputAttributeDescription attributes[VK_PIPELINE_VERTEX_INPUTS];
+    VkVertexInputBindingDescription bindings[VK_PIPELINE_VERTEX_INPUTS];
+    VkVertexInputBindingDivisorDescriptionEXT divisors[VK_PIPELINE_VERTEX_INPUTS];
+    VkVertexInputAttributeDescription2EXT attributes2[VK_PIPELINE_VERTEX_INPUTS];
+    VkVertexInputBindingDescription2EXT bindings2[VK_PIPELINE_VERTEX_INPUTS];
+    gcn_vsharp_t sharps[VK_PIPELINE_VERTEX_INPUTS];
+    gcn_vsharp_t sharp;
+    uint32_t divisor_count = 99;
+    uint32_t i;
+
+    memset(&info, 0, sizeof(info));
+    memset(&fetch, 0, sizeof(fetch));
+    user_data[0] = 0x10000u;
+    user_data[1] = 24u << 16;
+    user_data[2] = 100;
+    user_data[3] = 10u << 15;
+
+    /* No fetch shader, and one with no attributes: nothing */
+    CHECK(vk_pipeline_vertex_inputs_fixed(&info, user_data, &fetch, 1, 1, attributes, bindings,
+                                          divisors, &divisor_count) == 0);
+    CHECK(divisor_count == 0);
+    CHECK(vk_pipeline_vertex_inputs_dynamic(&info, user_data, &fetch, 1, 1, attributes2, bindings2,
+                                            sharps) == 0);
+    fetch.size = 64;
+    CHECK(vk_pipeline_vertex_inputs_dynamic(&info, user_data, &fetch, 1, 1, attributes2, bindings2,
+                                            sharps) == 0);
+
+    /* Four attributes of the one V#: by vertex, by instance over each step rate, by instance */
+    fetch.num_attributes = 4;
+    for (i = 0; i < 4; i++) {
+        fetch.attributes[i].sgpr_base = (uint8_t)GCN_NO_POINTER;
+        fetch.attributes[i].instance_data = (uint8_t)i;
+        fetch.attributes[i].inst_offset = (uint16_t)(i * 4);
+    }
+    memset(attributes, 0xa5, sizeof(attributes));
+    memset(bindings, 0xa5, sizeof(bindings));
+    CHECK(vk_pipeline_vertex_inputs_fixed(&info, user_data, &fetch, 3, 5, attributes, bindings,
+                                          divisors, &divisor_count) == 4);
+    CHECK(vk_pipeline_vertex_inputs_dynamic(&info, user_data, &fetch, 3, 5, attributes2, bindings2,
+                                            sharps) == 4);
+    for (i = 0; i < 4; i++) {
+        gcn_info_attribute_sharp(&info, user_data, &fetch.attributes[i], sharp.words);
+        CHECK(memcmp(&sharp, &sharps[i], sizeof(sharp)) == 0);
+        CHECK(attributes[i].location == i && attributes[i].binding == i);
+        CHECK(attributes[i].offset == 0);
+        CHECK(bindings[i].binding == i);
+        CHECK(bindings[i].stride == 24);
+        CHECK(attributes[i].format == VK_FORMAT_R8G8B8A8_UNORM);
+        CHECK(bindings[i].inputRate ==
+              (i == 0 ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE));
+        /* The two forms say the same */
+        CHECK(attributes2[i].sType == VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT);
+        CHECK(attributes2[i].pNext == 0);
+        CHECK(attributes2[i].location == i && attributes2[i].binding == i);
+        CHECK(attributes2[i].format == attributes[i].format);
+        CHECK(attributes2[i].offset == 0);
+        CHECK(bindings2[i].sType == VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT);
+        CHECK(bindings2[i].pNext == 0);
+        CHECK(bindings2[i].binding == i);
+        CHECK(bindings2[i].stride == bindings[i].stride);
+        CHECK(bindings2[i].inputRate == bindings[i].inputRate);
+    }
+    CHECK(bindings2[0].divisor == 1);
+    CHECK(bindings2[1].divisor == 3);
+    CHECK(bindings2[2].divisor == 5);
+    CHECK(bindings2[3].divisor == 1);
+    /* Only the bindings stepped by instance have a divisor of their own */
+    CHECK(divisor_count == 3);
+    CHECK(divisors[0].binding == 1 && divisors[0].divisor == 3);
+    CHECK(divisors[1].binding == 2 && divisors[1].divisor == 5);
+    CHECK(divisors[2].binding == 3 && divisors[2].divisor == 1);
+    /* (nothing written past them) */
+    CHECK(attributes[4].location == 0xa5a5a5a5u);
+    CHECK(bindings[4].binding == 0xa5a5a5a5u);
+
+    /* A typed load's own format goes before the V#'s: two floats */
+    fetch.attributes[1].data_format = 11;
+    fetch.attributes[1].num_format = 7;
+    CHECK(vk_pipeline_vertex_inputs_dynamic(&info, user_data, &fetch, 3, 5, attributes2, bindings2,
+                                            sharps) == 4);
+    CHECK(attributes2[0].format == VK_FORMAT_R8G8B8A8_UNORM);
+    CHECK(attributes2[1].format == VK_FORMAT_R32G32_SFLOAT);
+
+    /* As many as a fetch shader has */
+    for (i = 4; i < GCN_FETCH_ATTRIBUTES_MAX; i++) {
+        fetch.attributes[i].sgpr_base = (uint8_t)GCN_NO_POINTER;
+    }
+    fetch.num_attributes = GCN_FETCH_ATTRIBUTES_MAX;
+    CHECK(vk_pipeline_vertex_inputs_dynamic(&info, user_data, &fetch, 1, 1, attributes2, bindings2,
+                                            sharps) == VK_PIPELINE_VERTEX_INPUTS);
+    CHECK(bindings2[VK_PIPELINE_VERTEX_INPUTS - 1].binding == VK_PIPELINE_VERTEX_INPUTS - 1);
+}
+
 int main(void) {
+    test_vertex_inputs();
     test_bindings();
     test_plain();
     test_host();

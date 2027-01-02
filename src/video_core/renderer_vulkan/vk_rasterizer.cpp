@@ -1284,30 +1284,27 @@ static_assert(VK_DRAW_STATE_VERTEX_INPUTS == MaxVertexBufferCount);
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     const amdgpu_regs_t& regs = Regs();
-    VertexInputs<VkVertexInputAttributeDescription2EXT> attributes;
-    VertexInputs<VkVertexInputBindingDescription2EXT> bindings;
-    VertexInputs<VkVertexInputBindingDivisorDescriptionEXT> divisors;
-    VertexInputs<gcn_vsharp_t> guest_buffers;
-    pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
-                              regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_0],
-                              regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_1]);
+    VkVertexInputAttributeDescription2EXT attributes[MaxVertexBufferCount];
+    VkVertexInputBindingDescription2EXT bindings[MaxVertexBufferCount];
+    gcn_vsharp_t guest_buffers[MaxVertexBufferCount];
+    const u32 num_buffers = pipeline->GetVertexInputs(
+        attributes, bindings, guest_buffers, regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_0],
+        regs.reg_array[AMDGPU_REG_INSTANCE_STEP_RATE_1]);
 
     if (instance.IsVertexInputDynamicState() &&
-        vk_draw_states_new_vertex_inputs(&scheduler.DrawStates(), bindings.data(),
-                                         attributes.data(), static_cast<u32>(bindings.size()))) {
+        vk_draw_states_new_vertex_inputs(&scheduler.DrawStates(), bindings, attributes,
+                                         num_buffers)) {
         // Other than the command buffer has them: most draws follow one of the same layout
-        vkCmdSetVertexInputEXT(scheduler.CommandBuffer(), static_cast<u32>(bindings.size()),
-                               bindings.data(), static_cast<u32>(attributes.size()),
-                               attributes.data());
+        vkCmdSetVertexInputEXT(scheduler.CommandBuffer(), num_buffers, bindings, num_buffers,
+                               attributes);
     }
 
-    if (bindings.empty()) {
+    if (num_buffers == 0) {
         // If there are no bindings, there is nothing further to do.
         return;
     }
 
     // Where the attributes are in the game's memory, and each stretch of it where the GPU reads it
-    const u32 num_buffers = static_cast<u32>(guest_buffers.size());
     u64 addresses[MaxVertexBufferCount];
     u32 sizes[MaxVertexBufferCount];
     for (u32 i = 0; i < num_buffers; ++i) {
@@ -1357,7 +1354,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
         // Asked for from the core's options: what this draw's vertex inputs hold, in the
         // game's memory and as the GPU is given them (vk_vertex_capture.h)
         VertexInputs<VertexCapture::Binding> captured;
-        for (u32 i = 0; i < guest_buffers.size(); ++i) {
+        for (u32 i = 0; i < num_buffers; ++i) {
             const gcn_vsharp_t& buffer = guest_buffers[i];
             const bool present =
                 GCN_BUFFER_ADDRESS(buffer.words) != 0 && gcn_buffer_bytes(buffer.words) > 0;

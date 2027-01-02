@@ -11,6 +11,7 @@
 #include "video_core/amdgpu/liverpool_values.h"
 #include "video_core/amdgpu/registers.h"
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
+#include "video_core/renderer_vulkan/vk_pipeline_state.h"
 
 namespace VideoCore {
 class BufferCache;
@@ -50,7 +51,8 @@ struct GraphicsPipelineKey : amdgpu_graphics_key_t {
 
 static_assert(sizeof(GraphicsPipelineKey) == sizeof(amdgpu_graphics_key_t) &&
               MaxShaderStages == AMDGPU_KEY_STAGES &&
-              MaxVertexBufferCount == AMDGPU_KEY_VERTEX_BUFFERS);
+              MaxVertexBufferCount == AMDGPU_KEY_VERTEX_BUFFERS &&
+              MaxVertexBufferCount == VK_PIPELINE_VERTEX_INPUTS);
 
 class GraphicsPipeline : public Pipeline {
 public:
@@ -91,12 +93,17 @@ public:
         return stores_positions;
     }
 
-    /// Gets the attributes and bindings for vertex inputs.
-    template <typename Attribute, typename Binding>
-    void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
-                         VertexInputs<VkVertexInputBindingDivisorDescriptionEXT>& divisors,
-                         VertexInputs<gcn_vsharp_t>& guest_buffers, u32 step_rate_0,
-                         u32 step_rate_1) const;
+    /// The vertex inputs a draw sets (vk_pipeline_vertex_inputs_dynamic), each with the V# its
+    /// vertex buffer is bound by: how many there are. The arrays have room for
+    /// MaxVertexBufferCount
+    u32 GetVertexInputs(VkVertexInputAttributeDescription2EXT* attributes,
+                        VkVertexInputBindingDescription2EXT* bindings, gcn_vsharp_t* guest_buffers,
+                        u32 step_rate_0, u32 step_rate_1) const {
+        const Shader::Info& vs_info = GetStage(Shader::SwStage::Vertex);
+        return vk_pipeline_vertex_inputs_dynamic(&vs_info, vs_info.UserData(), &fetch_shader,
+                                                 step_rate_0, step_rate_1, attributes, bindings,
+                                                 guest_buffers);
+    }
 
 private:
     void BuildDescSetLayout(bool preloading);
