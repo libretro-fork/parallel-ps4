@@ -155,6 +155,14 @@ for san in address,undefined thread; do
         libretro/tests/vk_instance_make_test.c \
         src/video_core/renderer_vulkan/vk_instance_make.c -o "$OUT/$name"
     "$OUT/$name"
+    # The state a graphics pipeline is made with, from its key and what the device has
+    name=vk_pipeline_state_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \
+        -I$L/include libretro/tests/vk_pipeline_state_test.c \
+        src/video_core/renderer_vulkan/vk_pipeline_state.c \
+        src/video_core/renderer_vulkan/liverpool_vk.c -lm -o "$OUT/$name"
+    "$OUT/$name"
     # The formats that stand in for one a device is without
     name=vk_format_stand_ins_test-$(echo $san | tr , -)
     build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \

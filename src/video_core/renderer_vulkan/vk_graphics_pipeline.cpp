@@ -10,6 +10,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_state.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
@@ -119,116 +120,31 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
     };
 
-    const VkPipelineInputAssemblyStateCreateInfo input_assembly = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = liverpool_vk_topology(key.prim_type),
-    };
-
     const bool is_rect_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_RECT_LIST);
     const bool is_quad_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_QUAD_LIST);
-    const VkPipelineTessellationStateCreateInfo tessellation_state = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
-        .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
-    };
 
-    // The rasterization state, with the provoking vertex and depth clip where the device has
-    // them
-    VkPipelineRasterizationDepthClipStateCreateInfoEXT depth_clip = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
-        .depthClipEnable = key.depth_clip_enable,
-    };
-    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking_vertex = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT,
-        .provokingVertexMode = !key.provoking_vtx_last ? VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT
-                                                       : VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT,
-    };
-    VkPipelineRasterizationStateCreateInfo rasterization = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-        .depthClampEnable = key.depth_clamp_enable &&
-                            (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
-        .rasterizerDiscardEnable = VK_FALSE,
-        .polygonMode = liverpool_vk_polygon_mode(key.polygon_mode),
-        .lineWidth = 1.0f,
-    };
-    const void** raster_next = const_cast<const void**>(&rasterization.pNext);
-    if (instance.IsProvokingVertexSupported()) {
-        *raster_next = &provoking_vertex;
-        raster_next = const_cast<const void**>(&provoking_vertex.pNext);
-    }
-    if (instance.IsDepthClipEnableSupported()) {
-        *raster_next = &depth_clip;
-    }
+    // What the device has that the pipeline's state goes by (vk_pipeline_state.h)
+    vk_pipeline_host_t host{};
+    host.has_provoking_vertex = instance.IsProvokingVertexSupported();
+    host.has_depth_clip_enable = instance.IsDepthClipEnableSupported();
+    host.has_depth_clip_control = instance.IsDepthClipControlSupported();
+    host.has_depth_bounds = instance.IsDepthBoundsSupported();
+    host.has_dynamic_write_mask = instance.IsDynamicColorWriteMaskSupported();
+    host.has_dynamic_blend = instance.IsDynamicColorBlendSupported();
+    host.has_dynamic_state_3 = instance.IsExtendedDynamicState3Supported();
+    host.has_dynamic_vertex_input = instance.IsVertexInputDynamicState();
+    host.has_logic_op = instance.IsLogicOpSupported();
+    host.has_mixed_depth_samples = instance.IsMixedDepthSamplesSupported();
+    host.color_sample_counts = instance.GetColorSampleCounts();
+    host.depth_sample_counts = instance.GetDepthSampleCounts();
 
     if (!preloading) {
         sdata.multisampling = VkPipelineMultisampleStateCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-            .rasterizationSamples = static_cast<VkSampleCountFlagBits>(
-                liverpool_vk_samples(key.num_samples, instance.GetColorSampleCounts() &
-                                                          instance.GetDepthSampleCounts())),
+            .rasterizationSamples = vk_pipeline_samples(&key, &host),
             .sampleShadingEnable = shades_samples,
         };
     }
-
-    const VkPipelineViewportDepthClipControlCreateInfoEXT clip_control = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT,
-        .negativeOneToOne = key.clip_space == LIVERPOOL_CLIP_SPACE_MINUS_W_TO_W,
-    };
-
-    const VkPipelineViewportStateCreateInfo viewport_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-        .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
-    };
-
-    Common::StaticVector<VkDynamicState, 32> dynamic_states = {
-        VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT,  VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT,
-        VK_DYNAMIC_STATE_BLEND_CONSTANTS,      VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,   VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
-        VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,    VK_DYNAMIC_STATE_DEPTH_BIAS,
-        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,  VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-        VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_OP,           VK_DYNAMIC_STATE_CULL_MODE,
-        VK_DYNAMIC_STATE_FRONT_FACE,           VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
-        VK_DYNAMIC_STATE_LINE_WIDTH,           VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE,
-        VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
-    };
-
-    if (instance.IsDepthBoundsSupported()) {
-        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE);
-        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
-    }
-    if (instance.IsDynamicColorWriteMaskSupported()) {
-        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
-    }
-    if (instance.IsDynamicColorBlendSupported()) {
-        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
-        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
-    }
-    // The positions themselves are dynamic state, set before a draw
-    const VkPipelineSampleLocationsStateCreateInfoEXT sample_locations = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT,
-        .sampleLocationsEnable = VK_TRUE,
-    };
-    VkPipelineMultisampleStateCreateInfo multisampling = sdata.multisampling;
-    // What the cache held is the state itself, never what it pointed at
-    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisampling.pNext = nullptr;
-    multisampling.pSampleMask = nullptr;
-    multisampling.alphaToCoverageEnable = key.alpha_to_coverage;
-    if (key.sample_locations) {
-        multisampling.pNext = &sample_locations;
-        dynamic_states.push_back(VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT);
-    }
-    if (instance.IsVertexInputDynamicState()) {
-        dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
-    } else if (!sdata.vertex_bindings.empty()) {
-        dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
-    }
-
-    const VkPipelineDynamicStateCreateInfo dynamic_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
-        .pDynamicStates = dynamic_states.data(),
-    };
 
     Common::StaticVector<VkPipelineShaderStageCreateInfo, MaxShaderStages> shader_stages;
     const Shader::Info* const vs = infos[vs_stage];
@@ -301,73 +217,27 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         color_formats[i] = static_cast<VkFormat>(color_format);
     }
 
-    VkSampleCountFlagBits color_samples[AMDGPU_COLOR_BUFFERS];
-    for (u32 i = 0; i < AMDGPU_COLOR_BUFFERS; ++i) {
-        const u8 num_samples = key.color_samples[i];
-        color_samples[i] = num_samples ? static_cast<VkSampleCountFlagBits>(liverpool_vk_samples(
-                                             num_samples, instance.GetColorSampleCounts()))
-                                       : VK_SAMPLE_COUNT_1_BIT;
-    }
-    const VkAttachmentSampleCountInfoAMD mixed_samples = {
-        .sType = VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_AMD,
-        .colorAttachmentCount = key.num_color_attachments,
-        .pColorAttachmentSamples = color_samples,
-        .depthStencilAttachmentSamples = static_cast<VkSampleCountFlagBits>(
-            liverpool_vk_samples(key.depth_samples, instance.GetDepthSampleCounts())),
-    };
-
-    const VkPipelineRenderingCreateInfo pipeline_rendering_ci = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .pNext = instance.IsMixedDepthSamplesSupported() ? &mixed_samples : nullptr,
-        .colorAttachmentCount = key.num_color_attachments,
-        .pColorAttachmentFormats = color_formats,
-        .depthAttachmentFormat =
-            key.z_format != u32(LIVERPOOL_Z_INVALID) ? depth_format : VK_FORMAT_UNDEFINED,
-        .stencilAttachmentFormat = key.stencil_format != u32(LIVERPOOL_STENCIL_FORMAT_INVALID)
-                                       ? depth_format
-                                       : VK_FORMAT_UNDEFINED,
-    };
-
-    VkPipelineColorBlendAttachmentState attachments[AMDGPU_COLOR_BUFFERS];
-    for (u32 i = 0; i < key.num_color_attachments; i++) {
-        const VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        // (set for each draw where the device can)
-        liverpool_vk_blend(key.blends[i],
-                           instance.IsDynamicColorWriteMaskSupported() ? all : key.write_masks[i],
-                           &attachments[i]);
-    }
-
-    const VkPipelineColorBlendStateCreateInfo color_blending = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .logicOpEnable = instance.IsLogicOpSupported() && key.logic_op != u32(LIVERPOOL_LOGIC_COPY),
-        .logicOp = liverpool_vk_logic_op(key.logic_op),
-        .attachmentCount = key.num_color_attachments,
-        .pAttachments = attachments,
-        .blendConstants = {1.0f, 1.0f, 1.0f, 1.0f},
-    };
-
-    // Required by spec unless VK_EXT_extended_dynamic_state3 is supported.
-    // In practice, we use dynamic state for all of it.
-    const VkPipelineDepthStencilStateCreateInfo depth_stencil_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-    };
+    // The rest of the state: what the key says, as the device has it. What the cache held of
+    // the samples is the state itself, never what it pointed at
+    vk_pipeline_state_t state;
+    vk_pipeline_state_fill(&state, &key, &host, sdata.multisampling.rasterizationSamples,
+                           sdata.multisampling.sampleShadingEnable, depth_format, color_formats,
+                           !sdata.vertex_bindings.empty());
 
     const VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .pNext = &pipeline_rendering_ci,
+        .pNext = &state.rendering,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
-        .pInputAssemblyState = &input_assembly,
-        .pTessellationState = &tessellation_state,
-        .pViewportState = &viewport_info,
-        .pRasterizationState = &rasterization,
-        .pMultisampleState = &multisampling,
-        .pDepthStencilState =
-            !instance.IsExtendedDynamicState3Supported() ? &depth_stencil_info : nullptr,
-        .pColorBlendState = &color_blending,
-        .pDynamicState = &dynamic_info,
+        .pInputAssemblyState = &state.input_assembly,
+        .pTessellationState = &state.tessellation,
+        .pViewportState = &state.viewport,
+        .pRasterizationState = &state.rasterization,
+        .pMultisampleState = &state.multisample,
+        .pDepthStencilState = vk_pipeline_state_depth_stencil(&state, &host),
+        .pColorBlendState = &state.blend,
+        .pDynamicState = &state.dynamic,
         .layout = pipeline_layout,
     };
 

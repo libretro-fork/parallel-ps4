@@ -1,0 +1,94 @@
+/* SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#ifndef VK_PIPELINE_STATE_H
+#define VK_PIPELINE_STATE_H
+
+/* The state a graphics pipeline is made with that is not its shaders or its
+ * vertex input: how primitives are assembled and rasterized, the samples,
+ * what is set for each draw instead, the targets' formats and the blends.
+ * All of it follows from the pipeline's key and from what the device has. */
+
+#include <stdint.h>
+
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+
+#include "video_core/amdgpu/graphics_key.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* What the device has that a pipeline's state goes by */
+typedef struct vk_pipeline_host {
+    uint8_t has_provoking_vertex;
+    uint8_t has_depth_clip_enable;
+    uint8_t has_depth_clip_control;
+    uint8_t has_depth_bounds;
+    uint8_t has_dynamic_write_mask;
+    uint8_t has_dynamic_blend;
+    /* (all of VK_EXT_extended_dynamic_state3 that is used) */
+    uint8_t has_dynamic_state_3;
+    uint8_t has_dynamic_vertex_input;
+    uint8_t has_logic_op;
+    uint8_t has_mixed_depth_samples;
+    /* The sample counts its colour and its depth targets can have */
+    VkSampleCountFlags color_sample_counts;
+    VkSampleCountFlags depth_sample_counts;
+} vk_pipeline_host_t;
+
+/* The most states set for each draw */
+#define VK_PIPELINE_DYNAMIC_STATES 32
+
+typedef struct vk_pipeline_state {
+    VkPipelineInputAssemblyStateCreateInfo input_assembly;
+    VkPipelineTessellationStateCreateInfo tessellation;
+    VkPipelineRasterizationStateCreateInfo rasterization;
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking_vertex;
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT depth_clip;
+    VkPipelineViewportStateCreateInfo viewport;
+    VkPipelineViewportDepthClipControlCreateInfoEXT clip_control;
+    VkPipelineMultisampleStateCreateInfo multisample;
+    VkPipelineSampleLocationsStateCreateInfoEXT sample_locations;
+    VkPipelineDynamicStateCreateInfo dynamic;
+    VkDynamicState dynamic_states[VK_PIPELINE_DYNAMIC_STATES];
+    VkPipelineRenderingCreateInfo rendering;
+    VkFormat color_formats[GCN_RUNTIME_TARGETS];
+    VkAttachmentSampleCountInfoAMD mixed_samples;
+    VkSampleCountFlagBits color_samples[GCN_RUNTIME_TARGETS];
+    VkPipelineColorBlendStateCreateInfo blend;
+    VkPipelineColorBlendAttachmentState attachments[GCN_RUNTIME_TARGETS];
+    /* (all of it is set for each draw; the pipeline has to have one on a device without
+     * VK_EXT_extended_dynamic_state3) */
+    VkPipelineDepthStencilStateCreateInfo depth_stencil;
+} vk_pipeline_state_t;
+
+/* The samples a pipeline of @key rasterizes with on @host */
+VkSampleCountFlagBits vk_pipeline_samples(const amdgpu_graphics_key_t* key,
+                                          const vk_pipeline_host_t* host);
+
+/* Fills @state for a pipeline of @key on @host, and links it: the fields of
+ * VkGraphicsPipelineCreateInfo point at @state's, which is not to move
+ * afterwards. @samples is what it rasterizes with (vk_pipeline_samples, or
+ * what was kept of it) and @shades_samples whether the pixel shader runs for
+ * each. @depth_format and the @key->num_color_attachments formats at
+ * @color_formats are the ones the device has for the targets.
+ * @has_vertex_bindings: the pipeline is made with vertex buffers whose strides
+ * are set for each draw. */
+void vk_pipeline_state_fill(vk_pipeline_state_t* state, const amdgpu_graphics_key_t* key,
+                            const vk_pipeline_host_t* host, VkSampleCountFlagBits samples,
+                            int shades_samples, VkFormat depth_format,
+                            const VkFormat* color_formats, int has_vertex_bindings);
+
+/* What of @state VkGraphicsPipelineCreateInfo::pDepthStencilState is to be on @host */
+const VkPipelineDepthStencilStateCreateInfo* vk_pipeline_state_depth_stencil(
+    const vk_pipeline_state_t* state, const vk_pipeline_host_t* host);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VK_PIPELINE_STATE_H */
