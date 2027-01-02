@@ -270,7 +270,7 @@ CORE_SOURCES_C += $(addprefix src/video_core/host_shaders/,host_spirv.c)
 CORE_SOURCES_C += $(addprefix src/video_core/overlay/,ovl_commerce.c ovl_draw.c ovl_font.c ovl_fps.c ovl_invdialog.c ovl_invite.c \
 	ovl_msgdialog.c ovl_notify.c ovl_profile.c ovl_savedialog.c ovl_shadnet.c ovl_splash.c ovl_tex.c \
 	ovl_trophy.c ovl_ttf.c ovl_ui.c vk_overlay.c)
-CORE_SOURCES_C += $(addprefix src/video_core/renderer_vulkan/,vk_heap.c buffer_uses.c early_use.c vk_helpers.c vk_motion.c vk_draw_state.c vk_pass.c vk_device_fault.c vk_device_make.c vk_device_pick.c vk_instance_make.c vk_pipeline_state.c vk_pipeline_make.c frame_notes.c pipeline_cache_blob.c \
+CORE_SOURCES_C += $(addprefix src/video_core/renderer_vulkan/,vk_heap.c buffer_uses.c early_use.c vk_helpers.c vk_motion.c vk_draw_state.c vk_pass.c vk_device_fault.c vk_device_make.c vk_device_pick.c vk_instance_make.c vk_pipeline_state.c vk_pipeline_make.c vk_timeline.c vk_pools.c frame_notes.c pipeline_cache_blob.c \
 	vk_format_traits.c)
 CORE_SOURCES_C += src/video_core/blob_pack.c
 CORE_SOURCES_C += src/video_core/amdgpu/stage_registers.c src/video_core/amdgpu/registers.c src/video_core/amdgpu/draw_packets.c src/video_core/amdgpu/memory_packets.c src/video_core/amdgpu/event_packets.c src/video_core/amdgpu/copy_dispatch.c src/video_core/amdgpu/graphics_key.c src/video_core/amdgpu/sample_locs.c src/video_core/amdgpu/cmd_copy_ring.c \

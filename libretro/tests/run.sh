@@ -172,6 +172,13 @@ for san in address,undefined thread; do
         src/video_core/renderer_vulkan/vk_pipeline_state.c \
         src/video_core/renderer_vulkan/liverpool_vk.c -lm -o "$OUT/$name"
     "$OUT/$name"
+    # The renderer's timeline, its command buffers and descriptor sets, with a device made up
+    name=vk_pools_test-$(echo $san | tr , -)
+    build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
+        -fno-omit-frame-pointer -fsanitize=$san -isystem externals/vulkan-headers/include -Isrc \
+        -I$L/include libretro/tests/vk_pools_test.c src/video_core/renderer_vulkan/vk_pools.c \
+        src/video_core/renderer_vulkan/vk_timeline.c src/common/u64_map.c -o "$OUT/$name"
+    "$OUT/$name"
     # The formats that stand in for one a device is without
     name=vk_format_stand_ins_test-$(echo $san | tr , -)
     build $CC -std=c89 -O1 -g -Wall -Wdeclaration-after-statement -Wno-long-long \
