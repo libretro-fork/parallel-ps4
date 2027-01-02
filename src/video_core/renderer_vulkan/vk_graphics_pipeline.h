@@ -106,7 +106,8 @@ public:
     }
 
 private:
-    void BuildDescSetLayout(bool preloading);
+    /// The descriptor set layout of all the stages' bindings, and the pipeline layout
+    void BuildLayouts(bool preloading);
 
 private:
     GraphicsPipelineKey key;

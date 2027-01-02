@@ -8,6 +8,7 @@
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_pipeline_make.h"
 
 #include "common/small_vector.h"
 
@@ -104,13 +105,22 @@ protected:
     /// Room enough for GetDebugString
     static constexpr size_t DebugStringSize = 192;
 
-    /// Creates desc_layout from @bindings, as push descriptors where uses_push_descriptors is set
-    void CreateDescSetLayout(const VkDescriptorSetLayoutBinding* bindings, u32 num_bindings,
-                             const char* kind);
+    /// Creates desc_layout from @bindings, which are @num_descriptors descriptors (as push
+    /// descriptors where the device takes as many), and pipeline_layout over it, with the push
+    /// data, and @more_push bytes behind them, visible to @stage_flags (vk_pipeline_make.h)
+    void CreateLayouts(const VkDescriptorSetLayoutBinding* bindings, u32 num_bindings,
+                       u32 num_descriptors, VkShaderStageFlags stage_flags, const char* kind,
+                       u32 more_push = 0);
 
-    /// Creates pipeline_layout over desc_layout, with the push data, and @more_push bytes
-    /// behind them, visible to @stage_flags
-    void CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind, u32 more_push = 0);
+    /// Vulkan's functions, as vk_pipeline_make.h takes them
+    static vk_pipeline_make_fns_t MakeFns() noexcept {
+        vk_pipeline_make_fns_t fns;
+        fns.set_layout = vkCreateDescriptorSetLayout;
+        fns.pipeline_layout = vkCreatePipelineLayout;
+        fns.compute = vkCreateComputePipelines;
+        fns.graphics = vkCreateGraphicsPipelines;
+        return fns;
+    }
 
     /// Whether a shader's code was made to know the scale
     static bool StageKnowsScale(const Shader::Info* info, const Shader::RuntimeInfo& runtime) {

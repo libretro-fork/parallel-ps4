@@ -82,13 +82,22 @@ $CC $CROSS -std=gnu89 -O1 -static -w \
     -Isrc -I$L/include tools/dxil_d3d12_check.c $translator $R/d3d12_pipeline.c \
     $R/liverpool_to_d3d12.c -o "$out/dxil_d3d12_check.exe" -ld3d12 -ldxgi -ldxguid
 
-run() {
+# Runs a program under wine for at most so many seconds, and prints what it wrote. That goes
+# by way of a file: wine's own services can outlive the program with its output still open,
+# and a pipe from them does not end (the rig once sat there until it was stopped by hand).
+run_for() {
+    seconds=$1
+    shift
     ( cd "$out" && env -i HOME="$out/home" PATH=/usr/bin:/bin WINEPREFIX="$out/wineprefix" \
         WINEDEBUG=-all WINEDLLOVERRIDES="d3d12,d3d12core=n" \
         VK_ICD_FILENAMES="$VK_ICD_FILENAMES" VKD3D_DEBUG=none VKD3D_SHADER_MODEL=6_2 \
         D3D12_TEST_NO_SHARED_IMAGES=1 \
-        timeout 600 xvfb-run -a "$wine" "$1" 2>/dev/null |
-        grep -v -e "^wine: " -e "^X connection" )
+        timeout -k 10 "$seconds" xvfb-run -a "$wine" "$@" \
+        > "$out/wine_output.txt" 2>/dev/null < /dev/null ) || true
+    grep -v -e "^wine: " -e "^X connection" "$out/wine_output.txt" || true
+}
+run() {
+    run_for 600 "$1"
 }
 mkdir -p "$out/home"
 failed=0
@@ -118,11 +127,7 @@ for folder in "$2" "$DXIL_CORPUS_DIR"; do
         cp "$container" "$description" "$out/corpus$number/"
         echo "corpus$number/$(basename "$container")" >> "$out/corpus$number.txt"
     done
-    result=$( ( cd "$out" && env -i HOME="$out/home" PATH=/usr/bin:/bin \
-        WINEPREFIX="$out/wineprefix" WINEDEBUG=-all WINEDLLOVERRIDES="d3d12,d3d12core=n" \
-        VK_ICD_FILENAMES="$VK_ICD_FILENAMES" VKD3D_DEBUG=none VKD3D_SHADER_MODEL=6_2 \
-        timeout 1800 xvfb-run -a "$wine" dxil_d3d12_corpus.exe "corpus$number.txt" \
-        2>/dev/null | grep -v -e "^wine: " -e "^X connection" | tr -d '\r' ) ) || true
+    result=$(run_for 1800 dxil_d3d12_corpus.exe "corpus$number.txt" | tr -d '\r') || true
     echo "$result" | grep -e "^FAIL" -e "^unread" -e "^dxil_d3d12_corpus" | sed 's/^/wine: /'
     case "$result" in
     *FAIL*|*unread*) echo "d3d12_wine_rig: not every shader of $folder made a pipeline"; failed=1 ;;

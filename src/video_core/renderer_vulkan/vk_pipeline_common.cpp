@@ -24,36 +24,22 @@ Pipeline::~Pipeline() {
     vkDestroyDescriptorSetLayout(device, desc_layout, nullptr);
 }
 
-void Pipeline::CreateDescSetLayout(const VkDescriptorSetLayoutBinding* bindings, u32 num_bindings,
-                                   const char* kind) {
-    VkDescriptorSetLayoutCreateInfo desc_layout_ci{};
-    desc_layout_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    desc_layout_ci.flags =
-        uses_push_descriptors ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0;
-    desc_layout_ci.bindingCount = num_bindings;
-    desc_layout_ci.pBindings = bindings;
-    const VkResult result =
-        vkCreateDescriptorSetLayout(device, &desc_layout_ci, nullptr, &desc_layout);
-    ASSERT_MSG(result == VK_SUCCESS, "Failed to create %s descriptor set layout: %s", kind,
-               ResultName(result));
-}
-
-void Pipeline::CreatePipelineLayout(VkShaderStageFlags stage_flags, const char* kind,
-                                    u32 more_push) {
-    VkPushConstantRange push_constants{};
-    push_constants.stageFlags = stage_flags;
-    push_constants.offset = 0;
-    push_constants.size =
+void Pipeline::CreateLayouts(const VkDescriptorSetLayoutBinding* bindings, u32 num_bindings,
+                             u32 num_descriptors, VkShaderStageFlags stage_flags, const char* kind,
+                             u32 more_push) {
+    const vk_pipeline_make_fns_t fns = MakeFns();
+    const u32 push_size =
         knows_scale ? static_cast<u32>(SPIRV_SCALE_PUSH_OFFSET + sizeof(spirv_scale_push_t))
                     : static_cast<u32>(sizeof(Shader::PushData)) + more_push;
-    VkPipelineLayoutCreateInfo layout_info{};
-    layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layout_info.setLayoutCount = 1U;
-    layout_info.pSetLayouts = &desc_layout;
-    layout_info.pushConstantRangeCount = 1U;
-    layout_info.pPushConstantRanges = &push_constants;
-    const VkResult result = vkCreatePipelineLayout(device, &layout_info, nullptr, &pipeline_layout);
-    ASSERT_MSG(result == VK_SUCCESS, "Failed to create %s pipeline layout: %s", kind,
+    VkResult result = VK_SUCCESS;
+    uses_push_descriptors =
+        vk_pipeline_pushes_descriptors(num_descriptors, instance.MaxPushDescriptors()) != 0;
+    const vk_pipeline_layouts_made made =
+        vk_pipeline_layouts_make(&fns, device, bindings, num_bindings, uses_push_descriptors,
+                                 stage_flags, push_size, &desc_layout, &pipeline_layout, &result);
+    ASSERT_MSG(made != VK_PIPELINE_LAYOUTS_NO_SET_LAYOUT,
+               "Failed to create %s descriptor set layout: %s", kind, ResultName(result));
+    ASSERT_MSG(made == VK_PIPELINE_LAYOUTS_MADE, "Failed to create %s pipeline layout: %s", kind,
                ResultName(result));
 }
 

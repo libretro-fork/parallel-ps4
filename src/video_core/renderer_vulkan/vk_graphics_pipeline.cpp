@@ -16,17 +16,6 @@
 
 namespace Vulkan {
 
-/// A stage of @module for @stage_bit, as the pipeline is made with it
-static VkPipelineShaderStageCreateInfo ShaderStage(VkShaderStageFlagBits stage_bit,
-                                                   VkShaderModule module) {
-    return VkPipelineShaderStageCreateInfo{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        .stage = stage_bit,
-        .module = module,
-        .pName = "main",
-    };
-}
-
 /// A module of the SPIR-V the shader recompiler made for a stage it adds
 static VkShaderModule AuxModule(Common::Span<const u32> code, const Instance& instance) {
     return static_cast<VkShaderModule>(CompileSPV(code.data(), code.size(), instance.GetDevice()));
@@ -72,15 +61,12 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
     const VkDevice vk_device{device};
     SetStages(infos);
-    BuildDescSetLayout(preloading);
-    char debug_str[DebugStringSize];
-    GetDebugString(debug_str, sizeof(debug_str));
-
     const u32 vs_stage = u32(Shader::SwStage::Vertex);
     stores_positions = infos[vs_stage] && infos[vs_stage]->hw_stage == Shader::HwStage::Vertex &&
                        runtime_infos[vs_stage].hw.vs.store_positions;
-    CreatePipelineLayout(AllGraphicsStageBits, "graphics",
-                         stores_positions ? static_cast<u32>(sizeof(spv_positions_push_t)) : 0u);
+    BuildLayouts(preloading);
+    char debug_str[DebugStringSize];
+    GetDebugString(debug_str, sizeof(debug_str));
     SetObjectName(vk_device, pipeline_layout, "Graphics PipelineLayout %s", debug_str);
 
     const gcn_pixel_info_t& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
@@ -104,20 +90,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         sdata.divisors.resize(num_divisors);
     }
 
-    const VkPipelineVertexInputDivisorStateCreateInfo divisor_state = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
-        .vertexBindingDivisorCount = static_cast<u32>(sdata.divisors.size()),
-        .pVertexBindingDivisors = sdata.divisors.data(),
-    };
-
-    const VkPipelineVertexInputStateCreateInfo vertex_input_info = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .pNext = sdata.divisors.empty() ? nullptr : &divisor_state,
-        .vertexBindingDescriptionCount = static_cast<u32>(sdata.vertex_bindings.size()),
-        .pVertexBindingDescriptions = sdata.vertex_bindings.data(),
-        .vertexAttributeDescriptionCount = static_cast<u32>(sdata.vertex_attributes.size()),
-        .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
-    };
+    vk_pipeline_vertex_input_t vertex_input;
+    vk_pipeline_vertex_input_fill(&vertex_input, sdata.vertex_attributes.data(),
+                                  sdata.vertex_bindings.data(),
+                                  static_cast<u32>(sdata.vertex_bindings.size()),
+                                  sdata.divisors.data(), static_cast<u32>(sdata.divisors.size()));
 
     const bool is_rect_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_RECT_LIST);
     const bool is_quad_list = key.prim_type == u32(LIVERPOOL_PRIMITIVE_QUAD_LIST);
@@ -145,13 +122,18 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
         };
     }
 
-    Common::StaticVector<VkPipelineShaderStageCreateInfo, MaxShaderStages> shader_stages;
     const Shader::Info* const vs = infos[vs_stage];
     const Shader::Info* const hs = infos[u32(Shader::SwStage::TessellationControl)];
     const Shader::Info* const ds = infos[u32(Shader::SwStage::TessellationEval)];
     const bool has_clip_distances =
         vs && spirv_hands_on_clip_distances(&profile, static_cast<u32>(vs->sw_stage),
                                             static_cast<u32>(vs->hw_stage), vs->stores);
+    // Which stages there are, and which of them the core writes (vk_pipeline_make.h)
+    vk_pipeline_stage_plan_t plan;
+    vk_pipeline_stage_plan(&plan, vs != nullptr, infos[u32(Shader::SwStage::Geometry)] != nullptr,
+                           hs != nullptr, ds != nullptr,
+                           infos[u32(Shader::SwStage::Fragment)] != nullptr,
+                           is_rect_list || is_quad_list, has_clip_distances);
     spv_module_t stand_ins;
     spv_module_init(&stand_ins, spv_module_heap_grow, nullptr);
     if ((is_rect_list || is_quad_list) && !preloading) {
@@ -159,44 +141,35 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
                          is_quad_list ? SPIRV_PATCH_QUAD_HULL : SPIRV_PATCH_RECTANGLE_HULL, fs_info,
                          has_clip_distances, hs ? nullptr : &sdata.tcs, ds ? nullptr : &sdata.tes);
     }
-    if (vs) {
-        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_VERTEX_BIT, modules[vs_stage]));
-    }
-    u32 stage = u32(Shader::SwStage::Geometry);
-    if (infos[stage]) {
-        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_GEOMETRY_BIT, modules[stage]));
-    }
-    if (hs || is_rect_list || is_quad_list) {
-        shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-                        hs ? modules[u32(Shader::SwStage::TessellationControl)]
-                           : AuxModule({sdata.tcs.data(), sdata.tcs.size()}, instance)));
-    }
-    if (ds || is_rect_list || is_quad_list) {
-        shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-                        ds ? modules[u32(Shader::SwStage::TessellationEval)]
-                           : AuxModule({sdata.tes.data(), sdata.tes.size()}, instance)));
-    }
-    stage = u32(Shader::SwStage::Fragment);
-    if (infos[stage]) {
-        shader_stages.push_back(ShaderStage(VK_SHADER_STAGE_FRAGMENT_BIT, modules[stage]));
-    } else if (has_clip_distances) {
-        // Made again rather than kept: the vertex shader says all there is to know
-        size_t count = 0;
-        const u32* const words = spirv_write_clip_shader(&stand_ins, &count);
-        shader_stages.push_back(
-            ShaderStage(VK_SHADER_STAGE_FRAGMENT_BIT, AuxModule({words, count}, instance)));
+    static constexpr u32 StageOf[VK_PIPELINE_GRAPHICS_STAGES] = {
+        Shader::SwStage::Vertex,
+        Shader::SwStage::Geometry,
+        Shader::SwStage::TessellationControl,
+        Shader::SwStage::TessellationEval,
+        Shader::SwStage::Fragment,
+    };
+    vk_pipeline_stages_t shader_stages;
+    vk_pipeline_stages_begin(&shader_stages, instance.IsSubgroupSize64Supported());
+    for (u32 i = 0; i < VK_PIPELINE_GRAPHICS_STAGES; ++i) {
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (plan.sources[i] == VK_PIPELINE_SHADER_FROM_NONE) {
+            continue;
+        }
+        if (plan.sources[i] == VK_PIPELINE_SHADER_FROM_GAME) {
+            module = modules[StageOf[i]];
+        } else if (i == VK_PIPELINE_GRAPHICS_HULL) {
+            module = AuxModule({sdata.tcs.data(), sdata.tcs.size()}, instance);
+        } else if (i == VK_PIPELINE_GRAPHICS_DOMAIN) {
+            module = AuxModule({sdata.tes.data(), sdata.tes.size()}, instance);
+        } else {
+            // Made again rather than kept: the vertex shader says all there is to know
+            size_t count = 0;
+            const u32* const words = spirv_write_clip_shader(&stand_ins, &count);
+            module = AuxModule({words, count}, instance);
+        }
+        vk_pipeline_stages_add(&shader_stages, vk_pipeline_graphics_stage_bit(i), module);
     }
     spv_module_free(&stand_ins);
-
-    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
-        .requiredSubgroupSize = 64,
-    };
-    for (VkPipelineShaderStageCreateInfo& stage_ci : shader_stages) {
-        stage_ci.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
-    }
 
     const VkFormat depth_format = static_cast<VkFormat>(
         instance.GetSupportedFormat(liverpool_vk_depth_format(key.z_format, key.stencil_format),
@@ -223,25 +196,11 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
                            sdata.multisampling.sampleShadingEnable, depth_format, color_formats,
                            !sdata.vertex_bindings.empty());
 
-    const VkGraphicsPipelineCreateInfo pipeline_info = {
-        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .pNext = &state.rendering,
-        .stageCount = static_cast<u32>(shader_stages.size()),
-        .pStages = shader_stages.data(),
-        .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
-        .pInputAssemblyState = &state.input_assembly,
-        .pTessellationState = &state.tessellation,
-        .pViewportState = &state.viewport,
-        .pRasterizationState = &state.rasterization,
-        .pMultisampleState = &state.multisample,
-        .pDepthStencilState = vk_pipeline_state_depth_stencil(&state, &host),
-        .pColorBlendState = &state.blend,
-        .pDynamicState = &state.dynamic,
-        .layout = pipeline_layout,
-    };
-
+    const vk_pipeline_make_fns_t fns = MakeFns();
     const VkResult pipeline_result =
-        vkCreateGraphicsPipelines(device, pipeline_cache, 1, &pipeline_info, nullptr, &pipeline);
+        vk_pipeline_graphics_make(&fns, device, pipeline_cache, &state, &host, &shader_stages,
+                                  !instance.IsVertexInputDynamicState() ? &vertex_input : nullptr,
+                                  pipeline_layout, &pipeline);
     ASSERT_MSG(pipeline_result == VK_SUCCESS, "Failed to create graphics pipeline: %s",
                ResultName(pipeline_result));
     SetObjectName(vk_device, pipeline, "Graphics Pipeline %s", debug_str);
@@ -249,7 +208,7 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance, Scheduler& schedule
 
 GraphicsPipeline::~GraphicsPipeline() = default;
 
-void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
+void GraphicsPipeline::BuildLayouts(bool preloading) {
     Common::SmallVector<VkDescriptorSetLayoutBinding, 32> bindings;
     gcn_bindings_t start{};
     u32 num_descriptors = 0;
@@ -273,8 +232,9 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
         start.buffer += stage->buffer_count;
         num_descriptors += binding - first;
     }
-    uses_push_descriptors = num_descriptors < instance.MaxPushDescriptors();
-    CreateDescSetLayout(bindings.data(), static_cast<u32>(bindings.size()), "graphics");
+    CreateLayouts(bindings.data(), static_cast<u32>(bindings.size()), num_descriptors,
+                  AllGraphicsStageBits, "graphics",
+                  stores_positions ? static_cast<u32>(sizeof(spv_positions_push_t)) : 0u);
 }
 
 } // namespace Vulkan

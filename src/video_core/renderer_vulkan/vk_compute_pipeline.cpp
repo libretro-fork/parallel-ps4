@@ -31,27 +31,14 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     const u32 num_bindings = vk_pipeline_stage_bindings(
         info, info->FlatBuf(), VK_SHADER_STAGE_COMPUTE_BIT, &binding, bindings);
 
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
-    CreateDescSetLayout(bindings, num_bindings, "compute");
-    CreatePipelineLayout(VK_SHADER_STAGE_COMPUTE_BIT, "compute");
+    CreateLayouts(bindings, num_bindings, binding, VK_SHADER_STAGE_COMPUTE_BIT, "compute");
     const VkDevice vk_device{device};
     SetObjectName(vk_device, pipeline_layout, "Compute PipelineLayout %s", debug_str);
 
-    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci{};
-    subgroup_size_ci.sType =
-        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
-    subgroup_size_ci.requiredSubgroupSize = 64;
-    VkComputePipelineCreateInfo compute_pipeline_ci{};
-    compute_pipeline_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    compute_pipeline_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    compute_pipeline_ci.stage.pNext =
-        instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
-    compute_pipeline_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    compute_pipeline_ci.stage.module = module;
-    compute_pipeline_ci.stage.pName = "main";
-    compute_pipeline_ci.layout = pipeline_layout;
-    const VkResult pipeline_result = vkCreateComputePipelines(
-        device, pipeline_cache, 1, &compute_pipeline_ci, nullptr, &pipeline);
+    const vk_pipeline_make_fns_t fns = MakeFns();
+    const VkResult pipeline_result =
+        vk_pipeline_compute_make(&fns, device, pipeline_cache, module, pipeline_layout,
+                                 instance.IsSubgroupSize64Supported(), &pipeline);
     ASSERT_MSG(pipeline_result == VK_SUCCESS, "Failed to create compute pipeline: %s",
                ResultName(pipeline_result));
     SetObjectName(vk_device, pipeline, "Compute Pipeline %s", debug_str);
